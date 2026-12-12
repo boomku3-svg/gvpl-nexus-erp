@@ -409,6 +409,21 @@ object GvplIcons {
         }
     }
 
+    val TeamChat: ImageVector by lazy {
+        geometricIcon("TeamChat") {
+            moveTo(4f, 5f); lineTo(20f, 5f); lineTo(20f, 16f); lineTo(10f, 16f); lineTo(6f, 20f); lineTo(6f, 16f); lineTo(4f, 16f); close()
+            moveTo(8f, 9.5f); lineTo(16f, 9.5f)
+            moveTo(8f, 12.5f); lineTo(13f, 12.5f)
+        }
+    }
+
+    val SendArrow: ImageVector by lazy {
+        geometricIcon("SendArrow") {
+            moveTo(3f, 11.5f); lineTo(21f, 4f); lineTo(14.5f, 21f); lineTo(11f, 13.5f); close()
+            moveTo(11f, 13.5f); lineTo(21f, 4f)
+        }
+    }
+
     // Manufacturing Stage Geometric Icon Mapper (19 stages)
     fun forProcessStage(stageName: String): ImageVector = when {
         stageName.contains("Inward", true) -> Store

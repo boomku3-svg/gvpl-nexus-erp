@@ -229,15 +229,15 @@ test("Bootstrapped admin can create workspace, PRC, QC, Dispatch and query via m
     })
   );
 
-  // Matching Kotlin repository query succeeds
+  // Active admin can list workspace PRCs directly
   await assertSucceeds(
-    db.collection("workspaces").doc(WORKSPACE_ID).collection("prcs")
-      .where("memberUids", "array-contains", ADMIN_UID).get()
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").get()
   );
 
-  // Unfiltered query fails
+  // Outsider still cannot list workspace PRCs
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
   await assertFails(
-    db.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").get()
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").get()
   );
 });
 
@@ -355,5 +355,96 @@ test("Role enforcement: QC staff can log QC tests; Viewer can read but cannot wr
   // Staff cannot delete (admin-only delete)
   await assertFails(
     staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("qc_1").delete()
+  );
+});
+
+test("Admin lists all pending approval requests; active members update presence & chat; pending users blocked from chat", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const pendingDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // Pending user submits access request (only their own UID in memberUids)
+  await assertSucceeds(
+    pendingDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(OUTSIDER_UID).set({
+      uid: OUTSIDER_UID,
+      displayName: "Rathod Darsan",
+      email: "darsanrathod330@gmail.com",
+      role: "pending",
+      active: false,
+      online: true,
+      lastSeenText: "19:30",
+      memberUids: [OUTSIDER_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin can immediately list ALL members including the pending user!
+  const allMembersSnap = await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").get()
+  );
+  if (allMembersSnap.size < 3) {
+    throw new Error(`Expected admin to see pending member, got ${allMembersSnap.size}`);
+  }
+
+  // Staff can update ONLY their own online presence, never escalate role
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(STAFF_UID).update({
+      online: true,
+      lastSeenText: "19:31",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(STAFF_UID).update({
+      role: "admin",
+      updatedAt: now,
+    })
+  );
+
+  // Active staff can send and read team messages
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("team_messages").doc("msg_1").set({
+      senderUid: STAFF_UID,
+      senderName: "Jaydip QC",
+      senderEmail: "jaydip@gevalves.in",
+      senderRole: "qc",
+      recipientUid: "ALL",
+      recipientName: "All Staff",
+      channel: "GENERAL",
+      messageText: "Hydro test passed for PRC/26-27/16",
+      sentTimeText: "19:31",
+      priority: "NORMAL",
+      memberUids: [ADMIN_UID, STAFF_UID],
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("team_messages").get()
+  );
+
+  // Pending user cannot read or send team messages until approved
+  await assertFails(
+    pendingDb.collection("workspaces").doc(WORKSPACE_ID).collection("team_messages").get()
+  );
+  await assertFails(
+    pendingDb.collection("workspaces").doc(WORKSPACE_ID).collection("team_messages").doc("msg_bad").set({
+      senderUid: OUTSIDER_UID,
+      senderName: "Rathod Darsan",
+      senderEmail: "darsanrathod330@gmail.com",
+      recipientUid: "ALL",
+      channel: "GENERAL",
+      messageText: "Hello",
+      sentTimeText: "19:32",
+      priority: "NORMAL",
+      memberUids: [OUTSIDER_UID],
+      createdBy: OUTSIDER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
   );
 });

@@ -29,6 +29,7 @@ import com.example.data.PurchaseDocRecord
 import com.example.data.QcRecord
 import com.example.data.ShiftAttendanceRecord
 import com.example.data.StoreTxnRecord
+import com.example.data.TeamMessageRecord
 import com.example.data.WorkspaceMember
 import com.example.data.WorkspaceMeta
 import com.example.data.WorkspaceSession
@@ -141,6 +142,7 @@ class ErpViewModel(
     val shiftAttendance: StateFlow<List<ShiftAttendanceRecord>> = repository.observeShiftAttendance().safeListState()
     val machineDowntime: StateFlow<List<MachineDowntimeRecord>> = repository.observeMachineDowntime().safeListState()
     val auditLogs: StateFlow<List<AuditLogRecord>> = repository.observeAuditLogs().safeListState()
+    val teamMessages: StateFlow<List<TeamMessageRecord>> = repository.observeTeamMessages().safeListState()
 
     val smartAlerts: StateFlow<List<ErpSmartAlert>> = combine(
         combine(items, prcs, qcRecords) { i, p, q -> Triple(i, p, q) },
@@ -238,16 +240,16 @@ class ErpViewModel(
             )
         }
 
-        // 7. Pending Staff Approvals
-        memberList.filter { !it.active }.forEach { mem ->
+        // 7. Pending Staff Approvals (Critical so Admin notices immediately!)
+        memberList.filter { !it.active || it.role == "pending" }.forEach { mem ->
             alerts += ErpSmartAlert(
                 id = "mem_${mem.uid}",
-                title = "Pending Staff Access: ${mem.displayName.ifBlank { mem.email }}",
-                message = "${mem.email} requested GVPL ERP workspace access.",
+                title = "Approval Request: ${mem.displayName.ifBlank { mem.email }}",
+                message = "${mem.email} is waiting for Admin approval in User Master & RBAC.",
                 category = "Security",
-                severity = AlertSeverity.INFO,
+                severity = AlertSeverity.CRITICAL,
                 targetDestination = ErpDestination.USER_MASTER,
-                badgeCode = "RBAC"
+                badgeCode = "APPROVE"
             )
         }
 
@@ -354,6 +356,27 @@ class ErpViewModel(
 
     init {
         refreshSession()
+        observeOwnApprovalChanges()
+    }
+
+    private fun observeOwnApprovalChanges() {
+        viewModelScope.launch {
+            repository.observeMyMemberDoc().collect { liveMember ->
+                if (liveMember != null &&
+                    _session.value.status == AccessStatus.PENDING_APPROVAL &&
+                    liveMember.active &&
+                    liveMember.role != "pending"
+                ) {
+                    refreshSession()
+                }
+            }
+        }
+    }
+
+    fun setOnlinePresence(isOnline: Boolean) {
+        viewModelScope.launch {
+            repository.updateMyOnlinePresence(isOnline)
+        }
     }
 
     fun refreshSession() {
@@ -535,11 +558,84 @@ class ErpViewModel(
                 active = active,
                 permissions = permissions,
                 empCode = member.empCode.ifBlank { "GVPL-USR" },
-                department = member.department.ifBlank { "Administration" },
+                department = member.department.ifBlank { "Production" },
                 designation = member.designation.ifBlank { role.replaceFirstChar { it.uppercase() } }
             ).fold(
-                onSuccess = { showMessage("Updated RBAC permissions for ${member.displayName}") },
+                onSuccess = {
+                    val label = if (active) "Approved ${member.displayName} as ${role.uppercase()}" else "Updated access for ${member.displayName}"
+                    showMessage(label)
+                    repository.recordAuditLog("User RBAC", "APPROVE", member.email, label)
+                },
                 onFailure = { showMessage("RBAC update failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun quickApproveMember(member: WorkspaceMember, role: String = "staff") {
+        val defaultFlags = when (role) {
+            "admin" -> "RWMDA"
+            "manager" -> "RWMA"
+            "viewer" -> "R"
+            else -> "RWM"
+        }
+        val defaultPerms = ErpConstants.PERMISSION_MODULES.associateWith { defaultFlags }
+        updateMemberAccess(
+            member = member.copy(
+                empCode = if (member.empCode.isBlank() || member.empCode == "PENDING") "GVPL-${(100..999).random()}" else member.empCode,
+                department = if (member.department.isBlank() || member.department == "Unassigned") "Production" else member.department,
+                designation = if (member.designation.isBlank() || member.designation == "Pending Approval") role.replaceFirstChar { it.uppercase() } else member.designation
+            ),
+            role = role,
+            active = true,
+            permissions = defaultPerms
+        )
+    }
+
+    fun rejectMemberRequest(member: WorkspaceMember) {
+        viewModelScope.launch {
+            repository.rejectMemberRequest(member.uid).fold(
+                onSuccess = {
+                    showMessage("Removed access request for ${member.displayName.ifBlank { member.email }}")
+                    repository.recordAuditLog("User RBAC", "DELETE", member.email, "Rejected pending access request")
+                },
+                onFailure = { showMessage("Unable to remove request: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun sendTeamMessage(
+        channel: String,
+        recipientUid: String,
+        recipientName: String,
+        messageText: String,
+        priority: String = "NORMAL"
+    ) {
+        val clean = messageText.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val senderRole = _session.value.member?.role ?: "staff"
+            repository.sendTeamMessage(
+                channel = channel,
+                recipientUid = recipientUid,
+                recipientName = recipientName,
+                messageText = clean,
+                priority = priority,
+                senderRole = senderRole
+            ).fold(
+                onSuccess = {
+                    repository.updateMyOnlinePresence(true)
+                },
+                onFailure = { showMessage("Message failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun deleteTeamMessage(msg: TeamMessageRecord) {
+        if (msg.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteTeamMessage(msg.id).fold(
+                onSuccess = { showMessage("Message deleted") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
             )
         }
     }

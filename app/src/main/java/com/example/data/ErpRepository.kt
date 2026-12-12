@@ -67,6 +67,7 @@ class ErpRepository(private val db: FirebaseFirestore) {
             val email = user.email.orEmpty().ifBlank { "$uid@gvpl.local" }
             val name = user.displayName.orEmpty().ifBlank { email.substringBefore("@") }
 
+            val nowSeen = java.text.SimpleDateFormat("dd-MM HH:mm", java.util.Locale.US).format(java.util.Date())
             val memberRef = workspaceRef.collection("members").document(uid)
             val isBootstrap = isBootstrappedAdmin()
 
@@ -115,12 +116,24 @@ class ErpRepository(private val db: FirebaseFirestore) {
                             "department" to "Administration",
                             "designation" to "Managing Director",
                             "active" to true,
+                            "online" to true,
+                            "lastSeenText" to nowSeen,
                             "permissions" to fullPerms,
                             "memberUids" to currentMembers,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
+                } else {
+                    runCatching {
+                        memberRef.update(
+                            mapOf(
+                                "online" to true,
+                                "lastSeenText" to nowSeen,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
                 }
 
                 val freshWs = workspaceRef.get().await()
@@ -151,6 +164,8 @@ class ErpRepository(private val db: FirebaseFirestore) {
                         "department" to "Unassigned",
                         "designation" to "Pending Approval",
                         "active" to false,
+                        "online" to true,
+                        "lastSeenText" to nowSeen,
                         "permissions" to emptyMap<String, String>(),
                         "memberUids" to listOf(uid),
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -160,13 +175,30 @@ class ErpRepository(private val db: FirebaseFirestore) {
                 return Result.success(
                     WorkspaceSession(
                         status = AccessStatus.PENDING_APPROVAL,
-                        member = WorkspaceMember(uid = uid, displayName = name, email = email, role = "pending", active = false),
+                        member = WorkspaceMember(
+                            uid = uid,
+                            displayName = name,
+                            email = email,
+                            role = "pending",
+                            active = false,
+                            online = true,
+                            lastSeenText = nowSeen
+                        ),
                         isAdmin = false
                     )
                 )
             }
 
             val member = memSnap.toObject(WorkspaceMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            runCatching {
+                memberRef.update(
+                    mapOf(
+                        "online" to true,
+                        "lastSeenText" to nowSeen,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             if (member == null || !member.active || member.role == "pending") {
                 return Result.success(
                     WorkspaceSession(
@@ -182,7 +214,7 @@ class ErpRepository(private val db: FirebaseFirestore) {
             Result.success(
                 WorkspaceSession(
                     status = AccessStatus.AUTHORIZED,
-                    member = member,
+                    member = member.copy(online = true, lastSeenText = nowSeen),
                     workspace = wsMeta,
                     isAdmin = member.role == "admin"
                 )
@@ -203,7 +235,6 @@ class ErpRepository(private val db: FirebaseFirestore) {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName"
         emitAll(
             workspaceRef.collection(collectionName)
-                .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -218,6 +249,26 @@ class ErpRepository(private val db: FirebaseFirestore) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
+                }
+        )
+    }
+
+    fun observeMyMemberDoc(): Flow<WorkspaceMember?> = flow {
+        val uid = requireUserId()
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/members/$uid"
+        emitAll(
+            workspaceRef.collection("members").document(uid).snapshots()
+                .map { snap -> snap.toObject(WorkspaceMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    val toLog = fsError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    emit(null)
                 }
         )
     }
@@ -258,6 +309,66 @@ class ErpRepository(private val db: FirebaseFirestore) {
     fun observeShiftAttendance(): Flow<List<ShiftAttendanceRecord>> = observeScopedCollection("shift_attendance", ShiftAttendanceRecord::class.java)
     fun observeMachineDowntime(): Flow<List<MachineDowntimeRecord>> = observeScopedCollection("machine_downtime", MachineDowntimeRecord::class.java)
     fun observeAuditLogs(): Flow<List<AuditLogRecord>> = observeScopedCollection("audit_logs", AuditLogRecord::class.java)
+    fun observeTeamMessages(): Flow<List<TeamMessageRecord>> = observeScopedCollection("team_messages", TeamMessageRecord::class.java)
+
+    suspend fun updateMyOnlinePresence(isOnline: Boolean) {
+        try {
+            val uid = auth.currentUser?.uid ?: return
+            val nowSeen = java.text.SimpleDateFormat("dd-MM HH:mm", java.util.Locale.US).format(java.util.Date())
+            workspaceRef.collection("members").document(uid).update(
+                mapOf(
+                    "online" to isOnline,
+                    "lastSeenText" to nowSeen,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (_: Exception) {
+            // Non-fatal presence heartbeat
+        }
+    }
+
+    suspend fun sendTeamMessage(
+        channel: String,
+        recipientUid: String,
+        recipientName: String,
+        messageText: String,
+        priority: String,
+        senderRole: String
+    ): Result<String> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/team_messages"
+        return try {
+            val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not authenticated"))
+            val uid = user.uid
+            val email = user.email.orEmpty().ifBlank { "$uid@gvpl.local" }
+            val name = user.displayName.orEmpty().ifBlank { email.substringBefore("@") }
+            val members = getActiveMemberUids()
+            val timeStr = java.text.SimpleDateFormat("dd-MM HH:mm", java.util.Locale.US).format(java.util.Date())
+            val record = TeamMessageRecord(
+                senderUid = uid,
+                senderName = name,
+                senderEmail = email,
+                senderRole = senderRole.ifBlank { "staff" },
+                recipientUid = recipientUid.ifBlank { "ALL" },
+                recipientName = recipientName.ifBlank { "All Staff" },
+                channel = channel,
+                messageText = messageText.trim().take(1950),
+                sentTimeText = timeStr,
+                priority = priority
+            )
+            val docRef = workspaceRef.collection("team_messages").document()
+            docRef.set(record.toCreateMap(uid, members)).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTeamMessage(docId: String): Result<Unit> = deleteDocument("team_messages", docId)
+
+    suspend fun rejectMemberRequest(targetUid: String): Result<Unit> = deleteDocument("members", targetUid)
 
     suspend fun recordAuditLog(module: String, action: String, docRef: String, summary: String) {
         try {
@@ -433,7 +544,6 @@ class ErpRepository(private val db: FirebaseFirestore) {
             )
             for (colName in collections) {
                 val snap = workspaceRef.collection(colName)
-                    .whereArrayContains("memberUids", uid)
                     .get()
                     .await()
                 snap.documents.chunked(350).forEach { chunk ->

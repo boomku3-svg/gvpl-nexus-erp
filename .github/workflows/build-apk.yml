@@ -75,8 +75,8 @@ jobs:
       - name: Build Debug APK
         id: build_apk
         run: |
-          APP_VER_CODE=$((210 + GITHUB_RUN_NUMBER))
-          APP_VER_NAME="2.1.${GITHUB_RUN_NUMBER}"
+          APP_VER_CODE=$((220 + GITHUB_RUN_NUMBER))
+          APP_VER_NAME="2.2.${GITHUB_RUN_NUMBER}"
           echo "version_code=${APP_VER_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${APP_VER_NAME}" >> "$GITHUB_OUTPUT"
           chmod +x gradlew

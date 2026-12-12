@@ -117,6 +117,7 @@ object ErpConstants {
 
 enum class ErpDestination(val title: String, val group: String) {
     DASHBOARD("Dashboard", "Core"),
+    TEAM_CHAT("Team Chat", "Core"),
     ALERTS_CENTER("Smart Alerts", "Core"),
     CONFIGURATION("Configuration", "Masters"),
     ACCOUNT_MASTER("Account Master", "Masters"),
@@ -166,6 +167,8 @@ data class WorkspaceMember(
     val department: String = "",
     val designation: String = "",
     val active: Boolean = false,
+    val online: Boolean = false,
+    val lastSeenText: String = "",
     val permissions: Map<String, String> = emptyMap(),
     val memberUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -980,4 +983,42 @@ data class ErpSmartAlert(
     val targetDestination: ErpDestination,
     val badgeCode: String
 )
+
+@Keep
+@IgnoreExtraProperties
+data class TeamMessageRecord(
+    @DocumentId val id: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val senderEmail: String = "",
+    val senderRole: String = "staff",
+    val recipientUid: String = "ALL", // "ALL" for group channels or target member UID for 1-to-1 DM
+    val recipientName: String = "All Staff",
+    val channel: String = "GENERAL", // GENERAL | PRODUCTION | QUALITY | DISPATCH | DIRECT
+    val messageText: String = "",
+    val sentTimeText: String = "",
+    val priority: String = "NORMAL", // NORMAL | URGENT
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun TeamMessageRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "senderUid" to senderUid,
+    "senderName" to senderName,
+    "senderEmail" to senderEmail,
+    "senderRole" to senderRole,
+    "recipientUid" to recipientUid,
+    "recipientName" to recipientName,
+    "channel" to channel,
+    "messageText" to messageText,
+    "sentTimeText" to sentTimeText,
+    "priority" to priority,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
 

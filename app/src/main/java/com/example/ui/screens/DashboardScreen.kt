@@ -79,12 +79,15 @@ fun DashboardScreen(
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
     val attendance by viewModel.shiftAttendance.collectAsStateWithLifecycle()
     val downtime by viewModel.machineDowntime.collectAsStateWithLifecycle()
+    val members by viewModel.members.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     var stageFilter by remember { mutableStateOf("ACTIVE") }
 
     val openBreakdowns = remember(downtime) { downtime.count { it.status != "RESOLVED" } }
     val presentStaff = remember(attendance) { attendance.count { it.status == "PRESENT" || it.status == "OVERTIME" } }
+    val onlineUsers = remember(members) { members.count { it.active && it.role != "pending" && it.online } }
+    val pendingApprovals = remember(members) { members.filter { !it.active || it.role == "pending" } }
 
     val visibleStages = remember(kpis.stageWorkloads, stageFilter) {
         if (stageFilter == "ACTIVE") {
@@ -136,6 +139,49 @@ fun DashboardScreen(
                         modifier = Modifier.weight(1f)
                     )
                     StatusBadge(label = "v${BuildConfig.VERSION_NAME}", tone = BadgeTone.INFO)
+                }
+            }
+        }
+
+        // Admin Pending Staff Approval Requests Banner
+        if (session.isAdmin && pendingApprovals.isNotEmpty()) {
+            item {
+                GvplCard(
+                    backgroundColor = t.warningBg,
+                    borderColor = t.warningInk,
+                    contentPadding = PaddingValues(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${pendingApprovals.size} Pending Approval Request${if (pendingApprovals.size > 1) "s" else ""}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = t.warningInk
+                            )
+                            Text(
+                                text = pendingApprovals.joinToString(", ") { it.displayName.ifBlank { it.email } },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Button(
+                            onClick = { viewModel.navigateTo(ErpDestination.USER_MASTER) },
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .testTag("dashboard_review_approvals_btn"),
+                            shape = RoundedCornerShape(6.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = t.warningInk)
+                        ) {
+                            Text("Approve", color = Color.White)
+                        }
+                    }
                 }
             }
         }
@@ -237,12 +283,12 @@ fun DashboardScreen(
                             .clickable { viewModel.navigateTo(ErpDestination.OPERATIONS_LOG) }
                     )
                     MetricPill(
-                        label = "Breakdowns",
-                        value = "$openBreakdowns Open",
-                        valueColor = if (openBreakdowns > 0) t.warningInk else t.successInk,
+                        label = "Online Chat",
+                        value = "$onlineUsers Online",
+                        valueColor = if (onlineUsers > 0) t.successInk else t.textSecondary,
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { viewModel.navigateTo(ErpDestination.OPERATIONS_LOG) }
+                            .clickable { viewModel.navigateTo(ErpDestination.TEAM_CHAT) }
                     )
                 }
                 Spacer(Modifier.height(12.dp))
@@ -252,6 +298,9 @@ fun DashboardScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    QuickActionChip("Team Chat", GvplIcons.TeamChat, "qa_team_chat") {
+                        viewModel.navigateTo(ErpDestination.TEAM_CHAT)
+                    }
                     QuickActionChip("Check Update", GvplIcons.DownloadCloud, "qa_check_update") {
                         onCheckUpdatesNow()
                     }

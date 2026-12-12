@@ -46,6 +46,7 @@ import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
 import com.example.data.ErpConstants
+import com.example.data.ErpDestination
 import com.example.data.WorkspaceMember
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
@@ -61,6 +62,7 @@ import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.DeepCharcoalInk
 import com.example.ui.theme.GvplRoyalBlue
+import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.MutedCrimson
 import com.example.ui.theme.MutedSlateInk
@@ -390,12 +392,24 @@ private fun ConfigMasterFormDialog(
 
 @Composable
 fun UserMasterScreen(viewModel: ErpViewModel) {
+    val t = LocalGvplTheme.current
     val context = LocalContext.current
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
 
-    var activeTab by remember { mutableStateOf("EMPLOYEES") }
+    val pendingMembers = remember(members) { members.filter { !it.active || it.role == "pending" } }
+    val activeMembers = remember(members) {
+        members.filter { it.active && it.role != "pending" }
+            .sortedWith(compareByDescending<WorkspaceMember> { it.online }.thenBy { it.displayName.lowercase() })
+    }
+
+    var activeTab by remember { mutableStateOf(if (pendingMembers.isNotEmpty() && session.isAdmin) "RBAC" else "EMPLOYEES") }
+    LaunchedEffect(pendingMembers.size, session.isAdmin) {
+        if (pendingMembers.isNotEmpty() && session.isAdmin) {
+            activeTab = "RBAC"
+        }
+    }
     var searchQuery by remember { mutableStateOf("") }
     var editingEmp by remember { mutableStateOf<EmployeeRecord?>(null) }
     var showAddEmp by remember { mutableStateOf(false) }
@@ -414,15 +428,20 @@ fun UserMasterScreen(viewModel: ErpViewModel) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(SlatePaperBg),
+            .background(t.pageBackground),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
+            val rbacLabel = if (pendingMembers.isNotEmpty()) {
+                "Cloud Access (${members.size} • ${pendingMembers.size} Pending)"
+            } else {
+                "Cloud Access & Permissions (${members.size})"
+            }
             FilterChipStrip(
                 options = listOf(
                     "EMPLOYEES" to "Employee Master (${employees.size})",
-                    "RBAC" to "Cloud Access & Permissions (${members.size})"
+                    "RBAC" to rbacLabel
                 ),
                 selectedKey = activeTab,
                 onSelect = { activeTab = it },
@@ -467,19 +486,19 @@ fun UserMasterScreen(viewModel: ErpViewModel) {
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(emp.empCode, style = MonoCodeStyle, color = GvplRoyalBlue)
+                                    Text(emp.empCode, style = MonoCodeStyle, color = t.accentPrimary)
                                     StatusBadge(label = if (emp.active) "ACTIVE" else "INACTIVE")
                                     StatusBadge(label = emp.role.uppercase(), tone = BadgeTone.INFO)
                                 }
                                 Spacer(Modifier.height(4.dp))
-                                Text(emp.name, style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
-                                Text("${emp.designation} | ${emp.department} | ${emp.shift}", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
+                                Text(emp.name, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                Text("${emp.designation} | ${emp.department} | ${emp.shift}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                             }
                             IconButton(
                                 onClick = { editingEmp = emp },
                                 modifier = Modifier.testTag("edit_emp_${emp.id}")
                             ) {
-                                Icon(GvplIcons.EditPen, contentDescription = "Edit employee", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                                Icon(GvplIcons.EditPen, contentDescription = "Edit employee", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
                             }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -490,16 +509,99 @@ fun UserMasterScreen(viewModel: ErpViewModel) {
         } else {
             item {
                 GvplCard(contentPadding = PaddingValues(14.dp)) {
-                    Text("Cloud Workspace Role-Based Access Control (RBAC)", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
+                    Text("Cloud Workspace Role-Based Access Control (RBAC)", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                     Text(
-                        text = if (session.isAdmin) "Approve Google-signed-in staff members and configure Read, Write, Modify, Delete, Approve permissions per module."
-                        else "View your active workspace role and module permissions. Only Administrators can approve users.",
+                        text = if (session.isAdmin) "Approve Google-signed-in staff members with 1 tap, customize RBAC permissions, or message online colleagues."
+                        else "View active online workspace colleagues and your module permissions. Only Administrators can approve users.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MutedSlateInk
+                        color = t.textSecondary
                     )
                 }
             }
-            items(members, key = { it.uid.ifBlank { it.id } }) { m ->
+
+            // Highlight Pending Approval Requests at the very top for Admin
+            if (pendingMembers.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "PENDING APPROVAL REQUESTS (${pendingMembers.size})",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = t.warningInk
+                    )
+                }
+                items(pendingMembers, key = { "pending_${it.uid.ifBlank { it.id }}" }) { m ->
+                    GvplCard(
+                        backgroundColor = t.warningBg,
+                        borderColor = t.warningInk,
+                        contentPadding = PaddingValues(14.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusBadge(label = "APPROVAL REQUESTED", tone = BadgeTone.WARNING)
+                            if (m.online) {
+                                StatusBadge(label = "ONLINE NOW", tone = BadgeTone.SUCCESS)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(m.displayName.ifBlank { m.email }, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                        Text(m.email, style = MonoCodeStyle, color = t.textSecondary)
+                        Text("UID: ${m.uid}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                        if (session.isAdmin) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { viewModel.quickApproveMember(m, "staff") },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp)
+                                        .testTag("quick_approve_staff_${m.uid}"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
+                                ) {
+                                    Text("Approve Staff", color = Color.White)
+                                }
+                                OutlinedButton(
+                                    onClick = { editingMember = m },
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("manage_rbac_${m.uid}"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, t.accentPrimary)
+                                ) {
+                                    Text("Custom Role", color = t.accentPrimary)
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.rejectMemberRequest(m) },
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("reject_member_${m.uid}"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, t.dangerInk)
+                                ) {
+                                    Text("Reject", color = t.dangerInk)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeMembers.isNotEmpty()) {
+                item {
+                    val onlineCount = activeMembers.count { it.online }
+                    Text(
+                        text = "ACTIVE WORKSPACE MEMBERS (${activeMembers.size} • $onlineCount ONLINE)",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = t.textSecondary
+                    )
+                }
+            }
+
+            items(activeMembers, key = { it.uid.ifBlank { it.id } }) { m ->
                 GvplCard(contentPadding = PaddingValues(14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -507,29 +609,49 @@ fun UserMasterScreen(viewModel: ErpViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                StatusBadge(label = if (m.active) "ACTIVE" else "PENDING", tone = if (m.active) BadgeTone.SUCCESS else BadgeTone.WARNING)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                StatusBadge(
+                                    label = if (m.online) "ONLINE" else "OFFLINE",
+                                    tone = if (m.online) BadgeTone.SUCCESS else BadgeTone.NEUTRAL
+                                )
                                 StatusBadge(label = m.role.uppercase(), tone = BadgeTone.INFO)
                             }
                             Spacer(Modifier.height(4.dp))
-                            Text(m.displayName.ifBlank { m.email }, style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
-                            Text(m.email, style = MonoCodeStyle, color = MutedSlateInk)
+                            Text(m.displayName.ifBlank { m.email }, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                            Text(m.email, style = MonoCodeStyle, color = t.textSecondary)
                         }
-                        if (session.isAdmin) {
-                            OutlinedButton(
-                                onClick = { editingMember = m },
-                                modifier = Modifier
-                                    .heightIn(min = 44.dp)
-                                    .testTag("manage_rbac_${m.uid}"),
-                                shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, GvplRoyalBlue)
-                            ) {
-                                Text("Permissions", color = GvplRoyalBlue)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (m.uid != session.member?.uid) {
+                                OutlinedButton(
+                                    onClick = { viewModel.navigateTo(ErpDestination.TEAM_CHAT) },
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("message_member_${m.uid}"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, t.successInk)
+                                ) {
+                                    Text("Chat", color = t.successInk)
+                                }
+                            }
+                            if (session.isAdmin) {
+                                OutlinedButton(
+                                    onClick = { editingMember = m },
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("manage_rbac_${m.uid}"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, t.accentPrimary)
+                                ) {
+                                    Text("Permissions", color = t.accentPrimary)
+                                }
                             }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     KeyValueLine("Modules Assigned", "${m.permissions.size} ERP modules configured")
+                    if (m.lastSeenText.isNotBlank()) {
+                        KeyValueLine("Last Activity", if (m.online) "Online now (${m.lastSeenText})" else m.lastSeenText)
+                    }
                 }
             }
         }
@@ -634,7 +756,7 @@ private fun MemberRbacDialog(
     onSave: (String, Boolean, Map<String, String>) -> Unit
 ) {
     var role by remember { mutableStateOf(if (member.role == "pending") "staff" else member.role) }
-    var active by remember { mutableStateOf(member.active) }
+    var active by remember { mutableStateOf(if (member.role == "pending") true else member.active) }
     var perms by remember {
         mutableStateOf(
             ErpConstants.PERMISSION_MODULES.associateWith { mod ->

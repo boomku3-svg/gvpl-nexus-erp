@@ -82,8 +82,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.BuildConfig
@@ -124,6 +127,7 @@ import com.example.ui.screens.QrScannerDialog
 import com.example.ui.screens.QualityNdtScreen
 import com.example.ui.screens.SmartAlertsScreen
 import com.example.ui.screens.StoreScreen
+import com.example.ui.screens.TeamChatScreen
 import com.example.ui.screens.UserMasterScreen
 import com.example.ui.theme.LocalGvplTheme
 import com.example.updater.ApkInstallResult
@@ -332,6 +336,7 @@ fun ErpRootApp(
                         onCheckUpdatesNow = { triggerUpdateCheck(manualOrNotification = true) },
                         onLockNow = { isPinUnlocked = false },
                         onSignOut = {
+                            viewModel.setOnlinePresence(false)
                             signOutFromErp(context, credentialManager, scope) {
                                 currentUserUid = null
                             }
@@ -554,6 +559,32 @@ private fun AdaptiveErpShell(
     val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val streamError by viewModel.streamError.collectAsStateWithLifecycle()
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
+    val members by viewModel.members.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val onlineStaffCount = remember(members) {
+        members.count { it.active && it.role != "pending" && it.online }
+    }
+    val pendingApprovalCount = remember(members) {
+        members.count { !it.active || it.role == "pending" }
+    }
+
+    // Track online/offline presence automatically as the app moves foreground/background
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.setOnlinePresence(true)
+                Lifecycle.Event.ON_STOP -> viewModel.setOnlinePresence(false)
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        viewModel.setOnlinePresence(true)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setOnlinePresence(false)
+        }
+    }
 
     val activeAlertCount = remember(smartAlerts, appSettings) {
         if (!appSettings.alertsEnabled) 0
@@ -706,6 +737,38 @@ private fun AdaptiveErpShell(
                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                                     color = if (isPcLayout) t.accentPrimary else t.textPrimary
                                                 )
+                                            }
+                                        }
+                                    }
+
+                                    // Live Online Team Chat shortcut with green online count badge
+                                    IconButton(
+                                        onClick = { viewModel.navigateTo(ErpDestination.TEAM_CHAT) },
+                                        modifier = Modifier.testTag("topbar_team_chat_btn")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = GvplIcons.TeamChat,
+                                                contentDescription = "Open Online Team Chat",
+                                                tint = if (activeDestination == ErpDestination.TEAM_CHAT) t.accentPrimary else t.textPrimary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            if (onlineStaffCount > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(15.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFF16A34A)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = if (onlineStaffCount > 9) "9+" else onlineStaffCount.toString(),
+                                                        color = Color.White,
+                                                        fontSize = 8.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -883,6 +946,7 @@ private fun AdaptiveErpShell(
                             onOpenGlobalSearch = { showGlobalSearch = true },
                             onCheckUpdatesNow = onCheckUpdatesNow
                         )
+                        ErpDestination.TEAM_CHAT -> TeamChatScreen(viewModel)
                         ErpDestination.ALERTS_CENTER -> SmartAlertsScreen(
                             viewModel = viewModel,
                             appSettings = appSettings
@@ -935,6 +999,8 @@ private fun AdaptiveErpShell(
                         userRole = session.member?.role ?: "staff",
                         financialYear = company.financialYear,
                         alertCount = activeAlertCount,
+                        onlineCount = onlineStaffCount,
+                        pendingApprovalCount = if (session.isAdmin) pendingApprovalCount else 0,
                         onSelect = navigateAndCloseDrawer,
                         onOpenAi = { showAiAssistant = true },
                         onSwitchFy = { fy -> viewModel.updateFinancialYear(fy) },
@@ -963,6 +1029,8 @@ private fun AdaptiveErpShell(
                             userRole = session.member?.role ?: "staff",
                             financialYear = company.financialYear,
                             alertCount = activeAlertCount,
+                            onlineCount = onlineStaffCount,
+                            pendingApprovalCount = if (session.isAdmin) pendingApprovalCount else 0,
                             onSelect = navigateAndCloseDrawer,
                             onOpenAi = {
                                 scope.launch { drawerState.close() }
@@ -1018,6 +1086,8 @@ private fun ErpSidebarContent(
     userRole: String,
     financialYear: String,
     alertCount: Int,
+    onlineCount: Int,
+    pendingApprovalCount: Int,
     onSelect: (ErpDestination) -> Unit,
     onOpenAi: () -> Unit,
     onSwitchFy: (String) -> Unit,
@@ -1163,6 +1233,30 @@ private fun ErpSidebarContent(
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                 )
                             }
+                        } else if (dest == ErpDestination.TEAM_CHAT && onlineCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF16A34A)
+                            ) {
+                                Text(
+                                    text = "$onlineCount ON",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        } else if (dest == ErpDestination.USER_MASTER && pendingApprovalCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = t.warningInk
+                            ) {
+                                Text(
+                                    text = "$pendingApprovalCount REQ",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1196,6 +1290,7 @@ private fun ErpSidebarContent(
 
 private fun iconForDestination(dest: ErpDestination): ImageVector = when (dest) {
     ErpDestination.DASHBOARD -> GvplIcons.Dashboard
+    ErpDestination.TEAM_CHAT -> GvplIcons.TeamChat
     ErpDestination.ALERTS_CENTER -> GvplIcons.BellAlert
     ErpDestination.CONFIGURATION -> GvplIcons.Configuration
     ErpDestination.ACCOUNT_MASTER -> GvplIcons.Accounts

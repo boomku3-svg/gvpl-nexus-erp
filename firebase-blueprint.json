@@ -29,6 +29,8 @@
         "department": { "type": "string" },
         "designation": { "type": "string" },
         "active": { "type": "boolean" },
+        "online": { "type": "boolean" },
+        "lastSeenText": { "type": "string" },
         "permissions": { "type": "object" },
         "memberUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -418,6 +420,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["dispatchNo", "dispatchDate", "customerName", "status", "memberUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "TeamMessageRecord": {
+      "title": "Team Chat Message",
+      "description": "Real-time plant-wide channel or direct 1-to-1 message between approved online GVPL ERP users.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderEmail": { "type": "string" },
+        "senderRole": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "channel": { "type": "string", "enum": ["GENERAL", "PRODUCTION", "QUALITY", "DISPATCH", "DIRECT"] },
+        "messageText": { "type": "string" },
+        "sentTimeText": { "type": "string" },
+        "priority": { "type": "string", "enum": ["NORMAL", "URGENT"] },
+        "memberUids": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "senderEmail", "recipientUid", "channel", "messageText", "sentTimeText", "priority", "memberUids", "createdBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -476,6 +500,10 @@
     "/workspaces/{workspaceId}/dispatches/{docId}": {
       "schema": { "$ref": "#/entities/DispatchRecord" },
       "description": "Box-wise packing lists and dispatch gate passes"
+    },
+    "/workspaces/{workspaceId}/team_messages/{docId}": {
+      "schema": { "$ref": "#/entities/TeamMessageRecord" },
+      "description": "Live online staff team messaging and direct 1-to-1 plant chat"
     }
   }
 }
