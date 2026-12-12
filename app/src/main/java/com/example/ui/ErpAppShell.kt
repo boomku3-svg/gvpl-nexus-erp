@@ -118,15 +118,24 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import com.example.auth.saveAndInitializeFirebaseJson
+
 @Composable
 fun ErpRootApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
-    val firebaseReady = remember(context) { isFirebaseReady(context) }
+    var firebaseReady by remember(context) { mutableStateOf(isFirebaseReady(context)) }
 
     if (!firebaseReady) {
-        FirebaseSetupMissingScreen()
+        FirebaseSetupMissingScreen(
+            onConfigured = { firebaseReady = isFirebaseReady(context) }
+        )
         return
     }
 
@@ -191,49 +200,97 @@ fun ErpRootApp() {
 }
 
 @Composable
-private fun FirebaseSetupMissingScreen() {
+private fun FirebaseSetupMissingScreen(
+    onConfigured: () -> Unit
+) {
+    val context = LocalContext.current
+    var jsonInput by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(SlatePaperBg)
+            .safeDrawingPadding()
             .padding(20.dp),
         contentAlignment = Alignment.Center
     ) {
-        GvplCard(contentPadding = PaddingValues(24.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+        GvplCard(contentPadding = PaddingValues(20.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = GvplBlueContainer,
-                    border = BorderStroke(1.dp, GvplBlueBorder),
-                    modifier = Modifier.size(48.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.gvpl_logo),
-                        contentDescription = "GVPL Logo",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.padding(6.dp)
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = GvplBlueContainer,
+                        border = BorderStroke(1.dp, GvplBlueBorder),
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.gvpl_logo),
+                            contentDescription = "GVPL Logo",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.padding(6.dp)
+                        )
+                    }
+                    Column {
+                        Text("GVPL Nexus ERP", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
+                        StatusBadge(label = "CONNECT FIREBASE", tone = BadgeTone.WARNING)
+                    }
+                }
+                Text(
+                    text = "This GitHub-built APK does not have app/google-services.json bundled yet. Paste your google-services.json below to connect immediately, or add GOOGLE_SERVICES_JSON in GitHub Actions Secrets.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedSlateInk
+                )
+                OutlinedTextField(
+                    value = jsonInput,
+                    onValueChange = {
+                        jsonInput = it
+                        errorText = null
+                    },
+                    label = { Text("Paste app/google-services.json") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("firebase_json_input"),
+                    minLines = 4,
+                    maxLines = 8,
+                    shape = RoundedCornerShape(6.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = GvplRoyalBlue,
+                        unfocusedBorderColor = StructuralBorder
+                    )
+                )
+                if (errorText != null) {
+                    Text(
+                        text = errorText.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedCrimson
                     )
                 }
-                Column {
-                    Text("GVPL Nexus ERP", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
-                    StatusBadge(label = "FIREBASE CONFIG MISSING", tone = BadgeTone.DANGER)
+                Button(
+                    onClick = {
+                        val res = saveAndInitializeFirebaseJson(context, jsonInput)
+                        res.fold(
+                            onSuccess = { onConfigured() },
+                            onFailure = { errorText = "Invalid google-services.json: ${it.localizedMessage}" }
+                        )
+                    },
+                    enabled = jsonInput.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("firebase_connect_btn"),
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                ) {
+                    Text("Connect Firebase & Continue")
                 }
             }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = "This APK was compiled without app/google-services.json, so Firebase Authentication and Cloud Firestore could not initialize.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = DeepCharcoalInk
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "How to fix:\n1. In GitHub repo Settings -> Secrets and variables -> Actions, add secret GOOGLE_SERVICES_JSON with the contents of app/google-services.json from AI Studio.\n2. Re-run the Build GVPL Nexus ERP APK workflow and install the new APK (or build directly using Generate APK in AI Studio).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MutedSlateInk
-            )
         }
     }
 }

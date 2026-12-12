@@ -16,6 +16,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -24,6 +25,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+private const val PREFS_FIREBASE_RUNTIME = "gvpl_firebase_runtime_config"
+private const val KEY_GOOGLE_SERVICES_JSON = "google_services_json"
+private const val KEY_WEB_CLIENT_ID = "web_client_id"
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -31,25 +37,114 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private data class ParsedGoogleServices(
+    val options: FirebaseOptions,
+    val webClientId: String?
+)
+
+private fun parseGoogleServicesJson(rawJson: String, packageName: String): ParsedGoogleServices {
+    val root = JSONObject(rawJson.trim())
+    val projectInfo = root.getJSONObject("project_info")
+    val projectId = projectInfo.getString("project_id")
+    val projectNumber = projectInfo.optString("project_number", "")
+    val storageBucket = projectInfo.optString("storage_bucket", "")
+
+    val clients = root.getJSONArray("client")
+    require(clients.length() > 0) { "No Android client entries found in google-services.json." }
+
+    var matchedClient = clients.getJSONObject(0)
+    for (i in 0 until clients.length()) {
+        val candidate = clients.getJSONObject(i)
+        val pkg = candidate.optJSONObject("client_info")
+            ?.optJSONObject("android_client_info")
+            ?.optString("package_name")
+        if (pkg == packageName) {
+            matchedClient = candidate
+            break
+        }
+    }
+
+    val appId = matchedClient.getJSONObject("client_info").getString("mobilesdk_app_id")
+    val apiKey = matchedClient.getJSONArray("api_key").getJSONObject(0).getString("current_key")
+
+    var webClientId: String? = null
+    val oauthClients = matchedClient.optJSONArray("oauth_client")
+    if (oauthClients != null) {
+        for (i in 0 until oauthClients.length()) {
+            val oauth = oauthClients.getJSONObject(i)
+            if (oauth.optInt("client_type") == 3) {
+                webClientId = oauth.optString("client_id").takeIf { it.isNotBlank() }
+                break
+            }
+        }
+    }
+
+    val builder = FirebaseOptions.Builder()
+        .setApplicationId(appId)
+        .setApiKey(apiKey)
+        .setProjectId(projectId)
+    if (projectNumber.isNotBlank()) builder.setGcmSenderId(projectNumber)
+    if (storageBucket.isNotBlank()) builder.setStorageBucket(storageBucket)
+
+    return ParsedGoogleServices(options = builder.build(), webClientId = webClientId)
+}
+
+fun saveAndInitializeFirebaseJson(context: Context, rawJson: String): Result<Unit> {
+    return try {
+        val appCtx = context.applicationContext
+        val parsed = parseGoogleServicesJson(rawJson, appCtx.packageName)
+        if (FirebaseApp.getApps(appCtx).isEmpty()) {
+            FirebaseApp.initializeApp(appCtx, parsed.options)
+        }
+        appCtx.getSharedPreferences(PREFS_FIREBASE_RUNTIME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_GOOGLE_SERVICES_JSON, rawJson.trim())
+            .putString(KEY_WEB_CLIENT_ID, parsed.webClientId.orEmpty())
+            .apply()
+        Result.success(Unit)
+    } catch (e: Exception) {
+        Log.e("Auth", "Invalid google-services.json provided", e)
+        Result.failure(e)
+    }
+}
+
 fun isFirebaseReady(context: Context): Boolean {
     val appCtx = context.applicationContext
     if (FirebaseApp.getApps(appCtx).isNotEmpty()) return true
-    return try {
-        FirebaseApp.initializeApp(appCtx) != null
+    try {
+        if (FirebaseApp.initializeApp(appCtx) != null) return true
     } catch (e: Exception) {
-        Log.e("Auth", "Firebase initialization failed (google-services.json missing?): ${e.message}")
-        false
+        Log.w("Auth", "Default FirebaseApp init unavailable: ${e.message}")
     }
+    val savedJson = appCtx.getSharedPreferences(PREFS_FIREBASE_RUNTIME, Context.MODE_PRIVATE)
+        .getString(KEY_GOOGLE_SERVICES_JSON, null)
+    if (!savedJson.isNullOrBlank()) {
+        return try {
+            val parsed = parseGoogleServicesJson(savedJson, appCtx.packageName)
+            FirebaseApp.initializeApp(appCtx, parsed.options)
+            true
+        } catch (e: Exception) {
+            Log.e("Auth", "Saved runtime Firebase config failed: ${e.message}")
+            false
+        }
+    }
+    return false
 }
 
 private fun resolveWebClientId(context: Context): String? {
     val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    if (resId == 0) return null
-    return try {
-        context.getString(resId).takeIf { it.isNotBlank() }
-    } catch (_: Exception) {
-        null
+    if (resId != 0) {
+        val fromRes = try {
+            context.getString(resId).takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+        if (fromRes != null) return fromRes
     }
+    return context.applicationContext
+        .getSharedPreferences(PREFS_FIREBASE_RUNTIME, Context.MODE_PRIVATE)
+        .getString(KEY_WEB_CLIENT_ID, null)
+        ?.takeIf { it.isNotBlank() }
 }
 
 fun attemptAutoSignIn(
