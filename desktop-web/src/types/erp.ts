@@ -1,0 +1,518 @@
+export const ERP_CONSTANTS = {
+  WORKSPACE_ID: 'gvpl-main',
+  BOOTSTRAPPED_ADMIN_EMAIL: 'boomku3@gmail.com',
+  DEFAULT_DATABASE_ID: 'ai-studio-android-gvplnexu-0c2161f7-7f86-4ec8-aa61-03b5102a4491',
+  DEFAULT_PROJECT_ID: 'gen-lang-client-0238064153',
+  FINANCIAL_YEARS: ['26-27', '25-26'] as const,
+  PROCESS_STAGES: [
+    'RM / Forging / Casting Inward',
+    'Cutting',
+    'Forging',
+    'Shot Blasting',
+    'Heat Treatment',
+    'Electro Polishing',
+    'Phosphating',
+    'Ruff Machining',
+    'Finish Machining',
+    'Drilling',
+    'VMC Machining',
+    'Welding',
+    'Radiography',
+    'MPI',
+    'UT',
+    'DP',
+    'PMI',
+    'Line Inspection',
+    'Final Inspection',
+    'Assembly',
+    'Testing',
+  ],
+  PERMISSION_MODULES: [
+    'Configuration',
+    'Account Master',
+    'Item Master',
+    'User Master',
+    'Purchase',
+    'Store',
+    'Production',
+    'Quality & NDT',
+    'Packing & Dispatch',
+  ],
+} as const;
+
+export type ErpDestination =
+  | 'DASHBOARD'
+  | 'TEAM_CHAT'
+  | 'ALERTS_CENTER'
+  | 'CONFIGURATION'
+  | 'ACCOUNT_MASTER'
+  | 'ITEM_MASTER'
+  | 'USER_MASTER'
+  | 'PURCHASE'
+  | 'STORE'
+  | 'PRODUCTION'
+  | 'OUTSOURCE'
+  | 'QUALITY_NDT'
+  | 'PACKING_DISPATCH'
+  | 'OPERATIONS_LOG'
+  | 'ENGINEERING_TOOLS'
+  | 'APP_SETTINGS';
+
+export type ThemeMode = 'LIGHT' | 'DARK' | 'SYSTEM';
+export type AccentPalette = 'ROYAL_BLUE' | 'STEEL_TEAL' | 'FORGE_INDIGO' | 'AMBER_FORGE';
+
+export interface NavItemDef {
+  id: ErpDestination;
+  title: string;
+  group: string;
+}
+
+export const NAV_ITEMS: NavItemDef[] = [
+  { id: 'DASHBOARD', title: 'Dashboard', group: 'Core' },
+  { id: 'TEAM_CHAT', title: 'Team Chat', group: 'Core' },
+  { id: 'ALERTS_CENTER', title: 'Smart Alerts', group: 'Core' },
+  { id: 'CONFIGURATION', title: 'Configuration', group: 'Masters' },
+  { id: 'ACCOUNT_MASTER', title: 'Account Master', group: 'Masters' },
+  { id: 'ITEM_MASTER', title: 'Item Master & BOMs', group: 'Masters' },
+  { id: 'USER_MASTER', title: 'User Master & RBAC', group: 'Masters' },
+  { id: 'PURCHASE', title: 'Purchase', group: 'Supply Chain' },
+  { id: 'STORE', title: 'Store & Inventory', group: 'Supply Chain' },
+  { id: 'PRODUCTION', title: 'Production (PRC)', group: 'Manufacturing' },
+  { id: 'OUTSOURCE', title: 'Outsource Challans', group: 'Manufacturing' },
+  { id: 'QUALITY_NDT', title: 'Quality, NDT & Testing', group: 'Quality' },
+  { id: 'PACKING_DISPATCH', title: 'Packing & Dispatch', group: 'Logistics' },
+  { id: 'OPERATIONS_LOG', title: 'Shift, Downtime & Audit', group: 'Operations' },
+  { id: 'ENGINEERING_TOOLS', title: 'Valve Engineering Tools', group: 'Tools' },
+  { id: 'APP_SETTINGS', title: 'App Settings & Updates', group: 'System' },
+];
+
+export interface WorkspaceMeta {
+  id: string;
+  name: string;
+  companyCode: string;
+  financialYear: string;
+  ownerUid: string;
+  memberUids: string[];
+  seeded: boolean;
+}
+
+export interface WorkspaceMember {
+  id: string;
+  uid: string;
+  empCode: string;
+  displayName: string;
+  email: string;
+  role: 'admin' | 'manager' | 'staff' | 'operator' | 'qc' | 'viewer' | 'pending';
+  department: string;
+  designation: string;
+  active: boolean;
+  online: boolean;
+  lastSeenText: string;
+  permissions: Record<string, string>;
+  memberUids: string[];
+}
+
+export interface CompanyInfo {
+  id: string;
+  companyName: string;
+  slogan: string;
+  contactPerson: string;
+  email: string;
+  phone: string;
+  country: string;
+  state: string;
+  city: string;
+  pincode: string;
+  address: string;
+  deliveryCountry: string;
+  deliveryState: string;
+  deliveryCity: string;
+  deliveryPincode: string;
+  deliveryAddress: string;
+  udyamRegNo: string;
+  cinNo: string;
+  msmeRegNo: string;
+  iecNo: string;
+  gstin: string;
+  panNo: string;
+  bankName: string;
+  bankBranch: string;
+  accountName: string;
+  accountNo: string;
+  ifscCode: string;
+  swiftCode: string;
+  financialYear: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface ConfigMasterRecord {
+  id: string;
+  masterType: string;
+  code: string;
+  name: string;
+  subtitle: string;
+  category: string;
+  status: string;
+  numericA: number;
+  numericB: number;
+  numericC: number;
+  flagA: boolean;
+  flagB: boolean;
+  colorCode: string;
+  refCode: string;
+  details: string;
+  entryType: string;
+  calcType: string;
+  calcOn: string;
+  amountEffect: string;
+  position: string;
+  ledgerName: string;
+  parentGroup: string;
+  nature: string;
+  effectIn: string;
+  taxNames: string;
+  expenseNames: string;
+  symbol: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface EmployeeRecord {
+  id: string;
+  empCode: string;
+  name: string;
+  category: string;
+  department: string;
+  designation: string;
+  shift: string;
+  phone: string;
+  emergencyContact: string;
+  email: string;
+  joiningDate: string;
+  gender: string;
+  address: string;
+  active: boolean;
+  linkedUid: string;
+  role: string;
+  permissions: Record<string, string>;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface PartyRecord {
+  id: string;
+  partyType: 'CUSTOMER' | 'LEAD' | 'SUPPLIER' | 'VENDOR';
+  partyCode: string;
+  companyName: string;
+  salesExecutive: string;
+  contactPerson: string;
+  designation: string;
+  mobile: string;
+  whatsapp: string;
+  email: string;
+  gstin: string;
+  pan: string;
+  creditDays: number;
+  registrationType: string;
+  currency: string;
+  distanceKm: number;
+  country: string;
+  state: string;
+  city: string;
+  pincode: string;
+  address: string;
+  extraContacts: string;
+  gstDetails: string;
+  vendorProcesses: string;
+  active: boolean;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface ItemRecord {
+  id: string;
+  itemType: 'FINISH_GOODS' | 'RAW_MATERIAL' | 'SEMI_FINISH' | 'CONSUMABLE' | 'PACKING_MATERIAL' | 'PRODUCT_GROUP';
+  itemCode: string;
+  itemName: string;
+  category: string;
+  groupName: string;
+  materialGrade: string;
+  uom: string;
+  hsnCode: string;
+  gstPercent: number;
+  price: number;
+  weightKg: number;
+  minStockQty: number;
+  stockQty: number;
+  wipQty: number;
+  demandQty: number;
+  poQty: number;
+  pendingQcQty: number;
+  mfgStatus: string;
+  makeBrand: string;
+  packingType: string;
+  bomSummary: string;
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface PurchaseDocRecord {
+  id: string;
+  docType: 'INDENT' | 'RFQ' | 'PO';
+  docNo: string;
+  docDate: string;
+  deliveryDate: string;
+  partyName: string;
+  gstin: string;
+  refNo: string;
+  itemName: string;
+  uom: string;
+  orderQty: number;
+  receiveQty: number;
+  pendingQty: number;
+  rate: number;
+  discount: number;
+  cgstPercent: number;
+  sgstPercent: number;
+  igstPercent: number;
+  tcsAmount: number;
+  tdsAmount: number;
+  roundOff: number;
+  subTotal: number;
+  netAmount: number;
+  leadTimeDays: number;
+  moq: number;
+  status: 'PENDING' | 'QUOTATION_RECEIVED' | 'APPROVED' | 'COMPLETED' | 'SHORT_CLOSE' | 'REJECTED';
+  lineItemsText: string;
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface StoreTxnRecord {
+  id: string;
+  txnType: 'STORE_LOCATION' | 'GRN' | 'RM_ISSUE' | 'TOOL_ISSUE' | 'OUT_CHALLAN' | 'MANUAL_REJECTION' | 'OPENING_STOCK' | 'STOCK_VERIFICATION';
+  docNo: string;
+  txnDate: string;
+  partyName: string;
+  poNo: string;
+  prcNo: string;
+  challanInvNo: string;
+  itemName: string;
+  itemCategory: string;
+  location: string;
+  rack: string;
+  heatBatchNo: string;
+  qty: number;
+  stockBefore: number;
+  price: number;
+  returnable: boolean;
+  finalStore: boolean;
+  issuedTo: string;
+  status: string;
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface PrcRecord {
+  id: string;
+  prcNo: string;
+  prcDate: string;
+  targetDate: string;
+  customerName: string;
+  soNo: string;
+  custPoNo: string;
+  productName: string;
+  valveCategory: string;
+  mfgRoute: string;
+  batchNo: string;
+  heatNo: string;
+  qty: number;
+  completedQty: number;
+  rejectedQty: number;
+  currentStage: string;
+  pendingQcQty: number;
+  stageStockQty: number;
+  status: 'PLANNING' | 'IN_PROGRESS' | 'ON_HOLD' | 'COMPLETED' | 'SHORT_CLOSED';
+  revisionNo: string;
+  instruction: string;
+  orderValue: number;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface ProcessLogRecord {
+  id: string;
+  prcId: string;
+  prcNo: string;
+  productName: string;
+  batchNo: string;
+  stageName: string;
+  processFrom: string;
+  nextStage: string;
+  actionType: string;
+  logDate: string;
+  acceptedQty: number;
+  rejectedQty: number;
+  pendingQty: number;
+  operatorName: string;
+  machineName: string;
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface OutsourceChallanRecord {
+  id: string;
+  challanNo: string;
+  challanDate: string;
+  deliveryDate: string;
+  vendorName: string;
+  prcNo: string;
+  productName: string;
+  processName: string;
+  batchNo: string;
+  challanQty: number;
+  okQty: number;
+  rejQty: number;
+  wpReturnQty: number;
+  pendingQty: number;
+  rate: number;
+  materialWeight: number;
+  materialPrice: number;
+  preProcessCost: number;
+  materialValue: number;
+  transportName: string;
+  vehicleNo: string;
+  status: 'PENDING' | 'PARTIAL' | 'COMPLETED' | 'CANCELLED';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface QcRecord {
+  id: string;
+  reportNo: string;
+  inspectionDate: string;
+  prcNo: string;
+  batchNo: string;
+  heatNo: string;
+  productName: string;
+  customerName: string;
+  testCategory: string;
+  testMethod: string;
+  standardSpec: string;
+  shellPressureBar: number;
+  seatPressureBar: number;
+  pneumaticPressureBar: number;
+  holdTimeSec: number;
+  inspectedQty: number;
+  acceptedQty: number;
+  rejectedQty: number;
+  inspectorName: string;
+  result: 'PASS' | 'FAIL' | 'HOLD';
+  remarks: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface DispatchRecord {
+  id: string;
+  dispatchNo: string;
+  dispatchDate: string;
+  targetDate: string;
+  prcNo: string;
+  customerName: string;
+  soNo: string;
+  invoiceNo: string;
+  packingMaterial: string;
+  boxCount: number;
+  totalQty: number;
+  netWeightKg: number;
+  grossWeightKg: number;
+  transportName: string;
+  vehicleNo: string;
+  lrNo: string;
+  boxDetailsText: string;
+  status: 'PACKING' | 'READY' | 'DISPATCHED';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface ShiftAttendanceRecord {
+  id: string;
+  attendanceDate: string;
+  empCode: string;
+  employeeName: string;
+  department: string;
+  shift: string;
+  checkInTime: string;
+  checkOutTime: string;
+  overtimeHours: number;
+  machineName: string;
+  status: 'PRESENT' | 'LATE' | 'HALF_DAY' | 'ABSENT' | 'OVERTIME';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface MachineDowntimeRecord {
+  id: string;
+  logNo: string;
+  logDate: string;
+  machineName: string;
+  department: string;
+  category: 'MECHANICAL' | 'ELECTRICAL' | 'TOOLING' | 'POWER' | 'PREVENTIVE';
+  startTime: string;
+  endTime: string;
+  downtimeMinutes: number;
+  reportedBy: string;
+  rootCause: string;
+  actionTaken: string;
+  status: 'OPEN' | 'IN_REPAIR' | 'RESOLVED';
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface AuditLogRecord {
+  id: string;
+  logTime: string;
+  actorEmail: string;
+  actorName: string;
+  module: string;
+  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'APPROVE' | 'EXPORT' | 'SETTINGS';
+  docRef: string;
+  summary: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface TeamMessageRecord {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderEmail: string;
+  senderRole: string;
+  recipientUid: string;
+  recipientName: string;
+  channel: 'GENERAL' | 'PRODUCTION' | 'QUALITY' | 'DISPATCH' | 'DIRECT';
+  messageText: string;
+  sentTimeText: string;
+  priority: 'NORMAL' | 'URGENT';
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface ErpSmartAlert {
+  id: string;
+  title: string;
+  message: string;
+  category: string;
+  severity: 'CRITICAL' | 'WARNING' | 'INFO';
+  targetDestination: ErpDestination;
+  badgeCode: string;
+}

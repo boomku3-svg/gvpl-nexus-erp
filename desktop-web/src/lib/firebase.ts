@@ -1,0 +1,114 @@
+import { initializeApp, getApps, deleteApp, type FirebaseApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, type Auth, type User } from 'firebase/auth';
+import { getFirestore, type Firestore } from 'firebase/firestore';
+import { ERP_CONSTANTS } from '../types/erp';
+
+export interface FirebaseWebConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+  databaseId: string;
+}
+
+const STORAGE_KEY = 'gvpl_firebase_web_config_v1';
+
+export function getEnvFirebaseConfig(): FirebaseWebConfig | null {
+  const apiKey = (import.meta.env.VITE_FIREBASE_API_KEY || '').trim();
+  const projectId = (import.meta.env.VITE_FIREBASE_PROJECT_ID || ERP_CONSTANTS.DEFAULT_PROJECT_ID).trim();
+  const appId = (import.meta.env.VITE_FIREBASE_APP_ID || '').trim();
+  const authDomain = (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || `${projectId}.firebaseapp.com`).trim();
+  const storageBucket = (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || `${projectId}.firebasestorage.app`).trim();
+  const messagingSenderId = (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '').trim();
+  const databaseId = (import.meta.env.VITE_FIREBASE_DATABASE_ID || ERP_CONSTANTS.DEFAULT_DATABASE_ID).trim();
+
+  if (!apiKey || !projectId) return null;
+  return { apiKey, authDomain, projectId, storageBucket, messagingSenderId, appId, databaseId };
+}
+
+export function getStoredFirebaseConfig(): FirebaseWebConfig | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<FirebaseWebConfig>;
+    if (!parsed.apiKey || !parsed.projectId) return null;
+    return {
+      apiKey: parsed.apiKey.trim(),
+      authDomain: (parsed.authDomain || `${parsed.projectId}.firebaseapp.com`).trim(),
+      projectId: parsed.projectId.trim(),
+      storageBucket: (parsed.storageBucket || `${parsed.projectId}.firebasestorage.app`).trim(),
+      messagingSenderId: (parsed.messagingSenderId || '').trim(),
+      appId: (parsed.appId || '').trim(),
+      databaseId: (parsed.databaseId || ERP_CONSTANTS.DEFAULT_DATABASE_ID).trim(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredFirebaseConfig(cfg: FirebaseWebConfig): void {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+}
+
+export function clearStoredFirebaseConfig(): void {
+  localStorage.removeItem(STORAGE_KEY);
+}
+
+export function resolveActiveFirebaseConfig(): FirebaseWebConfig | null {
+  return getEnvFirebaseConfig() || getStoredFirebaseConfig();
+}
+
+export interface FirebaseHandles {
+  app: FirebaseApp;
+  auth: Auth;
+  db: Firestore;
+  config: FirebaseWebConfig;
+}
+
+let activeHandles: FirebaseHandles | null = null;
+
+export async function initFirebaseHandles(config: FirebaseWebConfig): Promise<FirebaseHandles> {
+  if (
+    activeHandles &&
+    activeHandles.config.apiKey === config.apiKey &&
+    activeHandles.config.projectId === config.projectId &&
+    activeHandles.config.databaseId === config.databaseId
+  ) {
+    return activeHandles;
+  }
+
+  for (const existing of getApps()) {
+    try {
+      await deleteApp(existing);
+    } catch {
+      // ignore teardown errors
+    }
+  }
+
+  const app = initializeApp({
+    apiKey: config.apiKey,
+    authDomain: config.authDomain,
+    projectId: config.projectId,
+    storageBucket: config.storageBucket,
+    messagingSenderId: config.messagingSenderId || undefined,
+    appId: config.appId || undefined,
+  });
+
+  const auth = getAuth(app);
+  const db = config.databaseId ? getFirestore(app, config.databaseId) : getFirestore(app);
+  activeHandles = { app, auth, db, config };
+  return activeHandles;
+}
+
+export async function signInWithGooglePopup(auth: Auth): Promise<User> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const result = await signInWithPopup(auth, provider);
+  return result.user;
+}
+
+export async function signOutFirebase(auth: Auth): Promise<void> {
+  await signOut(auth);
+}

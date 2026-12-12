@@ -18,3 +18,8 @@ local.properties
 debug.keystore
 .android-preview/
 *-debug.log
+desktop-web/node_modules/
+desktop-web/dist/
+desktop-web/release/
+desktop-web/.env
+desktop-web/.env.local

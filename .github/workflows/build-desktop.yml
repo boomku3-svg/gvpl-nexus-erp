@@ -1,0 +1,285 @@
+name: Build GVPL Nexus ERP Desktop & Web
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-web:
+    name: Build Web PWA Bundle
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      build_code: ${{ steps.ver.outputs.build_code }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Compute release version
+        id: ver
+        run: |
+          VER="2.4.${GITHUB_RUN_NUMBER}"
+          CODE=$((240 + GITHUB_RUN_NUMBER))
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "build_code=${CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure Firebase Web environment from Secret (optional)
+        working-directory: desktop-web
+        env:
+          FIREBASE_WEB_CONFIG_JSON: ${{ secrets.FIREBASE_WEB_CONFIG_JSON }}
+          APP_VER: ${{ steps.ver.outputs.version }}
+          APP_BUILD: ${{ steps.ver.outputs.build_code }}
+          REPO_FULL: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const [owner, repo] = (process.env.REPO_FULL || "boomku3-svg/gvpl-nexus-erp").split("/");
+            let cfg = {};
+            const raw = (process.env.FIREBASE_WEB_CONFIG_JSON || "").trim();
+            if (raw) {
+              try {
+                cfg = JSON.parse(raw);
+              } catch (e) {
+                const grab = (k) => {
+                  const m = raw.match(new RegExp(k + "\\s*[:=]\\s*[\"\x27]([^\"\x27]+)[\"\x27]"));
+                  return m ? m[1] : "";
+                };
+                cfg = {
+                  apiKey: grab("apiKey"),
+                  authDomain: grab("authDomain"),
+                  projectId: grab("projectId"),
+                  storageBucket: grab("storageBucket"),
+                  messagingSenderId: grab("messagingSenderId"),
+                  appId: grab("appId"),
+                  databaseId: grab("databaseId"),
+                };
+                if (!cfg.apiKey) {
+                  console.log("::warning::FIREBASE_WEB_CONFIG_JSON did not contain an apiKey. Desktop app will prompt for Firebase Web config on first launch.");
+                }
+              }
+            } else {
+              console.log("::notice::FIREBASE_WEB_CONFIG_JSON secret not set. Desktop app will show the built-in 1-step Firebase setup screen on first launch.");
+            }
+            const lines = [
+              `VITE_FIREBASE_API_KEY=${cfg.apiKey || ""}`,
+              `VITE_FIREBASE_AUTH_DOMAIN=${cfg.authDomain || "gen-lang-client-0238064153.firebaseapp.com"}`,
+              `VITE_FIREBASE_PROJECT_ID=${cfg.projectId || "gen-lang-client-0238064153"}`,
+              `VITE_FIREBASE_STORAGE_BUCKET=${cfg.storageBucket || "gen-lang-client-0238064153.firebasestorage.app"}`,
+              `VITE_FIREBASE_MESSAGING_SENDER_ID=${cfg.messagingSenderId || "843610939284"}`,
+              `VITE_FIREBASE_APP_ID=${cfg.appId || ""}`,
+              `VITE_FIREBASE_DATABASE_ID=${cfg.databaseId || "ai-studio-android-gvplnexu-0c2161f7-7f86-4ec8-aa61-03b5102a4491"}`,
+              `VITE_GITHUB_REPO_OWNER=${owner}`,
+              `VITE_GITHUB_REPO_NAME=${repo}`,
+              `VITE_APP_VERSION=${process.env.APP_VER}`,
+              `VITE_APP_BUILD=${process.env.APP_BUILD}`,
+            ];
+            fs.writeFileSync(".env", lines.join("\n") + "\n");
+          '
+
+      - name: Install dependencies & build Web PWA
+        working-directory: desktop-web
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+          cd dist && zip -r ../GVPL-Nexus-ERP-Web.zip .
+
+      - name: Upload Web PWA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GVPL-Nexus-ERP-Web
+          path: desktop-web/GVPL-Nexus-ERP-Web.zip
+          retention-days: 30
+
+  build-desktop:
+    name: Build ${{ matrix.label }}
+    needs: build-web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows (.exe)
+            script: dist:win
+            artifact_name: GVPL-Nexus-ERP-Windows
+            glob: "desktop-web/release/*.exe"
+          - os: macos-latest
+            label: macOS (.dmg)
+            script: dist:mac
+            artifact_name: GVPL-Nexus-ERP-macOS
+            glob: "desktop-web/release/*.dmg"
+          - os: ubuntu-latest
+            label: Linux (.AppImage & .deb)
+            script: dist:linux
+            artifact_name: GVPL-Nexus-ERP-Linux
+            glob: |
+              desktop-web/release/*.AppImage
+              desktop-web/release/*.deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Inject version & Firebase Web config
+        working-directory: desktop-web
+        shell: bash
+        env:
+          FIREBASE_WEB_CONFIG_JSON: ${{ secrets.FIREBASE_WEB_CONFIG_JSON }}
+          APP_VER: ${{ needs.build-web.outputs.version }}
+          APP_BUILD: ${{ needs.build-web.outputs.build_code }}
+          REPO_FULL: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = process.env.APP_VER;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+
+            const [owner, repo] = (process.env.REPO_FULL || "boomku3-svg/gvpl-nexus-erp").split("/");
+            let cfg = {};
+            const raw = (process.env.FIREBASE_WEB_CONFIG_JSON || "").trim();
+            if (raw) {
+              try {
+                cfg = JSON.parse(raw);
+              } catch {
+                const grab = (k) => {
+                  const m = raw.match(new RegExp(k + "\\s*[:=]\\s*[\"\x27]([^\"\x27]+)[\"\x27]"));
+                  return m ? m[1] : "";
+                };
+                cfg = {
+                  apiKey: grab("apiKey"),
+                  authDomain: grab("authDomain"),
+                  projectId: grab("projectId"),
+                  storageBucket: grab("storageBucket"),
+                  messagingSenderId: grab("messagingSenderId"),
+                  appId: grab("appId"),
+                  databaseId: grab("databaseId"),
+                };
+              }
+            }
+            const lines = [
+              `VITE_FIREBASE_API_KEY=${cfg.apiKey || ""}`,
+              `VITE_FIREBASE_AUTH_DOMAIN=${cfg.authDomain || "gen-lang-client-0238064153.firebaseapp.com"}`,
+              `VITE_FIREBASE_PROJECT_ID=${cfg.projectId || "gen-lang-client-0238064153"}`,
+              `VITE_FIREBASE_STORAGE_BUCKET=${cfg.storageBucket || "gen-lang-client-0238064153.firebasestorage.app"}`,
+              `VITE_FIREBASE_MESSAGING_SENDER_ID=${cfg.messagingSenderId || "843610939284"}`,
+              `VITE_FIREBASE_APP_ID=${cfg.appId || ""}`,
+              `VITE_FIREBASE_DATABASE_ID=${cfg.databaseId || "ai-studio-android-gvplnexu-0c2161f7-7f86-4ec8-aa61-03b5102a4491"}`,
+              `VITE_GITHUB_REPO_OWNER=${owner}`,
+              `VITE_GITHUB_REPO_NAME=${repo}`,
+              `VITE_APP_VERSION=${process.env.APP_VER}`,
+              `VITE_APP_BUILD=${process.env.APP_BUILD}`,
+            ];
+            fs.writeFileSync(".env", lines.join("\n") + "\n");
+          '
+
+      - name: Install dependencies & package desktop installer
+        working-directory: desktop-web
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm install --no-audit --no-fund
+          npm run ${{ matrix.script }}
+
+      - name: Upload Desktop Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.glob }}
+          retention-days: 30
+
+  publish-desktop-release:
+    name: Publish Desktop & Web Installers to GitHub Releases
+    needs: [build-web, build-desktop]
+    if: always() && (needs.build-web.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Normalize filenames & generate desktop-update-manifest.json
+        env:
+          APP_VER: ${{ needs.build-web.outputs.version }}
+          APP_BUILD: ${{ needs.build-web.outputs.build_code }}
+          REPO_FULL: ${{ github.repository }}
+        run: |
+          mkdir -p publish-files
+          cp -f release-assets/* publish-files/ 2>/dev/null || true
+          cd publish-files
+          BASE="https://github.com/${REPO_FULL}/releases/download/latest"
+
+          # Create stable latest aliases alongside versioned files
+          WIN_SETUP=$(ls *Setup*.exe 2>/dev/null | head -n1 || true)
+          WIN_PORT=$(ls *Portable*.exe 2>/dev/null | head -n1 || true)
+          MAC_ARM=$(ls *mac-arm64*.dmg 2>/dev/null | head -n1 || true)
+          MAC_X64=$(ls *mac-x64*.dmg 2>/dev/null | head -n1 || true)
+          LIN_APP=$(ls *.AppImage 2>/dev/null | head -n1 || true)
+          LIN_DEB=$(ls *.deb 2>/dev/null | head -n1 || true)
+
+          [ -n "$WIN_SETUP" ] && cp "$WIN_SETUP" "GVPL-Nexus-ERP-Setup-win-x64.exe"
+          [ -n "$WIN_PORT" ] && cp "$WIN_PORT" "GVPL-Nexus-ERP-Portable-win-x64.exe"
+          [ -n "$MAC_ARM" ] && cp "$MAC_ARM" "GVPL-Nexus-ERP-mac-arm64.dmg"
+          [ -n "$MAC_X64" ] && cp "$MAC_X64" "GVPL-Nexus-ERP-mac-x64.dmg"
+          [ -n "$LIN_APP" ] && cp "$LIN_APP" "GVPL-Nexus-ERP-linux-x64.AppImage"
+          [ -n "$LIN_DEB" ] && cp "$LIN_DEB" "GVPL-Nexus-ERP-linux-x64.deb"
+
+          COMMIT_MSG=$(git log -1 --pretty=%s | sed 's/"/\\"/g')
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          cat > desktop-update-manifest.json <<EOF
+          {
+            "version": "${APP_VER}",
+            "buildCode": ${APP_BUILD},
+            "publishedAt": "${PUBLISHED_AT}",
+            "releaseNotes": "${COMMIT_MSG}",
+            "releasePageUrl": "https://github.com/${REPO_FULL}/releases/tag/latest",
+            "windowsInstallerUrl": "${BASE}/GVPL-Nexus-ERP-Setup-win-x64.exe",
+            "windowsPortableUrl": "${BASE}/GVPL-Nexus-ERP-Portable-win-x64.exe",
+            "macArm64Url": "${BASE}/GVPL-Nexus-ERP-mac-arm64.dmg",
+            "macX64Url": "${BASE}/GVPL-Nexus-ERP-mac-x64.dmg",
+            "linuxAppImageUrl": "${BASE}/GVPL-Nexus-ERP-linux-x64.AppImage",
+            "linuxDebUrl": "${BASE}/GVPL-Nexus-ERP-linux-x64.deb",
+            "webZipUrl": "${BASE}/GVPL-Nexus-ERP-Web.zip",
+            "androidApkUrl": "${BASE}/GVPL-Nexus-ERP.apk"
+          }
+          EOF
+
+      - name: Upload Desktop & Web files to GitHub Release (latest)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VER: ${{ needs.build-web.outputs.version }}
+        run: |
+          FILES=$(ls publish-files/GVPL-Nexus-ERP-* publish-files/desktop-update-manifest.json 2>/dev/null || true)
+          if [ -z "$FILES" ]; then
+            echo "No desktop files found to upload."
+            exit 0
+          fi
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest $FILES --clobber
+          else
+            gh release create latest $FILES \
+              --title "GVPL Nexus ERP v${APP_VER}" \
+              --notes "Multi-platform release: Android APK, Windows EXE, macOS DMG, Linux AppImage/DEB, and Web PWA."
+          fi

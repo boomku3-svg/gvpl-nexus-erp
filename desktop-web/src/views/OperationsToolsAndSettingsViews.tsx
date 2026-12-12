@@ -1,0 +1,405 @@
+import React, { useMemo, useState } from 'react';
+import { Calculator, Download, RefreshCw, Shield, Wrench } from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import { DataGrid, Field, Modal, SelectField, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { exportToCsv, todayIsoDate } from '../lib/csv';
+import { APP_BUILD_CODE, APP_VERSION, detectPlatform, GITHUB_OWNER, GITHUB_REPO } from '../lib/updater';
+import { clearStoredFirebaseConfig } from '../lib/firebase';
+import type { AccentPalette, AuditLogRecord, MachineDowntimeRecord, ShiftAttendanceRecord, ThemeMode } from '../types/erp';
+
+// ---------------- SHIFT, DOWNTIME & AUDIT ----------------
+export const OperationsLogView: React.FC = () => {
+  const { shiftAttendance, machineDowntime, auditLogs, canWrite, saveRecord, notify } = useErp();
+  const [tab, setTab] = useState<'ATTENDANCE' | 'DOWNTIME' | 'AUDIT'>('ATTENDANCE');
+  const [openAtt, setOpenAtt] = useState(false);
+  const [empName, setEmpName] = useState('');
+  const [empCode, setEmpCode] = useState('');
+  const [dept, setDept] = useState('Production');
+  const [shift, setShift] = useState('Day Shift');
+  const [attStatus, setAttStatus] = useState<ShiftAttendanceRecord['status']>('PRESENT');
+
+  const [openDt, setOpenDt] = useState(false);
+  const [machineName, setMachineName] = useState('');
+  const [dtCat, setDtCat] = useState<MachineDowntimeRecord['category']>('MECHANICAL');
+  const [dtMins, setDtMins] = useState('30');
+  const [rootCause, setRootCause] = useState('');
+
+  const attCols: ColumnDef<ShiftAttendanceRecord>[] = [
+    { key: 'attendanceDate', label: 'Date', mono: true, accessor: (r) => r.attendanceDate },
+    { key: 'empCode', label: 'Emp Code', mono: true, accessor: (r) => r.empCode },
+    { key: 'employeeName', label: 'Employee', accessor: (r) => r.employeeName },
+    { key: 'department', label: 'Department', accessor: (r) => r.department },
+    { key: 'shift', label: 'Shift', accessor: (r) => r.shift },
+    { key: 'status', label: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge label={r.status} /> },
+  ];
+
+  const dtCols: ColumnDef<MachineDowntimeRecord>[] = [
+    { key: 'logNo', label: 'Log No.', mono: true, accessor: (r) => r.logNo },
+    { key: 'logDate', label: 'Date', mono: true, accessor: (r) => r.logDate },
+    { key: 'machineName', label: 'Machine', accessor: (r) => r.machineName },
+    { key: 'category', label: 'Category', accessor: (r) => r.category },
+    { key: 'downtimeMinutes', label: 'Minutes', align: 'right', accessor: (r) => r.downtimeMinutes },
+    { key: 'rootCause', label: 'Root Cause', accessor: (r) => r.rootCause || '-' },
+    { key: 'status', label: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge label={r.status} /> },
+  ];
+
+  const audCols: ColumnDef<AuditLogRecord>[] = [
+    { key: 'logTime', label: 'Time', mono: true, accessor: (r) => r.logTime },
+    { key: 'actorName', label: 'User', accessor: (r) => r.actorName },
+    { key: 'module', label: 'Module', accessor: (r) => r.module },
+    { key: 'action', label: 'Action', accessor: (r) => r.action, render: (r) => <StatusBadge label={r.action} /> },
+    { key: 'docRef', label: 'Reference', mono: true, accessor: (r) => r.docRef },
+    { key: 'summary', label: 'Summary', accessor: (r) => r.summary },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex gap-2">
+        {(
+          [
+            ['ATTENDANCE', `Shift Attendance (${shiftAttendance.length})`],
+            ['DOWNTIME', `Machine Downtime (${machineDowntime.length})`],
+            ['AUDIT', `Cloud Audit Trail (${auditLogs.length})`],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md border ${
+              tab === id
+                ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'ATTENDANCE' && (
+        <DataGrid
+          rows={shiftAttendance}
+          columns={attCols}
+          addLabel={canWrite ? 'Log Attendance' : undefined}
+          onAdd={canWrite ? () => setOpenAtt(true) : undefined}
+          onExport={(f) => exportToCsv('GVPL_Attendance.csv', attCols.map((c) => c.label), f.map((r) => attCols.map((c) => c.accessor(r))))}
+        />
+      )}
+
+      {tab === 'DOWNTIME' && (
+        <DataGrid
+          rows={machineDowntime}
+          columns={dtCols}
+          addLabel={canWrite ? 'Log Downtime' : undefined}
+          onAdd={canWrite ? () => setOpenDt(true) : undefined}
+          onExport={(f) => exportToCsv('GVPL_Downtime.csv', dtCols.map((c) => c.label), f.map((r) => dtCols.map((c) => c.accessor(r))))}
+        />
+      )}
+
+      {tab === 'AUDIT' && (
+        <DataGrid
+          rows={[...auditLogs].reverse()}
+          columns={audCols}
+          onExport={(f) => exportToCsv('GVPL_Audit_Trail.csv', audCols.map((c) => c.label), f.map((r) => audCols.map((c) => c.accessor(r))))}
+        />
+      )}
+
+      <Modal
+        open={openAtt}
+        onClose={() => setOpenAtt(false)}
+        title="Log Shift Attendance"
+        footer={
+          <>
+            <button type="button" onClick={() => setOpenAtt(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!empName.trim()) {
+                  notify('Employee name is required.', 'error');
+                  return;
+                }
+                await saveRecord(
+                  'shiftAttendance',
+                  null,
+                  {
+                    attendanceDate: todayIsoDate(),
+                    empCode: empCode.trim() || 'EMP',
+                    employeeName: empName.trim(),
+                    department: dept,
+                    shift,
+                    checkInTime: '08:00',
+                    checkOutTime: '17:00',
+                    overtimeHours: 0,
+                    machineName: '',
+                    status: attStatus,
+                    remark: '',
+                  },
+                  'Operations',
+                  empName.trim()
+                );
+                setOpenAtt(false);
+                setEmpName('');
+              }}
+              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
+            >
+              Save Attendance
+            </button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Employee Code" value={empCode} onChange={setEmpCode} mono />
+          <Field label="Employee Name *" value={empName} onChange={setEmpName} />
+          <Field label="Department" value={dept} onChange={setDept} />
+          <SelectField label="Shift" value={shift} options={['Day Shift', 'Night Shift', 'General']} onChange={setShift} />
+          <SelectField label="Status" value={attStatus} options={['PRESENT', 'LATE', 'HALF_DAY', 'ABSENT', 'OVERTIME']} onChange={(v) => setAttStatus(v as ShiftAttendanceRecord['status'])} />
+        </div>
+      </Modal>
+
+      <Modal
+        open={openDt}
+        onClose={() => setOpenDt(false)}
+        title="Log Machine Downtime"
+        footer={
+          <>
+            <button type="button" onClick={() => setOpenDt(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!machineName.trim()) {
+                  notify('Machine name is required.', 'error');
+                  return;
+                }
+                const logNo = `DT-${String(machineDowntime.length + 1).padStart(3, '0')}`;
+                await saveRecord(
+                  'machineDowntime',
+                  null,
+                  {
+                    logNo,
+                    logDate: todayIsoDate(),
+                    machineName: machineName.trim(),
+                    department: 'Machining',
+                    category: dtCat,
+                    startTime: '09:00',
+                    endTime: '09:30',
+                    downtimeMinutes: parseInt(dtMins, 10) || 0,
+                    reportedBy: 'Desktop ERP',
+                    rootCause: rootCause.trim(),
+                    actionTaken: '',
+                    status: 'OPEN',
+                  },
+                  'Maintenance',
+                  logNo
+                );
+                setOpenDt(false);
+                setMachineName('');
+                setRootCause('');
+              }}
+              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
+            >
+              Save Downtime
+            </button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Machine Name *" value={machineName} onChange={setMachineName} placeholder="CNC Turning #2" />
+          <SelectField label="Category" value={dtCat} options={['MECHANICAL', 'ELECTRICAL', 'TOOLING', 'POWER', 'PREVENTIVE']} onChange={(v) => setDtCat(v as MachineDowntimeRecord['category'])} />
+          <Field label="Downtime Minutes" value={dtMins} onChange={setDtMins} type="number" />
+          <Field label="Root Cause" value={rootCause} onChange={setRootCause} />
+        </div>
+      </Modal>
+    </div>
+  );
+};
+
+// ---------------- VALVE ENGINEERING TOOLS ----------------
+const ASME_CLASSES: Record<string, { cwpBar: number; shellBar: number; seatBar: number }> = {
+  'Class 150': { cwpBar: 19.6, shellBar: 30.0, seatBar: 22.0 },
+  'Class 300': { cwpBar: 51.1, shellBar: 77.0, seatBar: 57.0 },
+  'Class 600': { cwpBar: 102.1, shellBar: 154.0, seatBar: 113.0 },
+  'Class 800': { cwpBar: 136.2, shellBar: 207.0, seatBar: 152.0 },
+  'Class 1500': { cwpBar: 255.3, shellBar: 384.0, seatBar: 281.0 },
+  'Class 2500': { cwpBar: 425.5, shellBar: 639.0, seatBar: 469.0 },
+};
+
+export const EngineeringToolsView: React.FC = () => {
+  const [asmeClass, setAsmeClass] = useState('Class 800');
+  const [barDiaMm, setBarDiaMm] = useState('50');
+  const [barLengthMm, setBarLengthMm] = useState('200');
+  const [density, setDensity] = useState('7.93');
+
+  const pressure = ASME_CLASSES[asmeClass] || ASME_CLASSES['Class 800'];
+  const barWeightKg = useMemo(() => {
+    const d = Number(barDiaMm) || 0;
+    const l = Number(barLengthMm) || 0;
+    const rho = Number(density) || 7.93;
+    const volCm3 = Math.PI * Math.pow(d / 20, 2) * (l / 10);
+    return (volCm3 * rho) / 1000;
+  }, [barDiaMm, barLengthMm, density]);
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <Calculator className="w-4 h-4 text-[var(--gvpl-accent)]" />
+          <h3 className="text-sm font-bold text-[var(--gvpl-text)]">API 598 Hydrostatic &amp; Pneumatic Pressure Reference</h3>
+        </div>
+        <SelectField label="ASME B16.34 Pressure Class (A105 / WCB)" value={asmeClass} options={Object.keys(ASME_CLASSES)} onChange={setAsmeClass} />
+        <div className="grid grid-cols-3 gap-3 text-center">
+          <div className="p-3 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)]">
+            <div className="text-[11px] text-[var(--gvpl-text-meta)]">CWP Rating</div>
+            <div className="text-lg font-bold font-mono text-[var(--gvpl-text)]">{pressure.cwpBar} Bar</div>
+          </div>
+          <div className="p-3 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800">
+            <div className="text-[11px] text-blue-600 dark:text-blue-300">Hydro Shell (1.5x)</div>
+            <div className="text-lg font-bold font-mono text-blue-700 dark:text-blue-200">{pressure.shellBar} Bar</div>
+          </div>
+          <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800">
+            <div className="text-[11px] text-emerald-700 dark:text-emerald-300">Hydro Seat (1.1x)</div>
+            <div className="text-lg font-bold font-mono text-emerald-700 dark:text-emerald-200">{pressure.seatBar} Bar</div>
+          </div>
+        </div>
+        <div className="text-xs text-[var(--gvpl-text-sec)]">
+          Pneumatic Seat Air Test (API 598): <span className="font-mono font-bold">5.5 – 7.0 Bar (80–100 PSI)</span>
+        </div>
+      </div>
+
+      <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <Wrench className="w-4 h-4 text-[var(--gvpl-accent)]" />
+          <h3 className="text-sm font-bold text-[var(--gvpl-text)]">Round Bar Raw Material Weight Calculator</h3>
+        </div>
+        <div className="grid grid-cols-3 gap-3">
+          <Field label="Diameter (mm)" value={barDiaMm} onChange={setBarDiaMm} type="number" />
+          <Field label="Length (mm)" value={barLengthMm} onChange={setBarLengthMm} type="number" />
+          <SelectField
+            label="Material Density"
+            value={density}
+            options={['7.85', '7.93', '8.00']}
+            onChange={setDensity}
+          />
+        </div>
+        <div className="p-4 rounded-lg bg-[var(--gvpl-accent-soft)] border border-[var(--gvpl-accent-border)] flex items-center justify-between">
+          <div>
+            <div className="text-xs font-medium text-[var(--gvpl-text-sec)]">Estimated Piece Weight</div>
+            <div className="text-[11px] text-[var(--gvpl-text-meta)]">7.85 = A105 Carbon Steel • 7.93 = SS 304 • 8.00 = SS 316</div>
+          </div>
+          <div className="text-2xl font-bold font-mono text-[var(--gvpl-accent)] tabular-nums">
+            {barWeightKg.toFixed(3)} kg
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ---------------- APP SETTINGS & DESKTOP UPDATES ----------------
+export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onCheckUpdate }) => {
+  const { themeMode, setThemeMode, accentPalette, setAccentPalette, firebaseConfig, user, currentMember } = useErp();
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5 space-y-4">
+        <h3 className="text-sm font-bold text-[var(--gvpl-text)]">Appearance &amp; Theme</h3>
+        <div className="space-y-2">
+          <div className="text-xs font-medium text-[var(--gvpl-text-sec)]">Color Mode</div>
+          <div className="flex gap-2">
+            {(['LIGHT', 'DARK', 'SYSTEM'] as ThemeMode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setThemeMode(m)}
+                className={`px-3.5 py-2 text-xs font-semibold rounded-md border ${
+                  themeMode === m
+                    ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                    : 'bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] border-[var(--gvpl-border)]'
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="space-y-2">
+          <div className="text-xs font-medium text-[var(--gvpl-text-sec)]">GVPL Accent Palette</div>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                ['ROYAL_BLUE', 'GVPL Royal Blue'],
+                ['STEEL_TEAL', 'Steel Teal'],
+                ['FORGE_INDIGO', 'Forge Indigo'],
+                ['AMBER_FORGE', 'Amber Forge'],
+              ] as Array<[AccentPalette, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setAccentPalette(id)}
+                className={`px-3 py-2 text-xs font-semibold rounded-md border text-left ${
+                  accentPalette === id
+                    ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                    : 'bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] border-[var(--gvpl-border)]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold text-[var(--gvpl-text)] flex items-center gap-2">
+            <Download className="w-4 h-4 text-[var(--gvpl-accent)]" />
+            Desktop &amp; Web Updates
+          </h3>
+          <StatusBadge label={`v${APP_VERSION}`} />
+        </div>
+        <div className="text-xs space-y-1.5 text-[var(--gvpl-text-sec)]">
+          <div>Build Code: <span className="font-mono text-[var(--gvpl-text)]">{APP_BUILD_CODE}</span></div>
+          <div>Platform: <span className="font-mono uppercase text-[var(--gvpl-text)]">{detectPlatform()}</span></div>
+          <div>Release Feed: <span className="font-mono text-[var(--gvpl-text)]">{GITHUB_OWNER}/{GITHUB_REPO}</span></div>
+        </div>
+        <button
+          type="button"
+          onClick={onCheckUpdate}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          Check GitHub for Latest .exe / .dmg / .AppImage
+        </button>
+
+        <div className="pt-3 border-t border-[var(--gvpl-border)] space-y-1.5 text-xs">
+          <div className="font-semibold text-[var(--gvpl-text)] flex items-center gap-1.5">
+            <Shield className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" />
+            Connected Cloud Workspace
+          </div>
+          <div className="text-[var(--gvpl-text-sec)] font-mono text-[11px]">
+            Project: {firebaseConfig?.projectId || '-'}
+          </div>
+          <div className="text-[var(--gvpl-text-sec)] font-mono text-[11px] truncate">
+            DB: {firebaseConfig?.databaseId || '-'}
+          </div>
+          <div className="text-[var(--gvpl-text-sec)]">
+            Signed in as <strong>{user?.email}</strong> ({currentMember?.role?.toUpperCase() || 'ACTIVE'})
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (window.confirm('Clear locally saved Firebase Web Config and reopen setup?')) {
+                clearStoredFirebaseConfig();
+                window.location.reload();
+              }
+            }}
+            className="mt-2 px-3 py-1.5 rounded border border-rose-300 text-rose-600 dark:text-rose-300 text-xs font-medium"
+          >
+            Reset Local Firebase Config
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,726 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowRightLeft,
+  Building2,
+  Check,
+  Cog,
+  Edit2,
+  Mail,
+  Phone,
+  Plus,
+  Receipt,
+  Sparkles,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import { DataGrid, Field, Modal, SelectField, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
+import {
+  COUNTRIES,
+  INDIAN_STATES,
+  parseExtraContacts,
+  parseGstBranches,
+  parseVendorProcesses,
+  REGISTRATION_TYPES,
+  serializeExtraContacts,
+  serializeGstBranches,
+  serializeVendorProcesses,
+  verifyIndianGstin,
+  type GstinVerifyResult,
+  type PartyContactItem,
+  type PartyGstBranchItem,
+  type VendorProcessRateItem,
+} from '../data/gvplCatalogs';
+import { ERP_CONSTANTS, type PartyRecord } from '../types/erp';
+import { exportToCsv } from '../lib/csv';
+
+type PrimaryTab = 'CUSTOMER' | 'SUPPLIER' | 'VENDOR';
+type CustomerSubTab = 'CUSTOMER' | 'LEAD';
+
+export const AccountMasterView: React.FC = () => {
+  const {
+    parties,
+    employees,
+    members,
+    configMasters,
+    isAdmin,
+    canWrite,
+    saveRecord,
+    deleteRecord,
+    seedAccountDefaults,
+    notify,
+  } = useErp();
+
+  const [primaryTab, setPrimaryTab] = useState<PrimaryTab>('CUSTOMER');
+  const [customerSubTab, setCustomerSubTab] = useState<CustomerSubTab>('CUSTOMER');
+
+  // Form modal state
+  const [editing, setEditing] = useState<PartyRecord | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [companyName, setCompanyName] = useState('');
+  const [partyCode, setPartyCode] = useState('');
+  const [salesExecutive, setSalesExecutive] = useState('None');
+  const [contactPerson, setContactPerson] = useState('');
+  const [designation, setDesignation] = useState('');
+  const [mobile, setMobile] = useState('');
+  const [whatsapp, setWhatsapp] = useState('');
+  const [email, setEmail] = useState('');
+  const [creditDays, setCreditDays] = useState('30');
+  const [registrationType, setRegistrationType] = useState('Registerd');
+  const [gstin, setGstin] = useState('');
+  const [pan, setPan] = useState('');
+  const [distanceKm, setDistanceKm] = useState('0');
+  const [currency, setCurrency] = useState('INR');
+  const [country, setCountry] = useState('India');
+  const [state, setState] = useState('Gujarat');
+  const [city, setCity] = useState('Rajkot');
+  const [pincode, setPincode] = useState('360024');
+  const [address, setAddress] = useState('');
+  const [verifyRes, setVerifyRes] = useState<GstinVerifyResult | null>(null);
+
+  // Action popups (Contacts, GST Branches, Vendor Processes)
+  const [contactsParty, setContactsParty] = useState<PartyRecord | null>(null);
+  const [contactItems, setContactItems] = useState<PartyContactItem[]>([]);
+  const [newContact, setNewContact] = useState<PartyContactItem>({ name: '', designation: '', mobile: '', email: '' });
+
+  const [gstParty, setGstParty] = useState<PartyRecord | null>(null);
+  const [gstBranches, setGstBranches] = useState<PartyGstBranchItem[]>([]);
+  const [newBranch, setNewBranch] = useState<PartyGstBranchItem>({ gstin: '', state: 'Gujarat', city: '', pincode: '', deliveryAddress: '' });
+
+  const [procParty, setProcParty] = useState<PartyRecord | null>(null);
+  const [procItems, setProcItems] = useState<VendorProcessRateItem[]>([]);
+  const [newProc, setNewProc] = useState<VendorProcessRateItem>({
+    processName: ERP_CONSTANTS.PROCESS_STAGES[0],
+    ratePerUnit: '',
+    unit: 'NOS',
+    remark: '',
+  });
+
+  const activePartyType: PartyRecord['partyType'] = primaryTab === 'CUSTOMER' ? customerSubTab : primaryTab;
+  const isCustomerOrLead = activePartyType === 'CUSTOMER' || activePartyType === 'LEAD';
+
+  const currencyOptions = useMemo(() => {
+    const list = configMasters.filter((c) => c.masterType === 'CURRENCY').map((c) => c.code || 'INR');
+    return Array.from(new Set(['INR', 'USD', 'EUR', 'AED', ...list]));
+  }, [configMasters]);
+
+  const salesExecOptions = useMemo(() => {
+    const names = [
+      ...employees.filter((e) => e.active).map((e) => e.name),
+      ...members.filter((m) => m.active).map((m) => m.displayName),
+    ].filter(Boolean);
+    return ['None', ...Array.from(new Set(names))];
+  }, [employees, members]);
+
+  const filteredRows = useMemo(
+    () => parties.filter((p) => p.partyType === activePartyType),
+    [parties, activePartyType]
+  );
+
+  const openPartyForm = (p: PartyRecord | null) => {
+    setEditing(p);
+    setCompanyName(p?.companyName || '');
+    setPartyCode(p?.partyCode || '');
+    setSalesExecutive(p?.salesExecutive || 'None');
+    setContactPerson(p?.contactPerson || '');
+    setDesignation(p?.designation || '');
+    setMobile(p?.mobile || '');
+    setWhatsapp(p?.whatsapp || '');
+    setEmail(p?.email || '');
+    setCreditDays(String(p?.creditDays ?? 30));
+    setRegistrationType(p?.registrationType || 'Registerd');
+    setGstin(p?.gstin || '');
+    setPan(p?.pan || '');
+    setDistanceKm(String(p?.distanceKm ?? 0));
+    setCurrency(p?.currency || 'INR');
+    setCountry(p?.country || 'India');
+    setState(p?.state || 'Gujarat');
+    setCity(p?.city || 'Rajkot');
+    setPincode(p?.pincode || '360024');
+    setAddress(p?.address || '');
+    setVerifyRes(null);
+    setFormOpen(true);
+  };
+
+  const handleSaveParty = async () => {
+    if (!companyName.trim()) {
+      notify('Company Name is required.', 'error');
+      return;
+    }
+    const payload = {
+      partyType: editing?.partyType || activePartyType,
+      partyCode: partyCode.trim().toUpperCase(),
+      companyName: companyName.trim(),
+      salesExecutive: salesExecutive === 'None' ? '' : salesExecutive,
+      contactPerson: contactPerson.trim(),
+      designation: isCustomerOrLead ? designation.trim() : '',
+      mobile: mobile.trim(),
+      whatsapp: whatsapp.trim(),
+      email: email.trim(),
+      gstin: gstin.trim().toUpperCase(),
+      pan: pan.trim().toUpperCase(),
+      creditDays: Math.max(0, parseInt(creditDays, 10) || 0),
+      registrationType,
+      currency: currency || 'INR',
+      distanceKm: isCustomerOrLead ? Number(distanceKm) || 0 : 0,
+      country,
+      state,
+      city: city.trim(),
+      pincode: pincode.trim(),
+      address: address.trim(),
+      extraContacts: editing?.extraContacts || '',
+      gstDetails: editing?.gstDetails || '',
+      vendorProcesses: editing?.vendorProcesses || '',
+      active: editing?.active ?? true,
+    };
+    await saveRecord('parties', editing?.id || null, payload, 'Account Master', `${payload.partyType}: ${payload.companyName}`);
+    setFormOpen(false);
+  };
+
+  const convertLead = async (lead: PartyRecord) => {
+    const { id, memberUids: _m, createdBy: _c, ...rest } = lead;
+    await saveRecord('parties', id, { ...rest, partyType: 'CUSTOMER' }, 'Account Master', `Converted Lead -> Customer: ${lead.companyName}`);
+    setCustomerSubTab('CUSTOMER');
+  };
+
+  const columns = useMemo<ColumnDef<PartyRecord>[]>(() => {
+    if (activePartyType === 'CUSTOMER' || activePartyType === 'LEAD') {
+      return [
+        { key: 'companyName', label: 'Company Name', accessor: (r) => r.companyName },
+        { key: 'contactPerson', label: 'Contact Person', accessor: (r) => r.contactPerson || '-' },
+        { key: 'mobile', label: 'Contact No.', mono: true, accessor: (r) => r.mobile || '-' },
+        { key: 'partyCode', label: 'Party Code', mono: true, accessor: (r) => r.partyCode || '-' },
+        { key: 'currency', label: 'Currency', mono: true, accessor: (r) => r.currency || 'INR' },
+      ];
+    }
+    if (activePartyType === 'SUPPLIER') {
+      return [
+        { key: 'companyName', label: 'Company Name', accessor: (r) => r.companyName },
+        { key: 'contactPerson', label: 'Contact Person', accessor: (r) => r.contactPerson || '-' },
+        { key: 'mobile', label: 'Contact No.', mono: true, accessor: (r) => r.mobile || '-' },
+        { key: 'partyCode', label: 'Party Code', mono: true, accessor: (r) => r.partyCode || '-' },
+      ];
+    }
+    return [
+      { key: 'companyName', label: 'Company Name', accessor: (r) => r.companyName },
+      { key: 'contactPerson', label: 'Contact Person', accessor: (r) => r.contactPerson || '-' },
+      { key: 'mobile', label: 'Contact No.', mono: true, accessor: (r) => r.mobile || '-' },
+      { key: 'address', label: 'Party Address', accessor: (r) => r.address || [r.city, r.state].filter(Boolean).join(', ') || '-' },
+      { key: 'partyCode', label: 'Party Code', mono: true, accessor: (r) => r.partyCode || '-' },
+    ];
+  }, [activePartyType]);
+
+  const counts = {
+    CUSTOMER: parties.filter((p) => p.partyType === 'CUSTOMER').length,
+    LEAD: parties.filter((p) => p.partyType === 'LEAD').length,
+    SUPPLIER: parties.filter((p) => p.partyType === 'SUPPLIER').length,
+    VENDOR: parties.filter((p) => p.partyType === 'VENDOR').length,
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Primary Tabs + GVPL 26-Account Catalog Loader */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ['CUSTOMER', `Customer (${counts.CUSTOMER + counts.LEAD})`],
+              ['SUPPLIER', `Supplier (${counts.SUPPLIER})`],
+              ['VENDOR', `Vendor (${counts.VENDOR})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setPrimaryTab(id)}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md border transition ${
+                primaryTab === id
+                  ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)] shadow-sm'
+                  : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {isAdmin && parties.length < 26 && (
+          <button
+            type="button"
+            onClick={() => void seedAccountDefaults()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] hover:opacity-90"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Load 26 GVPL Accounts
+          </button>
+        )}
+      </div>
+
+      {/* Customer | New Lead Sub-Tabs */}
+      {primaryTab === 'CUSTOMER' && (
+        <div className="inline-flex rounded-md border border-[var(--gvpl-border)] overflow-hidden bg-[var(--gvpl-card)]">
+          <button
+            type="button"
+            onClick={() => setCustomerSubTab('CUSTOMER')}
+            className={`px-4 py-1.5 text-xs font-semibold ${
+              customerSubTab === 'CUSTOMER' ? 'bg-cyan-600 text-white' : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+            }`}
+          >
+            Customer ({counts.CUSTOMER})
+          </button>
+          <button
+            type="button"
+            onClick={() => setCustomerSubTab('LEAD')}
+            className={`px-4 py-1.5 text-xs font-semibold border-l border-[var(--gvpl-border)] ${
+              customerSubTab === 'LEAD' ? 'bg-cyan-600 text-white' : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+            }`}
+          >
+            New Lead ({counts.LEAD})
+          </button>
+        </div>
+      )}
+
+      <DataGrid
+        rows={filteredRows}
+        columns={columns}
+        addLabel={
+          canWrite
+            ? activePartyType === 'LEAD'
+              ? 'Add Lead'
+              : activePartyType === 'CUSTOMER'
+              ? 'Add Customer'
+              : activePartyType === 'SUPPLIER'
+              ? 'Add Supplier'
+              : 'Add Vendor'
+            : undefined
+        }
+        onAdd={canWrite ? () => openPartyForm(null) : undefined}
+        onExport={(rows) =>
+          exportToCsv(
+            `GVPL_${activePartyType}.csv`,
+            ['Company Name', 'Party Code', 'Contact Person', 'Mobile', 'Email', 'GSTIN', 'PAN', 'City', 'State', 'Currency'],
+            rows.map((r) => [r.companyName, r.partyCode, r.contactPerson, r.mobile, r.email, r.gstin, r.pan, r.city, r.state, r.currency])
+          )
+        }
+        renderActions={(row) => (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              title="Contact Details"
+              onClick={() => {
+                setContactsParty(row);
+                setContactItems(parseExtraContacts(row.extraContacts));
+              }}
+              className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/25"
+            >
+              <Users className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="GST & Delivery Details"
+              onClick={() => {
+                setGstParty(row);
+                setGstBranches(parseGstBranches(row.gstDetails));
+              }}
+              className="p-1.5 rounded-full bg-slate-500/15 text-slate-700 dark:text-slate-300 hover:bg-slate-500/25"
+            >
+              <Receipt className="w-3.5 h-3.5" />
+            </button>
+            {row.partyType === 'VENDOR' && (
+              <button
+                type="button"
+                title="Vendor Jobwork Processes"
+                onClick={() => {
+                  setProcParty(row);
+                  setProcItems(parseVendorProcesses(row.vendorProcesses));
+                }}
+                className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/25"
+              >
+                <Cog className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {row.partyType === 'LEAD' && canWrite && (
+              <button
+                type="button"
+                title="Convert Lead to Customer"
+                onClick={() => void convertLead(row)}
+                className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/25"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {canWrite && (
+              <button
+                type="button"
+                title="Edit Account"
+                onClick={() => openPartyForm(row)}
+                className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25"
+              >
+                <Edit2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {isAdmin && (
+              <button
+                type="button"
+                title="Delete Account"
+                onClick={() => {
+                  if (window.confirm(`Delete "${row.companyName}" from Account Master?`)) {
+                    void deleteRecord('parties', row.id, 'Account Master', row.companyName);
+                  }
+                }}
+                className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 hover:bg-rose-500/25"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+      />
+
+      {/* Tailored Add / Update Party Modal */}
+      <Modal
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        title={`${editing ? 'Update' : 'Add'} ${
+          activePartyType === 'LEAD'
+            ? 'Lead'
+            : activePartyType === 'CUSTOMER'
+            ? 'Customer'
+            : activePartyType === 'SUPPLIER'
+            ? 'Supplier'
+            : 'Vendor'
+        }`}
+        maxWidthClass="max-w-3xl"
+        footer={
+          <>
+            <button type="button" onClick={() => setFormOpen(false)} className="px-4 py-2 text-xs rounded-md border border-[var(--gvpl-border)]">
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSaveParty()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+            >
+              <Check className="w-3.5 h-3.5" />
+              Save to Cloud
+            </button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="sm:col-span-2">
+            <Field label="Company Name *" value={companyName} onChange={setCompanyName} placeholder="Company Name" />
+          </div>
+          <Field label="Party Code" value={partyCode} onChange={(v) => setPartyCode(v.toUpperCase())} placeholder="e.g. NBTL" mono />
+          <SelectField label="Sales Executive" value={salesExecutive} options={salesExecOptions} onChange={setSalesExecutive} />
+          <Field label="Contact Person" value={contactPerson} onChange={setContactPerson} />
+          {isCustomerOrLead && <Field label="Designation" value={designation} onChange={setDesignation} />}
+          <Field label="Mobile No." value={mobile} onChange={setMobile} mono />
+          <Field label="Whatsapp No." value={whatsapp} onChange={setWhatsapp} mono />
+          <Field label="Party Email" value={email} onChange={setEmail} type="email" />
+          <Field label="Credit Days" value={creditDays} onChange={setCreditDays} type="number" />
+          <SelectField label="Registration Type" value={registrationType} options={REGISTRATION_TYPES} onChange={setRegistrationType} />
+          <SelectField label="Currency" value={currency} options={currencyOptions} onChange={setCurrency} />
+        </div>
+
+        {/* Party GSTIN + Verify Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end pt-2 border-t border-[var(--gvpl-border)]">
+          <div className="sm:col-span-2 flex gap-2 items-end">
+            <div className="flex-1">
+              <Field
+                label="Party GSTIN *"
+                value={gstin}
+                onChange={(v) => {
+                  const next = v.toUpperCase().replace(/\s+/g, '').slice(0, 15);
+                  setGstin(next);
+                  setVerifyRes(null);
+                }}
+                placeholder="24AAKCG2599R1ZP"
+                mono
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const res = verifyIndianGstin(gstin);
+                setVerifyRes(res);
+                if (res.valid) {
+                  setGstin(res.normalizedGstin);
+                  if (res.extractedPan) setPan(res.extractedPan);
+                  if (res.stateName && INDIAN_STATES.includes(res.stateName)) {
+                    setState(res.stateName);
+                    setCountry('India');
+                  }
+                }
+              }}
+              className="px-4 py-2 text-xs font-bold rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent-soft)]"
+            >
+              Verify
+            </button>
+          </div>
+          <Field label="Party PAN" value={pan} onChange={(v) => setPan(v.toUpperCase().slice(0, 10))} mono />
+          {isCustomerOrLead && <Field label="Distance (Km)" value={distanceKm} onChange={setDistanceKm} type="number" />}
+        </div>
+
+        {verifyRes && (
+          <div
+            className={`px-3 py-2 rounded-md border text-xs ${
+              verifyRes.valid
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-300'
+                : 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-950/60 dark:border-rose-800 dark:text-rose-300'
+            }`}
+          >
+            {verifyRes.message}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-[var(--gvpl-border)]">
+          <SelectField label="Country *" value={country} options={COUNTRIES} onChange={setCountry} />
+          <SelectField label="State *" value={state} options={INDIAN_STATES} onChange={setState} />
+          <Field label="City *" value={city} onChange={setCity} />
+          <Field label="Pincode *" value={pincode} onChange={setPincode} mono />
+        </div>
+        <TextAreaField label="Address *" value={address} onChange={setAddress} rows={2} />
+      </Modal>
+
+      {/* Contacts Modal */}
+      <Modal
+        open={Boolean(contactsParty)}
+        onClose={() => setContactsParty(null)}
+        title={`Contact Details — ${contactsParty?.companyName || ''}`}
+        footer={
+          <>
+            <button type="button" onClick={() => setContactsParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+              Close
+            </button>
+            {canWrite && contactsParty && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const { id, memberUids: _m, createdBy: _c, ...rest } = contactsParty;
+                  await saveRecord('parties', id, { ...rest, extraContacts: serializeExtraContacts(contactItems) }, 'Account Master', `Contacts: ${contactsParty.companyName}`);
+                  setContactsParty(null);
+                }}
+                className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
+              >
+                Save Contacts
+              </button>
+            )}
+          </>
+        }
+      >
+        {contactsParty && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-bold text-[var(--gvpl-text)]">{contactsParty.contactPerson || 'Primary Contact'}</div>
+                <div className="text-[var(--gvpl-text-sec)] font-mono">
+                  {contactsParty.mobile || '-'} {contactsParty.email ? `• ${contactsParty.email}` : ''}
+                </div>
+              </div>
+              <div className="flex gap-2">
+                {contactsParty.mobile && (
+                  <a
+                    href={`tel:${contactsParty.mobile}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                  >
+                    <Phone className="w-3 h-3" /> Call
+                  </a>
+                )}
+                {contactsParty.email && (
+                  <a
+                    href={`mailto:${contactsParty.email}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                  >
+                    <Mail className="w-3 h-3" /> Email
+                  </a>
+                )}
+              </div>
+            </div>
+
+            {contactItems.map((c, idx) => (
+              <div key={idx} className="flex items-center justify-between p-2.5 rounded border border-[var(--gvpl-border)]">
+                <div>
+                  <div className="font-semibold text-[var(--gvpl-text)]">
+                    {c.name} {c.designation ? `— ${c.designation}` : ''}
+                  </div>
+                  <div className="text-[var(--gvpl-text-sec)] font-mono">
+                    {[c.mobile, c.email].filter(Boolean).join(' | ')}
+                  </div>
+                </div>
+                {canWrite && (
+                  <button type="button" onClick={() => setContactItems((prev) => prev.filter((_, i) => i !== idx))} className="text-rose-500 p-1">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+
+            {canWrite && (
+              <div className="pt-2 border-t border-[var(--gvpl-border)] space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Name" value={newContact.name} onChange={(v) => setNewContact({ ...newContact, name: v })} />
+                  <Field label="Designation" value={newContact.designation} onChange={(v) => setNewContact({ ...newContact, designation: v })} />
+                  <Field label="Mobile" value={newContact.mobile} onChange={(v) => setNewContact({ ...newContact, mobile: v })} mono />
+                  <Field label="Email" value={newContact.email} onChange={(v) => setNewContact({ ...newContact, email: v })} />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newContact.name.trim() && !newContact.mobile.trim()) return;
+                    setContactItems((prev) => [...prev, newContact]);
+                    setNewContact({ name: '', designation: '', mobile: '', email: '' });
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] font-semibold"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Contact Person
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* GST & Delivery Details Modal */}
+      <Modal
+        open={Boolean(gstParty)}
+        onClose={() => setGstParty(null)}
+        title={`GST & Delivery Details — ${gstParty?.companyName || ''}`}
+        footer={
+          <>
+            <button type="button" onClick={() => setGstParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+              Close
+            </button>
+            {canWrite && gstParty && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const { id, memberUids: _m, createdBy: _c, ...rest } = gstParty;
+                  await saveRecord('parties', id, { ...rest, gstDetails: serializeGstBranches(gstBranches) }, 'Account Master', `GST Branches: ${gstParty.companyName}`);
+                  setGstParty(null);
+                }}
+                className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
+              >
+                Save GST Details
+              </button>
+            )}
+          </>
+        }
+      >
+        {gstParty && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] grid grid-cols-2 gap-2">
+              <div><span className="text-[var(--gvpl-text-meta)]">Primary GSTIN:</span> <span className="font-mono font-bold">{gstParty.gstin || '-'}</span></div>
+              <div><span className="text-[var(--gvpl-text-meta)]">PAN:</span> <span className="font-mono font-bold">{gstParty.pan || '-'}</span></div>
+              <div><span className="text-[var(--gvpl-text-meta)]">Registration:</span> {gstParty.registrationType}</div>
+              <div><span className="text-[var(--gvpl-text-meta)]">Billing City:</span> {[gstParty.city, gstParty.state].filter(Boolean).join(', ')}</div>
+            </div>
+
+            {gstBranches.map((br, idx) => (
+              <div key={idx} className="flex items-center justify-between p-2.5 rounded border border-[var(--gvpl-border)]">
+                <div>
+                  <div className="font-mono font-bold text-[var(--gvpl-accent)]">{br.gstin || `Branch #${idx + 1}`}</div>
+                  <div className="text-[var(--gvpl-text-sec)]">{[br.city, br.state, br.pincode].filter(Boolean).join(', ')}</div>
+                  {br.deliveryAddress && <div className="text-[var(--gvpl-text)]">{br.deliveryAddress}</div>}
+                </div>
+                {canWrite && (
+                  <button type="button" onClick={() => setGstBranches((prev) => prev.filter((_, i) => i !== idx))} className="text-rose-500 p-1">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+
+            {canWrite && (
+              <div className="pt-2 border-t border-[var(--gvpl-border)] space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Branch GSTIN" value={newBranch.gstin} onChange={(v) => setNewBranch({ ...newBranch, gstin: v.toUpperCase().slice(0, 15) })} mono />
+                  <SelectField label="State" value={newBranch.state} options={INDIAN_STATES} onChange={(v) => setNewBranch({ ...newBranch, state: v })} />
+                  <Field label="City" value={newBranch.city} onChange={(v) => setNewBranch({ ...newBranch, city: v })} />
+                  <Field label="Pincode" value={newBranch.pincode} onChange={(v) => setNewBranch({ ...newBranch, pincode: v })} mono />
+                </div>
+                <Field label="Delivery Address" value={newBranch.deliveryAddress} onChange={(v) => setNewBranch({ ...newBranch, deliveryAddress: v })} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newBranch.gstin.trim() && !newBranch.deliveryAddress.trim()) return;
+                    setGstBranches((prev) => [...prev, newBranch]);
+                    setNewBranch({ gstin: '', state: 'Gujarat', city: '', pincode: '', deliveryAddress: '' });
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] font-semibold"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Branch GSTIN
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Vendor Processes Modal */}
+      <Modal
+        open={Boolean(procParty)}
+        onClose={() => setProcParty(null)}
+        title={`Vendor Jobwork Processes — ${procParty?.companyName || ''}`}
+        footer={
+          <>
+            <button type="button" onClick={() => setProcParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+              Close
+            </button>
+            {canWrite && procParty && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const { id, memberUids: _m, createdBy: _c, ...rest } = procParty;
+                  await saveRecord('parties', id, { ...rest, vendorProcesses: serializeVendorProcesses(procItems) }, 'Account Master', `Processes: ${procParty.companyName}`);
+                  setProcParty(null);
+                }}
+                className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
+              >
+                Save Processes
+              </button>
+            )}
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          {procItems.map((pr, idx) => (
+            <div key={idx} className="flex items-center justify-between p-2.5 rounded border border-[var(--gvpl-border)]">
+              <div>
+                <div className="font-semibold text-[var(--gvpl-text)]">{pr.processName}</div>
+                <div className="text-[var(--gvpl-text-sec)]">
+                  {pr.ratePerUnit ? `INR ${pr.ratePerUnit} / ${pr.unit}` : pr.unit} {pr.remark ? `• ${pr.remark}` : ''}
+                </div>
+              </div>
+              {canWrite && (
+                <button type="button" onClick={() => setProcItems((prev) => prev.filter((_, i) => i !== idx))} className="text-rose-500 p-1">
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          ))}
+          {canWrite && (
+            <div className="pt-2 border-t border-[var(--gvpl-border)] space-y-2">
+              <div className="grid grid-cols-3 gap-2">
+                <SelectField label="Process Stage" value={newProc.processName} options={[...ERP_CONSTANTS.PROCESS_STAGES]} onChange={(v) => setNewProc({ ...newProc, processName: v })} />
+                <Field label="Rate (INR)" value={newProc.ratePerUnit} onChange={(v) => setNewProc({ ...newProc, ratePerUnit: v })} type="number" />
+                <SelectField label="Unit" value={newProc.unit} options={['NOS', 'KG', 'SET', 'LOT', 'HR']} onChange={(v) => setNewProc({ ...newProc, unit: v })} />
+              </div>
+              <Field label="Remark / Specification" value={newProc.remark} onChange={(v) => setNewProc({ ...newProc, remark: v })} />
+              <button
+                type="button"
+                onClick={() => {
+                  setProcItems((prev) => [...prev, newProc]);
+                  setNewProc({ ...newProc, ratePerUnit: '', remark: '' });
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-emerald-600 text-emerald-700 dark:text-emerald-300 font-semibold"
+              >
+                <Building2 className="w-3.5 h-3.5" /> Assign Process
+              </button>
+            </div>
+          )}
+        </div>
+      </Modal>
+    </div>
+  );
+};

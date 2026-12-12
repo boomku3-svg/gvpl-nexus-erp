@@ -1,0 +1,402 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Bell,
+  Boxes,
+  Calculator,
+  ClipboardList,
+  Download,
+  Factory,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Moon,
+  Package,
+  Search,
+  Settings,
+  ShieldCheck,
+  ShoppingCart,
+  SlidersHorizontal,
+  Sun,
+  Truck,
+  Users,
+  Warehouse,
+  Wrench,
+} from 'lucide-react';
+import { ErpProvider, useErp } from './context/ErpContext';
+import { AuthGate } from './components/AuthGate';
+import { Modal, UpdateModal } from './components/UiPrimitives';
+import { DashboardView, SmartAlertsView, TeamChatView } from './views/DashboardAndChatViews';
+import { ConfigurationView } from './views/ConfigurationView';
+import { AccountMasterView } from './views/AccountMasterView';
+import { ItemMasterView, PurchaseView, StoreView, UserMasterView } from './views/MastersAndSupplyViews';
+import { DispatchView, OutsourceView, ProductionView, QualityNdtView } from './views/ManufacturingAndQualityViews';
+import { AppSettingsView, EngineeringToolsView, OperationsLogView } from './views/OperationsToolsAndSettingsViews';
+import { APP_VERSION, checkDesktopUpdate, type DesktopReleaseManifest } from './lib/updater';
+import { ERP_CONSTANTS, NAV_ITEMS, type ErpDestination } from './types/erp';
+
+function navIcon(id: ErpDestination) {
+  const cls = 'w-4 h-4 shrink-0';
+  switch (id) {
+    case 'DASHBOARD': return <LayoutDashboard className={cls} />;
+    case 'TEAM_CHAT': return <MessageSquare className={cls} />;
+    case 'ALERTS_CENTER': return <Bell className={cls} />;
+    case 'CONFIGURATION': return <Settings className={cls} />;
+    case 'ACCOUNT_MASTER': return <Users className={cls} />;
+    case 'ITEM_MASTER': return <Boxes className={cls} />;
+    case 'USER_MASTER': return <ShieldCheck className={cls} />;
+    case 'PURCHASE': return <ShoppingCart className={cls} />;
+    case 'STORE': return <Warehouse className={cls} />;
+    case 'PRODUCTION': return <Factory className={cls} />;
+    case 'OUTSOURCE': return <Wrench className={cls} />;
+    case 'QUALITY_NDT': return <ClipboardList className={cls} />;
+    case 'PACKING_DISPATCH': return <Truck className={cls} />;
+    case 'OPERATIONS_LOG': return <Package className={cls} />;
+    case 'ENGINEERING_TOOLS': return <Calculator className={cls} />;
+    case 'APP_SETTINGS': return <SlidersHorizontal className={cls} />;
+  }
+}
+
+const ErpWorkspaceShell: React.FC = () => {
+  const {
+    accessStatus,
+    user,
+    currentMember,
+    destination,
+    setDestination,
+    financialYear,
+    setFinancialYear,
+    themeMode,
+    setThemeMode,
+    signOutUser,
+    smartAlerts,
+    members,
+    parties,
+    items,
+    prcOrders,
+    toasts,
+  } = useErp();
+
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Auto-update state
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [hasUpdate, setHasUpdate] = useState(false);
+  const [updateManifest, setUpdateManifest] = useState<DesktopReleaseManifest | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
+  const runUpdateCheck = async (openIfAvailableOnly = false) => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    const res = await checkDesktopUpdate();
+    setCheckingUpdate(false);
+    setHasUpdate(res.hasUpdate);
+    setUpdateManifest(res.manifest);
+    setUpdateError(res.error || null);
+    if (!openIfAvailableOnly || res.hasUpdate) {
+      setUpdateOpen(true);
+    }
+  };
+
+  // Silent update check 4 seconds after entering workspace
+  useEffect(() => {
+    if (accessStatus !== 'ACTIVE') return;
+    const t = window.setTimeout(() => {
+      void runUpdateCheck(true);
+    }, 4000);
+    return () => window.clearTimeout(t);
+  }, [accessStatus]);
+
+  // Global Ctrl+K / Cmd+K search shortcut
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const searchHits = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const hits: Array<{ title: string; subtitle: string; dest: ErpDestination }> = [];
+    parties
+      .filter((p) => p.companyName.toLowerCase().includes(q) || p.partyCode.toLowerCase().includes(q) || p.mobile.includes(q))
+      .slice(0, 6)
+      .forEach((p) => hits.push({ title: p.companyName, subtitle: `${p.partyType} • ${p.mobile || p.city}`, dest: 'ACCOUNT_MASTER' }));
+    items
+      .filter((i) => i.itemName.toLowerCase().includes(q) || i.itemCode.toLowerCase().includes(q))
+      .slice(0, 5)
+      .forEach((i) => hits.push({ title: i.itemName, subtitle: `${i.itemType} • Stock: ${i.stockQty}`, dest: 'ITEM_MASTER' }));
+    prcOrders
+      .filter((p) => p.prcNo.toLowerCase().includes(q) || p.productName.toLowerCase().includes(q))
+      .slice(0, 5)
+      .forEach((p) => hits.push({ title: `${p.prcNo} — ${p.productName}`, subtitle: `Stage: ${p.currentStage}`, dest: 'PRODUCTION' }));
+    return hits;
+  }, [searchQuery, parties, items, prcOrders]);
+
+  if (accessStatus !== 'ACTIVE') {
+    return <AuthGate />;
+  }
+
+  const groups = Array.from(new Set(NAV_ITEMS.map((n) => n.group)));
+  const currentNav = NAV_ITEMS.find((n) => n.id === destination);
+  const onlineCount = members.filter((m) => m.active && m.online).length;
+
+  return (
+    <div className="h-screen flex overflow-hidden bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]">
+      {/* Sidebar */}
+      <aside
+        className={`${
+          sidebarOpen ? 'w-60' : 'w-16'
+        } shrink-0 border-r border-[var(--gvpl-border)] bg-[var(--gvpl-card)] flex flex-col transition-all duration-150`}
+      >
+        <div className="h-14 px-3 border-b border-[var(--gvpl-border)] flex items-center gap-2.5">
+          <img src="./icon.png" alt="GVPL" className="w-8 h-8 rounded-md border border-[var(--gvpl-border)] shrink-0" />
+          {sidebarOpen && (
+            <div className="min-w-0">
+              <div className="text-xs font-bold tracking-tight text-[var(--gvpl-text)] truncate">GHANSHYAM VALVES</div>
+              <div className="text-[10px] font-medium text-[var(--gvpl-accent)] truncate">GVPL Nexus ERP v{APP_VERSION}</div>
+            </div>
+          )}
+        </div>
+
+        <nav className="flex-1 overflow-y-auto p-2 space-y-3">
+          {groups.map((grp) => (
+            <div key={grp} className="space-y-0.5">
+              {sidebarOpen && (
+                <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--gvpl-text-meta)]">
+                  {grp}
+                </div>
+              )}
+              {NAV_ITEMS.filter((n) => n.group === grp).map((item) => {
+                const active = destination === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={item.title}
+                    onClick={() => setDestination(item.id)}
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition ${
+                      active
+                        ? 'bg-[var(--gvpl-accent)] text-white shadow-sm'
+                        : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)] hover:text-[var(--gvpl-text)]'
+                    }`}
+                  >
+                    {navIcon(item.id)}
+                    {sidebarOpen && <span className="truncate flex-1 text-left">{item.title}</span>}
+                    {sidebarOpen && item.id === 'ALERTS_CENTER' && smartAlerts.length > 0 && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-500 text-white">
+                        {smartAlerts.length}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+
+        <div className="p-2.5 border-t border-[var(--gvpl-border)]">
+          <button
+            type="button"
+            onClick={signOutUser}
+            title="Sign Out"
+            className="w-full flex items-center justify-center gap-2 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--gvpl-text-sec)] hover:bg-rose-500/10 hover:text-rose-600"
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            {sidebarOpen && <span>Sign Out</span>}
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Bar */}
+        <header className="h-14 px-4 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-card)] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((o) => !o)}
+              aria-label="Toggle navigation"
+              className="p-2 rounded-md border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold text-[var(--gvpl-text)] truncate">{currentNav?.title || 'GVPL Nexus ERP'}</h1>
+              <div className="text-[11px] text-[var(--gvpl-text-meta)] flex items-center gap-2">
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                  Cloud Live • {onlineCount} Online
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              className="hidden md:inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-xs text-[var(--gvpl-text-meta)] hover:border-[var(--gvpl-accent)]"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>Quick Search...</span>
+              <kbd className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
+                Ctrl+K
+              </kbd>
+            </button>
+
+            <select
+              value={financialYear}
+              onChange={(e) => setFinancialYear(e.target.value)}
+              aria-label="Financial Year"
+              className="px-2.5 py-1.5 text-xs font-mono font-bold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
+            >
+              {ERP_CONSTANTS.FINANCIAL_YEARS.map((fy) => (
+                <option key={fy} value={fy}>
+                  FY {fy}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => void runUpdateCheck(false)}
+              title="Check for Desktop / Web Updates"
+              className={`relative p-2 rounded-md border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] ${
+                hasUpdate ? 'text-[var(--gvpl-accent)] border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)]' : ''
+              }`}
+            >
+              <Download className="w-4 h-4" />
+              {hasUpdate && <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-500" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setThemeMode(themeMode === 'DARK' ? 'LIGHT' : 'DARK')}
+              title="Toggle Light / Dark Theme"
+              className="p-2 rounded-md border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]"
+            >
+              {themeMode === 'DARK' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-[var(--gvpl-border)]">
+              <div className="w-7 h-7 rounded-full bg-[var(--gvpl-accent)] text-white text-xs font-bold flex items-center justify-center">
+                {(currentMember?.displayName || user?.displayName || 'G').slice(0, 1).toUpperCase()}
+              </div>
+              <div className="text-right leading-tight">
+                <div className="text-xs font-semibold max-w-[120px] truncate">{currentMember?.displayName || user?.displayName}</div>
+                <div className="text-[10px] uppercase text-[var(--gvpl-text-meta)]">{currentMember?.role || 'admin'}</div>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        {/* Active Module Viewport */}
+        <main className="flex-1 overflow-y-auto p-4 lg:p-5">
+          {destination === 'DASHBOARD' && <DashboardView />}
+          {destination === 'TEAM_CHAT' && <TeamChatView />}
+          {destination === 'ALERTS_CENTER' && <SmartAlertsView />}
+          {destination === 'CONFIGURATION' && <ConfigurationView />}
+          {destination === 'ACCOUNT_MASTER' && <AccountMasterView />}
+          {destination === 'ITEM_MASTER' && <ItemMasterView />}
+          {destination === 'USER_MASTER' && <UserMasterView />}
+          {destination === 'PURCHASE' && <PurchaseView />}
+          {destination === 'STORE' && <StoreView />}
+          {destination === 'PRODUCTION' && <ProductionView />}
+          {destination === 'OUTSOURCE' && <OutsourceView />}
+          {destination === 'QUALITY_NDT' && <QualityNdtView />}
+          {destination === 'PACKING_DISPATCH' && <DispatchView />}
+          {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
+          {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
+          {destination === 'APP_SETTINGS' && <AppSettingsView onCheckUpdate={() => void runUpdateCheck(false)} />}
+        </main>
+      </div>
+
+      {/* Global Quick Search Modal */}
+      <Modal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        title="Global ERP Search (Ctrl+K)"
+        maxWidthClass="max-w-xl"
+      >
+        <input
+          autoFocus
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search customers, suppliers, vendors, items, or PRC numbers..."
+          className="w-full px-3.5 py-2.5 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
+        />
+        <div className="space-y-1.5 max-h-72 overflow-y-auto">
+          {searchHits.map((h, i) => (
+            <button
+              key={i}
+              type="button"
+              onClick={() => {
+                setDestination(h.dest);
+                setSearchOpen(false);
+                setSearchQuery('');
+              }}
+              className="w-full text-left px-3 py-2 rounded-md border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] flex items-center justify-between"
+            >
+              <div>
+                <div className="text-xs font-bold text-[var(--gvpl-text)]">{h.title}</div>
+                <div className="text-[11px] text-[var(--gvpl-text-sec)]">{h.subtitle}</div>
+              </div>
+              <span className="text-[10px] font-semibold uppercase text-[var(--gvpl-accent)]">{h.dest.replace('_', ' ')}</span>
+            </button>
+          ))}
+          {searchQuery.trim() && searchHits.length === 0 && (
+            <div className="py-6 text-center text-xs text-[var(--gvpl-text-meta)]">No matching ERP records found.</div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Desktop / Web Auto-Update Modal */}
+      <UpdateModal
+        open={updateOpen}
+        checking={checkingUpdate}
+        hasUpdate={hasUpdate}
+        manifest={updateManifest}
+        error={updateError}
+        onClose={() => setUpdateOpen(false)}
+        onRecheck={() => void runUpdateCheck(false)}
+      />
+
+      {/* Toasts */}
+      <div className="fixed bottom-4 right-4 z-50 space-y-2 max-w-sm">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`px-4 py-2.5 rounded-lg shadow-lg border text-xs font-medium flex items-center gap-2 ${
+              t.tone === 'error'
+                ? 'bg-rose-600 text-white border-rose-700'
+                : t.tone === 'success'
+                ? 'bg-emerald-600 text-white border-emerald-700'
+                : 'bg-slate-900 text-white border-slate-700'
+            }`}
+          >
+            {t.tone === 'error' && <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
+            <span>{t.text}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export const App: React.FC = () => (
+  <ErpProvider>
+    <ErpWorkspaceShell />
+  </ErpProvider>
+);
+
+export default App;
