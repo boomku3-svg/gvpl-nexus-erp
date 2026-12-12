@@ -1,11 +1,11 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -38,49 +38,53 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.data.ErpDestination
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpFormatters
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KpiTile
+import com.example.ui.components.MetricPill
 import com.example.ui.components.SalesTrendLineChart
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
-import com.example.ui.theme.CrispCardSurface
-import com.example.ui.theme.DeepCharcoalInk
-import com.example.ui.theme.ForestGreen
-import com.example.ui.theme.GvplBlueBorder
-import com.example.ui.theme.GvplBlueContainer
-import com.example.ui.theme.GvplRoyalBlue
-import com.example.ui.theme.MutedCrimson
-import com.example.ui.theme.MutedSlateInk
-import com.example.ui.theme.SlatePaperBg
-import com.example.ui.theme.StructuralBorder
-import com.example.ui.theme.SubtleRowStripe
-import com.example.ui.theme.TableHeaderSurface
+import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.TabularNumberStyle
-import com.example.ui.theme.WarmAmber
 import com.example.viewmodel.ErpViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun DashboardScreen(
     viewModel: ErpViewModel,
     onOpenAiAssistant: () -> Unit,
-    onOpenQrScanner: () -> Unit
+    onOpenQrScanner: () -> Unit,
+    onOpenGlobalSearch: () -> Unit = {},
+    onCheckUpdatesNow: () -> Unit = {}
 ) {
+    val t = LocalGvplTheme.current
+    val context = LocalContext.current
     val kpis by viewModel.dashboardKpis.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val workspace by viewModel.workspaceMeta.collectAsStateWithLifecycle()
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
     val items by viewModel.items.collectAsStateWithLifecycle()
+    val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
+    val attendance by viewModel.shiftAttendance.collectAsStateWithLifecycle()
+    val downtime by viewModel.machineDowntime.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     var stageFilter by remember { mutableStateOf("ACTIVE") }
+
+    val openBreakdowns = remember(downtime) { downtime.count { it.status != "RESOLVED" } }
+    val presentStaff = remember(attendance) { attendance.count { it.status == "PRESENT" || it.status == "OVERTIME" } }
 
     val visibleStages = remember(kpis.stageWorkloads, stageFilter) {
         if (stageFilter == "ACTIVE") {
@@ -94,16 +98,54 @@ fun DashboardScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(SlatePaperBg),
+            .background(t.pageBackground),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Universal Global Search Bar
+        item {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onOpenGlobalSearch)
+                    .testTag("dashboard_global_search_bar"),
+                shape = RoundedCornerShape(8.dp),
+                color = t.cardSurface,
+                border = BorderStroke(1.dp, t.border)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = GvplIcons.Search,
+                        contentDescription = "Search across entire ERP",
+                        tint = t.accentPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Search PRCs, Heat Nos, Items, Vendors, QC...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = t.textMeta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatusBadge(label = "v${BuildConfig.VERSION_NAME}", tone = BadgeTone.INFO)
+                }
+            }
+        }
+
         // Workspace Banner & One-Tap Sample Seeder if empty
         if (prcs.isEmpty() && items.isEmpty() && workspace?.seeded != true) {
             item {
                 GvplCard(
-                    backgroundColor = GvplBlueContainer,
-                    borderColor = GvplBlueBorder,
+                    backgroundColor = t.accentContainer,
+                    borderColor = t.accentBorder,
                     contentPadding = PaddingValues(16.dp)
                 ) {
                     Row(
@@ -115,13 +157,13 @@ fun DashboardScreen(
                             Text(
                                 text = "Initialize GVPL Operational Dataset",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = DeepCharcoalInk
+                                color = t.textPrimary
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = "Load authentic Ghanshyam Valves Pvt Ltd masters (HSN, ASTM grades, BOMs, PRCs, Outsource Challans, QC/NDT & Dispatch) to Cloud Firestore.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MutedSlateInk
+                                color = t.textSecondary
                             )
                         }
                         Spacer(Modifier.width(12.dp))
@@ -132,7 +174,7 @@ fun DashboardScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("seed_sample_data_btn"),
                             shape = RoundedCornerShape(6.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                            colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
                         ) {
                             if (isSeeding) {
                                 CircularProgressIndicator(
@@ -151,7 +193,7 @@ fun DashboardScreen(
             }
         }
 
-        // Plant Status & Quick Action Bar
+        // Plant Status, Quick Action Bar & Daily Digest Share
         item {
             GvplCard(contentPadding = PaddingValues(14.dp)) {
                 Row(
@@ -163,15 +205,45 @@ fun DashboardScreen(
                         Text(
                             text = company.companyName,
                             style = MaterialTheme.typography.titleMedium,
-                            color = DeepCharcoalInk
+                            color = t.textPrimary
                         )
                         Text(
                             text = "GSTIN ${company.gstin} | FY ${company.financialYear} | ${session.member?.displayName ?: "Cloud User"}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MutedSlateInk
+                            color = t.textSecondary
                         )
                     }
                     StatusBadge(label = "CLOUD SYNCED", tone = BadgeTone.SUCCESS, icon = GvplIcons.Check)
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MetricPill(
+                        label = "Smart Alerts",
+                        value = "${smartAlerts.size} Active",
+                        valueColor = if (smartAlerts.isNotEmpty()) t.dangerInk else t.successInk,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { viewModel.navigateTo(ErpDestination.ALERTS_CENTER) }
+                    )
+                    MetricPill(
+                        label = "Shift Present",
+                        value = "$presentStaff Staff",
+                        valueColor = t.accentPrimary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { viewModel.navigateTo(ErpDestination.OPERATIONS_LOG) }
+                    )
+                    MetricPill(
+                        label = "Breakdowns",
+                        value = "$openBreakdowns Open",
+                        valueColor = if (openBreakdowns > 0) t.warningInk else t.successInk,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { viewModel.navigateTo(ErpDestination.OPERATIONS_LOG) }
+                    )
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(
@@ -180,11 +252,38 @@ fun DashboardScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    QuickActionChip("Check Update", GvplIcons.DownloadCloud, "qa_check_update") {
+                        onCheckUpdatesNow()
+                    }
+                    QuickActionChip("Share Digest", GvplIcons.ExportCsv, "qa_share_digest") {
+                        val today = SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.US).format(Date())
+                        val digest = buildString {
+                            appendLine("*${company.companyName} — Daily Plant Digest*")
+                            appendLine("Date: $today | FY ${company.financialYear}")
+                            appendLine("--------------------------------")
+                            appendLine("Total Orders / PRCs: ${kpis.totalOrders} (${prcs.count { it.status == "IN_PROGRESS" }} active)")
+                            appendLine("Inventory Value: ${ErpFormatters.inrCompact(kpis.inventoryValue)} (${items.count { it.netShortage > 0 }} MRP shortages)")
+                            appendLine("Plant OEE: ${ErpFormatters.pct(kpis.oeePct)} | QC Defect Rate: ${ErpFormatters.pct(kpis.defectRatePct)}")
+                            appendLine("Delayed / Hold Dispatches: ${kpis.delayDispatchCount}")
+                            appendLine("Pending Outsource Qty: ${ErpFormatters.qty(kpis.totalPendingOutsource)}")
+                            appendLine("Shift Present: $presentStaff | Open Breakdowns: $openBreakdowns | Alerts: ${smartAlerts.size}")
+                            appendLine("Generated via GVPL Nexus ERP v${BuildConfig.VERSION_NAME}")
+                        }
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "GVPL Daily Plant Digest — $today")
+                            putExtra(Intent.EXTRA_TEXT, digest)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Share GVPL Plant Digest"))
+                    }
                     QuickActionChip("New PRC", GvplIcons.Production, "qa_prc") {
                         viewModel.navigateTo(ErpDestination.PRODUCTION)
                     }
                     QuickActionChip("Scan QR", GvplIcons.QrScan, "qa_qr") {
                         onOpenQrScanner()
+                    }
+                    QuickActionChip("Valve Tools", GvplIcons.CalculatorTools, "qa_eng_tools") {
+                        viewModel.navigateTo(ErpDestination.ENGINEERING_TOOLS)
                     }
                     QuickActionChip("GRN / Store", GvplIcons.Store, "qa_store") {
                         viewModel.navigateTo(ErpDestination.STORE)
@@ -192,10 +291,10 @@ fun DashboardScreen(
                     QuickActionChip("Outsource VC", GvplIcons.Outsource, "qa_vc") {
                         viewModel.navigateTo(ErpDestination.OUTSOURCE)
                     }
-                    QuickActionChip("QC / Hydro Test", GvplIcons.PressureGauge, "qa_qc") {
+                    QuickActionChip("QC / Hydro", GvplIcons.PressureGauge, "qa_qc") {
                         viewModel.navigateTo(ErpDestination.QUALITY_NDT)
                     }
-                    QuickActionChip("Packing & Dispatch", GvplIcons.PackingDispatch, "qa_dispatch") {
+                    QuickActionChip("Dispatch", GvplIcons.PackingDispatch, "qa_dispatch") {
                         viewModel.navigateTo(ErpDestination.PACKING_DISPATCH)
                     }
                     QuickActionChip("AI Brief", GvplIcons.AiAssistant, "qa_ai") {
@@ -217,7 +316,7 @@ fun DashboardScreen(
                         value = ErpFormatters.count(kpis.totalOrders),
                         subtitle = "${prcs.count { it.status == "IN_PROGRESS" }} active on shop floor",
                         icon = GvplIcons.Production,
-                        accentColor = GvplRoyalBlue,
+                        accentColor = t.accentPrimary,
                         modifier = Modifier.weight(1f),
                         onClick = { viewModel.navigateTo(ErpDestination.PRODUCTION) }
                     )
@@ -226,7 +325,7 @@ fun DashboardScreen(
                         value = ErpFormatters.inrCompact(kpis.orderAvgValue),
                         subtitle = "FY ${company.financialYear} mean order",
                         icon = GvplIcons.Purchase,
-                        accentColor = GvplRoyalBlue,
+                        accentColor = t.accentPrimary,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -239,7 +338,7 @@ fun DashboardScreen(
                         value = ErpFormatters.pct(kpis.conversionRatePct),
                         subtitle = "Active + Completed PRCs",
                         icon = GvplIcons.Check,
-                        accentColor = ForestGreen,
+                        accentColor = t.successInk,
                         modifier = Modifier.weight(1f)
                     )
                     KpiTile(
@@ -247,7 +346,7 @@ fun DashboardScreen(
                         value = ErpFormatters.count(kpis.delayDispatchCount),
                         subtitle = "Requires expediting",
                         icon = GvplIcons.AlertTriangle,
-                        accentColor = if (kpis.delayDispatchCount > 0) MutedCrimson else ForestGreen,
+                        accentColor = if (kpis.delayDispatchCount > 0) t.dangerInk else t.successInk,
                         modifier = Modifier.weight(1f),
                         onClick = { viewModel.navigateTo(ErpDestination.PACKING_DISPATCH) }
                     )
@@ -261,7 +360,7 @@ fun DashboardScreen(
                         value = ErpFormatters.inrCompact(kpis.inventoryValue),
                         subtitle = "${items.size} tracked SKUs & BOMs",
                         icon = GvplIcons.Store,
-                        accentColor = GvplRoyalBlue,
+                        accentColor = t.accentPrimary,
                         modifier = Modifier.weight(1f),
                         onClick = { viewModel.navigateTo(ErpDestination.STORE) }
                     )
@@ -270,7 +369,7 @@ fun DashboardScreen(
                         value = ErpFormatters.pct(kpis.demandVsInventoryPct),
                         subtitle = "${items.count { it.netShortage > 0 }} items with MRP shortage",
                         icon = GvplIcons.ItemMaster,
-                        accentColor = WarmAmber,
+                        accentColor = t.warningInk,
                         modifier = Modifier.weight(1f),
                         onClick = { viewModel.navigateTo(ErpDestination.ITEM_MASTER) }
                     )
@@ -284,7 +383,7 @@ fun DashboardScreen(
                         value = ErpFormatters.pct(kpis.oeePct),
                         subtitle = "Availability x Perf x Quality",
                         icon = GvplIcons.ValveProcess,
-                        accentColor = ForestGreen,
+                        accentColor = t.successInk,
                         modifier = Modifier.weight(1f)
                     )
                     KpiTile(
@@ -292,7 +391,7 @@ fun DashboardScreen(
                         value = ErpFormatters.pct(kpis.defectRatePct),
                         subtitle = "Outsource pending: ${ErpFormatters.qty(kpis.totalPendingOutsource)}",
                         icon = GvplIcons.QualityNdt,
-                        accentColor = if (kpis.defectRatePct > 3.0) MutedCrimson else ForestGreen,
+                        accentColor = if (kpis.defectRatePct > 3.0) t.dangerInk else t.successInk,
                         modifier = Modifier.weight(1f),
                         onClick = { viewModel.navigateTo(ErpDestination.QUALITY_NDT) }
                     )
@@ -308,16 +407,16 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Sales & Order Value Analysis (Apr - Mar)",
                             style = MaterialTheme.typography.titleMedium,
-                            color = DeepCharcoalInk
+                            color = t.textPrimary
                         )
                         Text(
                             text = "Derived from live Firestore PRC & sales order book",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MutedSlateInk
+                            color = t.textSecondary
                         )
                     }
                     StatusBadge(label = "FY ${company.financialYear}", tone = BadgeTone.INFO)
@@ -341,12 +440,12 @@ fun DashboardScreen(
                         Text(
                             text = "Process Analysis & Stage Workload",
                             style = MaterialTheme.typography.titleMedium,
-                            color = DeepCharcoalInk
+                            color = t.textPrimary
                         )
                         Text(
                             text = "Live Pending QC, Pending Qty, and Stage Stock across valve processes",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MutedSlateInk
+                            color = t.textSecondary
                         )
                     }
                     OutlinedButton(
@@ -355,56 +454,55 @@ fun DashboardScreen(
                             .heightIn(min = 40.dp)
                             .testTag("dashboard_stage_filter_btn"),
                         shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, StructuralBorder),
+                        border = BorderStroke(1.dp, t.border),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = if (stageFilter == "ACTIVE") "Show All 21" else "Active Only",
                             style = MaterialTheme.typography.labelSmall,
-                            color = DeepCharcoalInk
+                            color = t.textPrimary
                         )
                     }
                 }
-                HorizontalDivider(color = StructuralBorder)
-                // Header Row
+                HorizontalDivider(color = t.border)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(TableHeaderSurface)
+                        .background(t.headerSurface)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "Process Stage",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = DeepCharcoalInk,
+                        color = t.textPrimary,
                         modifier = Modifier.weight(1.9f)
                     )
                     Text(
                         text = "Pend. QC",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = DeepCharcoalInk,
+                        color = t.textPrimary,
                         modifier = Modifier.weight(0.75f)
                     )
                     Text(
                         text = "Pending",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = DeepCharcoalInk,
+                        color = t.textPrimary,
                         modifier = Modifier.weight(0.75f)
                     )
                     Text(
                         text = "Stock",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = DeepCharcoalInk,
+                        color = t.textPrimary,
                         modifier = Modifier.weight(0.75f)
                     )
                 }
-                HorizontalDivider(color = StructuralBorder)
+                HorizontalDivider(color = t.border)
                 visibleStages.forEachIndexed { idx, row ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (idx % 2 == 0) CrispCardSurface else SubtleRowStripe)
+                            .background(if (idx % 2 == 0) t.cardSurface else t.rowStripe)
                             .clickable { viewModel.navigateTo(ErpDestination.PRODUCTION) }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -417,13 +515,13 @@ fun DashboardScreen(
                             Icon(
                                 imageVector = GvplIcons.forProcessStage(row.stageName),
                                 contentDescription = null,
-                                tint = GvplRoyalBlue,
+                                tint = t.accentPrimary,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = row.stageName,
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                color = DeepCharcoalInk,
+                                color = t.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -431,24 +529,24 @@ fun DashboardScreen(
                         Text(
                             text = ErpFormatters.qty(row.pendingQc),
                             style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
-                            color = if (row.pendingQc > 0) WarmAmber else MutedSlateInk,
+                            color = if (row.pendingQc > 0) t.warningInk else t.textSecondary,
                             modifier = Modifier.weight(0.75f)
                         )
                         Text(
                             text = ErpFormatters.qty(row.pendingQty),
                             style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
-                            color = if (row.pendingQty > 0) GvplRoyalBlue else MutedSlateInk,
+                            color = if (row.pendingQty > 0) t.accentPrimary else t.textSecondary,
                             modifier = Modifier.weight(0.75f)
                         )
                         Text(
                             text = ErpFormatters.qty(row.stockQty),
                             style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
-                            color = if (row.stockQty > 0) ForestGreen else MutedSlateInk,
+                            color = if (row.stockQty > 0) t.successInk else t.textSecondary,
                             modifier = Modifier.weight(0.75f)
                         )
                     }
                     if (idx < visibleStages.lastIndex) {
-                        HorizontalDivider(color = StructuralBorder.copy(alpha = 0.6f))
+                        HorizontalDivider(color = t.border.copy(alpha = 0.6f))
                     }
                 }
             }
@@ -463,14 +561,15 @@ private fun QuickActionChip(
     tag: String,
     onClick: () -> Unit
 ) {
+    val t = LocalGvplTheme.current
     Surface(
         modifier = Modifier
             .heightIn(min = 44.dp)
             .clickable(onClick = onClick)
             .testTag(tag),
         shape = RoundedCornerShape(6.dp),
-        color = GvplBlueContainer,
-        border = BorderStroke(1.dp, GvplBlueBorder)
+        color = t.accentContainer,
+        border = BorderStroke(1.dp, t.accentBorder)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -480,13 +579,13 @@ private fun QuickActionChip(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = GvplRoyalBlue,
+                tint = t.accentPrimary,
                 modifier = Modifier.size(16.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = GvplRoyalBlue
+                color = t.accentPrimary
             )
         }
     }

@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.gvplnexuserp.qxmrkv"
     minSdk = 24
     targetSdk = 36
-    versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 200
-    versionName = (project.findProperty("appVersionName") as? String) ?: "2.0.0"
+    versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 210
+    versionName = (project.findProperty("appVersionName") as? String) ?: "2.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

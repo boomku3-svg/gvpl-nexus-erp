@@ -111,6 +111,7 @@ import com.example.ui.screens.AuthSignInScreen
 import com.example.ui.screens.ConfigurationScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EngineeringToolsScreen
+import com.example.ui.screens.GlobalErpSearchDialog
 import com.example.ui.screens.InAppUpdateModalDialog
 import com.example.ui.screens.ItemMasterScreen
 import com.example.ui.screens.OperationsLogScreen
@@ -575,6 +576,7 @@ private fun AdaptiveErpShell(
 
     var showQrScanner by remember { mutableStateOf(false) }
     var showAiAssistant by remember { mutableStateOf(false) }
+    var showGlobalSearch by remember { mutableStateOf(false) }
     var qrLookupQuery by remember { mutableStateOf("") }
     var showFyDropdown by remember { mutableStateOf(false) }
     var desktopSidebarExpanded by remember(appSettings.pcSidebarDefaultOpen) {
@@ -877,7 +879,9 @@ private fun AdaptiveErpShell(
                         ErpDestination.DASHBOARD -> DashboardScreen(
                             viewModel = viewModel,
                             onOpenAiAssistant = { showAiAssistant = true },
-                            onOpenQrScanner = { showQrScanner = true }
+                            onOpenQrScanner = { showQrScanner = true },
+                            onOpenGlobalSearch = { showGlobalSearch = true },
+                            onCheckUpdatesNow = onCheckUpdatesNow
                         )
                         ErpDestination.ALERTS_CENTER -> SmartAlertsScreen(
                             viewModel = viewModel,
@@ -995,6 +999,14 @@ private fun AdaptiveErpShell(
             viewModel = viewModel,
             onOpenSettings = { viewModel.navigateTo(ErpDestination.AI_SETTINGS) },
             onDismiss = { showAiAssistant = false }
+        )
+    }
+
+    if (showGlobalSearch) {
+        GlobalErpSearchDialog(
+            viewModel = viewModel,
+            onNavigate = { dest -> viewModel.navigateTo(dest) },
+            onDismiss = { showGlobalSearch = false }
         )
     }
 }

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -10,10 +11,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -24,8 +31,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.ui.icons.GvplIcons
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
@@ -96,6 +106,7 @@ fun EngineeringToolsScreen() {
                 options = listOf(
                     "WEIGHT" to "Alloy Weight & Cost",
                     "PRESSURE" to "API 598 Test Pressure",
+                    "COSTING" to "Valve Costing & Quote",
                     "CONVERTER" to "Unit & GST Converter"
                 ),
                 selectedKey = activeTab,
@@ -107,6 +118,7 @@ fun EngineeringToolsScreen() {
         when (activeTab) {
             "WEIGHT" -> item { AlloyWeightCalculatorCard() }
             "PRESSURE" -> item { Api598PressureLookupCard() }
+            "COSTING" -> item { ValveCostEstimatorCard() }
             "CONVERTER" -> {
                 item { IndustrialUnitConverterCard() }
                 item { GstCalculatorCard() }
@@ -484,3 +496,154 @@ private fun GstCalculatorCard() {
         }
     }
 }
+
+@Composable
+private fun ValveCostEstimatorCard() {
+    val t = LocalGvplTheme.current
+    val context = LocalContext.current
+
+    var valveType by remember { mutableStateOf("Forged Gate Valve") }
+    var valveSize by remember { mutableStateOf("2\"") }
+    var pressureClass by remember { mutableStateOf("800#") }
+    var bodyMaterial by remember { mutableStateOf("ASTM A105") }
+    var batchQtyText by remember { mutableStateOf("25") }
+    var rmCostText by remember { mutableStateOf("1450") }
+    var machiningCostText by remember { mutableStateOf("620") }
+    var trimTestingCostText by remember { mutableStateOf("380") }
+    var overheadPctText by remember { mutableStateOf("12") }
+    var marginPctText by remember { mutableStateOf("18") }
+    var gstPctText by remember { mutableStateOf("18") }
+
+    val qty = batchQtyText.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 1.0
+    val rm = rmCostText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val mach = machiningCostText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val trimTest = trimTestingCostText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val overheadPct = overheadPctText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val marginPct = marginPctText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val gstPct = gstPctText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 18.0
+
+    val directCost = rm + mach + trimTest
+    val mfgUnitCost = directCost * (1.0 + overheadPct / 100.0)
+    val sellUnitPrice = mfgUnitCost * (1.0 + marginPct / 100.0)
+    val unitProfit = sellUnitPrice - mfgUnitCost
+    val batchSubTotal = sellUnitPrice * qty
+    val batchGst = batchSubTotal * (gstPct / 100.0)
+    val batchGrandTotal = batchSubTotal + batchGst
+
+    GvplCard {
+        Text("Valve Manufacturing Cost & Quote Estimator", style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpDropdownField(
+                    label = "Valve Type",
+                    selectedValue = valveType,
+                    options = listOf("Forged Gate Valve", "Forged Globe Valve", "Forged Check Valve", "Cast Steel Gate", "Cast Steel Ball", "Cast Steel Globe"),
+                    onSelect = { valveType = it },
+                    modifier = Modifier.weight(1.3f)
+                )
+                ErpDropdownField(
+                    label = "Size",
+                    selectedValue = valveSize,
+                    options = VALVE_NPS_SIZES,
+                    onSelect = { valveSize = it },
+                    modifier = Modifier.weight(0.7f)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpDropdownField(
+                    label = "Class",
+                    selectedValue = pressureClass,
+                    options = PRESSURE_CLASSES,
+                    onSelect = { pressureClass = it },
+                    modifier = Modifier.weight(0.8f)
+                )
+                ErpDropdownField(
+                    label = "Body Material",
+                    selectedValue = bodyMaterial,
+                    options = listOf("ASTM A105", "ASTM A182 F316", "ASTM A182 F304", "ASTM A182 F11", "ASTM A216 WCB", "ASTM A351 CF8M"),
+                    onSelect = { bodyMaterial = it },
+                    modifier = Modifier.weight(1.2f)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(value = rmCostText, onValueChange = { rmCostText = it }, label = "RM / Forging Cost", modifier = Modifier.weight(1f))
+                ErpTextField(value = machiningCostText, onValueChange = { machiningCostText = it }, label = "CNC / VMC Cost", modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(value = trimTestingCostText, onValueChange = { trimTestingCostText = it }, label = "Trim + Hydro + Pack", modifier = Modifier.weight(1f))
+                ErpTextField(value = batchQtyText, onValueChange = { batchQtyText = it }, label = "Order Qty (Nos)", modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(value = overheadPctText, onValueChange = { overheadPctText = it }, label = "Overhead %", modifier = Modifier.weight(1f))
+                ErpTextField(value = marginPctText, onValueChange = { marginPctText = it }, label = "Margin %", modifier = Modifier.weight(1f))
+                ErpTextField(value = gstPctText, onValueChange = { gstPctText = it }, label = "GST %", modifier = Modifier.weight(0.8f))
+            }
+
+            HorizontalDivider(color = t.border)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricPill(
+                    label = "Unit Mfg Cost",
+                    value = ErpFormatters.inr(mfgUnitCost),
+                    modifier = Modifier.weight(1f)
+                )
+                MetricPill(
+                    label = "Quoted Unit Price",
+                    value = ErpFormatters.inr(sellUnitPrice),
+                    valueColor = t.accentPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricPill(
+                    label = "Unit Profit",
+                    value = ErpFormatters.inr(unitProfit),
+                    valueColor = t.successInk,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricPill(
+                    label = "Batch Total (+GST)",
+                    value = ErpFormatters.inrCompact(batchGrandTotal),
+                    valueColor = t.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            KeyValueLine("Batch Taxable Value (${qty.toInt()} Nos)", ErpFormatters.inr(batchSubTotal), isMono = true)
+            KeyValueLine("GST ($gstPct%)", ErpFormatters.inr(batchGst), isMono = true)
+            KeyValueLine("Net Quote Value", ErpFormatters.inr(batchGrandTotal), isMono = true)
+
+            Button(
+                onClick = {
+                    val quoteText = buildString {
+                        appendLine("*Ghanshyam Valves Pvt Ltd — Quick Valve Quotation*")
+                        appendLine("Item: $valveType | Size: $valveSize | Class: $pressureClass | Material: $bodyMaterial")
+                        appendLine("Quantity: ${qty.toInt()} Nos")
+                        appendLine("Unit Rate: ${ErpFormatters.inr(sellUnitPrice)} (Ex-Works Rajkot)")
+                        appendLine("Taxable Value: ${ErpFormatters.inr(batchSubTotal)}")
+                        appendLine("GST ($gstPct%): ${ErpFormatters.inr(batchGst)}")
+                        appendLine("Grand Total: ${ErpFormatters.inr(batchGrandTotal)}")
+                    }
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "GVPL Valve Quote — $valveType $valveSize $pressureClass")
+                        putExtra(Intent.EXTRA_TEXT, quoteText)
+                    }
+                    context.startActivity(Intent.createChooser(intent, "Share Valve Quotation"))
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("eng_share_valve_quote_btn"),
+                shape = RoundedCornerShape(6.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+            ) {
+                Icon(GvplIcons.ExportCsv, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Share Valve Quotation")
+            }
+        }
+    }
+}
+
