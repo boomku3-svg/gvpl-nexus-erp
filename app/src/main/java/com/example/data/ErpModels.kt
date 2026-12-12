@@ -1,0 +1,855 @@
+package com.example.data
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+object ErpConstants {
+    const val WORKSPACE_ID = "gvpl-main"
+    const val BOOTSTRAPPED_ADMIN_EMAIL = "boomku3@gmail.com"
+
+    val FINANCIAL_YEARS = listOf("26-27", "25-26")
+
+    val AI_MODELS = listOf(
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-flash-latest"
+    )
+
+    val PROCESS_STAGES = listOf(
+        "RM / Forging / Casting Inward",
+        "Cutting",
+        "Forging",
+        "Shot Blasting",
+        "Heat Treatment",
+        "Electro Polishing",
+        "Phosphating",
+        "Ruff Machining",
+        "Finish Machining",
+        "Drilling",
+        "VMC Machining",
+        "Welding",
+        "Radiography",
+        "MPI",
+        "UT",
+        "DP",
+        "PMI",
+        "Line Inspection",
+        "Final Inspection",
+        "Assembly",
+        "Testing"
+    )
+
+    val FORGED_VALVE_ROUTE = listOf(
+        "RM / Forging / Casting Inward",
+        "Cutting",
+        "Forging",
+        "Shot Blasting",
+        "Heat Treatment",
+        "Ruff Machining",
+        "Finish Machining",
+        "Drilling",
+        "VMC Machining",
+        "MPI",
+        "PMI",
+        "Line Inspection",
+        "Assembly",
+        "Testing",
+        "Final Inspection"
+    )
+
+    val CAST_VALVE_ROUTE = listOf(
+        "RM / Forging / Casting Inward",
+        "Shot Blasting",
+        "Radiography",
+        "UT",
+        "Ruff Machining",
+        "Finish Machining",
+        "Drilling",
+        "VMC Machining",
+        "Welding",
+        "DP",
+        "PMI",
+        "Assembly",
+        "Testing",
+        "Final Inspection"
+    )
+
+    val PERMISSION_MODULES = listOf(
+        "Configuration",
+        "Account Master",
+        "Item Master",
+        "User Master",
+        "Purchase",
+        "Store",
+        "Production",
+        "Quality & NDT",
+        "Packing & Dispatch"
+    )
+
+    val CONFIG_MASTER_TYPES = listOf(
+        "HSN" to "HSN Master",
+        "TAX" to "Tax Master",
+        "TAX_CLASS" to "Tax Class",
+        "EXPENSE" to "Expense Master",
+        "GROUP" to "Group Master",
+        "TRANSPORT" to "Transport",
+        "TERMS" to "Terms",
+        "TEST_TYPE" to "Test Type",
+        "CURRENCY" to "Currency Master",
+        "ITEM_CATEGORY" to "Item Category",
+        "MATERIAL_GRADE" to "Material Grade",
+        "SCRAP_GROUP" to "Scrap Group",
+        "MACHINE" to "Machine Master",
+        "GAUGE" to "Gauges & Instruments",
+        "USER_CATEGORY" to "User Category",
+        "DEPARTMENT" to "Departments",
+        "DESIGNATION" to "Designations",
+        "SHIFT" to "Shifts",
+        "PROCESS_STAGE" to "Process Master"
+    )
+}
+
+enum class ErpDestination(val title: String, val group: String) {
+    DASHBOARD("Dashboard", "Core"),
+    CONFIGURATION("Configuration", "Masters"),
+    ACCOUNT_MASTER("Account Master", "Masters"),
+    ITEM_MASTER("Item Master & BOMs", "Masters"),
+    USER_MASTER("User Master & RBAC", "Masters"),
+    PURCHASE("Purchase", "Supply Chain"),
+    STORE("Store & Inventory", "Supply Chain"),
+    PRODUCTION("Production (PRC)", "Manufacturing"),
+    OUTSOURCE("Outsource Challans", "Manufacturing"),
+    QUALITY_NDT("Quality, NDT & Testing", "Quality"),
+    PACKING_DISPATCH("Packing & Dispatch", "Logistics"),
+    AI_SETTINGS("AI Settings", "Intelligence")
+}
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WorkspaceMeta(
+    @DocumentId val id: String = "",
+    val name: String = "Ghanshyam Valves Private Limited",
+    val companyCode: String = "GVPL",
+    val financialYear: String = "26-27",
+    val ownerUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    val seeded: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class WorkspaceMember(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val empCode: String = "",
+    val displayName: String = "",
+    val email: String = "",
+    val role: String = "pending",
+    val department: String = "",
+    val designation: String = "",
+    val active: Boolean = false,
+    val permissions: Map<String, String> = emptyMap(),
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CompanyInfo(
+    @DocumentId val id: String = "",
+    val companyName: String = "Ghanshyam Valves Private Limited",
+    val slogan: String = "GVPL",
+    val contactPerson: String = "Mr. Hiren Korat",
+    val email: String = "sales@gevalves.in",
+    val phone: String = "9327907910",
+    val country: String = "India",
+    val state: String = "Gujarat",
+    val city: String = "Padavala - Rajkot",
+    val pincode: String = "360024",
+    val address: String = "Survey No. 707, Plot No. 1, Opp Captain Tractors, Veraval, Main Road, Padavala, Shapar, Gujarat",
+    val deliveryAddress: String = "Survey No. 707, Plot No. 1, Opp Captain Tractors, Veraval, Main Road, Padavala, Shapar, Gujarat",
+    val udyamRegNo: String = "UDYAM-GJ-20-0107365",
+    val cinNo: String = "U29100GJ2020PTC114820",
+    val msmeRegNo: String = "MSME-GJ-RJT-0107365",
+    val iecNo: String = "AAKCG2599R",
+    val gstin: String = "24AAKCG2599R1ZP",
+    val panNo: String = "AAKCG2599R",
+    val bankName: String = "HDFC Bank Ltd.",
+    val bankBranch: String = "Shapar Veraval Industrial Area, Rajkot",
+    val accountName: String = "Ghanshyam Valves Private Limited",
+    val accountNo: String = "50200048921044",
+    val ifscCode: String = "HDFC0004821",
+    val swiftCode: String = "HDFCINBBXXX",
+    val financialYear: String = "26-27",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ConfigMasterRecord(
+    @DocumentId val id: String = "",
+    val masterType: String = "HSN",
+    val code: String = "",
+    val name: String = "",
+    val subtitle: String = "",
+    val category: String = "",
+    val status: String = "ACTIVE",
+    val numericA: Double = 0.0,
+    val numericB: Double = 0.0,
+    val numericC: Double = 0.0,
+    val flagA: Boolean = false,
+    val flagB: Boolean = false,
+    val colorCode: String = "",
+    val refCode: String = "",
+    val details: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class EmployeeRecord(
+    @DocumentId val id: String = "",
+    val empCode: String = "",
+    val name: String = "",
+    val category: String = "Office Staff",
+    val department: String = "Administration",
+    val designation: String = "",
+    val shift: String = "Day Shift",
+    val phone: String = "",
+    val emergencyContact: String = "",
+    val email: String = "",
+    val joiningDate: String = "",
+    val gender: String = "Male",
+    val address: String = "",
+    val active: Boolean = true,
+    val linkedUid: String = "",
+    val role: String = "staff",
+    val permissions: Map<String, String> = emptyMap(),
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PartyRecord(
+    @DocumentId val id: String = "",
+    val partyType: String = "CUSTOMER",
+    val partyCode: String = "",
+    val companyName: String = "",
+    val contactPerson: String = "",
+    val designation: String = "",
+    val mobile: String = "",
+    val whatsapp: String = "",
+    val email: String = "",
+    val gstin: String = "",
+    val pan: String = "",
+    val creditDays: Int = 30,
+    val registrationType: String = "Registered",
+    val currency: String = "INR",
+    val distanceKm: Double = 0.0,
+    val country: String = "India",
+    val state: String = "Gujarat",
+    val city: String = "Rajkot",
+    val pincode: String = "360024",
+    val address: String = "",
+    val active: Boolean = true,
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ItemRecord(
+    @DocumentId val id: String = "",
+    val itemType: String = "FINISH_GOODS",
+    val itemCode: String = "",
+    val itemName: String = "",
+    val category: String = "",
+    val groupName: String = "",
+    val materialGrade: String = "",
+    val uom: String = "NOS",
+    val hsnCode: String = "84818030",
+    val gstPercent: Double = 18.0,
+    val price: Double = 0.0,
+    val weightKg: Double = 0.0,
+    val minStockQty: Double = 0.0,
+    val stockQty: Double = 0.0,
+    val wipQty: Double = 0.0,
+    val demandQty: Double = 0.0,
+    val poQty: Double = 0.0,
+    val pendingQcQty: Double = 0.0,
+    val mfgStatus: String = "Regular",
+    val makeBrand: String = "",
+    val packingType: String = "Box",
+    val bomSummary: String = "",
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val netShortage: Double
+        get() = maxOf(0.0, demandQty - (stockQty + wipQty + poQty + pendingQcQty))
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PurchaseDocRecord(
+    @DocumentId val id: String = "",
+    val docType: String = "PO",
+    val docNo: String = "",
+    val docDate: String = "",
+    val deliveryDate: String = "",
+    val partyName: String = "",
+    val gstin: String = "",
+    val refNo: String = "",
+    val itemName: String = "",
+    val uom: String = "NOS",
+    val orderQty: Double = 0.0,
+    val receiveQty: Double = 0.0,
+    val pendingQty: Double = 0.0,
+    val rate: Double = 0.0,
+    val discount: Double = 0.0,
+    val cgstPercent: Double = 9.0,
+    val sgstPercent: Double = 9.0,
+    val igstPercent: Double = 0.0,
+    val tcsAmount: Double = 0.0,
+    val tdsAmount: Double = 0.0,
+    val roundOff: Double = 0.0,
+    val subTotal: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val leadTimeDays: Int = 7,
+    val moq: Double = 1.0,
+    val status: String = "PENDING",
+    val lineItemsText: String = "",
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StoreTxnRecord(
+    @DocumentId val id: String = "",
+    val txnType: String = "GRN",
+    val docNo: String = "",
+    val txnDate: String = "",
+    val partyName: String = "",
+    val poNo: String = "",
+    val prcNo: String = "",
+    val challanInvNo: String = "",
+    val itemName: String = "",
+    val itemCategory: String = "",
+    val location: String = "Main Store",
+    val rack: String = "RM A-1",
+    val heatBatchNo: String = "",
+    val qty: Double = 0.0,
+    val stockBefore: Double = 0.0,
+    val price: Double = 0.0,
+    val returnable: Boolean = false,
+    val finalStore: Boolean = false,
+    val issuedTo: String = "",
+    val status: String = "COMPLETED",
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PrcRecord(
+    @DocumentId val id: String = "",
+    val prcNo: String = "",
+    val prcDate: String = "",
+    val targetDate: String = "",
+    val customerName: String = "SELF",
+    val soNo: String = "",
+    val custPoNo: String = "",
+    val productName: String = "",
+    val valveCategory: String = "FORGED",
+    val mfgRoute: String = "REGULAR",
+    val batchNo: String = "",
+    val heatNo: String = "",
+    val qty: Double = 0.0,
+    val completedQty: Double = 0.0,
+    val rejectedQty: Double = 0.0,
+    val currentStage: String = "Cutting",
+    val pendingQcQty: Double = 0.0,
+    val stageStockQty: Double = 0.0,
+    val status: String = "PLANNING",
+    val revisionNo: String = "R0",
+    val instruction: String = "",
+    val orderValue: Double = 0.0,
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ProcessLogRecord(
+    @DocumentId val id: String = "",
+    val prcId: String = "",
+    val prcNo: String = "",
+    val productName: String = "",
+    val batchNo: String = "",
+    val stageName: String = "Cutting",
+    val processFrom: String = "",
+    val nextStage: String = "",
+    val actionType: String = "ACCEPT",
+    val logDate: String = "",
+    val acceptedQty: Double = 0.0,
+    val rejectedQty: Double = 0.0,
+    val pendingQty: Double = 0.0,
+    val operatorName: String = "",
+    val machineName: String = "",
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class OutsourceChallanRecord(
+    @DocumentId val id: String = "",
+    val challanNo: String = "",
+    val challanDate: String = "",
+    val deliveryDate: String = "",
+    val vendorName: String = "",
+    val prcNo: String = "",
+    val productName: String = "",
+    val processName: String = "Cutting",
+    val batchNo: String = "",
+    val challanQty: Double = 0.0,
+    val okQty: Double = 0.0,
+    val rejQty: Double = 0.0,
+    val wpReturnQty: Double = 0.0,
+    val pendingQty: Double = 0.0,
+    val rate: Double = 0.0,
+    val materialWeight: Double = 0.0,
+    val materialPrice: Double = 0.0,
+    val preProcessCost: Double = 0.0,
+    val materialValue: Double = 0.0,
+    val transportName: String = "",
+    val vehicleNo: String = "",
+    val status: String = "PENDING",
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class QcRecord(
+    @DocumentId val id: String = "",
+    val reportNo: String = "",
+    val inspectionDate: String = "",
+    val prcNo: String = "",
+    val batchNo: String = "",
+    val heatNo: String = "",
+    val productName: String = "",
+    val customerName: String = "",
+    val testCategory: String = "HYDRO_PNEUMATIC",
+    val testMethod: String = "HYDROSTATIC_SHELL",
+    val standardSpec: String = "API 598 / ASME B16.34",
+    val shellPressureBar: Double = 207.0,
+    val seatPressureBar: Double = 152.0,
+    val pneumaticPressureBar: Double = 6.0,
+    val holdTimeSec: Int = 60,
+    val inspectedQty: Double = 0.0,
+    val acceptedQty: Double = 0.0,
+    val rejectedQty: Double = 0.0,
+    val inspectorName: String = "",
+    val result: String = "PASS",
+    val remarks: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DispatchRecord(
+    @DocumentId val id: String = "",
+    val dispatchNo: String = "",
+    val dispatchDate: String = "",
+    val targetDate: String = "",
+    val prcNo: String = "",
+    val customerName: String = "",
+    val soNo: String = "",
+    val invoiceNo: String = "",
+    val packingMaterial: String = "18*11*12 inch Box",
+    val boxCount: Int = 1,
+    val totalQty: Double = 0.0,
+    val netWeightKg: Double = 0.0,
+    val grossWeightKg: Double = 0.0,
+    val transportName: String = "CHAUDHARY PARCEL",
+    val vehicleNo: String = "",
+    val lrNo: String = "",
+    val boxDetailsText: String = "",
+    val status: String = "PACKING",
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+// Helper extensions for strict 1:1 rules-aligned create payloads (never include "id")
+fun CompanyInfo.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "companyName" to companyName,
+    "slogan" to slogan,
+    "contactPerson" to contactPerson,
+    "email" to email,
+    "phone" to phone,
+    "country" to country,
+    "state" to state,
+    "city" to city,
+    "pincode" to pincode,
+    "address" to address,
+    "deliveryAddress" to deliveryAddress,
+    "udyamRegNo" to udyamRegNo,
+    "cinNo" to cinNo,
+    "msmeRegNo" to msmeRegNo,
+    "iecNo" to iecNo,
+    "gstin" to gstin,
+    "panNo" to panNo,
+    "bankName" to bankName,
+    "bankBranch" to bankBranch,
+    "accountName" to accountName,
+    "accountNo" to accountNo,
+    "ifscCode" to ifscCode,
+    "swiftCode" to swiftCode,
+    "financialYear" to financialYear,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun ConfigMasterRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "masterType" to masterType,
+    "code" to code,
+    "name" to name,
+    "subtitle" to subtitle,
+    "category" to category,
+    "status" to status,
+    "numericA" to numericA,
+    "numericB" to numericB,
+    "numericC" to numericC,
+    "flagA" to flagA,
+    "flagB" to flagB,
+    "colorCode" to colorCode,
+    "refCode" to refCode,
+    "details" to details,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun EmployeeRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "empCode" to empCode,
+    "name" to name,
+    "category" to category,
+    "department" to department,
+    "designation" to designation,
+    "shift" to shift,
+    "phone" to phone,
+    "emergencyContact" to emergencyContact,
+    "email" to email,
+    "joiningDate" to joiningDate,
+    "gender" to gender,
+    "address" to address,
+    "active" to active,
+    "linkedUid" to linkedUid,
+    "role" to role,
+    "permissions" to permissions,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun PartyRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "partyType" to partyType,
+    "partyCode" to partyCode,
+    "companyName" to companyName,
+    "contactPerson" to contactPerson,
+    "designation" to designation,
+    "mobile" to mobile,
+    "whatsapp" to whatsapp,
+    "email" to email,
+    "gstin" to gstin,
+    "pan" to pan,
+    "creditDays" to creditDays,
+    "registrationType" to registrationType,
+    "currency" to currency,
+    "distanceKm" to distanceKm,
+    "country" to country,
+    "state" to state,
+    "city" to city,
+    "pincode" to pincode,
+    "address" to address,
+    "active" to active,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun ItemRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "itemType" to itemType,
+    "itemCode" to itemCode,
+    "itemName" to itemName,
+    "category" to category,
+    "groupName" to groupName,
+    "materialGrade" to materialGrade,
+    "uom" to uom,
+    "hsnCode" to hsnCode,
+    "gstPercent" to gstPercent,
+    "price" to price,
+    "weightKg" to weightKg,
+    "minStockQty" to minStockQty,
+    "stockQty" to stockQty,
+    "wipQty" to wipQty,
+    "demandQty" to demandQty,
+    "poQty" to poQty,
+    "pendingQcQty" to pendingQcQty,
+    "mfgStatus" to mfgStatus,
+    "makeBrand" to makeBrand,
+    "packingType" to packingType,
+    "bomSummary" to bomSummary,
+    "remark" to remark,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun PurchaseDocRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "docType" to docType,
+    "docNo" to docNo,
+    "docDate" to docDate,
+    "deliveryDate" to deliveryDate,
+    "partyName" to partyName,
+    "gstin" to gstin,
+    "refNo" to refNo,
+    "itemName" to itemName,
+    "uom" to uom,
+    "orderQty" to orderQty,
+    "receiveQty" to receiveQty,
+    "pendingQty" to pendingQty,
+    "rate" to rate,
+    "discount" to discount,
+    "cgstPercent" to cgstPercent,
+    "sgstPercent" to sgstPercent,
+    "igstPercent" to igstPercent,
+    "tcsAmount" to tcsAmount,
+    "tdsAmount" to tdsAmount,
+    "roundOff" to roundOff,
+    "subTotal" to subTotal,
+    "netAmount" to netAmount,
+    "leadTimeDays" to leadTimeDays,
+    "moq" to moq,
+    "status" to status,
+    "lineItemsText" to lineItemsText,
+    "remark" to remark,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun StoreTxnRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "txnType" to txnType,
+    "docNo" to docNo,
+    "txnDate" to txnDate,
+    "partyName" to partyName,
+    "poNo" to poNo,
+    "prcNo" to prcNo,
+    "challanInvNo" to challanInvNo,
+    "itemName" to itemName,
+    "itemCategory" to itemCategory,
+    "location" to location,
+    "rack" to rack,
+    "heatBatchNo" to heatBatchNo,
+    "qty" to qty,
+    "stockBefore" to stockBefore,
+    "price" to price,
+    "returnable" to returnable,
+    "finalStore" to finalStore,
+    "issuedTo" to issuedTo,
+    "status" to status,
+    "remark" to remark,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun PrcRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "prcNo" to prcNo,
+    "prcDate" to prcDate,
+    "targetDate" to targetDate,
+    "customerName" to customerName,
+    "soNo" to soNo,
+    "custPoNo" to custPoNo,
+    "productName" to productName,
+    "valveCategory" to valveCategory,
+    "mfgRoute" to mfgRoute,
+    "batchNo" to batchNo,
+    "heatNo" to heatNo,
+    "qty" to qty,
+    "completedQty" to completedQty,
+    "rejectedQty" to rejectedQty,
+    "currentStage" to currentStage,
+    "pendingQcQty" to pendingQcQty,
+    "stageStockQty" to stageStockQty,
+    "status" to status,
+    "revisionNo" to revisionNo,
+    "instruction" to instruction,
+    "orderValue" to orderValue,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun ProcessLogRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "prcId" to prcId,
+    "prcNo" to prcNo,
+    "productName" to productName,
+    "batchNo" to batchNo,
+    "stageName" to stageName,
+    "processFrom" to processFrom,
+    "nextStage" to nextStage,
+    "actionType" to actionType,
+    "logDate" to logDate,
+    "acceptedQty" to acceptedQty,
+    "rejectedQty" to rejectedQty,
+    "pendingQty" to pendingQty,
+    "operatorName" to operatorName,
+    "machineName" to machineName,
+    "remark" to remark,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun OutsourceChallanRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "challanNo" to challanNo,
+    "challanDate" to challanDate,
+    "deliveryDate" to deliveryDate,
+    "vendorName" to vendorName,
+    "prcNo" to prcNo,
+    "productName" to productName,
+    "processName" to processName,
+    "batchNo" to batchNo,
+    "challanQty" to challanQty,
+    "okQty" to okQty,
+    "rejQty" to rejQty,
+    "wpReturnQty" to wpReturnQty,
+    "pendingQty" to pendingQty,
+    "rate" to rate,
+    "materialWeight" to materialWeight,
+    "materialPrice" to materialPrice,
+    "preProcessCost" to preProcessCost,
+    "materialValue" to materialValue,
+    "transportName" to transportName,
+    "vehicleNo" to vehicleNo,
+    "status" to status,
+    "remark" to remark,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun QcRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "reportNo" to reportNo,
+    "inspectionDate" to inspectionDate,
+    "prcNo" to prcNo,
+    "batchNo" to batchNo,
+    "heatNo" to heatNo,
+    "productName" to productName,
+    "customerName" to customerName,
+    "testCategory" to testCategory,
+    "testMethod" to testMethod,
+    "standardSpec" to standardSpec,
+    "shellPressureBar" to shellPressureBar,
+    "seatPressureBar" to seatPressureBar,
+    "pneumaticPressureBar" to pneumaticPressureBar,
+    "holdTimeSec" to holdTimeSec,
+    "inspectedQty" to inspectedQty,
+    "acceptedQty" to acceptedQty,
+    "rejectedQty" to rejectedQty,
+    "inspectorName" to inspectorName,
+    "result" to result,
+    "remarks" to remarks,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun DispatchRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "dispatchNo" to dispatchNo,
+    "dispatchDate" to dispatchDate,
+    "targetDate" to targetDate,
+    "prcNo" to prcNo,
+    "customerName" to customerName,
+    "soNo" to soNo,
+    "invoiceNo" to invoiceNo,
+    "packingMaterial" to packingMaterial,
+    "boxCount" to boxCount,
+    "totalQty" to totalQty,
+    "netWeightKg" to netWeightKg,
+    "grossWeightKg" to grossWeightKg,
+    "transportName" to transportName,
+    "vehicleNo" to vehicleNo,
+    "lrNo" to lrNo,
+    "boxDetailsText" to boxDetailsText,
+    "status" to status,
+    "remark" to remark,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)

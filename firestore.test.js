@@ -1,0 +1,359 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const WORKSPACE_ID = "gvpl-main";
+const ADMIN_UID = "admin_uid_001";
+const STAFF_UID = "staff_uid_002";
+const VIEWER_UID = "viewer_uid_003";
+const OUTSIDER_UID = "outsider_uid_999";
+
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+function adminContext() {
+  return testEnv.authenticatedContext(ADMIN_UID, {
+    email: "boomku3@gmail.com",
+    email_verified: true,
+  });
+}
+
+function spoofedAdminContext() {
+  return testEnv.authenticatedContext(OUTSIDER_UID, {
+    email: "boomku3@gmail.com",
+    email_verified: false,
+  });
+}
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+async function seedMembers() {
+  const now = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("workspaces").doc(WORKSPACE_ID).set({
+      name: "Ghanshyam Valves Private Limited",
+      companyCode: "GVPL",
+      financialYear: "26-27",
+      ownerUid: ADMIN_UID,
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      seeded: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(STAFF_UID).set({
+      uid: STAFF_UID,
+      empCode: "GVPL1012",
+      displayName: "Jaydip QC",
+      email: "jaydip@gevalves.in",
+      role: "qc",
+      department: "Quality",
+      designation: "Sr. QC Engineer",
+      active: true,
+      permissions: { production: "RW", quality: "RWMDA" },
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(VIEWER_UID).set({
+      uid: VIEWER_UID,
+      empCode: "GVPL1099",
+      displayName: "Audit Viewer",
+      email: "audit@gevalves.in",
+      role: "viewer",
+      department: "Administration",
+      designation: "Auditor",
+      active: true,
+      permissions: { dashboard: "R" },
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+}
+
+test("Unauthenticated user cannot read or write workspace collections", async () => {
+  await seedMembers();
+  const db = testEnv.unauthenticatedContext().firestore();
+  await assertFails(db.collection("workspaces").doc(WORKSPACE_ID).get());
+  await assertFails(
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("prcs")
+      .where("memberUids", "array-contains", ADMIN_UID).get()
+  );
+  await assertFails(
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").doc("prc_1").set({
+      prcNo: "PRC/26-27/1",
+      prcDate: "12-12-2026",
+      targetDate: "20-12-2026",
+      customerName: "SELF",
+      productName: "25MM GATE VALVE",
+      valveCategory: "FORGED",
+      currentStage: "Cutting",
+      status: "PLANNING",
+      memberUids: [ADMIN_UID],
+      createdBy: ADMIN_UID,
+      createdAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+
+test("Email spoofing with email_verified=false is denied admin access", async () => {
+  const db = spoofedAdminContext().firestore();
+  const now = new Date(Date.now() - 1000);
+  await assertFails(
+    db.collection("workspaces").doc(WORKSPACE_ID).set({
+      name: "Spoofed",
+      companyCode: "GVPL",
+      financialYear: "26-27",
+      ownerUid: OUTSIDER_UID,
+      memberUids: [OUTSIDER_UID],
+      seeded: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Self-registration only allows pending inactive member role; rejects role escalation", async () => {
+  await seedMembers();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // Allowed: pending + inactive self-request
+  await assertSucceeds(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(OUTSIDER_UID).set({
+      uid: OUTSIDER_UID,
+      displayName: "New Staff",
+      email: "newstaff@gevalves.in",
+      role: "pending",
+      active: false,
+      memberUids: [OUTSIDER_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Denied: self-assigning admin or active staff
+  await assertFails(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc("fake_self").set({
+      uid: "fake_self",
+      displayName: "Hacker",
+      email: "hack@example.com",
+      role: "admin",
+      active: true,
+      memberUids: [OUTSIDER_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Bootstrapped admin can create workspace, PRC, QC, Dispatch and query via memberUids", async () => {
+  const db = adminContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    db.collection("workspaces").doc(WORKSPACE_ID).set({
+      name: "Ghanshyam Valves Private Limited",
+      companyCode: "GVPL",
+      financialYear: "26-27",
+      ownerUid: ADMIN_UID,
+      memberUids: [ADMIN_UID],
+      seeded: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Create PRC matching Kotlin write map (no 'id' field)
+  await assertSucceeds(
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").doc("prc_16").set({
+      prcNo: "PRC/26-27/16",
+      prcDate: "11-12-2026",
+      targetDate: "25-12-2026",
+      customerName: "HAWA ENGINEERS LTD.",
+      productName: "15MM RB GATE VALVE 800# A-105 SOCKET WELD",
+      valveCategory: "FORGED",
+      mfgRoute: "FORGED_VALVE",
+      batchNo: "C9002",
+      qty: 102,
+      completedQty: 0,
+      rejectedQty: 0,
+      currentStage: "Cutting",
+      pendingQcQty: 0,
+      stageStockQty: 10,
+      status: "IN_PROGRESS",
+      orderValue: 185000,
+      memberUids: [ADMIN_UID],
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Partial update succeeds
+  await assertSucceeds(
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").doc("prc_16").update({
+      currentStage: "Forging",
+      completedQty: 50,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Matching Kotlin repository query succeeds
+  await assertSucceeds(
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("prcs")
+      .where("memberUids", "array-contains", ADMIN_UID).get()
+  );
+
+  // Unfiltered query fails
+  await assertFails(
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").get()
+  );
+});
+
+test("Shadow/ghost field, @DocumentId 'id' key, and future timestamps are rejected", async () => {
+  await seedMembers();
+  const db = adminContext().firestore();
+  const now = new Date(Date.now() - 2000);
+  const future = new Date(Date.now() + 60000);
+
+  // Ghost field rejected
+  await assertFails(
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("item_ghost").set({
+      itemType: "FINISH_GOODS",
+      itemName: "25MM GLOBE VALVE",
+      uom: "NOS",
+      ghostField: true,
+      memberUids: [ADMIN_UID],
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Explicit 'id' field rejected
+  await assertFails(
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("item_id").set({
+      id: "item_id",
+      itemType: "FINISH_GOODS",
+      itemName: "25MM GLOBE VALVE",
+      uom: "NOS",
+      memberUids: [ADMIN_UID],
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Future timestamp rejected
+  await assertFails(
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("item_future").set({
+      itemType: "FINISH_GOODS",
+      itemName: "25MM GLOBE VALVE",
+      uom: "NOS",
+      memberUids: [ADMIN_UID],
+      createdBy: ADMIN_UID,
+      createdAt: future,
+      updatedAt: future,
+    })
+  );
+});
+
+test("Role enforcement: QC staff can log QC tests; Viewer can read but cannot write; Outsider is denied", async () => {
+  await seedMembers();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("qc_1").set({
+      reportNo: "QC/26-27/101",
+      inspectionDate: "12-12-2026",
+      prcNo: "PRC/26-27/6",
+      batchNo: "C9002",
+      heatNo: "HT-A105-99",
+      productName: "15MM RB GATE VALVE 800# A-105",
+      customerName: "HAWA ENGINEERS LTD.",
+      testCategory: "HYDRO_PNEUMATIC",
+      testMethod: "HYDROSTATIC_SHELL",
+      standardSpec: "API 598",
+      shellPressureBar: 207,
+      seatPressureBar: 152,
+      pneumaticPressureBar: 6,
+      holdTimeSec: 60,
+      inspectedQty: 102,
+      acceptedQty: 100,
+      rejectedQty: 2,
+      inspectorName: "Jaydip",
+      result: "PASS",
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Viewer can read shared QC record
+  await assertSucceeds(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records")
+      .where("memberUids", "array-contains", VIEWER_UID).get()
+  );
+
+  // Viewer cannot create QC record
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("qc_viewer").set({
+      reportNo: "QC/26-27/102",
+      inspectionDate: "12-12-2026",
+      prcNo: "PRC/26-27/6",
+      productName: "15MM RB GATE VALVE",
+      testCategory: "NDT",
+      testMethod: "MPI",
+      result: "PASS",
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Outsider cannot read or write QC record
+  await assertFails(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("qc_1").get()
+  );
+
+  // Staff cannot delete (admin-only delete)
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("qc_1").delete()
+  );
+});

@@ -1,0 +1,6 @@
+{
+  "name": "GVPL Nexus ERP",
+  "description": "Cloud-connected A-to-Z industrial valve manufacturing ERP for Ghanshyam Valves Pvt Ltd covering configuration, masters, purchase, store, PRC production, outsourcing, QC/NDT testing, packing, dispatch, and AI operational assistance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

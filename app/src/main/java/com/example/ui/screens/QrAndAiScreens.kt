@@ -1,0 +1,737 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ErpConstants
+import com.example.data.ErpDestination
+import com.example.services.PrintAndExportService
+import com.example.ui.components.BadgeTone
+import com.example.ui.components.GvplCard
+import com.example.ui.components.StatusBadge
+import com.example.ui.icons.GvplIcons
+import com.example.ui.theme.CrispCardSurface
+import com.example.ui.theme.DeepCharcoalInk
+import com.example.ui.theme.ForestGreen
+import com.example.ui.theme.ForestGreenBg
+import com.example.ui.theme.GvplBlueBorder
+import com.example.ui.theme.GvplBlueContainer
+import com.example.ui.theme.GvplRoyalBlue
+import com.example.ui.theme.MonoCodeStyle
+import com.example.ui.theme.MutedCrimson
+import com.example.ui.theme.MutedCrimsonBg
+import com.example.ui.theme.MutedSlateInk
+import com.example.ui.theme.SlatePaperBg
+import com.example.ui.theme.StructuralBorder
+import com.example.ui.theme.TableHeaderSurface
+import com.example.viewmodel.ErpViewModel
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.common.InputImage
+import java.util.concurrent.Executors
+
+@Composable
+fun QrScannerDialog(
+    onCodeResolved: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var hasPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var manualCode by remember { mutableStateOf("") }
+    var cameraError by remember { mutableStateOf<String?>(null) }
+
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasPermission = granted
+        if (!granted) {
+            cameraError = "Camera permission denied. Use manual PRC / Batch / Challan lookup below."
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasPermission) {
+            launcher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .widthIn(max = 560.dp),
+            shape = RoundedCornerShape(10.dp),
+            color = CrispCardSurface,
+            border = BorderStroke(1.dp, StructuralBorder)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(TableHeaderSurface)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(GvplIcons.QrScan, contentDescription = null, tint = GvplRoyalBlue, modifier = Modifier.size(20.dp))
+                        Text("QR & Barcode Lookup", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.testTag("qr_close_btn")) {
+                        Icon(GvplIcons.CloseX, contentDescription = "Close scanner", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
+                    }
+                }
+                HorizontalDivider(color = StructuralBorder)
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (hasPermission && cameraError == null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.5.dp, GvplRoyalBlue, RoundedCornerShape(8.dp))
+                                .background(DeepCharcoalInk),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CameraQrPreview(
+                                onQrScanned = { code -> onCodeResolved(code) },
+                                onCameraError = { err -> cameraError = err }
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(150.dp)
+                                    .border(2.dp, Color.White, RoundedCornerShape(8.dp))
+                            )
+                        }
+                        Text(
+                            text = "Point camera at a GVPL PRC travel sheet QR, Heat No. tag, or Outsource Challan barcode.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedSlateInk
+                        )
+                    } else {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(6.dp),
+                            color = TableHeaderSurface,
+                            border = BorderStroke(1.dp, StructuralBorder)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Camera Preview Unavailable", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
+                                Text(
+                                    text = cameraError ?: "Grant camera permission to scan QR labels, or type a PRC / Batch code manually below.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedSlateInk
+                                )
+                                if (!hasPermission) {
+                                    OutlinedButton(
+                                        onClick = { launcher.launch(Manifest.permission.CAMERA) },
+                                        modifier = Modifier.heightIn(min = 44.dp),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text("Request Camera Access")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = StructuralBorder)
+                    Text("Manual PRC / Batch / Challan Lookup", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
+                    OutlinedTextField(
+                        value = manualCode,
+                        onValueChange = { manualCode = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("qr_manual_input"),
+                        placeholder = { Text("e.g. PRC/26-27/001 or B-26-101") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(6.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = GvplRoyalBlue,
+                            unfocusedBorderColor = StructuralBorder
+                        )
+                    )
+                    Button(
+                        onClick = {
+                            if (manualCode.isNotBlank()) onCodeResolved(manualCode.trim())
+                        },
+                        enabled = manualCode.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("qr_manual_lookup_btn"),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                    ) {
+                        Text("Lookup PRC / Record")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalGetImage::class)
+@Composable
+private fun CameraQrPreview(
+    onQrScanned: (String) -> Unit,
+    onCameraError: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val executor = remember { Executors.newSingleThreadExecutor() }
+    val scanner = remember { BarcodeScanning.getClient() }
+    var scannedOnce by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            scanner.close()
+            executor.shutdown()
+        }
+    }
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            val previewView = PreviewView(ctx)
+            val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+            cameraProviderFuture.addListener({
+                try {
+                    val cameraProvider = cameraProviderFuture.get()
+                    val preview = Preview.Builder().build().also {
+                        it.surfaceProvider = previewView.surfaceProvider
+                    }
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    analysis.setAnalyzer(executor) { imageProxy ->
+                        val mediaImage = imageProxy.image
+                        if (mediaImage != null && !scannedOnce) {
+                            val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+                            scanner.process(image)
+                                .addOnSuccessListener { barcodes ->
+                                    val code = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue
+                                    if (!code.isNullOrBlank() && !scannedOnce) {
+                                        scannedOnce = true
+                                        onQrScanned(code)
+                                    }
+                                }
+                                .addOnCompleteListener { imageProxy.close() }
+                        } else {
+                            imageProxy.close()
+                        }
+                    }
+                    cameraProvider.unbindAll()
+                    cameraProvider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        analysis
+                    )
+                } catch (e: Exception) {
+                    onCameraError("Camera not available on this device (${e.localizedMessage ?: "no rear camera"}). Use manual entry below.")
+                }
+            }, ContextCompat.getMainExecutor(ctx))
+            previewView
+        }
+    )
+}
+
+@Composable
+fun AiSettingsScreen(
+    viewModel: ErpViewModel,
+    onOpenAiAssistant: () -> Unit
+) {
+    val settings by viewModel.aiSettings.collectAsStateWithLifecycle()
+    val testResult by viewModel.aiTestResult.collectAsStateWithLifecycle()
+    val isTesting by viewModel.aiTesting.collectAsStateWithLifecycle()
+
+    var apiKeyInput by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
+    var selectedModel by remember(settings.selectedModel) { mutableStateOf(settings.selectedModel) }
+    var showKey by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SlatePaperBg)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        GvplCard(contentPadding = PaddingValues(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Gemini AI Settings", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
+                    Text(
+                        "Store your personal Gemini API key locally on this device to power the GVPL Operational Assistant.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedSlateInk
+                    )
+                }
+                StatusBadge(
+                    label = if (settings.apiKey.isNotBlank()) "KEY SAVED" else "NO KEY",
+                    tone = if (settings.apiKey.isNotBlank()) BadgeTone.SUCCESS else BadgeTone.WARNING
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(
+                value = apiKeyInput,
+                onValueChange = { apiKeyInput = it },
+                label = { Text("Gemini API Key (AIza...)") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_api_key_input"),
+                singleLine = true,
+                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    OutlinedButton(
+                        onClick = { showKey = !showKey },
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .testTag("ai_toggle_key_visibility_btn"),
+                        shape = RoundedCornerShape(4.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        border = BorderStroke(1.dp, StructuralBorder)
+                    ) {
+                        Text(if (showKey) "Hide" else "Show", style = MaterialTheme.typography.labelSmall, color = DeepCharcoalInk)
+                    }
+                },
+                shape = RoundedCornerShape(6.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = GvplRoyalBlue,
+                    unfocusedBorderColor = StructuralBorder
+                )
+            )
+
+            Spacer(Modifier.height(14.dp))
+            Text("Select Gemini Model", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ErpConstants.AI_MODELS.forEach { modelName ->
+                    val isSelected = selectedModel == modelName
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedModel = modelName }
+                            .testTag("ai_model_${modelName.replace(".", "_")}"),
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (isSelected) GvplBlueContainer else CrispCardSurface,
+                        border = BorderStroke(1.dp, if (isSelected) GvplRoyalBlue else StructuralBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = { selectedModel = modelName },
+                                colors = RadioButtonDefaults.colors(selectedColor = GvplRoyalBlue)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = modelName,
+                                style = MonoCodeStyle.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium),
+                                color = if (isSelected) GvplRoyalBlue else DeepCharcoalInk
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { viewModel.saveAiSettings(apiKeyInput, selectedModel) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("ai_save_btn"),
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                ) {
+                    Text("Save")
+                }
+                OutlinedButton(
+                    onClick = {
+                        viewModel.saveAiSettings(apiKeyInput, selectedModel)
+                        viewModel.testAiConnection(apiKeyInput, selectedModel)
+                    },
+                    enabled = !isTesting && apiKeyInput.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .heightIn(min = 48.dp)
+                        .testTag("ai_test_connection_btn"),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, GvplRoyalBlue)
+                ) {
+                    if (isTesting) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = GvplRoyalBlue)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Testing...", color = GvplRoyalBlue)
+                    } else {
+                        Text("Test Connection", color = GvplRoyalBlue)
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        apiKeyInput = ""
+                        viewModel.clearAiApiKey()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("ai_clear_btn"),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, MutedCrimson)
+                ) {
+                    Text("Clear", color = MutedCrimson)
+                }
+            }
+
+            if (testResult != null) {
+                val res = testResult!!
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (res.success) ForestGreenBg else MutedCrimsonBg,
+                    border = BorderStroke(1.dp, if (res.success) ForestGreen.copy(alpha = 0.4f) else MutedCrimson.copy(alpha = 0.4f))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = if (res.success) "Connection Verified (${res.latencyMs} ms)" else "Connection Test Failed",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (res.success) ForestGreen else MutedCrimson
+                        )
+                        Text(
+                            text = res.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DeepCharcoalInk
+                        )
+                    }
+                }
+            }
+        }
+
+        GvplCard(contentPadding = PaddingValues(16.dp)) {
+            Text("GVPL Operational Assistant", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Analyze live Firestore PRCs, MRP shortages, pending jobwork challans, QC/NDT rejection rates, and draft shift handover or dispatch notes.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedSlateInk
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = onOpenAiAssistant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("open_ai_assistant_from_settings_btn"),
+                shape = RoundedCornerShape(6.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+            ) {
+                Icon(GvplIcons.AiAssistant, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Open Operational Assistant")
+            }
+        }
+    }
+}
+
+@Composable
+fun AiAssistantDialog(
+    viewModel: ErpViewModel,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val settings by viewModel.aiSettings.collectAsStateWithLifecycle()
+    val messages by viewModel.aiMessages.collectAsStateWithLifecycle()
+    val isGenerating by viewModel.aiGenerating.collectAsStateWithLifecycle()
+    val company by viewModel.companyInfo.collectAsStateWithLifecycle()
+
+    var promptInput by remember { mutableStateOf("") }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp)
+                .widthIn(max = 660.dp)
+                .heightIn(min = 420.dp, max = 720.dp),
+            shape = RoundedCornerShape(10.dp),
+            color = CrispCardSurface,
+            border = BorderStroke(1.dp, StructuralBorder)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(TableHeaderSurface)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("GVPL Operational Assistant", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
+                        Text("Model: ${settings.selectedModel} | Grounded in live Firestore ERP data", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenSettings()
+                            },
+                            modifier = Modifier.heightIn(min = 40.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("Settings", style = MaterialTheme.typography.labelSmall, color = GvplRoyalBlue)
+                        }
+                        IconButton(onClick = onDismiss, modifier = Modifier.testTag("ai_dialog_close_btn")) {
+                            Icon(GvplIcons.CloseX, contentDescription = "Close assistant", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                HorizontalDivider(color = StructuralBorder)
+
+                // Quick Brief Chips
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        "Summarize Active PRCs & Shop-Floor Bottlenecks",
+                        "MRP Shortage & Procurement Action Plan",
+                        "QC / NDT Rejection & Hydrostatic Test Summary",
+                        "Draft Shift Handover & Dispatch Readiness Note"
+                    ).forEach { quickPrompt ->
+                        Surface(
+                            modifier = Modifier.clickable(enabled = !isGenerating) {
+                                viewModel.sendAiAssistantPrompt(quickPrompt)
+                            },
+                            shape = RoundedCornerShape(6.dp),
+                            color = GvplBlueContainer,
+                            border = BorderStroke(1.dp, GvplBlueBorder)
+                        ) {
+                            Text(
+                                text = quickPrompt,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = GvplRoyalBlue,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = StructuralBorder)
+
+                // Transcript
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(SlatePaperBg),
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (messages.isEmpty()) {
+                        item {
+                            GvplCard(contentPadding = PaddingValues(14.dp)) {
+                                Text("Ready for Industrial Operations Analysis", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    if (settings.apiKey.isBlank()) "Enter your Gemini API key in AI Settings first, then select a quick operational brief above or ask a question about PRCs, shortages, outsource challans, or QC results."
+                                    else "Select a quick brief above or ask any operational question. Responses automatically use live KPIs, PRCs, MRP shortages, Outsource Challans, QC/NDT logs, and Dispatch status.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedSlateInk
+                                )
+                            }
+                        }
+                    } else {
+                        items(messages) { msg ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (msg.isUser) GvplBlueContainer else CrispCardSurface,
+                                border = BorderStroke(1.dp, if (msg.isUser) GvplBlueBorder else StructuralBorder)
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (msg.isUser) "Supervisor Query" else "GVPL AI Brief (${settings.selectedModel})",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (msg.isUser) GvplRoyalBlue else ForestGreen
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(msg.timestamp, style = MaterialTheme.typography.labelSmall, color = MutedSlateInk)
+                                            if (!msg.isUser) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val html = "<html><body style='font-family:sans-serif;padding:18px;'><h2>${company.companyName} — Operational AI Brief</h2><pre style='white-space:pre-wrap;font-family:sans-serif;'>${msg.content}</pre></body></html>"
+                                                        PrintAndExportService.printHtmlDocument(context, "GVPL_Operational_Brief", html)
+                                                    },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print AI brief", tint = DeepCharcoalInk, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(msg.content, style = MaterialTheme.typography.bodySmall, color = DeepCharcoalInk)
+                                }
+                            }
+                        }
+                    }
+                    if (isGenerating) {
+                        item {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(8.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = GvplRoyalBlue)
+                                Text("Analyzing live GVPL Firestore telemetry...", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = StructuralBorder)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = promptInput,
+                        onValueChange = { promptInput = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("ai_prompt_input"),
+                        placeholder = { Text("Ask about PRCs, MRP shortages, QC, dispatch...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(6.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = GvplRoyalBlue,
+                            unfocusedBorderColor = StructuralBorder
+                        )
+                    )
+                    Button(
+                        onClick = {
+                            if (promptInput.isNotBlank()) {
+                                viewModel.sendAiAssistantPrompt(promptInput)
+                                promptInput = ""
+                            }
+                        },
+                        enabled = !isGenerating && promptInput.isNotBlank(),
+                        modifier = Modifier
+                            .heightIn(min = 52.dp)
+                            .testTag("ai_send_btn"),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                    ) {
+                        Text("Send")
+                    }
+                }
+            }
+        }
+    }
+}

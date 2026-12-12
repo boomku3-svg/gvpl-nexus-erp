@@ -1,0 +1,435 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+enum class AccessStatus {
+    LOADING,
+    AUTHORIZED,
+    PENDING_APPROVAL,
+    ERROR
+}
+
+data class WorkspaceSession(
+    val status: AccessStatus = AccessStatus.LOADING,
+    val member: WorkspaceMember? = null,
+    val workspace: WorkspaceMeta? = null,
+    val isAdmin: Boolean = false,
+    val errorMessage: String? = null
+)
+
+class ErpRepository(private val db: FirebaseFirestore) {
+
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private val auth = Firebase.auth
+    private val workspaceRef get() = db.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
+
+    private fun isBootstrappedAdmin(): Boolean {
+        val user = auth.currentUser ?: return false
+        return user.isEmailVerified && user.email.equals(ErpConstants.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
+    }
+
+    /**
+     * Initializes or verifies the current Google user's membership in the shared GVPL workspace.
+     * Bootstrapped admin automatically provisions the workspace & admin role.
+     * Non-admin staff create a pending inactive request until approved by an admin.
+     */
+    suspend fun ensureWorkspaceSession(): Result<WorkspaceSession> {
+        val wsPath = "workspaces/${ErpConstants.WORKSPACE_ID}"
+        return try {
+            val user = auth.currentUser
+                ?: return Result.failure(IllegalStateException("Not authenticated"))
+            val uid = user.uid
+            val email = user.email.orEmpty().ifBlank { "$uid@gvpl.local" }
+            val name = user.displayName.orEmpty().ifBlank { email.substringBefore("@") }
+
+            val memberRef = workspaceRef.collection("members").document(uid)
+            val isBootstrap = isBootstrappedAdmin()
+
+            if (isBootstrap) {
+                val wsSnap = workspaceRef.get().await()
+                val currentMembers = if (wsSnap.exists()) {
+                    @Suppress("UNCHECKED_CAST")
+                    ((wsSnap.get("memberUids") as? List<String>) ?: emptyList())
+                        .plus(uid).distinct()
+                } else {
+                    listOf(uid)
+                }
+
+                if (!wsSnap.exists()) {
+                    workspaceRef.set(
+                        mapOf(
+                            "name" to "Ghanshyam Valves Private Limited",
+                            "companyCode" to "GVPL",
+                            "financialYear" to "26-27",
+                            "ownerUid" to uid,
+                            "memberUids" to currentMembers,
+                            "seeded" to false,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else if (!((wsSnap.get("memberUids") as? List<*>)?.contains(uid) == true)) {
+                    workspaceRef.update(
+                        mapOf(
+                            "memberUids" to currentMembers,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+
+                val memSnap = memberRef.get().await()
+                val fullPerms = ErpConstants.PERMISSION_MODULES.associateWith { "RWMDA" }
+                if (!memSnap.exists()) {
+                    memberRef.set(
+                        mapOf(
+                            "uid" to uid,
+                            "empCode" to "GVPL-ADMIN",
+                            "displayName" to name,
+                            "email" to email,
+                            "role" to "admin",
+                            "department" to "Administration",
+                            "designation" to "Managing Director",
+                            "active" to true,
+                            "permissions" to fullPerms,
+                            "memberUids" to currentMembers,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+
+                val freshWs = workspaceRef.get().await()
+                    .toObject(WorkspaceMeta::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                val freshMember = memberRef.get().await()
+                    .toObject(WorkspaceMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+
+                return Result.success(
+                    WorkspaceSession(
+                        status = AccessStatus.AUTHORIZED,
+                        member = freshMember,
+                        workspace = freshWs,
+                        isAdmin = true
+                    )
+                )
+            }
+
+            // Standard staff member path
+            val memSnap = memberRef.get().await()
+            if (!memSnap.exists()) {
+                memberRef.set(
+                    mapOf(
+                        "uid" to uid,
+                        "empCode" to "PENDING",
+                        "displayName" to name,
+                        "email" to email,
+                        "role" to "pending",
+                        "department" to "Unassigned",
+                        "designation" to "Pending Approval",
+                        "active" to false,
+                        "permissions" to emptyMap<String, String>(),
+                        "memberUids" to listOf(uid),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                return Result.success(
+                    WorkspaceSession(
+                        status = AccessStatus.PENDING_APPROVAL,
+                        member = WorkspaceMember(uid = uid, displayName = name, email = email, role = "pending", active = false),
+                        isAdmin = false
+                    )
+                )
+            }
+
+            val member = memSnap.toObject(WorkspaceMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (member == null || !member.active || member.role == "pending") {
+                return Result.success(
+                    WorkspaceSession(
+                        status = AccessStatus.PENDING_APPROVAL,
+                        member = member,
+                        isAdmin = false
+                    )
+                )
+            }
+
+            val wsMeta = workspaceRef.get().await()
+                .toObject(WorkspaceMeta::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(
+                WorkspaceSession(
+                    status = AccessStatus.AUTHORIZED,
+                    member = member,
+                    workspace = wsMeta,
+                    isAdmin = member.role == "admin"
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, wsPath)
+            Result.failure(e)
+        }
+    }
+
+    private fun <T : Any> observeScopedCollection(
+        collectionName: String,
+        clazz: Class<T>
+    ): Flow<List<T>> = flow {
+        val uid = requireUserId()
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName"
+        emitAll(
+            workspaceRef.collection(collectionName)
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    val toLog = fsError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeWorkspaceMeta(): Flow<WorkspaceMeta?> = flow {
+        val uid = requireUserId()
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
+        emitAll(
+            workspaceRef.snapshots()
+                .map { snap -> snap.toObject(WorkspaceMeta::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    val toLog = fsError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeCompanyInfo(): Flow<List<CompanyInfo>> = observeScopedCollection("company_info", CompanyInfo::class.java)
+    fun observeConfigMasters(): Flow<List<ConfigMasterRecord>> = observeScopedCollection("config_masters", ConfigMasterRecord::class.java)
+    fun observeEmployees(): Flow<List<EmployeeRecord>> = observeScopedCollection("employees", EmployeeRecord::class.java)
+    fun observeMembers(): Flow<List<WorkspaceMember>> = observeScopedCollection("members", WorkspaceMember::class.java)
+    fun observeParties(): Flow<List<PartyRecord>> = observeScopedCollection("parties", PartyRecord::class.java)
+    fun observeItems(): Flow<List<ItemRecord>> = observeScopedCollection("items", ItemRecord::class.java)
+    fun observePurchaseDocs(): Flow<List<PurchaseDocRecord>> = observeScopedCollection("purchase_orders", PurchaseDocRecord::class.java)
+    fun observeStoreTxns(): Flow<List<StoreTxnRecord>> = observeScopedCollection("store_transactions", StoreTxnRecord::class.java)
+    fun observePrcs(): Flow<List<PrcRecord>> = observeScopedCollection("prcs", PrcRecord::class.java)
+    fun observeProcessLogs(): Flow<List<ProcessLogRecord>> = observeScopedCollection("process_logs", ProcessLogRecord::class.java)
+    fun observeOutsourceChallans(): Flow<List<OutsourceChallanRecord>> = observeScopedCollection("outsource_challans", OutsourceChallanRecord::class.java)
+    fun observeQcRecords(): Flow<List<QcRecord>> = observeScopedCollection("qc_records", QcRecord::class.java)
+    fun observeDispatches(): Flow<List<DispatchRecord>> = observeScopedCollection("dispatches", DispatchRecord::class.java)
+
+    suspend fun getActiveMemberUids(): List<String> {
+        val uid = requireUserId()
+        return try {
+            val snap = workspaceRef.get().await()
+            @Suppress("UNCHECKED_CAST")
+            val list = (snap.get("memberUids") as? List<String>) ?: emptyList()
+            (list + uid).distinct()
+        } catch (_: Exception) {
+            listOf(uid)
+        }
+    }
+
+    suspend fun saveDocument(
+        collectionName: String,
+        docId: String?,
+        createPayload: (uid: String, members: List<String>) -> Map<String, Any>,
+        updateFields: Map<String, Any>? = null
+    ): Result<String> {
+        val basePath = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            val col = workspaceRef.collection(collectionName)
+            if (docId.isNullOrBlank()) {
+                val docRef = col.document()
+                val payload = createPayload(uid, members)
+                docRef.set(payload).await()
+                Result.success(docRef.id)
+            } else {
+                val docRef = col.document(docId)
+                val existingSnap = docRef.get().await()
+                if (existingSnap.exists() && updateFields != null) {
+                    val safeUpdate = updateFields.toMutableMap().apply {
+                        remove("id")
+                        remove("createdAt")
+                        remove("createdBy")
+                        put("memberUids", members)
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
+                    docRef.update(safeUpdate).await()
+                } else {
+                    docRef.set(createPayload(uid, members)).await()
+                }
+                Result.success(docId)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (docId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE, "$basePath/${docId ?: "new"}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDocument(collectionName: String, docId: String): Result<Unit> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName/$docId"
+        return try {
+            requireUserId()
+            require(docId.isNotBlank()) { "Document ID required for deletion" }
+            workspaceRef.collection(collectionName).document(docId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFinancialYear(fy: String): Result<Unit> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
+        return try {
+            requireUserId()
+            workspaceRef.update(
+                mapOf(
+                    "financialYear" to fy,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun approveOrUpdateMember(
+        targetUid: String,
+        role: String,
+        active: Boolean,
+        permissions: Map<String, String>,
+        empCode: String,
+        department: String,
+        designation: String
+    ): Result<Unit> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/members/$targetUid"
+        return try {
+            val adminUid = requireUserId()
+            val members = if (active) (getActiveMemberUids() + targetUid).distinct() else getActiveMemberUids().filter { it != targetUid || it == adminUid }
+            workspaceRef.update(
+                mapOf(
+                    "memberUids" to members,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            workspaceRef.collection("members").document(targetUid).update(
+                mapOf(
+                    "role" to role,
+                    "active" to active,
+                    "permissions" to permissions,
+                    "empCode" to empCode,
+                    "department" to department,
+                    "designation" to designation,
+                    "memberUids" to members,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun seedSampleDataset(): Result<Unit> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            GvplSampleSeeder.seedAll(db, ErpConstants.WORKSPACE_ID, uid, members)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearAllSampleRecords(): Result<Unit> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
+        return try {
+            val uid = requireUserId()
+            val collections = listOf(
+                "config_masters", "employees", "parties", "items",
+                "purchase_orders", "store_transactions", "prcs",
+                "process_logs", "outsource_challans", "qc_records", "dispatches"
+            )
+            for (colName in collections) {
+                val snap = workspaceRef.collection(colName)
+                    .whereArrayContains("memberUids", uid)
+                    .get()
+                    .await()
+                snap.documents.chunked(350).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { doc -> batch.delete(doc.reference) }
+                    batch.commit().await()
+                }
+            }
+            workspaceRef.update(
+                mapOf(
+                    "seeded" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+}
