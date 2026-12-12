@@ -36,28 +36,35 @@ service cloud.firestore {
       return /databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid);
     }
 
+    function memberHasActiveRole(path, roles) {
+      let m = get(path).data;
+      return m.active == true && m.role in roles;
+    }
+
     function isActiveMember(workspaceId) {
+      let path = memberDocPath(workspaceId);
       return isBootstrappedAdmin() || (
         isSignedIn() &&
-        exists(memberDocPath(workspaceId)) &&
-        get(memberDocPath(workspaceId)).data.active == true &&
-        get(memberDocPath(workspaceId)).data.role != 'pending'
+        exists(path) &&
+        memberHasActiveRole(path, ['admin', 'manager', 'staff', 'operator', 'qc', 'viewer'])
       );
     }
 
     function isWorkspaceAdmin(workspaceId) {
+      let path = memberDocPath(workspaceId);
       return isBootstrappedAdmin() || (
         isSignedIn() &&
-        exists(memberDocPath(workspaceId)) &&
-        get(memberDocPath(workspaceId)).data.active == true &&
-        get(memberDocPath(workspaceId)).data.role == 'admin'
+        exists(path) &&
+        memberHasActiveRole(path, ['admin'])
       );
     }
 
     function canWriteWorkspace(workspaceId) {
-      return isWorkspaceAdmin(workspaceId) || (
-        isActiveMember(workspaceId) &&
-        get(memberDocPath(workspaceId)).data.role in ['manager', 'staff', 'operator', 'qc']
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(path) &&
+        memberHasActiveRole(path, ['admin', 'manager', 'staff', 'operator', 'qc'])
       );
     }
 
@@ -73,23 +80,28 @@ service cloud.firestore {
     }
 
     function optString(data, key, maxLen) {
-      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+      let v = data.get(key, '');
+      return v == null || (v is string && v.size() <= maxLen);
     }
 
     function reqString(data, key, minLen, maxLen) {
-      return (key in data) && data[key] is string && data[key].size() >= minLen && data[key].size() <= maxLen;
+      let v = data.get(key, null);
+      return v is string && v.size() >= minLen && v.size() <= maxLen;
     }
 
     function optNumber(data, key) {
-      return !(key in data) || data[key] == null || data[key] is number;
+      let v = data.get(key, 0);
+      return v == null || v is number;
     }
 
     function optInt(data, key) {
-      return !(key in data) || data[key] == null || data[key] is int;
+      let v = data.get(key, 0);
+      return v == null || v is int;
     }
 
     function optBool(data, key) {
-      return !(key in data) || data[key] == null || data[key] is bool;
+      let v = data.get(key, false);
+      return v == null || v is bool;
     }
 
     // --- ENTITY VALIDATION HELPERS ---
@@ -218,9 +230,10 @@ service cloud.firestore {
     }
 
     function isValidParty(data) {
-      return data.partyType in ['CUSTOMER', 'SUPPLIER', 'VENDOR'] &&
+      return data.partyType in ['CUSTOMER', 'LEAD', 'SUPPLIER', 'VENDOR'] &&
         optString(data, 'partyCode', 40) &&
         reqString(data, 'companyName', 1, 180) &&
+        optString(data, 'salesExecutive', 120) &&
         optString(data, 'contactPerson', 120) &&
         optString(data, 'designation', 80) &&
         optString(data, 'mobile', 32) &&
@@ -236,7 +249,10 @@ service cloud.firestore {
         optString(data, 'state', 60) &&
         optString(data, 'city', 80) &&
         optString(data, 'pincode', 16) &&
-        optString(data, 'address', 400) &&
+        optString(data, 'address', 500) &&
+        optString(data, 'extraContacts', 2500) &&
+        optString(data, 'gstDetails', 2500) &&
+        optString(data, 'vendorProcesses', 1500) &&
         data.active is bool &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
@@ -643,14 +659,14 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 
-      // --- PARTIES (CUSTOMERS / SUPPLIERS / VENDORS) ---
+      // --- PARTIES (CUSTOMERS / LEADS / SUPPLIERS / VENDORS) ---
       match /parties/{docId} {
         allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
         allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['partyType', 'companyName', 'currency', 'active', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['partyType', 'partyCode', 'companyName', 'contactPerson', 'designation', 'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency', 'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'active', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['partyType', 'partyCode', 'companyName', 'salesExecutive', 'contactPerson', 'designation', 'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency', 'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'extraContacts', 'gstDetails', 'vendorProcesses', 'active', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidParty(incoming()) &&
           canWriteWorkspace(workspaceId);
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -658,7 +674,7 @@ service cloud.firestore {
           canWriteWorkspace(workspaceId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['partyType', 'partyCode', 'companyName', 'contactPerson', 'designation', 'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency', 'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'active', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['partyType', 'partyCode', 'companyName', 'salesExecutive', 'contactPerson', 'designation', 'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency', 'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'extraContacts', 'gstDetails', 'vendorProcesses', 'active', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 

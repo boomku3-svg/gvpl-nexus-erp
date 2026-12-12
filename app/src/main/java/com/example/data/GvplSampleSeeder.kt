@@ -99,27 +99,9 @@ object GvplSampleSeeder {
                 emp.toCreateMap(uid, memberUids)
         }
 
-        // 4. Account Master — Customers, Suppliers, Vendors (from GVPL ERP screenshots)
-        val parties = listOf(
-            // Customers
-            PartyRecord(partyType = "CUSTOMER", partyCode = "CUST-01", companyName = "HAWA ENGINEERS LTD.", contactPerson = "Mr. ABDULABHAI", mobile = "9979882386", whatsapp = "9979882386", email = "procurement@hawaengineers.com", gstin = "24AAACH1284F1Z2", pan = "AAACH1284F", creditDays = 45, city = "Ahmedabad", pincode = "382445", address = "Plot 129, Phase-II, GIDC Vatva, Ahmedabad, Gujarat"),
-            PartyRecord(partyType = "CUSTOMER", partyCode = "CUST-02", companyName = "JSN ENTERPRISE", contactPerson = "Mr. RUSHI JANI", mobile = "9374275997", whatsapp = "9374275997", email = "jsn.enterprise@gmail.com", gstin = "24ABFPJ4421N1Z5", pan = "ABFPJ4421N", creditDays = 30, city = "Vadodara", pincode = "390010", address = "Makarpura GIDC Estate, Vadodara, Gujarat"),
-            PartyRecord(partyType = "CUSTOMER", partyCode = "CUST-03", companyName = "J G VALVES & FITTINGS (I) PVT. LTD.", contactPerson = "Mr. SUNIL CHAVAN", mobile = "9449596935", whatsapp = "9449596935", email = "purchase@jgvalves.in", gstin = "27AABCJ8812D1Z9", pan = "AABCJ8812D", creditDays = 45, state = "Maharashtra", city = "Pune", pincode = "411026", address = "MIDC Bhosari Industrial Area, Pune, Maharashtra"),
-            PartyRecord(partyType = "CUSTOMER", partyCode = "CUST-04", companyName = "CESARE BONETTI INTERNATIONAL PRIVATE LIMITED", contactPerson = "GANESH GOVAVI", mobile = "7888001294", whatsapp = "7888001294", email = "sourcing@cesarebonetti.in", gstin = "27AAACC9104E1Z1", pan = "AAACC9104E", creditDays = 60, state = "Maharashtra", city = "Mumbai", pincode = "400072", address = "Andheri East Industrial Estate, Mumbai, Maharashtra"),
-            // Suppliers
-            PartyRecord(partyType = "SUPPLIER", partyCode = "SUP-01", companyName = "NEON TECHNOCAST PVT. LTD.", contactPerson = "Mr. Rajesh Patel", mobile = "9737931133", email = "sales@neontechnocast.com", gstin = "24AADCN6721M1Z8", pan = "AADCN6721M", creditDays = 30, city = "Rajkot", pincode = "360024", address = "Shapar Veraval GIDC, Rajkot, Gujarat"),
-            PartyRecord(partyType = "SUPPLIER", partyCode = "SUP-02", companyName = "STELLOY TECHNOCAST PVT. LTD.", contactPerson = "Mr. Nilesh Shah", mobile = "7698221076", email = "dispatch@stelloycast.com", gstin = "24AAGCS4209K1Z3", pan = "AAGCS4209K", creditDays = 30, city = "Rajkot", pincode = "360024", address = "Lodhika Metoda GIDC, Rajkot, Gujarat"),
-            PartyRecord(partyType = "SUPPLIER", partyCode = "SUP-03", companyName = "JAIN STEEL INDUSTRIES", contactPerson = "Mr. Suresh Jain", mobile = "9904400506", email = "sales@jainsteel.in", gstin = "24AABCJ3190H1Z7", pan = "AABCJ3190H", creditDays = 30, city = "Ahmedabad", pincode = "380024", address = "Odhav Steel Market, Ahmedabad, Gujarat"),
-            PartyRecord(partyType = "SUPPLIER", partyCode = "SUP-04", companyName = "ANANDMAYEE FORGINGS PVT. LTD.", contactPerson = "Mr. Deepak Trivedi", mobile = "8860517655", email = "info@anandmayeeforgings.com", gstin = "24AADCA5512P1Z4", pan = "AADCA5512P", creditDays = 45, city = "Rajkot", pincode = "360024", address = "Veraval Industrial Zone, Rajkot, Gujarat"),
-            PartyRecord(partyType = "SUPPLIER", partyCode = "SUP-05", companyName = "PACKLON INDUSTRIES", contactPerson = "Sachin Ghanshyambhai Patel", mobile = "8866792951", email = "packlon.rajkot@gmail.com", gstin = "24ABKPP1904C1Z6", pan = "ABKPP1904C", creditDays = 15, city = "Rajkot", pincode = "360024", address = "Shapar Main Road, Rajkot, Gujarat"),
-            // Jobwork Vendors
-            PartyRecord(partyType = "VENDOR", partyCode = "VND-01", companyName = "AASHUTOSH ENGINEERING COMPANY", contactPerson = "KAUSHIK BHAI", mobile = "8000699317", gstin = "24AABFA7812R1Z3", pan = "AABFA7812R", creditDays = 15, city = "Rajkot", pincode = "360024", address = "PLOT NO.-6, SUR. NO. 231, SHED NO-3, OPP. AVINASH STEEL, VERAVAL (SHAPAR), DIST. RAJKOT-360024"),
-            PartyRecord(partyType = "VENDOR", partyCode = "VND-02", companyName = "HARIKRUSHNA TECHNO FORGE", contactPerson = "RENISHBHAI", mobile = "9998018565", gstin = "24AAFCH3390L1Z1", pan = "AAFCH3390L", creditDays = 30, city = "Rajkot", pincode = "360024", address = "Survey No.-64, Plot No.-11, SIDC Main Road, Nr. Sanjivani Casting, Ta. Kotda Sangani, Rajkot"),
-            PartyRecord(partyType = "VENDOR", partyCode = "VND-03", companyName = "RADHARAMAN INDUSTRIES", contactPerson = "NARENDRABHAI", mobile = "9722260041", gstin = "24AABFR6601K1Z8", pan = "AABFR6601K", creditDays = 30, city = "Rajkot", pincode = "360024", address = "SURVEY NO.- 59/1, PLOT NO.- 6, NEAR SHREE AMBIKA RING FORGE, SIDC ROAD, VERAVAL-SHAPAR-360024"),
-            PartyRecord(partyType = "VENDOR", partyCode = "VND-04", companyName = "SIDDHESHWAR TECHNOFORGE PVT. LTD.", contactPerson = "UTTAM BHAI", mobile = "8140038097", gstin = "24AAGCS8102B1Z2", pan = "AAGCS8102B", creditDays = 30, city = "Rajkot", pincode = "360024", address = "Survey No. 120/1, Plot No. 4, B/H. Ishwar Weighbridge, Padavala Veraval Road, Rajkot-360024")
-        )
-        parties.forEachIndexed { idx, p ->
-            operations += ws.collection("parties").document("party_${idx + 1}") to
+        // 4. Account Master — All 26 Authentic Customers, Suppliers & Jobwork Vendors (from GVPL ERP screenshots)
+        GvplAccountCatalog.authenticGvplParties().forEach { (docId, p) ->
+            operations += ws.collection("parties").document(docId) to
                 p.toCreateMap(uid, memberUids)
         }
 

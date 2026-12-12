@@ -707,6 +707,7 @@ class ErpViewModel(
                 "partyType" to party.partyType,
                 "partyCode" to party.partyCode,
                 "companyName" to party.companyName,
+                "salesExecutive" to party.salesExecutive,
                 "contactPerson" to party.contactPerson,
                 "designation" to party.designation,
                 "mobile" to party.mobile,
@@ -716,20 +717,60 @@ class ErpViewModel(
                 "pan" to party.pan,
                 "creditDays" to party.creditDays,
                 "registrationType" to party.registrationType,
-                "currency" to party.currency,
+                "currency" to party.currency.ifBlank { "INR" },
                 "distanceKm" to party.distanceKm,
                 "country" to party.country,
                 "state" to party.state,
                 "city" to party.city,
                 "pincode" to party.pincode,
                 "address" to party.address,
+                "extraContacts" to party.extraContacts,
+                "gstDetails" to party.gstDetails,
+                "vendorProcesses" to party.vendorProcesses,
                 "active" to party.active
             )
+            val isNew = party.id.isBlank()
             repository.saveDocument("parties", party.id.ifBlank { null }, { u, m -> party.toCreateMap(u, m) }, updates)
                 .fold(
-                    onSuccess = { showMessage("Saved ${party.partyType.lowercase()}: ${party.companyName}") },
+                    onSuccess = {
+                        val typeLabel = when (party.partyType) {
+                            "LEAD" -> "lead"
+                            else -> party.partyType.lowercase()
+                        }
+                        showMessage("Saved $typeLabel: ${party.companyName}")
+                        repository.recordAuditLog(
+                            module = "Account Master",
+                            action = if (isNew) "CREATE" else "UPDATE",
+                            docRef = party.partyCode.ifBlank { party.partyType },
+                            summary = "${if (isNew) "Added" else "Updated"} $typeLabel ${party.companyName}"
+                        )
+                    },
                     onFailure = { showMessage("Party save failed: ${it.localizedMessage}") }
                 )
+        }
+    }
+
+    fun convertLeadToCustomer(lead: PartyRecord) {
+        if (lead.id.isBlank()) return
+        saveParty(lead.copy(partyType = "CUSTOMER"))
+    }
+
+    fun seedAccountDefaults() {
+        viewModelScope.launch {
+            _isSeeding.value = true
+            val res = repository.seedAccountDefaults()
+            _isSeeding.value = false
+            res.fold(
+                onSuccess = { count ->
+                    if (count > 0) {
+                        showMessage("Loaded $count authentic GVPL accounts (Customers, Suppliers & Vendors) to Firestore.")
+                        repository.recordAuditLog("Account Master", "SETTINGS", "GVPL Accounts", "Loaded $count authentic GVPL accounts")
+                    } else {
+                        showMessage("All 26 authentic GVPL accounts are already present.")
+                    }
+                },
+                onFailure = { showMessage("Account defaults load failed: ${it.localizedMessage}") }
+            )
         }
     }
 

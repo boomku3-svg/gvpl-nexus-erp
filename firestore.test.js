@@ -537,3 +537,98 @@ test("Configuration module: Admin saves extended CompanyInfo delivery fields; St
   );
 });
 
+test("Account Master: Staff creates Customer/Lead/Vendor with Sales Executive, GST Details, Extra Contacts & Vendor Processes; Lead converts to Customer; Viewer denied write", async () => {
+  await seedMembers();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const now = new Date(Date.now() - 1500);
+
+  // Create New Lead with Sales Executive and extra contact
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("parties").doc("party_lead_1").set({
+      partyType: "LEAD",
+      partyCode: "LEAD-01",
+      companyName: "APEX INDUSTRIAL VALVES",
+      salesExecutive: "Kishan Bhai",
+      contactPerson: "Mr. Rohan Patel",
+      designation: "Purchase Head",
+      mobile: "9898011223",
+      whatsapp: "9898011223",
+      email: "rohan@apexvalves.in",
+      gstin: "24AAACA1234F1Z5",
+      pan: "AAACA1234F",
+      creditDays: 30,
+      registrationType: "Registered",
+      currency: "INR",
+      distanceKm: 42.5,
+      country: "India",
+      state: "Gujarat",
+      city: "Rajkot",
+      pincode: "360024",
+      address: "Shapar Veraval GIDC, Rajkot",
+      extraContacts: "Meera Shah|Accounts|9898011224|accounts@apexvalves.in",
+      gstDetails: "24AAACA1234F2Z4|Gujarat|Ahmedabad|382445|Vatva GIDC Unit 2",
+      vendorProcesses: "",
+      active: true,
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Convert Lead -> Customer
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("parties").doc("party_lead_1").update({
+      partyType: "CUSTOMER",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Create Vendor with jobwork processes
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("parties").doc("party_vnd_1").set({
+      partyType: "VENDOR",
+      partyCode: "VND-01",
+      companyName: "RADHARAMAN INDUTRIES",
+      salesExecutive: "Mr. Hiren Korat",
+      contactPerson: "NARENDRABHAI",
+      mobile: "9722260041",
+      currency: "INR",
+      registrationType: "Registered",
+      country: "India",
+      state: "Gujarat",
+      city: "Rajkot",
+      pincode: "360024",
+      address: "SURVEY NO.- 59/1, PLOT NO.- 6, VERAVAL - SHAPAR-360024",
+      vendorProcesses: "Forging|42.0\nCutting|18.0",
+      active: true,
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Viewer can read parties, cannot write or delete
+  await assertSucceeds(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("parties").get()
+  );
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("parties").doc("party_bad").set({
+      partyType: "SUPPLIER",
+      companyName: "Unauthorized Supplier",
+      currency: "INR",
+      active: true,
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("parties").doc("party_vnd_1").delete()
+  );
+});
+
+

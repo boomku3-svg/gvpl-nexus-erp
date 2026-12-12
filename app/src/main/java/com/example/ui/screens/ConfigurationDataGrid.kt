@@ -407,7 +407,7 @@ fun ConfigSpreadsheetTable(
 }
 
 @Composable
-private fun InlineColumnFilterBox(
+internal fun InlineColumnFilterBox(
     value: String,
     placeholder: String,
     onValueChange: (String) -> Unit,

@@ -1,0 +1,915 @@
+package com.example.ui.screens
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.data.ConfigMasterRecord
+import com.example.data.EmployeeRecord
+import com.example.data.ErpConstants
+import com.example.data.GstinVerifyResult
+import com.example.data.GvplAccountCatalog
+import com.example.data.GvplConfigCatalog
+import com.example.data.PartyContactItem
+import com.example.data.PartyGstBranchItem
+import com.example.data.PartyRecord
+import com.example.data.VendorProcessRateItem
+import com.example.data.WorkspaceMember
+import com.example.ui.components.BadgeTone
+import com.example.ui.components.ErpDropdownField
+import com.example.ui.components.ErpFormDialog
+import com.example.ui.components.ErpTextField
+import com.example.ui.components.KeyValueLine
+import com.example.ui.components.StatusBadge
+import com.example.ui.icons.GvplIcons
+import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.MonoCodeStyle
+
+/**
+ * Tailored Add / Update Party dialog matching all 3 reference ERP forms:
+ * - Update Customer / Add Lead (includes Designation & Distance (Km))
+ * - Update Supplier (omits Designation & Distance (Km))
+ * - Update Vendor (omits Designation & Distance (Km))
+ */
+@Composable
+fun PartySmartFormDialog(
+    initial: PartyRecord,
+    employees: List<EmployeeRecord>,
+    members: List<WorkspaceMember>,
+    configMasters: List<ConfigMasterRecord>,
+    onDismiss: () -> Unit,
+    onSave: (PartyRecord) -> Unit
+) {
+    val t = LocalGvplTheme.current
+    val isEdit = initial.id.isNotBlank()
+    val isCustomerOrLead = initial.partyType == "CUSTOMER" || initial.partyType == "LEAD"
+
+    val dialogTitle = when (initial.partyType) {
+        "LEAD" -> if (isEdit) "Update Lead" else "Add New Lead"
+        "SUPPLIER" -> if (isEdit) "Update Supplier" else "Add Supplier"
+        "VENDOR" -> if (isEdit) "Update Vendor" else "Add Vendor"
+        else -> if (isEdit) "Update Customer" else "Add Customer"
+    }
+
+    var companyName by remember { mutableStateOf(initial.companyName) }
+    var partyCode by remember { mutableStateOf(initial.partyCode) }
+    var salesExecutive by remember { mutableStateOf(initial.salesExecutive) }
+    var contactPerson by remember { mutableStateOf(initial.contactPerson) }
+    var designation by remember { mutableStateOf(initial.designation) }
+    var mobile by remember { mutableStateOf(initial.mobile) }
+    var whatsapp by remember { mutableStateOf(initial.whatsapp) }
+    var email by remember { mutableStateOf(initial.email) }
+    var creditDays by remember { mutableStateOf(if (initial.creditDays > 0) initial.creditDays.toString() else "") }
+    var registrationType by remember { mutableStateOf(GvplAccountCatalog.normalizeRegistrationType(initial.registrationType)) }
+    var gstin by remember { mutableStateOf(initial.gstin) }
+    var pan by remember { mutableStateOf(initial.pan) }
+    var distanceKm by remember { mutableStateOf(if (initial.distanceKm > 0.0) formatCleanNum(initial.distanceKm) else "") }
+    var country by remember { mutableStateOf(initial.country.ifBlank { "India" }) }
+    var state by remember { mutableStateOf(initial.state.ifBlank { "Gujarat" }) }
+    var city by remember { mutableStateOf(initial.city) }
+    var pincode by remember { mutableStateOf(initial.pincode) }
+    var address by remember { mutableStateOf(initial.address) }
+    var gstVerifyResult by remember { mutableStateOf<GstinVerifyResult?>(null) }
+
+    // Dynamic Sales Executive list from Employee Master + Active Workspace Members
+    val salesExecOptions = remember(employees, members, initial.salesExecutive) {
+        val names = buildList {
+            add("None")
+            employees.filter { it.active }.map { it.name.trim() }.filter { it.isNotBlank() }.forEach { add(it) }
+            members.filter { it.active && it.role != "pending" }.map { it.displayName.trim() }.filter { it.isNotBlank() }.forEach { add(it) }
+            if (initial.salesExecutive.isNotBlank()) add(initial.salesExecutive.trim())
+        }.distinct()
+        names
+    }
+
+    // Dynamic Currency list formatted "INR [ - India Rupee ]" synced with Currency Master
+    val currencyOptions = remember(configMasters) {
+        val cloudByCode = configMasters
+            .filter { it.masterType == "CURRENCY" && it.code.isNotBlank() }
+            .associateBy { it.code.uppercase() }
+        val priorityCodes = listOf("INR", "USD", "EUR", "GBP", "AED", "SAR", "QAR", "OMR", "SGD", "AUD", "CAD", "JPY")
+        val allDefs = GvplConfigCatalog.WORLD_CURRENCIES.sortedBy { def ->
+            val idx = priorityCodes.indexOf(def.code.uppercase())
+            if (idx >= 0) idx else 100
+        }
+        allDefs.map { def ->
+            val cloud = cloudByCode[def.code.uppercase()]
+            val sym = cloud?.symbol?.ifBlank { def.symbol } ?: def.symbol
+            val name = cloud?.name?.ifBlank { def.name } ?: def.name
+            GvplAccountCatalog.formatCurrencyOption(def.code, sym, name)
+        }
+    }
+
+    val initialCurrencyDisplay = remember(initial.currency, currencyOptions) {
+        val code = initial.currency.trim().uppercase().ifBlank { "INR" }
+        currencyOptions.firstOrNull { GvplAccountCatalog.extractCurrencyCode(it) == code }
+            ?: GvplAccountCatalog.formatCurrencyOption(code, "", code)
+    }
+    var selectedCurrencyDisplay by remember { mutableStateOf(initialCurrencyDisplay) }
+
+    val gstRequired = GvplAccountCatalog.isGstinRequired(registrationType)
+    val canSave = companyName.isNotBlank() &&
+        country.isNotBlank() &&
+        state.isNotBlank() &&
+        city.isNotBlank() &&
+        pincode.isNotBlank() &&
+        address.isNotBlank() &&
+        (!gstRequired || gstin.isNotBlank())
+
+    ErpFormDialog(
+        title = dialogTitle,
+        confirmLabel = "Save",
+        onDismiss = onDismiss,
+        confirmEnabled = canSave,
+        onConfirm = {
+            val cleanCode = GvplAccountCatalog.extractCurrencyCode(selectedCurrencyDisplay)
+            onSave(
+                initial.copy(
+                    companyName = companyName.trim(),
+                    partyCode = partyCode.trim().uppercase(),
+                    salesExecutive = if (salesExecutive == "None") "" else salesExecutive.trim(),
+                    contactPerson = contactPerson.trim(),
+                    designation = if (isCustomerOrLead) designation.trim() else "",
+                    mobile = mobile.trim(),
+                    whatsapp = whatsapp.trim(),
+                    email = email.trim(),
+                    creditDays = creditDays.toIntOrNull() ?: 0,
+                    registrationType = registrationType,
+                    gstin = gstin.trim().uppercase(),
+                    pan = pan.trim().uppercase(),
+                    currency = cleanCode,
+                    distanceKm = if (isCustomerOrLead) (distanceKm.toDoubleOrNull() ?: 0.0) else 0.0,
+                    country = country.trim().ifBlank { "India" },
+                    state = state.trim().ifBlank { "Gujarat" },
+                    city = city.trim(),
+                    pincode = pincode.trim(),
+                    address = address.trim()
+                )
+            )
+        }
+    ) {
+        // Row 1: Company Name * | Party Code
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(
+                value = companyName,
+                onValueChange = { companyName = it },
+                label = "Company Name *",
+                placeholder = "Company Name",
+                modifier = Modifier.weight(1.5f).testTag("party_company_name_input")
+            )
+            ErpTextField(
+                value = partyCode,
+                onValueChange = { partyCode = it.uppercase() },
+                label = "Party Code",
+                placeholder = "Code",
+                modifier = Modifier.weight(0.75f).testTag("party_code_input")
+            )
+        }
+
+        // Row 2: Sales Executive | Contact Person
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpDropdownField(
+                label = "Sales Executive",
+                selectedValue = salesExecutive.ifBlank { "None" },
+                options = salesExecOptions,
+                onSelect = { salesExecutive = if (it == "None") "" else it },
+                modifier = Modifier.weight(1f)
+            )
+            ErpTextField(
+                value = contactPerson,
+                onValueChange = { contactPerson = it },
+                label = "Contact Person",
+                placeholder = "Contact Person",
+                modifier = Modifier.weight(1f).testTag("party_contact_input")
+            )
+        }
+
+        // Row 2b: Designation (Customer/Lead only) | Mobile No. | Whatsapp No.
+        if (isCustomerOrLead) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(
+                    value = designation,
+                    onValueChange = { designation = it },
+                    label = "Designation",
+                    placeholder = "Designation",
+                    modifier = Modifier.weight(1f).testTag("party_designation_input")
+                )
+                ErpTextField(
+                    value = mobile,
+                    onValueChange = { mobile = it },
+                    label = "Mobile No.",
+                    placeholder = "Mobile No.",
+                    keyboardType = KeyboardType.Phone,
+                    modifier = Modifier.weight(1f).testTag("party_mobile_input")
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(
+                    value = whatsapp,
+                    onValueChange = { whatsapp = it },
+                    label = "Whatsapp No.",
+                    placeholder = "Whatsapp No.",
+                    keyboardType = KeyboardType.Phone,
+                    modifier = Modifier.weight(1f).testTag("party_whatsapp_input")
+                )
+                ErpTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = "Party Email",
+                    placeholder = "Party Email",
+                    keyboardType = KeyboardType.Email,
+                    modifier = Modifier.weight(1.2f).testTag("party_email_input")
+                )
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(
+                    value = mobile,
+                    onValueChange = { mobile = it },
+                    label = "Mobile No.",
+                    placeholder = "Mobile No.",
+                    keyboardType = KeyboardType.Phone,
+                    modifier = Modifier.weight(1f).testTag("party_mobile_input")
+                )
+                ErpTextField(
+                    value = whatsapp,
+                    onValueChange = { whatsapp = it },
+                    label = "Whatsapp No.",
+                    placeholder = "Whatsapp No.",
+                    keyboardType = KeyboardType.Phone,
+                    modifier = Modifier.weight(1f).testTag("party_whatsapp_input")
+                )
+            }
+            ErpTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = "Party Email",
+                placeholder = "Party Email",
+                keyboardType = KeyboardType.Email,
+                modifier = Modifier.testTag("party_email_input")
+            )
+        }
+
+        // Row 3: Credit Days | Registration Type
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(
+                value = creditDays,
+                onValueChange = { creditDays = it.filter { ch -> ch.isDigit() } },
+                label = "Credit Days",
+                placeholder = "e.g. 30",
+                keyboardType = KeyboardType.Number,
+                modifier = Modifier.weight(0.75f).testTag("party_credit_days_input")
+            )
+            ErpDropdownField(
+                label = "Registration Type",
+                selectedValue = registrationType,
+                options = GvplAccountCatalog.REGISTRATION_TYPES,
+                onSelect = { registrationType = it },
+                modifier = Modifier.weight(1.25f)
+            )
+        }
+
+        // Row 4: Party GSTIN * + inline Verify button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            ErpTextField(
+                value = gstin,
+                onValueChange = { next ->
+                    val cleaned = next.uppercase().replace(" ", "").take(15)
+                    gstin = cleaned
+                    gstVerifyResult = null
+                    if (cleaned.length == 15 && pan.isBlank()) {
+                        val res = GvplAccountCatalog.verifyIndianGstin(cleaned)
+                        if (res.valid && res.extractedPan.isNotBlank()) {
+                            pan = res.extractedPan
+                        }
+                    }
+                },
+                label = if (gstRequired) "Party GSTIN *" else "Party GSTIN",
+                placeholder = "24AAKCG2599R1ZP",
+                modifier = Modifier.weight(1f).testTag("party_gstin_input")
+            )
+            OutlinedButton(
+                onClick = {
+                    val res = GvplAccountCatalog.verifyIndianGstin(gstin)
+                    gstVerifyResult = res
+                    if (res.valid) {
+                        gstin = res.normalizedGstin
+                        if (res.extractedPan.isNotBlank()) pan = res.extractedPan
+                        if (res.stateName.isNotBlank() && res.stateName in GvplConfigCatalog.INDIAN_STATES) {
+                            state = res.stateName
+                            country = "India"
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .height(50.dp)
+                    .testTag("party_gstin_verify_btn"),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, t.accentPrimary),
+                contentPadding = PaddingValues(horizontal = 12.dp)
+            ) {
+                Text("Verify", color = t.accentPrimary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        gstVerifyResult?.let { vr ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(6.dp),
+                color = if (vr.valid) t.successBg else t.dangerBg,
+                border = BorderStroke(1.dp, if (vr.valid) t.successBorder else t.dangerBorder)
+            ) {
+                Text(
+                    text = vr.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (vr.valid) t.successInk else t.dangerInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                )
+            }
+        }
+
+        // Row 4b: Party PAN | Distance (Km) (Customer/Lead only) + Currency
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(
+                value = pan,
+                onValueChange = { pan = it.uppercase().take(10) },
+                label = "Party PAN",
+                placeholder = "PARTY PAN",
+                modifier = Modifier.weight(1f).testTag("party_pan_input")
+            )
+            if (isCustomerOrLead) {
+                ErpTextField(
+                    value = distanceKm,
+                    onValueChange = { distanceKm = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = "Distance (Km)",
+                    placeholder = "Distance (Km)",
+                    keyboardType = KeyboardType.Decimal,
+                    modifier = Modifier.weight(0.9f).testTag("party_distance_input")
+                )
+            }
+        }
+
+        ErpDropdownField(
+            label = "Currency",
+            selectedValue = selectedCurrencyDisplay,
+            options = currencyOptions,
+            onSelect = { selectedCurrencyDisplay = it }
+        )
+
+        HorizontalDivider(color = t.border)
+
+        // Row 5: Country * | State *
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpDropdownField(
+                label = "Country *",
+                selectedValue = country,
+                options = GvplConfigCatalog.COUNTRIES,
+                onSelect = { country = it },
+                modifier = Modifier.weight(1f)
+            )
+            ErpDropdownField(
+                label = "State *",
+                selectedValue = state,
+                options = GvplConfigCatalog.INDIAN_STATES,
+                onSelect = { state = it },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Row 5b: City * | Pincode *
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(
+                value = city,
+                onValueChange = { city = it },
+                label = "City *",
+                placeholder = "City",
+                modifier = Modifier.weight(1.2f).testTag("party_city_input")
+            )
+            ErpTextField(
+                value = pincode,
+                onValueChange = { pincode = it.filter { ch -> ch.isDigit() }.take(10) },
+                label = "Pincode *",
+                placeholder = "Pincode",
+                keyboardType = KeyboardType.Number,
+                modifier = Modifier.weight(0.8f).testTag("party_pincode_input")
+            )
+        }
+
+        // Row 6: Address *
+        ErpTextField(
+            value = address,
+            onValueChange = { address = it },
+            label = "Address *",
+            placeholder = "Address",
+            singleLine = false,
+            minLines = 3,
+            modifier = Modifier.testTag("party_address_input")
+        )
+    }
+}
+
+/**
+ * Contact Details Modal (triggered by cyan Contact Details action button on Customer/Supplier/Vendor rows).
+ * Displays primary contact with direct Call / WhatsApp / Email launch + lets users manage extra contacts.
+ */
+@Composable
+fun PartyContactsDialog(
+    party: PartyRecord,
+    onDismiss: () -> Unit,
+    onSave: (PartyRecord) -> Unit
+) {
+    val t = LocalGvplTheme.current
+    val context = LocalContext.current
+    val contacts = remember(party.id, party.extraContacts) {
+        mutableStateListOf<PartyContactItem>().apply {
+            addAll(GvplAccountCatalog.parseExtraContacts(party.extraContacts))
+        }
+    }
+    var newName by remember { mutableStateOf("") }
+    var newDesig by remember { mutableStateOf("") }
+    var newMobile by remember { mutableStateOf("") }
+    var newEmail by remember { mutableStateOf("") }
+
+    ErpFormDialog(
+        title = "Contact Details — ${party.companyName}",
+        confirmLabel = "Save Contacts",
+        onDismiss = onDismiss,
+        confirmEnabled = true,
+        onConfirm = {
+            onSave(party.copy(extraContacts = GvplAccountCatalog.serializeExtraContacts(contacts)))
+        }
+    ) {
+        // Primary contact summary + quick mobile Call / WhatsApp / Email actions
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(t.headerSurface)
+                .border(1.dp, t.border, RoundedCornerShape(6.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Primary Contact", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                StatusBadge(label = party.partyType, tone = BadgeTone.INFO)
+            }
+            KeyValueLine("Contact Person", party.contactPerson.ifBlank { "-" })
+            if (party.designation.isNotBlank()) KeyValueLine("Designation", party.designation)
+            KeyValueLine("Mobile", party.mobile.ifBlank { "-" }, isMono = true)
+            KeyValueLine("WhatsApp", party.whatsapp.ifBlank { party.mobile.ifBlank { "-" } }, isMono = true)
+            KeyValueLine("Email", party.email.ifBlank { "-" })
+
+            val dialNumber = party.mobile.ifBlank { party.whatsapp }
+            val waNumber = party.whatsapp.ifBlank { party.mobile }
+            if (dialNumber.isNotBlank() || party.email.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (dialNumber.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { launchPhoneDialer(context, dialNumber) },
+                            modifier = Modifier.heightIn(min = 38.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, t.accentPrimary),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("Call", color = t.accentPrimary, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    if (waNumber.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { launchWhatsApp(context, waNumber) },
+                            modifier = Modifier.heightIn(min = 38.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, t.successInk),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("WhatsApp", color = t.successInk, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    if (party.email.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { launchEmail(context, party.email) },
+                            modifier = Modifier.heightIn(min = 38.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, t.border),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("Email", color = t.textPrimary, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = t.border)
+        Text("Additional Contacts (${contacts.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = t.textPrimary)
+
+        if (contacts.isEmpty()) {
+            Text("No additional contact persons added yet.", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+        } else {
+            contacts.forEachIndexed { idx, c ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(t.cardSurface)
+                        .border(1.dp, t.border, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = listOf(c.name, c.designation).filter { it.isNotBlank() }.joinToString(" — "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = t.textPrimary
+                        )
+                        val info = listOf(c.mobile, c.email).filter { it.isNotBlank() }.joinToString(" | ")
+                        if (info.isNotBlank()) {
+                            Text(info, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                        }
+                    }
+                    IconButton(
+                        onClick = { contacts.removeAt(idx) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(GvplIcons.TrashDelete, contentDescription = "Remove contact", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = t.border)
+        Text("Add Contact Person", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(newName, { newName = it }, "Name *", modifier = Modifier.weight(1f))
+            ErpTextField(newDesig, { newDesig = it }, "Role / Desig.", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(newMobile, { newMobile = it }, "Mobile No.", keyboardType = KeyboardType.Phone, modifier = Modifier.weight(1f))
+            ErpTextField(newEmail, { newEmail = it }, "Email", keyboardType = KeyboardType.Email, modifier = Modifier.weight(1f))
+        }
+        OutlinedButton(
+            onClick = {
+                if (newName.isNotBlank() || newMobile.isNotBlank()) {
+                    contacts.add(PartyContactItem(newName.trim(), newDesig.trim(), newMobile.trim(), newEmail.trim()))
+                    newName = ""
+                    newDesig = ""
+                    newMobile = ""
+                    newEmail = ""
+                }
+            },
+            enabled = newName.isNotBlank() || newMobile.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(1.dp, t.accentPrimary)
+        ) {
+            Icon(GvplIcons.Plus, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Add to Contact List", color = t.accentPrimary)
+        }
+    }
+}
+
+/**
+ * GST & Branch Delivery Details Modal (triggered by dark-gear GST Details action button on every row).
+ */
+@Composable
+fun PartyGstDetailsDialog(
+    party: PartyRecord,
+    onDismiss: () -> Unit,
+    onSave: (PartyRecord) -> Unit
+) {
+    val t = LocalGvplTheme.current
+    val branches = remember(party.id, party.gstDetails) {
+        mutableStateListOf<PartyGstBranchItem>().apply {
+            addAll(GvplAccountCatalog.parseGstBranches(party.gstDetails))
+        }
+    }
+    var branchGstin by remember { mutableStateOf("") }
+    var branchState by remember { mutableStateOf(party.state.ifBlank { "Gujarat" }) }
+    var branchCity by remember { mutableStateOf("") }
+    var branchPincode by remember { mutableStateOf("") }
+    var branchAddress by remember { mutableStateOf("") }
+    var verifyMsg by remember { mutableStateOf<String?>(null) }
+
+    ErpFormDialog(
+        title = "GST & Delivery Details — ${party.companyName}",
+        confirmLabel = "Save GST Details",
+        onDismiss = onDismiss,
+        confirmEnabled = true,
+        onConfirm = {
+            onSave(party.copy(gstDetails = GvplAccountCatalog.serializeGstBranches(branches)))
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(t.headerSurface)
+                .border(1.dp, t.border, RoundedCornerShape(6.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text("Primary Tax Registration", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+            KeyValueLine("Registration Type", GvplAccountCatalog.normalizeRegistrationType(party.registrationType))
+            KeyValueLine("Primary GSTIN", party.gstin.ifBlank { "-" }, isMono = true)
+            KeyValueLine("PAN", party.pan.ifBlank { "-" }, isMono = true)
+            KeyValueLine("Billing Location", listOf(party.city, party.state, party.pincode).filter { it.isNotBlank() }.joinToString(", ").ifBlank { "-" })
+        }
+
+        HorizontalDivider(color = t.border)
+        Text("Additional Branch GSTINs / Delivery Addresses (${branches.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = t.textPrimary)
+
+        if (branches.isEmpty()) {
+            Text("No additional branch GSTINs or delivery locations recorded.", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+        } else {
+            branches.forEachIndexed { idx, br ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(t.cardSurface)
+                        .border(1.dp, t.border, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(br.gstin.ifBlank { "Delivery Branch #${idx + 1}" }, style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                        Text(
+                            text = listOf(br.city, br.state, br.pincode).filter { it.isNotBlank() }.joinToString(", "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = t.textSecondary
+                        )
+                        if (br.deliveryAddress.isNotBlank()) {
+                            Text(br.deliveryAddress, style = MaterialTheme.typography.bodySmall, color = t.textPrimary)
+                        }
+                    }
+                    IconButton(onClick = { branches.removeAt(idx) }, modifier = Modifier.size(36.dp)) {
+                        Icon(GvplIcons.TrashDelete, contentDescription = "Remove branch", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = t.border)
+        Text("Add Branch GSTIN / Delivery Location", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+            ErpTextField(
+                value = branchGstin,
+                onValueChange = { branchGstin = it.uppercase().replace(" ", "").take(15); verifyMsg = null },
+                label = "Branch GSTIN",
+                placeholder = "15-char GSTIN",
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = {
+                    val res = GvplAccountCatalog.verifyIndianGstin(branchGstin)
+                    verifyMsg = res.message
+                    if (res.valid && res.stateName in GvplConfigCatalog.INDIAN_STATES) {
+                        branchState = res.stateName
+                    }
+                },
+                modifier = Modifier.height(50.dp),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, t.accentPrimary)
+            ) {
+                Text("Verify", color = t.accentPrimary)
+            }
+        }
+        verifyMsg?.let { msg ->
+            Text(msg, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpDropdownField("State", branchState, GvplConfigCatalog.INDIAN_STATES, { branchState = it }, Modifier.weight(1f))
+            ErpTextField(branchCity, { branchCity = it }, "City", modifier = Modifier.weight(1f))
+        }
+        ErpTextField(branchPincode, { branchPincode = it.filter { ch -> ch.isDigit() }.take(10) }, "Pincode", keyboardType = KeyboardType.Number)
+        ErpTextField(branchAddress, { branchAddress = it }, "Delivery Address", singleLine = false, minLines = 2)
+        OutlinedButton(
+            onClick = {
+                if (branchGstin.isNotBlank() || branchAddress.isNotBlank()) {
+                    branches.add(PartyGstBranchItem(branchGstin.trim().uppercase(), branchState, branchCity.trim(), branchPincode.trim(), branchAddress.trim()))
+                    branchGstin = ""
+                    branchCity = ""
+                    branchPincode = ""
+                    branchAddress = ""
+                    verifyMsg = null
+                }
+            },
+            enabled = branchGstin.isNotBlank() || branchAddress.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(1.dp, t.accentPrimary)
+        ) {
+            Icon(GvplIcons.Plus, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Add Branch GSTIN", color = t.accentPrimary)
+        }
+    }
+}
+
+/**
+ * Vendor Jobwork Processes & Rate Card Modal (triggered by the 5th emerald green action icon on Vendor rows).
+ */
+@Composable
+fun VendorProcessesDialog(
+    vendor: PartyRecord,
+    onDismiss: () -> Unit,
+    onSave: (PartyRecord) -> Unit
+) {
+    val t = LocalGvplTheme.current
+    val processes = remember(vendor.id, vendor.vendorProcesses) {
+        mutableStateListOf<VendorProcessRateItem>().apply {
+            addAll(GvplAccountCatalog.parseVendorProcesses(vendor.vendorProcesses))
+        }
+    }
+    var selectedProcess by remember { mutableStateOf(ErpConstants.PROCESS_STAGES.first()) }
+    var rateStr by remember { mutableStateOf("") }
+    var unit by remember { mutableStateOf("NOS") }
+    var remark by remember { mutableStateOf("") }
+
+    ErpFormDialog(
+        title = "Vendor Processes — ${vendor.companyName}",
+        confirmLabel = "Save Processes",
+        onDismiss = onDismiss,
+        confirmEnabled = true,
+        onConfirm = {
+            onSave(vendor.copy(vendorProcesses = GvplAccountCatalog.serializeVendorProcesses(processes)))
+        }
+    ) {
+        Text(
+            text = "Assign outsourced manufacturing operations & agreed jobwork rates for Outsource Challans (VC).",
+            style = MaterialTheme.typography.bodySmall,
+            color = t.textSecondary
+        )
+
+        if (processes.isEmpty()) {
+            Text("No jobwork processes assigned to this vendor yet.", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+        } else {
+            processes.forEachIndexed { idx, pr ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(t.cardSurface)
+                        .border(1.dp, t.border, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(pr.processName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+                        val rateText = if (pr.ratePerUnit.isNotBlank()) "INR ${pr.ratePerUnit} / ${pr.unit}" else "Standard rate (${pr.unit})"
+                        val sub = listOf(rateText, pr.remark).filter { it.isNotBlank() }.joinToString(" | ")
+                        Text(sub, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                    }
+                    IconButton(onClick = { processes.removeAt(idx) }, modifier = Modifier.size(36.dp)) {
+                        Icon(GvplIcons.TrashDelete, contentDescription = "Remove process", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = t.border)
+        Text("Assign Jobwork Process", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+        ErpDropdownField("Process Stage", selectedProcess, ErpConstants.PROCESS_STAGES, { selectedProcess = it })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(
+                value = rateStr,
+                onValueChange = { rateStr = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                label = "Jobwork Rate (INR)",
+                placeholder = "e.g. 42.00",
+                keyboardType = KeyboardType.Decimal,
+                modifier = Modifier.weight(1.2f)
+            )
+            ErpDropdownField("Unit", unit, listOf("NOS", "KG", "SET", "LOT", "HR"), { unit = it }, Modifier.weight(0.8f))
+        }
+        ErpTextField(remark, { remark = it }, "Specification / Remark", placeholder = "e.g. Hot die forging, lead time 3 days")
+        OutlinedButton(
+            onClick = {
+                processes.add(VendorProcessRateItem(selectedProcess, rateStr.trim(), unit, remark.trim()))
+                rateStr = ""
+                remark = ""
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(1.dp, t.successInk)
+        ) {
+            Icon(GvplIcons.Plus, contentDescription = null, tint = t.successInk, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Assign Process", color = t.successInk)
+        }
+    }
+}
+
+@Composable
+fun DeletePartyConfirmDialog(
+    party: PartyRecord,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = t.cardSurface,
+        title = {
+            Text("Delete Account?", color = t.textPrimary, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Text(
+                text = "Permanently delete ${party.companyName} (${party.partyType}) from Account Master?",
+                color = t.textSecondary
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = t.dangerInk),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text("Delete", color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = t.textSecondary)
+            }
+        }
+    )
+}
+
+internal fun launchPhoneDialer(context: Context, phone: String) {
+    val digits = phone.trim()
+    if (digits.isBlank()) return
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits")))
+    }
+}
+
+internal fun launchWhatsApp(context: Context, phone: String) {
+    val digits = phone.filter { it.isDigit() }
+    if (digits.isBlank()) return
+    val normalized = if (digits.length == 10) "91$digits" else digits
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$normalized")))
+    }
+}
+
+internal fun launchEmail(context: Context, email: String) {
+    val clean = email.trim()
+    if (clean.isBlank()) return
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$clean")))
+    }
+}

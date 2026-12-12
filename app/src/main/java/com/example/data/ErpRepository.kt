@@ -556,6 +556,43 @@ class ErpRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun seedAccountDefaults(): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/parties"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            val existingSnap = workspaceRef.collection("parties").get().await()
+            val existingIds = existingSnap.documents.map { it.id }.toSet()
+            val existingKeys = existingSnap.documents.mapNotNull { doc ->
+                val pt = doc.getString("partyType").orEmpty().trim().uppercase()
+                val name = doc.getString("companyName").orEmpty().trim().uppercase()
+                if (name.isBlank()) null else "$pt|$name"
+            }.toSet()
+
+            val toWrite = GvplAccountCatalog.authenticGvplParties().filter { (docId, rec) ->
+                val key = "${rec.partyType.uppercase()}|${rec.companyName.trim().uppercase()}"
+                docId !in existingIds && key !in existingKeys
+            }
+
+            toWrite.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (docId, rec) ->
+                    batch.set(
+                        workspaceRef.collection("parties").document(docId),
+                        rec.toCreateMap(uid, members)
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(toWrite.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveCurrencyRatesBatch(
         updates: List<Triple<String, ConfigMasterRecord, Double>>
     ): Result<Int> {
