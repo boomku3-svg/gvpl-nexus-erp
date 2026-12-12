@@ -18,6 +18,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -147,6 +148,25 @@ private fun resolveWebClientId(context: Context): String? {
         ?.takeIf { it.isNotBlank() }
 }
 
+private suspend fun signInWithGoogleWebFallback(activity: Activity): Result<Unit> {
+    return try {
+        val pending = Firebase.auth.pendingAuthResult
+        if (pending != null) {
+            pending.await()
+            return Result.success(Unit)
+        }
+        val provider = OAuthProvider.newBuilder("google.com")
+            .addCustomParameter("prompt", "select_account")
+            .build()
+        Firebase.auth.startActivityForSignInWithProvider(activity, provider).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+}
+
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager,
@@ -160,6 +180,22 @@ fun attemptAutoSignIn(
     }
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
+        return
+    }
+    val pending = Firebase.auth.pendingAuthResult
+    if (pending != null) {
+        scope.launch {
+            try {
+                pending.await()
+                if (Firebase.auth.currentUser != null) {
+                    onAuthSuccess()
+                } else {
+                    onUnauthenticated()
+                }
+            } catch (_: Exception) {
+                onUnauthenticated()
+            }
+        }
         return
     }
     val activity = context.findActivity() ?: run {
@@ -205,22 +241,35 @@ fun onGoogleSignInClicked(
     onAuthCancelled: () -> Unit = {}
 ) {
     if (!isFirebaseReady(context)) {
-        onAuthError("Firebase is not configured in this APK build. Add GOOGLE_SERVICES_JSON in GitHub Actions Secrets and rebuild.")
+        onAuthError("Firebase is not configured in this APK build. Paste google-services.json or add GOOGLE_SERVICES_JSON in GitHub Actions Secrets.")
         return
     }
     val activity = context.findActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context.")
         return
     }
-    val clientId = resolveWebClientId(context) ?: run {
-        onAuthError("Firebase google-services.json is missing from this APK build. Add GOOGLE_SERVICES_JSON in GitHub Actions Secrets and rebuild.")
-        return
-    }
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(signInOption)
-        .build()
+    val clientId = resolveWebClientId(context)
     scope.launch {
+        if (clientId == null) {
+            // Directly use official Firebase Google OAuth if web client ID resource wasn't bundled
+            signInWithGoogleWebFallback(activity).fold(
+                onSuccess = { onAuthSuccess() },
+                onFailure = { err ->
+                    val errMsg = err.localizedMessage.orEmpty()
+                    if (errMsg.contains("cancel", ignoreCase = true)) {
+                        onAuthCancelled()
+                    } else {
+                        onAuthError(errMsg.ifBlank { "Google Sign-In failed. Please try again." })
+                    }
+                }
+            )
+            return@launch
+        }
+
+        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(signInOption)
+            .build()
         try {
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -231,17 +280,32 @@ fun onGoogleSignInClicked(
                 onAuthError("Unexpected credential type returned.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or rejected: ${e.message}", e)
+            Log.w("Auth", "Credential Manager returned cancellation/error: ${e.message}", e)
             val msg = e.message.orEmpty()
             val isPlayServicesFailure = msg.contains("reauth", ignoreCase = true) ||
                 msg.contains("16", ignoreCase = true) ||
                 msg.contains("284", ignoreCase = true) ||
                 msg.contains("failed", ignoreCase = true) ||
-                msg.contains("developer", ignoreCase = true)
+                msg.contains("developer", ignoreCase = true) ||
+                msg.contains("sha", ignoreCase = true)
             if (isPlayServicesFailure) {
-                onAuthError(
-                    "Google Sign-In rejected this APK's signing key ($msg). " +
-                        "If built via GitHub Actions, add DEBUG_KEYSTORE_BASE64 (from debug.keystore.base64) and GOOGLE_SERVICES_JSON in GitHub Secrets, uninstall the old APK, and reinstall—or use Generate APK directly in AI Studio."
+                // Auto-heal: fall back seamlessly to official Firebase Google OAuth in Chrome Custom Tab
+                Log.i("Auth", "Auto-recovering from Credential Manager error via Firebase Google OAuth...")
+                signInWithGoogleWebFallback(activity).fold(
+                    onSuccess = { onAuthSuccess() },
+                    onFailure = { fallbackErr ->
+                        Log.e("Auth", "Firebase Google OAuth fallback failed", fallbackErr)
+                        val fbMsg = fallbackErr.localizedMessage.orEmpty()
+                        if (fbMsg.contains("cancel", ignoreCase = true)) {
+                            onAuthCancelled()
+                        } else {
+                            onAuthError(
+                                fbMsg.ifBlank {
+                                    "Google Sign-In failed. Please verify internet connection and try again."
+                                }
+                            )
+                        }
+                    }
                 )
             } else {
                 onAuthCancelled()
@@ -249,8 +313,23 @@ fun onGoogleSignInClicked(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+            Log.w("Auth", "Credential Manager exception (${e.message}), attempting Firebase Google OAuth fallback", e)
+            signInWithGoogleWebFallback(activity).fold(
+                onSuccess = { onAuthSuccess() },
+                onFailure = { fallbackErr ->
+                    Log.e("Auth", "Google Sign-In fallback failed", fallbackErr)
+                    val fbMsg = fallbackErr.localizedMessage.orEmpty()
+                    if (fbMsg.contains("cancel", ignoreCase = true)) {
+                        onAuthCancelled()
+                    } else {
+                        onAuthError(
+                            fbMsg.ifBlank {
+                                e.localizedMessage ?: "Sign in failed. Please try again."
+                            }
+                        )
+                    }
+                }
+            )
         }
     }
 }
