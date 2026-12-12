@@ -53,6 +53,10 @@
         "city": { "type": "string" },
         "pincode": { "type": "string" },
         "address": { "type": "string" },
+        "deliveryCountry": { "type": "string" },
+        "deliveryState": { "type": "string" },
+        "deliveryCity": { "type": "string" },
+        "deliveryPincode": { "type": "string" },
         "deliveryAddress": { "type": "string" },
         "udyamRegNo": { "type": "string" },
         "cinNo": { "type": "string" },
@@ -72,7 +76,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["companyName", "contactPerson", "email", "phone", "city", "pincode", "address", "gstin", "panNo", "memberUids", "createdBy", "createdAt", "updatedAt"]
+      "required": ["companyName", "contactPerson", "email", "city", "pincode", "address", "memberUids", "createdBy", "createdAt", "updatedAt"]
     },
     "ConfigMasterRecord": {
       "title": "Configuration & Reference Master",
@@ -93,6 +97,18 @@
         "colorCode": { "type": "string" },
         "refCode": { "type": "string" },
         "details": { "type": "string" },
+        "entryType": { "type": "string" },
+        "calcType": { "type": "string" },
+        "calcOn": { "type": "string" },
+        "amountEffect": { "type": "string" },
+        "position": { "type": "string" },
+        "ledgerName": { "type": "string" },
+        "parentGroup": { "type": "string" },
+        "nature": { "type": "string" },
+        "effectIn": { "type": "string" },
+        "taxNames": { "type": "string" },
+        "expenseNames": { "type": "string" },
+        "symbol": { "type": "string" },
         "memberUids": { "type": "array" },
         "createdBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },

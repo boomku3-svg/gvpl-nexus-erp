@@ -518,6 +518,100 @@ class ErpRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun seedConfigurationDefaults(): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/config_masters"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            val existingSnap = workspaceRef.collection("config_masters").get().await()
+            val existingIds = existingSnap.documents.map { it.id }.toSet()
+            val existingKeys = existingSnap.documents.mapNotNull { doc ->
+                val mt = doc.getString("masterType") ?: return@mapNotNull null
+                val code = doc.getString("code").orEmpty().trim().uppercase()
+                val name = doc.getString("name").orEmpty().trim().uppercase()
+                "$mt|$code|$name"
+            }.toSet()
+
+            val toWrite = GvplConfigCatalog.authenticGvplConfigMasters().filter { (docId, rec) ->
+                val key = "${rec.masterType}|${rec.code.trim().uppercase()}|${rec.name.trim().uppercase()}"
+                docId !in existingIds && key !in existingKeys
+            }
+
+            toWrite.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (docId, rec) ->
+                    batch.set(
+                        workspaceRef.collection("config_masters").document(docId),
+                        rec.toCreateMap(uid, members)
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(toWrite.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveCurrencyRatesBatch(
+        updates: List<Triple<String, ConfigMasterRecord, Double>>
+    ): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/config_masters"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            if (updates.isEmpty()) return Result.success(0)
+
+            val existingSnap = workspaceRef.collection("config_masters")
+                .whereEqualTo("masterType", "CURRENCY")
+                .get()
+                .await()
+            val existingIds = existingSnap.documents.map { it.id }.toSet()
+
+            updates.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (docId, rec, newRate) ->
+                    val safeDocId = docId.ifBlank { "cfg_cur_${rec.code.lowercase()}" }
+                    val ref = workspaceRef.collection("config_masters").document(safeDocId)
+                    if (safeDocId in existingIds) {
+                        batch.update(
+                            ref,
+                            mapOf(
+                                "name" to rec.name,
+                                "code" to rec.code,
+                                "symbol" to rec.symbol.ifBlank { rec.subtitle },
+                                "subtitle" to rec.symbol.ifBlank { rec.subtitle },
+                                "numericA" to newRate,
+                                "status" to "ACTIVE",
+                                "memberUids" to members,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        val createRec = rec.copy(
+                            masterType = "CURRENCY",
+                            numericA = newRate,
+                            symbol = rec.symbol.ifBlank { rec.subtitle },
+                            subtitle = rec.symbol.ifBlank { rec.subtitle },
+                            status = "ACTIVE"
+                        )
+                        batch.set(ref, createRec.toCreateMap(uid, members))
+                    }
+                }
+                batch.commit().await()
+            }
+            Result.success(updates.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun seedSampleDataset(): Result<Unit> {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
         return try {

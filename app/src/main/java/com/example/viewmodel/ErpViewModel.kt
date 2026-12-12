@@ -468,6 +468,10 @@ class ErpViewModel(
                 "city" to info.city,
                 "pincode" to info.pincode,
                 "address" to info.address,
+                "deliveryCountry" to info.deliveryCountry,
+                "deliveryState" to info.deliveryState,
+                "deliveryCity" to info.deliveryCity,
+                "deliveryPincode" to info.deliveryPincode,
                 "deliveryAddress" to info.deliveryAddress,
                 "udyamRegNo" to info.udyamRegNo,
                 "cinNo" to info.cinNo,
@@ -485,7 +489,10 @@ class ErpViewModel(
             )
             repository.saveDocument("company_info", "main", { u, m -> info.toCreateMap(u, m) }, updateFields)
                 .fold(
-                    onSuccess = { showMessage("Company configuration saved to Firestore.") },
+                    onSuccess = {
+                        showMessage("Company configuration saved to Firestore.")
+                        repository.recordAuditLog("Configuration", "UPDATE", "Company Info", "Updated company & delivery profile")
+                    },
                     onFailure = { showMessage("Save failed: ${it.localizedMessage}") }
                 )
         }
@@ -507,13 +514,67 @@ class ErpViewModel(
                 "flagB" to record.flagB,
                 "colorCode" to record.colorCode,
                 "refCode" to record.refCode,
-                "details" to record.details
+                "details" to record.details,
+                "entryType" to record.entryType,
+                "calcType" to record.calcType,
+                "calcOn" to record.calcOn,
+                "amountEffect" to record.amountEffect,
+                "position" to record.position,
+                "ledgerName" to record.ledgerName,
+                "parentGroup" to record.parentGroup,
+                "nature" to record.nature,
+                "effectIn" to record.effectIn,
+                "taxNames" to record.taxNames,
+                "expenseNames" to record.expenseNames,
+                "symbol" to record.symbol
             )
             repository.saveDocument("config_masters", record.id.ifBlank { null }, { u, m -> record.toCreateMap(u, m) }, updates)
                 .fold(
-                    onSuccess = { showMessage("Saved ${record.name}") },
+                    onSuccess = {
+                        val label = record.name.ifBlank { record.code }
+                        showMessage("Saved $label")
+                        repository.recordAuditLog("Configuration", if (record.id.isBlank()) "CREATE" else "UPDATE", record.masterType, "Saved $label")
+                    },
                     onFailure = { showMessage("Save failed: ${it.localizedMessage}") }
                 )
+        }
+    }
+
+    fun seedConfigurationDefaults() {
+        viewModelScope.launch {
+            _isSeeding.value = true
+            val res = repository.seedConfigurationDefaults()
+            _isSeeding.value = false
+            res.fold(
+                onSuccess = { count ->
+                    if (count > 0) {
+                        showMessage("Loaded $count authentic GVPL Configuration defaults to Firestore.")
+                        repository.recordAuditLog("Configuration", "SETTINGS", "GVPL Defaults", "Added $count missing GVPL Configuration records")
+                    } else {
+                        showMessage("All authentic GVPL Configuration defaults are already present.")
+                    }
+                },
+                onFailure = { showMessage("Default load failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun saveCurrencyRatesBatch(updates: List<Triple<String, ConfigMasterRecord, Double>>) {
+        if (updates.isEmpty()) {
+            showMessage("No currency rate changes to save.")
+            return
+        }
+        viewModelScope.launch {
+            _isSeeding.value = true
+            val res = repository.saveCurrencyRatesBatch(updates)
+            _isSeeding.value = false
+            res.fold(
+                onSuccess = { count ->
+                    showMessage("Saved $count currency exchange rate${if (count == 1) "" else "s"} to Firestore.")
+                    repository.recordAuditLog("Configuration", "UPDATE", "Currency Master", "Batch updated $count INR exchange rates")
+                },
+                onFailure = { showMessage("Currency save failed: ${it.localizedMessage}") }
+            )
         }
     }
 

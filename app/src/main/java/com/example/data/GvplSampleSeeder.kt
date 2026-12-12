@@ -24,70 +24,14 @@ object GvplSampleSeeder {
         operations += ws.collection("company_info").document("main") to
             CompanyInfo().toCreateMap(uid, memberUids)
 
-        // 2. Configuration & Reference Masters
-        val masters = listOf(
-            // HSN Master (exact codes from GVPL ERP)
-            ConfigMasterRecord(masterType = "HSN", code = "84818030", name = "Industrial Forged & Cast Valves", numericA = 9.0, numericB = 9.0, numericC = 18.0, refCode = "18% GST", details = "Gate, Globe, Check, Ball Valves"),
-            ConfigMasterRecord(masterType = "HSN", code = "84819090", name = "Valve Trim & Spare Parts", numericA = 9.0, numericB = 9.0, numericC = 18.0, refCode = "18% GST", details = "Stems, Seat Rings, Gland Bush, Discs"),
-            ConfigMasterRecord(masterType = "HSN", code = "721410", name = "ROUND BAR", numericA = 9.0, numericB = 9.0, numericC = 18.0, refCode = "18% GST", details = "Carbon & Alloy Steel Round Bars"),
-            ConfigMasterRecord(masterType = "HSN", code = "720711", name = "RCS / SQUARE BAR", numericA = 9.0, numericB = 9.0, numericC = 18.0, refCode = "18% GST", details = "ASTM A105 RCS/Square Billets"),
-            ConfigMasterRecord(masterType = "HSN", code = "72189990", name = "FORGING", numericA = 9.0, numericB = 9.0, numericC = 18.0, refCode = "18% GST", details = "Stainless Steel Closed-Die Forgings"),
-            ConfigMasterRecord(masterType = "HSN", code = "73181500", name = "Fasteners, Studs & Eye Bolts", numericA = 9.0, numericB = 9.0, numericC = 18.0, refCode = "18% GST", details = "ASTM A193 Gr. B7 / B8 / B8M Bolts"),
-            ConfigMasterRecord(masterType = "HSN", code = "73259910", name = "Cast Valve Bodies & Plugs", numericA = 9.0, numericB = 9.0, numericC = 18.0, refCode = "18% GST", details = "Investment & Sand Castings CF8M/CA-15/WCB"),
-            ConfigMasterRecord(masterType = "HSN", code = "73261990", name = "Forged Steel Valve Bodies & Bonnets", numericA = 9.0, numericB = 9.0, numericC = 18.0, refCode = "18% GST", details = "A105 Forged Body & Bonnet Blanks"),
-            ConfigMasterRecord(masterType = "HSN", code = "84841090", name = "Gland Packing & Grafoil Rings", numericA = 9.0, numericB = 9.0, numericC = 18.0, refCode = "18% GST", details = "Inconel Wire Reinforced Graphite Packing"),
-            ConfigMasterRecord(masterType = "HSN", code = "84849000", name = "SPW GASKET", numericA = 9.0, numericB = 9.0, numericC = 18.0, refCode = "18% GST", details = "Spiral Wound SS316/L + Graphite Gaskets"),
+        // 2. Authentic GVPL Configuration Masters (Terms, Transport, 19 HSN, 19 Tax, 16 Tax Class, 4 Expense, 31 Group, 4 Test Type, 109 Currencies)
+        GvplConfigCatalog.authenticGvplConfigMasters().forEach { (docId, rec) ->
+            operations += ws.collection("config_masters").document(docId) to
+                rec.toCreateMap(uid, memberUids)
+        }
 
-            // Tax Master
-            ConfigMasterRecord(masterType = "TAX", code = "CGST-P", name = "CGST (Purchase)", category = "Purchase", refCode = "CGST (I/P)", subtitle = "Basic Amount", flagB = true, numericA = 9.0),
-            ConfigMasterRecord(masterType = "TAX", code = "SGST-P", name = "SGST (Purchase)", category = "Purchase", refCode = "SGST (I/P)", subtitle = "Basic Amount", flagB = true, numericA = 9.0),
-            ConfigMasterRecord(masterType = "TAX", code = "IGST-P", name = "IGST (Purchase)", category = "Purchase", refCode = "IGST (I/P)", subtitle = "Basic Amount", flagB = true, numericA = 18.0),
-            ConfigMasterRecord(masterType = "TAX", code = "TCS-P", name = "TCS on Purchase", category = "Purchase", refCode = "TCS ON PURCHASE", subtitle = "Net Amount", flagB = true, numericA = 0.1),
-            ConfigMasterRecord(masterType = "TAX", code = "TDS-P", name = "TDS 94Q Purchase", category = "Purchase", refCode = "TDS PAYABLE A/C (94Q)", subtitle = "Basic Amount", flagB = false, numericA = 0.1),
-            ConfigMasterRecord(masterType = "TAX", code = "CGST-S", name = "CGST (Sales)", category = "Sales", refCode = "CGST (O/P)", subtitle = "Basic Amount", flagB = true, numericA = 9.0),
-            ConfigMasterRecord(masterType = "TAX", code = "SGST-S", name = "SGST (Sales)", category = "Sales", refCode = "SGST (O/P)", subtitle = "Basic Amount", flagB = true, numericA = 9.0),
-            ConfigMasterRecord(masterType = "TAX", code = "IGST-S", name = "IGST (Sales)", category = "Sales", refCode = "IGST (O/P)", subtitle = "Basic Amount", flagB = true, numericA = 18.0),
-
-            // Tax Class
-            ConfigMasterRecord(masterType = "TAX_CLASS", code = "TC-LP", name = "GST Local Purchase", category = "Purchase", refCode = "Purchase Account GST", flagA = true),
-            ConfigMasterRecord(masterType = "TAX_CLASS", code = "TC-CP", name = "GST Central Purchase", category = "Purchase", refCode = "Purchase Account IGST"),
-            ConfigMasterRecord(masterType = "TAX_CLASS", code = "TC-JWP", name = "Jobwork Local", category = "Purchase", refCode = "Purchase Account GST JOBWORK"),
-            ConfigMasterRecord(masterType = "TAX_CLASS", code = "TC-LS", name = "GST Local Sales", category = "Sales", refCode = "Sales Account GST", flagA = true),
-            ConfigMasterRecord(masterType = "TAX_CLASS", code = "TC-CS", name = "GST Central Sales", category = "Sales", refCode = "Sales Account IGST"),
-            ConfigMasterRecord(masterType = "TAX_CLASS", code = "TC-EXP", name = "Export With Payment", category = "Sales", refCode = "Sales Account IGST"),
-            ConfigMasterRecord(masterType = "TAX_CLASS", code = "TC-EXM", name = "Exempted (Nil Rated)", category = "Sales", refCode = "Exempted Sales (Nil Rated)"),
-
-            // Expense Master
-            ConfigMasterRecord(masterType = "EXPENSE", code = "EXP-FRT", name = "Freight", category = "Sales", refCode = "FREIGHT CHARGES", numericA = 1.0, subtitle = "Fixed", flagB = true),
-            ConfigMasterRecord(masterType = "EXPENSE", code = "EXP-PF", name = "Packing & Forwarding", category = "Sales", refCode = "PACKING AND FORWARDING CHARGES", numericA = 2.0, subtitle = "Fixed", flagB = true),
-            ConfigMasterRecord(masterType = "EXPENSE", code = "EXP-RND", name = "ROUNDED OFF", category = "Purchase", refCode = "ROUNDED OFF", numericA = 99.0, subtitle = "Fixed", flagB = true),
-
-            // Group Master
-            ConfigMasterRecord(masterType = "GROUP", code = "CP", name = "Capital Account", category = "Liabilities", refCode = "Balance Sheet"),
-            ConfigMasterRecord(masterType = "GROUP", code = "CA", name = "Current Assets", category = "Assets", refCode = "Balance Sheet"),
-            ConfigMasterRecord(masterType = "GROUP", code = "CL", name = "Current Liabilities", category = "Liabilities", refCode = "Balance Sheet"),
-            ConfigMasterRecord(masterType = "GROUP", code = "PA", name = "Purchase Account", category = "Expenses", refCode = "Trading Account"),
-            ConfigMasterRecord(masterType = "GROUP", code = "SA", name = "Sales Account", category = "Income", refCode = "Trading Account"),
-            ConfigMasterRecord(masterType = "GROUP", code = "ED", name = "Expenses (Direct)", category = "Expenses", refCode = "Trading Account"),
-
-            // Transport & Terms
-            ConfigMasterRecord(masterType = "TRANSPORT", code = "24AJUPC6391H2ZV", name = "CHAUDHARY PARCEL", details = "Shapar Veraval Transport Nagar, RAJKOT"),
-            ConfigMasterRecord(masterType = "TRANSPORT", code = "24AABCV4510K1Z2", name = "VRL LOGISTICS LTD.", details = "Gondal Road, RAJKOT"),
-            ConfigMasterRecord(masterType = "TERMS", code = "TRM-PO-01", name = "Standard Valve Material Purchase Terms", category = "Purchase Order", flagA = true, details = "1. Supply with EN 10204 3.1 MTC.\n2. Heat number must be hard-stamped on each forging/bar.\n3. Payment 30 days from GRN & QC approval."),
-            ConfigMasterRecord(masterType = "TERMS", code = "TRM-SO-01", name = "Standard Dispatch & Warranty Terms", category = "Sales / Dispatch", flagA = true, details = "1. Tested as per API 598.\n2. Warranty 12 months from commissioning or 18 months from dispatch."),
-
-            // Test Types
-            ConfigMasterRecord(masterType = "TEST_TYPE", code = "TT-HYD", name = "Hydrostatic Shell & Seat Test (API 598)", numericA = 100.0, numericB = 100.0, numericC = 100.0, details = "100% valve testing per API 598"),
-            ConfigMasterRecord(masterType = "TEST_TYPE", code = "TT-PMI", name = "Positive Material Identification (PMI)", numericA = 2.0, numericB = 4.0, numericC = 6.0, details = "Alloy spectrometer check per heat batch"),
-            ConfigMasterRecord(masterType = "TEST_TYPE", code = "TT-RT", name = "Radiography Examination (ASME B16.34)", numericA = 1.0, numericB = 2.0, numericC = 3.0, details = "Critical casting sections X-Ray / Gamma"),
-            ConfigMasterRecord(masterType = "TEST_TYPE", code = "TT-MPI", name = "Magnetic Particle Inspection (MPI)", numericA = 2.0, numericB = 5.0, numericC = 10.0, details = "Surface discontinuity check on A105/WCB"),
-
-            // Currency Master
-            ConfigMasterRecord(masterType = "CURRENCY", code = "INR", name = "Indian Rupee", subtitle = "Rs.", numericA = 1.0),
-            ConfigMasterRecord(masterType = "CURRENCY", code = "USD", name = "US Dollar", subtitle = "$", numericA = 84.50),
-            ConfigMasterRecord(masterType = "CURRENCY", code = "EUR", name = "Euro", subtitle = "EUR", numericA = 91.20),
-            ConfigMasterRecord(masterType = "CURRENCY", code = "AED", name = "UAE Dirham", subtitle = "AED", numericA = 23.00),
-
+        // 2b. Plant & HR Reference Masters
+        val plantMasters = listOf(
             // Item Categories
             ConfigMasterRecord(masterType = "ITEM_CATEGORY", code = "FG", name = "Finish Goods", refCode = "NA", flagA = false, flagB = true),
             ConfigMasterRecord(masterType = "ITEM_CATEGORY", code = "CON", name = "Consumable", refCode = "NA"),
@@ -136,8 +80,8 @@ object GvplSampleSeeder {
             ConfigMasterRecord(masterType = "DESIGNATION", code = "DES-7", name = "Dispatch Executive"),
             ConfigMasterRecord(masterType = "SHIFT", code = "SHF-1", name = "Day Shift", subtitle = "08:00:00 - 20:00:00", numericA = 12.0, details = "Lunch: 13:00 - 13:45 | 12.0 Hrs")
         )
-        masters.forEachIndexed { idx, rec ->
-            operations += ws.collection("config_masters").document("cm_${idx + 1}") to
+        plantMasters.forEachIndexed { idx, rec ->
+            operations += ws.collection("config_masters").document("cm_plant_${idx + 1}") to
                 rec.toCreateMap(uid, memberUids)
         }
 

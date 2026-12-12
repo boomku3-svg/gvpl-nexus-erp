@@ -448,3 +448,92 @@ test("Admin lists all pending approval requests; active members update presence 
     })
   );
 });
+
+test("Configuration module: Admin saves extended CompanyInfo delivery fields; Staff updates structured Tax Class & Currency; Viewer denied write", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const now = new Date(Date.now() - 1500);
+
+  // Admin creates CompanyInfo with new delivery location fields and optional phone/gstin/panNo
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("company_info").doc("main").set({
+      companyName: "Ghanshyam Valves Private Limited",
+      slogan: "GVPL",
+      contactPerson: "Mr. Hiren Korat",
+      email: "sales@gevalves.in",
+      phone: "",
+      country: "India",
+      state: "Gujarat",
+      city: "Padavala - Rajkot",
+      pincode: "360024",
+      address: "Survey No. 707, Plot No. 1, Opp Captain Tractors, Padavala, Shapar",
+      deliveryCountry: "India",
+      deliveryState: "Gujarat",
+      deliveryCity: "Padavala - Rajkot",
+      deliveryPincode: "360024",
+      deliveryAddress: "Survey No. 707, Plot No. 1, Veraval Main Road",
+      gstin: "",
+      panNo: "",
+      financialYear: "26-27",
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Staff creates structured Tax Class record with new fields
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("cfg_tcls_test").set({
+      masterType: "TAX_CLASS",
+      code: "PUR_LOCAL_GST",
+      name: "GST Local Purchase",
+      status: "ACTIVE",
+      flagA: true,
+      entryType: "Purchase",
+      ledgerName: "Purchase Account GST",
+      taxNames: "CGST, SGST, TDS",
+      expenseNames: "ROUNDED OFF",
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Staff batch-updates Currency Master rate with symbol field
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("cfg_cur_usd").set({
+      masterType: "CURRENCY",
+      code: "USD",
+      name: "United States Dollar",
+      symbol: "$",
+      status: "ACTIVE",
+      numericA: 84.5,
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Viewer can read config masters but cannot write
+  await assertSucceeds(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").get()
+  );
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("cfg_viewer_bad").set({
+      masterType: "HSN",
+      code: "84818030",
+      name: "Valves",
+      status: "ACTIVE",
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+

@@ -126,19 +126,23 @@ service cloud.firestore {
         optString(data, 'slogan', 40) &&
         reqString(data, 'contactPerson', 1, 120) &&
         reqString(data, 'email', 3, 160) &&
-        reqString(data, 'phone', 5, 32) &&
+        optString(data, 'phone', 32) &&
         optString(data, 'country', 60) &&
         optString(data, 'state', 60) &&
         reqString(data, 'city', 1, 80) &&
         reqString(data, 'pincode', 4, 16) &&
         reqString(data, 'address', 4, 400) &&
+        optString(data, 'deliveryCountry', 60) &&
+        optString(data, 'deliveryState', 60) &&
+        optString(data, 'deliveryCity', 80) &&
+        optString(data, 'deliveryPincode', 16) &&
         optString(data, 'deliveryAddress', 400) &&
         optString(data, 'udyamRegNo', 60) &&
         optString(data, 'cinNo', 60) &&
         optString(data, 'msmeRegNo', 60) &&
         optString(data, 'iecNo', 60) &&
-        reqString(data, 'gstin', 2, 32) &&
-        reqString(data, 'panNo', 2, 24) &&
+        optString(data, 'gstin', 32) &&
+        optString(data, 'panNo', 24) &&
         optString(data, 'bankName', 120) &&
         optString(data, 'bankBranch', 120) &&
         optString(data, 'accountName', 120) &&
@@ -171,7 +175,19 @@ service cloud.firestore {
         optBool(data, 'flagB') &&
         optString(data, 'colorCode', 40) &&
         optString(data, 'refCode', 120) &&
-        optString(data, 'details', 800) &&
+        optString(data, 'details', 2500) &&
+        optString(data, 'entryType', 40) &&
+        optString(data, 'calcType', 40) &&
+        optString(data, 'calcOn', 40) &&
+        optString(data, 'amountEffect', 24) &&
+        optString(data, 'position', 32) &&
+        optString(data, 'ledgerName', 160) &&
+        optString(data, 'parentGroup', 120) &&
+        optString(data, 'nature', 40) &&
+        optString(data, 'effectIn', 60) &&
+        optString(data, 'taxNames', 500) &&
+        optString(data, 'expenseNames', 500) &&
+        optString(data, 'symbol', 16) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
         isValidTimestamp(data.createdAt) &&
@@ -576,8 +592,8 @@ service cloud.firestore {
         allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
-          incoming().keys().hasAll(['companyName', 'contactPerson', 'email', 'phone', 'city', 'pincode', 'address', 'gstin', 'panNo', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasAll(['companyName', 'contactPerson', 'email', 'city', 'pincode', 'address', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidCompanyInfo(incoming()) &&
           isWorkspaceAdmin(workspaceId);
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -585,7 +601,7 @@ service cloud.firestore {
           isWorkspaceAdmin(workspaceId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 
@@ -596,7 +612,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['masterType', 'name', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['masterType', 'code', 'name', 'subtitle', 'category', 'status', 'numericA', 'numericB', 'numericC', 'flagA', 'flagB', 'colorCode', 'refCode', 'details', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['masterType', 'code', 'name', 'subtitle', 'category', 'status', 'numericA', 'numericB', 'numericC', 'flagA', 'flagB', 'colorCode', 'refCode', 'details', 'entryType', 'calcType', 'calcOn', 'amountEffect', 'position', 'ledgerName', 'parentGroup', 'nature', 'effectIn', 'taxNames', 'expenseNames', 'symbol', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidConfigMaster(incoming()) &&
           canWriteWorkspace(workspaceId);
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -604,7 +620,7 @@ service cloud.firestore {
           canWriteWorkspace(workspaceId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['masterType', 'code', 'name', 'subtitle', 'category', 'status', 'numericA', 'numericB', 'numericC', 'flagA', 'flagB', 'colorCode', 'refCode', 'details', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['masterType', 'code', 'name', 'subtitle', 'category', 'status', 'numericA', 'numericB', 'numericC', 'flagA', 'flagB', 'colorCode', 'refCode', 'details', 'entryType', 'calcType', 'calcOn', 'amountEffect', 'position', 'ledgerName', 'parentGroup', 'nature', 'effectIn', 'taxNames', 'expenseNames', 'symbol', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 
