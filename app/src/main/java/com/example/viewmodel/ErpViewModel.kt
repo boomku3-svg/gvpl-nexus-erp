@@ -1,11 +1,16 @@
 package com.example.viewmodel
 
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AccessStatus
 import com.example.data.AiSettingsRepository
 import com.example.data.AiSettingsState
 import com.example.data.AiTestResult
+import com.example.data.AlertSeverity
+import com.example.data.AuditLogRecord
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.DispatchRecord
@@ -13,19 +18,25 @@ import com.example.data.EmployeeRecord
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
 import com.example.data.ErpRepository
+import com.example.data.ErpSmartAlert
 import com.example.data.ItemRecord
+import com.example.data.MachineDowntimeRecord
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PartyRecord
 import com.example.data.PrcRecord
 import com.example.data.ProcessLogRecord
 import com.example.data.PurchaseDocRecord
 import com.example.data.QcRecord
+import com.example.data.ShiftAttendanceRecord
 import com.example.data.StoreTxnRecord
 import com.example.data.WorkspaceMember
 import com.example.data.WorkspaceMeta
 import com.example.data.WorkspaceSession
 import com.example.data.toCreateMap
 import com.google.firebase.firestore.FirebaseFirestoreException
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -127,6 +138,121 @@ class ErpViewModel(
     val outsourceChallans: StateFlow<List<OutsourceChallanRecord>> = repository.observeOutsourceChallans().safeListState()
     val qcRecords: StateFlow<List<QcRecord>> = repository.observeQcRecords().safeListState()
     val dispatches: StateFlow<List<DispatchRecord>> = repository.observeDispatches().safeListState()
+    val shiftAttendance: StateFlow<List<ShiftAttendanceRecord>> = repository.observeShiftAttendance().safeListState()
+    val machineDowntime: StateFlow<List<MachineDowntimeRecord>> = repository.observeMachineDowntime().safeListState()
+    val auditLogs: StateFlow<List<AuditLogRecord>> = repository.observeAuditLogs().safeListState()
+
+    val smartAlerts: StateFlow<List<ErpSmartAlert>> = combine(
+        combine(items, prcs, qcRecords) { i, p, q -> Triple(i, p, q) },
+        combine(outsourceChallans, dispatches, machineDowntime, members) { vc, d, m, mem ->
+            listOf<Any>(vc, d, m, mem)
+        }
+    ) { (itemList, prcList, qcList), right ->
+        @Suppress("UNCHECKED_CAST")
+        val vcList = right[0] as List<OutsourceChallanRecord>
+        @Suppress("UNCHECKED_CAST")
+        val dispatchList = right[1] as List<DispatchRecord>
+        @Suppress("UNCHECKED_CAST")
+        val downtimeList = right[2] as List<MachineDowntimeRecord>
+        @Suppress("UNCHECKED_CAST")
+        val memberList = right[3] as List<WorkspaceMember>
+
+        val alerts = mutableListOf<ErpSmartAlert>()
+
+        // 1. Low Stock / Net Shortage
+        itemList.filter { it.stockQty <= it.minStockQty || it.netShortage > 0.0 }.forEach { item ->
+            val critical = item.stockQty <= 0.0 || item.netShortage > 0.0
+            alerts += ErpSmartAlert(
+                id = "stock_${item.id}",
+                title = "Low Stock: ${item.itemName}",
+                message = "Available ${item.stockQty} ${item.uom} (Min ${item.minStockQty}, Shortage ${item.netShortage})",
+                category = "Inventory",
+                severity = if (critical) AlertSeverity.CRITICAL else AlertSeverity.WARNING,
+                targetDestination = ErpDestination.ITEM_MASTER,
+                badgeCode = item.itemCode.ifBlank { "STOCK" }
+            )
+        }
+
+        // 2. On-Hold PRCs
+        prcList.filter { it.status == "ON_HOLD" }.forEach { prc ->
+            alerts += ErpSmartAlert(
+                id = "prc_${prc.id}",
+                title = "PRC On Hold: ${prc.prcNo}",
+                message = "${prc.productName} for ${prc.customerName} is halted at ${prc.currentStage}.",
+                category = "Production",
+                severity = AlertSeverity.CRITICAL,
+                targetDestination = ErpDestination.PRODUCTION,
+                badgeCode = prc.prcNo
+            )
+        }
+
+        // 3. QC Failures / Holds
+        qcList.filter { it.result == "FAIL" || it.result == "HOLD" }.forEach { qc ->
+            alerts += ErpSmartAlert(
+                id = "qc_${qc.id}",
+                title = "QC ${qc.result}: ${qc.reportNo}",
+                message = "${qc.productName} (${qc.testMethod}) — ${qc.rejectedQty.toInt()} rejected on ${qc.prcNo}.",
+                category = "Quality",
+                severity = if (qc.result == "FAIL") AlertSeverity.CRITICAL else AlertSeverity.WARNING,
+                targetDestination = ErpDestination.QUALITY_NDT,
+                badgeCode = qc.reportNo
+            )
+        }
+
+        // 4. Delayed Dispatches
+        dispatchList.filter { it.status == "DELAYED" }.forEach { dsp ->
+            alerts += ErpSmartAlert(
+                id = "dsp_${dsp.id}",
+                title = "Delayed Dispatch: ${dsp.dispatchNo}",
+                message = "${dsp.customerName} (${dsp.boxCount} boxes) target ${dsp.targetDate}.",
+                category = "Logistics",
+                severity = AlertSeverity.CRITICAL,
+                targetDestination = ErpDestination.PACKING_DISPATCH,
+                badgeCode = dsp.dispatchNo
+            )
+        }
+
+        // 5. Open Machine Downtime
+        downtimeList.filter { it.status != "RESOLVED" }.forEach { dt ->
+            alerts += ErpSmartAlert(
+                id = "dt_${dt.id}",
+                title = "Machine Down: ${dt.machineName}",
+                message = "${dt.category} (${dt.downtimeMinutes} min) — ${dt.rootCause.ifBlank { "Maintenance required" }}",
+                category = "Maintenance",
+                severity = if (dt.status == "OPEN") AlertSeverity.CRITICAL else AlertSeverity.WARNING,
+                targetDestination = ErpDestination.OPERATIONS_LOG,
+                badgeCode = dt.logNo
+            )
+        }
+
+        // 6. Pending Outsource Challans
+        vcList.filter { it.status == "PENDING" && it.pendingQty > 0.0 }.forEach { vc ->
+            alerts += ErpSmartAlert(
+                id = "vc_${vc.id}",
+                title = "Pending Outsource: ${vc.challanNo}",
+                message = "${vc.vendorName} (${vc.processName}) — ${vc.pendingQty.toInt()} pcs pending return.",
+                category = "Outsource",
+                severity = AlertSeverity.WARNING,
+                targetDestination = ErpDestination.OUTSOURCE,
+                badgeCode = vc.challanNo
+            )
+        }
+
+        // 7. Pending Staff Approvals
+        memberList.filter { !it.active }.forEach { mem ->
+            alerts += ErpSmartAlert(
+                id = "mem_${mem.uid}",
+                title = "Pending Staff Access: ${mem.displayName.ifBlank { mem.email }}",
+                message = "${mem.email} requested GVPL ERP workspace access.",
+                category = "Security",
+                severity = AlertSeverity.INFO,
+                targetDestination = ErpDestination.USER_MASTER,
+                badgeCode = "RBAC"
+            )
+        }
+
+        alerts.sortedBy { it.severity.ordinal }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val companyInfo: StateFlow<CompanyInfo> = combine(companyInfoList, workspaceMeta) { list, ws ->
         val base = list.firstOrNull() ?: CompanyInfo()
@@ -857,5 +983,150 @@ class ErpViewModel(
 
     fun clearAiChat() {
         _aiMessages.value = emptyList()
+    }
+
+    // --- SHIFT ATTENDANCE, MACHINE DOWNTIME, AUDIT LOGS & FULL BACKUP ---
+
+    fun saveShiftAttendance(record: ShiftAttendanceRecord) {
+        viewModelScope.launch {
+            val updates = mapOf(
+                "attendanceDate" to record.attendanceDate,
+                "empCode" to record.empCode,
+                "employeeName" to record.employeeName,
+                "department" to record.department,
+                "shift" to record.shift,
+                "checkInTime" to record.checkInTime,
+                "checkOutTime" to record.checkOutTime,
+                "overtimeHours" to record.overtimeHours,
+                "machineName" to record.machineName,
+                "status" to record.status,
+                "remark" to record.remark
+            )
+            val isCreate = record.id.isBlank()
+            repository.saveDocument("shift_attendance", record.id.ifBlank { null }, { u, m -> record.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved attendance for ${record.employeeName} (${record.status})")
+                        repository.recordAuditLog(
+                            module = "Shift Attendance",
+                            action = if (isCreate) "CREATE" else "UPDATE",
+                            docRef = record.empCode,
+                            summary = "${record.employeeName} marked ${record.status} (${record.shift}, OT ${record.overtimeHours}h)"
+                        )
+                    },
+                    onFailure = { showMessage("Attendance save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun saveMachineDowntime(record: MachineDowntimeRecord) {
+        viewModelScope.launch {
+            val updates = mapOf(
+                "logNo" to record.logNo,
+                "logDate" to record.logDate,
+                "machineName" to record.machineName,
+                "department" to record.department,
+                "category" to record.category,
+                "startTime" to record.startTime,
+                "endTime" to record.endTime,
+                "downtimeMinutes" to record.downtimeMinutes,
+                "reportedBy" to record.reportedBy,
+                "rootCause" to record.rootCause,
+                "actionTaken" to record.actionTaken,
+                "status" to record.status
+            )
+            val isCreate = record.id.isBlank()
+            repository.saveDocument("machine_downtime", record.id.ifBlank { null }, { u, m -> record.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved downtime ${record.logNo} (${record.machineName})")
+                        repository.recordAuditLog(
+                            module = "Machine Downtime",
+                            action = if (isCreate) "CREATE" else "UPDATE",
+                            docRef = record.logNo,
+                            summary = "${record.machineName} ${record.category} (${record.downtimeMinutes} min) -> ${record.status}"
+                        )
+                    },
+                    onFailure = { showMessage("Downtime save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun recordCustomAudit(module: String, action: String, docRef: String, summary: String) {
+        viewModelScope.launch {
+            repository.recordAuditLog(module, action, docRef, summary)
+        }
+    }
+
+    fun exportFullWorkspaceJsonBackup(context: Context) {
+        viewModelScope.launch {
+            try {
+                val root = JSONObject().apply {
+                    put("app", "GVPL Nexus ERP")
+                    put("exportedAt", SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.US).format(Date()))
+                    put("company", companyInfo.value.companyName)
+                    put("financialYear", companyInfo.value.financialYear)
+                    put("counts", JSONObject().apply {
+                        put("items", items.value.size)
+                        put("parties", parties.value.size)
+                        put("purchaseDocs", purchaseDocs.value.size)
+                        put("storeTxns", storeTxns.value.size)
+                        put("prcs", prcs.value.size)
+                        put("outsourceChallans", outsourceChallans.value.size)
+                        put("qcRecords", qcRecords.value.size)
+                        put("dispatches", dispatches.value.size)
+                        put("employees", employees.value.size)
+                        put("shiftAttendance", shiftAttendance.value.size)
+                        put("machineDowntime", machineDowntime.value.size)
+                    })
+                    put("items", JSONArray().apply {
+                        items.value.forEach { i ->
+                            put(JSONObject().apply {
+                                put("code", i.itemCode); put("name", i.itemName); put("type", i.itemType)
+                                put("stockQty", i.stockQty); put("minStockQty", i.minStockQty); put("price", i.price)
+                            })
+                        }
+                    })
+                    put("prcs", JSONArray().apply {
+                        prcs.value.forEach { p ->
+                            put(JSONObject().apply {
+                                put("prcNo", p.prcNo); put("customer", p.customerName); put("product", p.productName)
+                                put("stage", p.currentStage); put("qty", p.qty); put("completed", p.completedQty); put("status", p.status)
+                            })
+                        }
+                    })
+                    put("qcRecords", JSONArray().apply {
+                        qcRecords.value.forEach { q ->
+                            put(JSONObject().apply {
+                                put("reportNo", q.reportNo); put("prcNo", q.prcNo); put("method", q.testMethod); put("result", q.result)
+                            })
+                        }
+                    })
+                    put("dispatches", JSONArray().apply {
+                        dispatches.value.forEach { d ->
+                            put(JSONObject().apply {
+                                put("dispatchNo", d.dispatchNo); put("customer", d.customerName); put("boxes", d.boxCount); put("status", d.status)
+                            })
+                        }
+                    })
+                }
+                val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                val ts = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                val file = File(dir, "GVPL_ERP_Backup_$ts.json")
+                file.writeText(root.toString(2))
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "GVPL Nexus ERP Full Backup ($ts)")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(share, "Export GVPL ERP JSON Backup"))
+                repository.recordAuditLog("Backup", "EXPORT", file.name, "Exported full workspace JSON backup (${items.value.size} items, ${prcs.value.size} PRCs)")
+                showMessage("Exported workspace backup: ${file.name}")
+            } catch (e: Exception) {
+                showMessage("Backup export failed: ${e.localizedMessage}")
+            }
+        }
     }
 }

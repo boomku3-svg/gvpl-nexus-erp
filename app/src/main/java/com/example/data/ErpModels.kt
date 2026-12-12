@@ -117,6 +117,7 @@ object ErpConstants {
 
 enum class ErpDestination(val title: String, val group: String) {
     DASHBOARD("Dashboard", "Core"),
+    ALERTS_CENTER("Smart Alerts", "Core"),
     CONFIGURATION("Configuration", "Masters"),
     ACCOUNT_MASTER("Account Master", "Masters"),
     ITEM_MASTER("Item Master & BOMs", "Masters"),
@@ -127,7 +128,10 @@ enum class ErpDestination(val title: String, val group: String) {
     OUTSOURCE("Outsource Challans", "Manufacturing"),
     QUALITY_NDT("Quality, NDT & Testing", "Quality"),
     PACKING_DISPATCH("Packing & Dispatch", "Logistics"),
-    AI_SETTINGS("AI Settings", "Intelligence")
+    OPERATIONS_LOG("Shift, Downtime & Audit", "Operations"),
+    ENGINEERING_TOOLS("Valve Engineering Tools", "Tools"),
+    AI_SETTINGS("AI Settings", "Intelligence"),
+    APP_SETTINGS("App Settings & Updates", "System")
 }
 
 sealed interface UiState<out T> {
@@ -853,3 +857,127 @@ fun DispatchRecord.toCreateMap(uid: String, members: List<String>): Map<String, 
     "createdAt" to FieldValue.serverTimestamp(),
     "updatedAt" to FieldValue.serverTimestamp()
 )
+
+@Keep
+@IgnoreExtraProperties
+data class ShiftAttendanceRecord(
+    @DocumentId val id: String = "",
+    val attendanceDate: String = "",
+    val empCode: String = "",
+    val employeeName: String = "",
+    val department: String = "Production",
+    val shift: String = "Day Shift",
+    val checkInTime: String = "08:00",
+    val checkOutTime: String = "17:00",
+    val overtimeHours: Double = 0.0,
+    val machineName: String = "",
+    val status: String = "PRESENT", // PRESENT | LATE | HALF_DAY | ABSENT | OVERTIME
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun ShiftAttendanceRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "attendanceDate" to attendanceDate,
+    "empCode" to empCode,
+    "employeeName" to employeeName,
+    "department" to department,
+    "shift" to shift,
+    "checkInTime" to checkInTime,
+    "checkOutTime" to checkOutTime,
+    "overtimeHours" to overtimeHours,
+    "machineName" to machineName,
+    "status" to status,
+    "remark" to remark,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class MachineDowntimeRecord(
+    @DocumentId val id: String = "",
+    val logNo: String = "",
+    val logDate: String = "",
+    val machineName: String = "",
+    val department: String = "Machining",
+    val category: String = "MECHANICAL", // MECHANICAL | ELECTRICAL | TOOLING | POWER | PREVENTIVE
+    val startTime: String = "",
+    val endTime: String = "",
+    val downtimeMinutes: Int = 0,
+    val reportedBy: String = "",
+    val rootCause: String = "",
+    val actionTaken: String = "",
+    val status: String = "OPEN", // OPEN | IN_REPAIR | RESOLVED
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun MachineDowntimeRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "logNo" to logNo,
+    "logDate" to logDate,
+    "machineName" to machineName,
+    "department" to department,
+    "category" to category,
+    "startTime" to startTime,
+    "endTime" to endTime,
+    "downtimeMinutes" to downtimeMinutes,
+    "reportedBy" to reportedBy,
+    "rootCause" to rootCause,
+    "actionTaken" to actionTaken,
+    "status" to status,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AuditLogRecord(
+    @DocumentId val id: String = "",
+    val logTime: String = "",
+    val actorEmail: String = "",
+    val actorName: String = "",
+    val module: String = "",
+    val action: String = "CREATE", // CREATE | UPDATE | DELETE | APPROVE | EXPORT | SETTINGS
+    val docRef: String = "",
+    val summary: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun AuditLogRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "logTime" to logTime,
+    "actorEmail" to actorEmail,
+    "actorName" to actorName,
+    "module" to module,
+    "action" to action,
+    "docRef" to docRef,
+    "summary" to summary,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+enum class AlertSeverity { CRITICAL, WARNING, INFO }
+
+data class ErpSmartAlert(
+    val id: String,
+    val title: String,
+    val message: String,
+    val category: String,
+    val severity: AlertSeverity,
+    val targetDestination: ErpDestination,
+    val badgeCode: String
+)
+

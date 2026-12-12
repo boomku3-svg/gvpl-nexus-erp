@@ -447,6 +447,57 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidShiftAttendance(data) {
+      return reqString(data, 'attendanceDate', 4, 32) &&
+        reqString(data, 'empCode', 1, 40) &&
+        reqString(data, 'employeeName', 1, 120) &&
+        optString(data, 'department', 80) &&
+        reqString(data, 'shift', 1, 40) &&
+        optString(data, 'checkInTime', 24) &&
+        optString(data, 'checkOutTime', 24) &&
+        optNumber(data, 'overtimeHours') &&
+        optString(data, 'machineName', 80) &&
+        data.status in ['PRESENT', 'LATE', 'HALF_DAY', 'ABSENT', 'OVERTIME'] &&
+        optString(data, 'remark', 400) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMachineDowntime(data) {
+      return reqString(data, 'logNo', 1, 60) &&
+        reqString(data, 'logDate', 4, 32) &&
+        reqString(data, 'machineName', 1, 100) &&
+        optString(data, 'department', 80) &&
+        data.category in ['MECHANICAL', 'ELECTRICAL', 'TOOLING', 'POWER', 'PREVENTIVE'] &&
+        optString(data, 'startTime', 24) &&
+        optString(data, 'endTime', 24) &&
+        optInt(data, 'downtimeMinutes') &&
+        optString(data, 'reportedBy', 120) &&
+        optString(data, 'rootCause', 400) &&
+        optString(data, 'actionTaken', 400) &&
+        data.status in ['OPEN', 'IN_REPAIR', 'RESOLVED'] &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAuditLog(data) {
+      return reqString(data, 'logTime', 4, 40) &&
+        reqString(data, 'actorEmail', 3, 180) &&
+        optString(data, 'actorName', 120) &&
+        reqString(data, 'module', 1, 80) &&
+        data.action in ['CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'EXPORT', 'SETTINGS'] &&
+        optString(data, 'docRef', 120) &&
+        reqString(data, 'summary', 1, 500) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // --- WORKSPACE ROOT ---
     match /workspaces/{workspaceId} {
       allow get: if isSignedIn() && isValidId(workspaceId) &&
@@ -719,6 +770,58 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           (isWorkspaceAdmin(workspaceId) || existing().status != 'DISPATCHED') &&
           incoming().diff(existing()).affectedKeys().hasOnly(['dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo', 'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName', 'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // --- SHIFT ATTENDANCE ---
+      match /shift_attendance/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isBootstrappedAdmin() || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['attendanceDate', 'empCode', 'employeeName', 'shift', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['attendanceDate', 'empCode', 'employeeName', 'department', 'shift', 'checkInTime', 'checkOutTime', 'overtimeHours', 'machineName', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidShiftAttendance(incoming()) &&
+          canWriteWorkspace(workspaceId);
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidShiftAttendance(incoming()) &&
+          canWriteWorkspace(workspaceId) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['attendanceDate', 'empCode', 'employeeName', 'department', 'shift', 'checkInTime', 'checkOutTime', 'overtimeHours', 'machineName', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // --- MACHINE DOWNTIME & MAINTENANCE ---
+      match /machine_downtime/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isBootstrappedAdmin() || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['logNo', 'logDate', 'machineName', 'category', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidMachineDowntime(incoming()) &&
+          canWriteWorkspace(workspaceId);
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidMachineDowntime(incoming()) &&
+          canWriteWorkspace(workspaceId) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // --- ERP AUDIT TRAIL ---
+      match /audit_logs/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isBootstrappedAdmin() || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['logTime', 'actorEmail', 'module', 'action', 'summary', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['logTime', 'actorEmail', 'actorName', 'module', 'action', 'docRef', 'summary', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidAuditLog(incoming()) &&
+          isActiveMember(workspaceId);
+        allow update: if false;
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
     }

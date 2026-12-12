@@ -310,6 +310,105 @@ object GvplIcons {
         }
     }
 
+    val SettingsGear: ImageVector by lazy {
+        geometricIcon("SettingsGear") {
+            moveTo(12f, 8.5f); arcToRelative(3.5f, 3.5f, 0f, true, true, 0f, 7f)
+            arcToRelative(3.5f, 3.5f, 0f, true, true, 0f, -7f)
+            moveTo(12f, 3f); lineTo(12f, 5.5f)
+            moveTo(12f, 18.5f); lineTo(12f, 21f)
+            moveTo(3f, 12f); lineTo(5.5f, 12f)
+            moveTo(18.5f, 12f); lineTo(21f, 12f)
+            moveTo(5.6f, 5.6f); lineTo(7.4f, 7.4f)
+            moveTo(16.6f, 16.6f); lineTo(18.4f, 18.4f)
+            moveTo(18.4f, 5.6f); lineTo(16.6f, 7.4f)
+            moveTo(7.4f, 16.6f); lineTo(5.6f, 18.4f)
+        }
+    }
+
+    val DesktopPc: ImageVector by lazy {
+        geometricIcon("DesktopPc") {
+            moveTo(3f, 5f); lineTo(21f, 5f); lineTo(21f, 16f); lineTo(3f, 16f); close()
+            moveTo(9f, 20f); lineTo(15f, 20f)
+            moveTo(12f, 16f); lineTo(12f, 20f)
+        }
+    }
+
+    val MobilePhone: ImageVector by lazy {
+        geometricIcon("MobilePhone") {
+            moveTo(7f, 3f); lineTo(17f, 3f); lineTo(17f, 21f); lineTo(7f, 21f); close()
+            moveTo(11f, 18f); lineTo(13f, 18f)
+        }
+    }
+
+    val BellAlert: ImageVector by lazy {
+        geometricIcon("BellAlert") {
+            moveTo(18f, 16f); lineTo(6f, 16f); lineTo(7.5f, 13.5f); lineTo(7.5f, 10f)
+            curveTo(7.5f, 7.2f, 9.5f, 5f, 12f, 5f)
+            curveTo(14.5f, 5f, 16.5f, 7.2f, 16.5f, 10f); lineTo(16.5f, 13.5f); close()
+            moveTo(10f, 19f); curveTo(10.5f, 20.2f, 13.5f, 20.2f, 14f, 19f)
+        }
+    }
+
+    val CalculatorTools: ImageVector by lazy {
+        geometricIcon("CalculatorTools") {
+            moveTo(5f, 3f); lineTo(19f, 3f); lineTo(19f, 21f); lineTo(5f, 21f); close()
+            moveTo(8f, 6.5f); lineTo(16f, 6.5f); lineTo(16f, 9.5f); lineTo(8f, 9.5f); close()
+            moveTo(8.5f, 13f); lineTo(10f, 13f)
+            moveTo(14f, 13f); lineTo(15.5f, 13f)
+            moveTo(8.5f, 16.5f); lineTo(10f, 16.5f)
+            moveTo(14f, 16.5f); lineTo(15.5f, 16.5f)
+        }
+    }
+
+    val WrenchMaintenance: ImageVector by lazy {
+        geometricIcon("WrenchMaintenance") {
+            moveTo(14.7f, 6.3f); arcToRelative(4.5f, 4.5f, 0f, false, false, 6f, 6f)
+            moveTo(14.7f, 6.3f); lineTo(17.5f, 9.1f); lineTo(15.1f, 11.5f); lineTo(12.3f, 8.7f)
+            moveTo(12.3f, 8.7f); lineTo(5f, 16f); lineTo(8f, 19f); lineTo(15.3f, 11.7f)
+        }
+    }
+
+    val ShieldLock: ImageVector by lazy {
+        geometricIcon("ShieldLock") {
+            moveTo(6f, 11f); lineTo(18f, 11f); lineTo(18f, 20f); lineTo(6f, 20f); close()
+            moveTo(8.5f, 11f); lineTo(8.5f, 8f)
+            curveTo(8.5f, 5.5f, 15.5f, 5.5f, 15.5f, 8f); lineTo(15.5f, 11f)
+            moveTo(12f, 14.5f); lineTo(12f, 17f)
+        }
+    }
+
+    val DownloadCloud: ImageVector by lazy {
+        geometricIcon("DownloadCloud") {
+            moveTo(12f, 11f); lineTo(12f, 19f)
+            moveTo(9f, 16f); lineTo(12f, 19f); lineTo(15f, 16f)
+            moveTo(6.5f, 16f); curveTo(4f, 16f, 3f, 14f, 3.5f, 11.8f)
+            curveTo(4f, 9.8f, 5.8f, 9f, 7.2f, 9f)
+            curveTo(8f, 6.2f, 10.5f, 4.5f, 13.5f, 5f)
+            curveTo(16.2f, 5.4f, 18f, 7.5f, 18.2f, 9.8f)
+            curveTo(20f, 10.2f, 21f, 11.8f, 20.5f, 13.8f)
+            curveTo(20.1f, 15.2f, 19f, 16f, 17.5f, 16f)
+        }
+    }
+
+    val AttendanceLog: ImageVector by lazy {
+        geometricIcon("AttendanceLog") {
+            moveTo(4f, 5f); lineTo(20f, 5f); lineTo(20f, 20f); lineTo(4f, 20f); close()
+            moveTo(8f, 3f); lineTo(8f, 7f)
+            moveTo(16f, 3f); lineTo(16f, 7f)
+            moveTo(4f, 9.5f); lineTo(20f, 9.5f)
+            moveTo(9f, 14.5f); lineTo(11f, 16.5f); lineTo(15.5f, 12f)
+        }
+    }
+
+    val AuditHistory: ImageVector by lazy {
+        geometricIcon("AuditHistory") {
+            moveTo(6f, 4f); lineTo(18f, 4f); lineTo(18f, 20f); lineTo(6f, 20f); close()
+            moveTo(9f, 8.5f); lineTo(15f, 8.5f)
+            moveTo(9f, 12f); lineTo(15f, 12f)
+            moveTo(9f, 15.5f); lineTo(13f, 15.5f)
+        }
+    }
+
     // Manufacturing Stage Geometric Icon Mapper (19 stages)
     fun forProcessStage(stageName: String): ImageVector = when {
         stageName.contains("Inward", true) -> Store

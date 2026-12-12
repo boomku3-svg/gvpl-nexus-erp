@@ -1,0 +1,1121 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
+import com.example.auth.getInstalledApkSha1
+import com.example.data.AccentPalette
+import com.example.data.AppSettingsRepository
+import com.example.data.AppSettingsState
+import com.example.data.DensityMode
+import com.example.data.DisplayMode
+import com.example.data.OrientationLock
+import com.example.data.ThemeMode
+import com.example.ui.components.BadgeTone
+import com.example.ui.components.ErpDropdownField
+import com.example.ui.components.ErpFormDialog
+import com.example.ui.components.ErpTextField
+import com.example.ui.components.FilterChipStrip
+import com.example.ui.components.GvplCard
+import com.example.ui.components.KeyValueLine
+import com.example.ui.components.StatusBadge
+import com.example.ui.icons.GvplIcons
+import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.MonoCodeStyle
+import com.example.updater.GitHubUpdater
+import com.example.updater.ReleaseUpdateInfo
+import com.example.viewmodel.ErpViewModel
+import java.io.File
+import kotlin.math.roundToInt
+
+@Composable
+fun AppSettingsScreen(
+    viewModel: ErpViewModel,
+    settings: AppSettingsState,
+    onUpdateSettings: ((AppSettingsState) -> AppSettingsState) -> Unit,
+    onResetSettings: () -> Unit,
+    onCheckUpdatesNow: () -> Unit,
+    onLockNow: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
+    var activeCategory by remember { mutableStateOf("DISPLAY") }
+    var showPinDialog by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
+    var notifPermissionGranted by remember(context) {
+        mutableStateOf(GitHubUpdater.hasNotificationPermission(context))
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notifPermissionGranted = granted
+        viewModel.showMessage(
+            if (granted) "Notification permission enabled for GitHub update alerts."
+            else "Notification permission denied. Enable it in Android Settings to receive background update alerts."
+        )
+    }
+
+    val installedSha1 = remember(context) { getInstalledApkSha1(context) ?: "Unavailable" }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(t.pageBackground),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            GvplCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "App Settings & System Control",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = t.textPrimary
+                        )
+                        Text(
+                            text = "Display, PC Mode, GitHub Auto-Updater, Alerts, PIN Security, Print & Cloud Backup",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = t.textSecondary
+                        )
+                    }
+                    StatusBadge(
+                        label = "v${BuildConfig.VERSION_NAME}",
+                        tone = BadgeTone.INFO
+                    )
+                }
+            }
+        }
+
+        item {
+            FilterChipStrip(
+                options = listOf(
+                    "DISPLAY" to "Display & PC Mode",
+                    "UPDATES" to "GitHub Updates",
+                    "ALERTS" to "Smart Alerts",
+                    "SECURITY" to "Security & PIN",
+                    "PRINT" to "Print & Export",
+                    "DEFAULTS" to "ERP & Backup"
+                ),
+                selectedKey = activeCategory,
+                onSelect = { activeCategory = it },
+                testTagPrefix = "settings_cat"
+            )
+        }
+
+        when (activeCategory) {
+            "DISPLAY" -> {
+                item {
+                    SettingsSectionCard(
+                        title = "Screen Mode & Auto Resolution",
+                        subtitle = "Switch between Mobile and full desktop PC Mode on any phone or tablet."
+                    ) {
+                        SettingsOptionChips(
+                            label = "Layout Mode",
+                            options = DisplayMode.entries.map { it.name to it.label },
+                            selectedKey = settings.displayMode.name,
+                            onSelect = { key ->
+                                onUpdateSettings { it.copy(displayMode = DisplayMode.valueOf(key)) }
+                            },
+                            testTagPrefix = "set_display_mode"
+                        )
+                        SettingsSliderRow(
+                            label = "UI Zoom / Resolution Scale",
+                            valueText = "${(settings.uiScale * 100).roundToInt()}%",
+                            value = settings.uiScale,
+                            valueRange = 0.75f..1.20f,
+                            steps = 8,
+                            onValueChange = { v -> onUpdateSettings { it.copy(uiScale = v) } }
+                        )
+                        SettingsSliderRow(
+                            label = "Text / Font Scale",
+                            valueText = "${(settings.fontScale * 100).roundToInt()}%",
+                            value = settings.fontScale,
+                            valueRange = 0.85f..1.30f,
+                            steps = 8,
+                            onValueChange = { v -> onUpdateSettings { it.copy(fontScale = v) } }
+                        )
+                        SettingsOptionChips(
+                            label = "Information Density",
+                            options = DensityMode.entries.map { it.name to it.label },
+                            selectedKey = settings.densityMode.name,
+                            onSelect = { key ->
+                                onUpdateSettings { it.copy(densityMode = DensityMode.valueOf(key)) }
+                            },
+                            testTagPrefix = "set_density"
+                        )
+                        SettingsOptionChips(
+                            label = "Screen Orientation Lock",
+                            options = OrientationLock.entries.map { it.name to it.label },
+                            selectedKey = settings.orientationLock.name,
+                            onSelect = { key ->
+                                onUpdateSettings { it.copy(orientationLock = OrientationLock.valueOf(key)) }
+                            },
+                            testTagPrefix = "set_orientation"
+                        )
+                    }
+                }
+
+                item {
+                    SettingsSectionCard(
+                        title = "Appearance & Theme",
+                        subtitle = "Choose Light or Dark theme and GVPL accent palette."
+                    ) {
+                        SettingsOptionChips(
+                            label = "Theme Mode",
+                            options = ThemeMode.entries.map { it.name to it.label },
+                            selectedKey = settings.themeMode.name,
+                            onSelect = { key ->
+                                onUpdateSettings { it.copy(themeMode = ThemeMode.valueOf(key)) }
+                            },
+                            testTagPrefix = "set_theme"
+                        )
+                        SettingsOptionChips(
+                            label = "Accent Color Palette",
+                            options = AccentPalette.entries.map { it.name to it.label },
+                            selectedKey = settings.accentPalette.name,
+                            onSelect = { key ->
+                                onUpdateSettings { it.copy(accentPalette = AccentPalette.valueOf(key)) }
+                            },
+                            testTagPrefix = "set_accent"
+                        )
+                        SettingsSwitchRow(
+                            title = "Top Bar Quick PC/Mobile Toggle",
+                            subtitle = "Show 1-tap PC/Mobile switcher right in the header bar",
+                            checked = settings.showTopBarQuickModeToggle,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(showTopBarQuickModeToggle = v) } },
+                            testTag = "sw_topbar_mode"
+                        )
+                        SettingsSwitchRow(
+                            title = "PC Mode Sidebar Open by Default",
+                            subtitle = "Keep desktop navigation rail expanded on launch",
+                            checked = settings.pcSidebarDefaultOpen,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(pcSidebarDefaultOpen = v) } },
+                            testTag = "sw_pc_sidebar"
+                        )
+                        SettingsSwitchRow(
+                            title = "Keep Screen Awake on Shop Floor",
+                            subtitle = "Prevent device sleep during PRC monitoring or QC tests",
+                            checked = settings.keepScreenAwake,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(keepScreenAwake = v) } },
+                            testTag = "sw_keep_awake"
+                        )
+                        SettingsSwitchRow(
+                            title = "High-Contrast Structural Borders",
+                            subtitle = "Crisper card and table grid lines for bright factory lighting",
+                            checked = settings.highContrastBorders,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(highContrastBorders = v) } },
+                            testTag = "sw_high_contrast"
+                        )
+                        SettingsSwitchRow(
+                            title = "Show Status Badge Icons",
+                            subtitle = "Display directional icons inside status pills",
+                            checked = settings.showStatusIcons,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(showStatusIcons = v) } },
+                            testTag = "sw_status_icons"
+                        )
+                        SettingsSwitchRow(
+                            title = "Compact Indian Number Format (L / Cr)",
+                            subtitle = "Abbreviate large totals like INR 4.25 L or 1.10 Cr",
+                            checked = settings.showCompactNumbers,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(showCompactNumbers = v) } },
+                            testTag = "sw_compact_nums"
+                        )
+                        SettingsSwitchRow(
+                            title = "Show Currency Decimals (.00)",
+                            subtitle = "Display exact paise / decimal values in rates & invoices",
+                            checked = settings.showCurrencyDecimals,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(showCurrencyDecimals = v) } },
+                            testTag = "sw_decimals"
+                        )
+                        SettingsSwitchRow(
+                            title = "Smooth UI Transitions",
+                            subtitle = "Enable subtle screen transitions and feedback animations",
+                            checked = settings.enableAnimations,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(enableAnimations = v) } },
+                            testTag = "sw_animations"
+                        )
+                    }
+                }
+            }
+
+            "UPDATES" -> {
+                item {
+                    SettingsSectionCard(
+                        title = "GitHub Push Auto-Updater",
+                        subtitle = "Automatically notifies all staff phones after each GitHub push and installs updates in place without uninstalling."
+                    ) {
+                        KeyValueLine("Installed Version", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})", isMono = true)
+                        KeyValueLine("Last Checked", settings.lastCheckedTimestamp, isMono = true)
+                        KeyValueLine("Active APK SHA-1", installedSha1, isMono = true)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onCheckUpdatesNow,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_check_update_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                            ) {
+                                Icon(GvplIcons.DownloadCloud, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Check for Updates")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(installedSha1))
+                                    viewModel.showMessage("Copied APK SHA-1 fingerprint to clipboard")
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_copy_sha1_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.border)
+                            ) {
+                                Text("Copy SHA-1", color = t.textPrimary)
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                if (!GitHubUpdater.hasNotificationPermission(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    val ok = GitHubUpdater.showUpdateAvailableNotification(
+                                        context,
+                                        ReleaseUpdateInfo(
+                                            versionCode = BuildConfig.VERSION_CODE + 1,
+                                            versionName = "${BuildConfig.VERSION_NAME}-test",
+                                            apkUrl = "https://github.com/${settings.githubRepoOwner}/${settings.githubRepoName}/releases/download/latest/GVPL-Nexus-ERP.apk",
+                                            releasePageUrl = "https://github.com/${settings.githubRepoOwner}/${settings.githubRepoName}/releases/tag/latest",
+                                            releaseNotes = "Test update alert. Tap to open the in-app updater dialog."
+                                        )
+                                    )
+                                    viewModel.showMessage(
+                                        if (ok) "Test update notification sent! Check your status bar."
+                                        else "Please allow notifications first."
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_test_update_notif_btn"),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, t.accentPrimary)
+                        ) {
+                            Icon(GvplIcons.BellAlert, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Send Test Update Notification", color = t.accentPrimary)
+                        }
+
+                        HorizontalDivider(color = t.border)
+
+                        var repoOwner by remember(settings.githubRepoOwner) { mutableStateOf(settings.githubRepoOwner) }
+                        var repoName by remember(settings.githubRepoName) { mutableStateOf(settings.githubRepoName) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ErpTextField(
+                                value = repoOwner,
+                                onValueChange = { repoOwner = it },
+                                label = "GitHub Owner",
+                                modifier = Modifier.weight(1f)
+                            )
+                            ErpTextField(
+                                value = repoName,
+                                onValueChange = { repoName = it },
+                                label = "Repository Name",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onUpdateSettings {
+                                    it.copy(
+                                        githubRepoOwner = repoOwner.trim().ifBlank { "boomku3-svg" },
+                                        githubRepoName = repoName.trim().ifBlank { "gvpl-nexus-erp" }
+                                    )
+                                }
+                                viewModel.showMessage("Saved GitHub repository source")
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .testTag("settings_save_repo_btn"),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, t.border)
+                        ) {
+                            Text("Save GitHub Repo Source", color = t.textPrimary)
+                        }
+
+                        SettingsSwitchRow(
+                            title = "Auto-Check Updates on App Open",
+                            subtitle = "Automatically check GitHub Releases when GVPL Nexus ERP launches",
+                            checked = settings.autoCheckUpdates,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(autoCheckUpdates = v) } },
+                            testTag = "sw_auto_update"
+                        )
+                        SettingsSwitchRow(
+                            title = "Background Release Notifications",
+                            subtitle = "Alert device even when the app is closed after a GitHub push",
+                            checked = settings.notifyOnNewRelease,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(notifyOnNewRelease = v) } },
+                            testTag = "sw_notify_release"
+                        )
+                        SettingsOptionChips(
+                            label = "Background Check Interval",
+                            options = listOf(
+                                "15" to "Every 15 min",
+                                "30" to "Every 30 min",
+                                "60" to "Hourly",
+                                "0" to "Manual Only"
+                            ),
+                            selectedKey = settings.backgroundCheckIntervalMinutes.toString(),
+                            onSelect = { key ->
+                                val mins = key.toIntOrNull() ?: 15
+                                onUpdateSettings { it.copy(backgroundCheckIntervalMinutes = mins) }
+                                GitHubUpdater.scheduleBackgroundChecks(context, mins)
+                            },
+                            testTagPrefix = "set_bg_interval"
+                        )
+                        SettingsSwitchRow(
+                            title = "Wi-Fi Only APK Download",
+                            subtitle = "Warn before downloading large APK updates over mobile data",
+                            checked = settings.wifiOnlyDownload,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(wifiOnlyDownload = v) } },
+                            testTag = "sw_wifi_only"
+                        )
+                    }
+                }
+            }
+
+            "ALERTS" -> {
+                item {
+                    SettingsSectionCard(
+                        title = "Android Notification Permission",
+                        subtitle = "Required on Android 13+ for background GitHub update notifications."
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusBadge(
+                                label = if (notifPermissionGranted) "PERMISSION GRANTED" else "PERMISSION NEEDED",
+                                tone = if (notifPermissionGranted) BadgeTone.SUCCESS else BadgeTone.WARNING
+                            )
+                            if (!notifPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                Button(
+                                    onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("settings_grant_notif_btn"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                                ) {
+                                    Text("Allow Notifications")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    SettingsSectionCard(
+                        title = "Smart Plant Exception Alerts",
+                        subtitle = "Control which live Firestore exceptions appear in the Top Bar Bell and Smart Alerts Center."
+                    ) {
+                        SettingsSwitchRow(
+                            title = "Master Smart Alerts Monitoring",
+                            subtitle = "Enable live plant exception detection across all ERP modules",
+                            checked = settings.alertsEnabled,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(alertsEnabled = v) } },
+                            testTag = "sw_alerts_master"
+                        )
+                        SettingsSwitchRow(
+                            title = "Low Stock & MRP Shortage Alerts",
+                            subtitle = "Trigger alert when item stock drops below minimum reorder level",
+                            checked = settings.alertLowStock,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(alertLowStock = v) } },
+                            testTag = "sw_alert_stock"
+                        )
+                        SettingsSliderRow(
+                            label = "Low-Stock Safety Threshold Multiplier",
+                            valueText = "${String.format("%.1f", settings.lowStockMultiplier)}x Min Stock",
+                            value = settings.lowStockMultiplier,
+                            valueRange = 0.5f..2.5f,
+                            steps = 7,
+                            onValueChange = { v -> onUpdateSettings { it.copy(lowStockMultiplier = v) } }
+                        )
+                        SettingsSwitchRow(
+                            title = "Delayed PRC & Dispatch Alerts",
+                            subtitle = "Flag delayed route cards and pending customer dispatches",
+                            checked = settings.alertDelayedPrcDispatch,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(alertDelayedPrcDispatch = v) } },
+                            testTag = "sw_alert_delayed"
+                        )
+                        SettingsSwitchRow(
+                            title = "QC Hold & Hydrostatic Rejection Alerts",
+                            subtitle = "Alert immediately when NDT or pressure test reports FAIL or HOLD",
+                            checked = settings.alertQcHoldReject,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(alertQcHoldReject = v) } },
+                            testTag = "sw_alert_qc"
+                        )
+                        SettingsSwitchRow(
+                            title = "Pending Vendor Outsource Challans",
+                            subtitle = "Track pending forging, machining, or heat-treatment job work",
+                            checked = settings.alertPendingOutsource,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(alertPendingOutsource = v) } },
+                            testTag = "sw_alert_outsource"
+                        )
+                        SettingsSwitchRow(
+                            title = "Open Machine Breakdown Alerts",
+                            subtitle = "Flag unresolved CNC, VMC, or hydro-test rig breakdowns",
+                            checked = settings.alertMachineDowntime,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(alertMachineDowntime = v) } },
+                            testTag = "sw_alert_downtime"
+                        )
+                        SettingsSwitchRow(
+                            title = "Pending Staff RBAC Approvals",
+                            subtitle = "Notify administrators when new employees request workspace access",
+                            checked = settings.alertPendingApprovals,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(alertPendingApprovals = v) } },
+                            testTag = "sw_alert_approvals"
+                        )
+                        SettingsSwitchRow(
+                            title = "Alert Notification Sound",
+                            subtitle = "Play default notification chime on critical alerts",
+                            checked = settings.alertSoundEnabled,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(alertSoundEnabled = v) } },
+                            testTag = "sw_alert_sound"
+                        )
+                        SettingsSwitchRow(
+                            title = "Alert Vibration Feedback",
+                            subtitle = "Vibrate device when update or critical alert arrives",
+                            checked = settings.alertVibrateEnabled,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(alertVibrateEnabled = v) } },
+                            testTag = "sw_alert_vibrate"
+                        )
+                        SettingsSwitchRow(
+                            title = "Quiet Hours Schedule",
+                            subtitle = "Silence non-critical alerts between ${settings.quietHoursStart} and ${settings.quietHoursEnd}",
+                            checked = settings.quietHoursEnabled,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(quietHoursEnabled = v) } },
+                            testTag = "sw_quiet_hours"
+                        )
+                    }
+                }
+            }
+
+            "SECURITY" -> {
+                item {
+                    SettingsSectionCard(
+                        title = "App Lock 4-Digit Security PIN",
+                        subtitle = "Protect ERP screens and commercial rates on shared factory tablets or phones."
+                    ) {
+                        SettingsSwitchRow(
+                            title = "Enable 4-Digit App Lock PIN",
+                            subtitle = if (settings.pinHash.isNotBlank()) "PIN is configured and salted with SHA-256" else "Set a 4-digit PIN before enabling",
+                            checked = settings.pinLockEnabled,
+                            onCheckedChange = { enable ->
+                                if (enable && settings.pinHash.isBlank()) {
+                                    showPinDialog = true
+                                } else {
+                                    onUpdateSettings { it.copy(pinLockEnabled = enable) }
+                                }
+                            },
+                            testTag = "sw_pin_lock"
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showPinDialog = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_set_pin_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.accentPrimary)
+                            ) {
+                                Text(
+                                    text = if (settings.pinHash.isBlank()) "Set 4-Digit PIN" else "Change PIN",
+                                    color = t.accentPrimary
+                                )
+                            }
+                            if (settings.pinLockEnabled && settings.pinHash.isNotBlank()) {
+                                Button(
+                                    onClick = onLockNow,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_lock_now_btn"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                                ) {
+                                    Text("Lock App Now")
+                                }
+                            }
+                        }
+
+                        SettingsOptionChips(
+                            label = "Auto-Lock Inactivity Timeout",
+                            options = listOf("0" to "Immediate", "1" to "1 min", "5" to "5 min", "15" to "15 min"),
+                            selectedKey = settings.autoLockMinutes.toString(),
+                            onSelect = { key ->
+                                onUpdateSettings { it.copy(autoLockMinutes = key.toIntOrNull() ?: 5) }
+                            },
+                            testTagPrefix = "set_autolock"
+                        )
+                        SettingsSwitchRow(
+                            title = "Require PIN Before Deleting Records",
+                            subtitle = "Extra safeguard before deleting master or production records",
+                            checked = settings.requirePinForDelete,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(requirePinForDelete = v) } },
+                            testTag = "sw_pin_delete"
+                        )
+                        SettingsSwitchRow(
+                            title = "Require PIN Before Exporting Data",
+                            subtitle = "Protect CSV and full JSON backups from unauthorized sharing",
+                            checked = settings.requirePinForExport,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(requirePinForExport = v) } },
+                            testTag = "sw_pin_export"
+                        )
+                        SettingsSwitchRow(
+                            title = "Privacy Mask for Financial Values",
+                            subtitle = "Hide INR values as 'INR ****' when showing screens to visitors",
+                            checked = settings.maskFinancialValues,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(maskFinancialValues = v) } },
+                            testTag = "sw_mask_finance"
+                        )
+                        SettingsSwitchRow(
+                            title = "Cloud ERP Audit Trail Logging",
+                            subtitle = "Record user actions and backups into Firestore Audit Logs",
+                            checked = settings.enableAuditTrail,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(enableAuditTrail = v) } },
+                            testTag = "sw_audit_trail"
+                        )
+                        HorizontalDivider(color = t.border)
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_signout_btn"),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, t.dangerBorder)
+                        ) {
+                            Icon(GvplIcons.SignOut, contentDescription = null, tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Sign Out of Google Workspace", color = t.dangerInk)
+                        }
+                    }
+                }
+            }
+
+            "PRINT" -> {
+                item {
+                    SettingsSectionCard(
+                        title = "Print Sheets, PDF & CSV Export",
+                        subtitle = "Configure Purchase Orders, Job Challans, Hydrostatic Test Certificates, and CSV spreadsheets."
+                    ) {
+                        SettingsOptionChips(
+                            label = "Default Print Paper Size",
+                            options = listOf("A4" to "ISO A4", "LETTER" to "US Letter", "THERMAL_80" to "80mm Slip"),
+                            selectedKey = settings.pdfPaperSize,
+                            onSelect = { key -> onUpdateSettings { it.copy(pdfPaperSize = key) } },
+                            testTagPrefix = "set_paper"
+                        )
+                        SettingsSwitchRow(
+                            title = "Include GVPL GSTIN & Bank Details",
+                            subtitle = "Print GSTIN, CIN, IFSC, and bank details on PO and Dispatch PDFs",
+                            checked = settings.pdfIncludeGstinBank,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(pdfIncludeGstinBank = v) } },
+                            testTag = "sw_pdf_gstin"
+                        )
+                        SettingsSwitchRow(
+                            title = "Include QR Traceability Block on PRC Sheets",
+                            subtitle = "Add PRC batch/heat identifier header on printed shop-floor sheets",
+                            checked = settings.pdfIncludeQrHeader,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(pdfIncludeQrHeader = v) } },
+                            testTag = "sw_pdf_qr"
+                        )
+                        var footerText by remember(settings.pdfFooterSignatory) { mutableStateOf(settings.pdfFooterSignatory) }
+                        ErpTextField(
+                            value = footerText,
+                            onValueChange = { footerText = it },
+                            label = "PDF Authorized Signatory Footer"
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                onUpdateSettings { it.copy(pdfFooterSignatory = footerText.trim()) }
+                                viewModel.showMessage("Saved PDF signatory footer")
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, t.border)
+                        ) {
+                            Text("Save PDF Footer", color = t.textPrimary)
+                        }
+                        SettingsOptionChips(
+                            label = "CSV Field Delimiter",
+                            options = listOf("," to "Comma (,)", ";" to "Semicolon (;)"),
+                            selectedKey = settings.csvDelimiter,
+                            onSelect = { key -> onUpdateSettings { it.copy(csvDelimiter = key) } },
+                            testTagPrefix = "set_csv_delim"
+                        )
+                        SettingsSwitchRow(
+                            title = "Auto-Open Share Sheet After Export",
+                            subtitle = "Immediately open WhatsApp / Email / Drive share chooser for CSV",
+                            checked = settings.autoShareAfterExport,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(autoShareAfterExport = v) } },
+                            testTag = "sw_auto_share"
+                        )
+                        SettingsSwitchRow(
+                            title = "Append Date & Time to Export Filenames",
+                            subtitle = "Avoid overwriting previous exports with timestamp suffixes",
+                            checked = settings.includeTimestampInFilenames,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(includeTimestampInFilenames = v) } },
+                            testTag = "sw_filename_ts"
+                        )
+                    }
+                }
+            }
+
+            "DEFAULTS" -> {
+                item {
+                    SettingsSectionCard(
+                        title = "Regional & Shop-Floor ERP Defaults",
+                        subtitle = "Pre-fill common GVPL valve factory fields automatically when creating records."
+                    ) {
+                        SettingsOptionChips(
+                            label = "Display Currency",
+                            options = listOf("INR" to "INR (Rs)", "USD" to "USD ($)", "EUR" to "EUR"),
+                            selectedKey = settings.currencySymbol,
+                            onSelect = { key -> onUpdateSettings { it.copy(currencySymbol = key) } },
+                            testTagPrefix = "set_currency"
+                        )
+                        SettingsOptionChips(
+                            label = "Date Format",
+                            options = listOf(
+                                "dd-MM-yyyy" to "DD-MM-YYYY",
+                                "yyyy-MM-dd" to "YYYY-MM-DD",
+                                "dd MMM yyyy" to "12 Dec 2026"
+                            ),
+                            selectedKey = settings.dateFormatPattern,
+                            onSelect = { key -> onUpdateSettings { it.copy(dateFormatPattern = key) } },
+                            testTagPrefix = "set_datefmt"
+                        )
+                        ErpDropdownField(
+                            label = "Default Store Location",
+                            selectedValue = settings.defaultStoreLocation,
+                            options = listOf("Main Store", "Forging Bay Store", "Casting Yard", "Finished Goods Store", "Tool Crib"),
+                            onSelect = { v -> onUpdateSettings { it.copy(defaultStoreLocation = v) } }
+                        )
+                        SettingsOptionChips(
+                            label = "Default Valve Category",
+                            options = listOf("FORGED" to "Forged Steel", "CAST" to "Cast Steel"),
+                            selectedKey = settings.defaultValveCategory,
+                            onSelect = { key -> onUpdateSettings { it.copy(defaultValveCategory = key) } },
+                            testTagPrefix = "set_valve_cat"
+                        )
+                        SettingsOptionChips(
+                            label = "Default GST Rate",
+                            options = listOf("5" to "5%", "12" to "12%", "18" to "18%", "28" to "28%"),
+                            selectedKey = settings.defaultGstPercent,
+                            onSelect = { key -> onUpdateSettings { it.copy(defaultGstPercent = key) } },
+                            testTagPrefix = "set_gst"
+                        )
+                        ErpDropdownField(
+                            label = "Default Factory Shift",
+                            selectedValue = settings.defaultShift,
+                            options = listOf("Day Shift", "Night Shift", "General Shift", "Shift A", "Shift B", "Shift C"),
+                            onSelect = { v -> onUpdateSettings { it.copy(defaultShift = v) } }
+                        )
+                        ErpDropdownField(
+                            label = "Default Department",
+                            selectedValue = settings.defaultDepartment,
+                            options = listOf("Production", "Machining", "Forging", "Quality & NDT", "Store", "Dispatch", "Maintenance"),
+                            onSelect = { v -> onUpdateSettings { it.copy(defaultDepartment = v) } }
+                        )
+                        SettingsSwitchRow(
+                            title = "Auto-Generate Document Series Numbers",
+                            subtitle = "Pre-fill PRC, GRN, PO, and QC report numbers automatically",
+                            checked = settings.autoGenerateDocNumbers,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(autoGenerateDocNumbers = v) } },
+                            testTag = "sw_auto_doc"
+                        )
+                        SettingsSwitchRow(
+                            title = "Confirm Before Deleting Records",
+                            subtitle = "Prompt confirmation before permanent Firestore record deletion",
+                            checked = settings.confirmBeforeDelete,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(confirmBeforeDelete = v) } },
+                            testTag = "sw_confirm_del"
+                        )
+                        SettingsSwitchRow(
+                            title = "Quick QR Scan Jump to Production",
+                            subtitle = "Automatically filter Production PRCs when scanning a barcode/QR",
+                            checked = settings.quickQrJumpToProduction,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(quickQrJumpToProduction = v) } },
+                            testTag = "sw_qr_jump"
+                        )
+                    }
+                }
+
+                item {
+                    SettingsSectionCard(
+                        title = "Workspace Cloud Backup & Maintenance",
+                        subtitle = "Export a complete JSON snapshot of your ERP data or clear local APK update cache."
+                    ) {
+                        Button(
+                            onClick = { viewModel.exportFullWorkspaceJsonBackup(context) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_export_backup_btn"),
+                            shape = RoundedCornerShape(6.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                        ) {
+                            Icon(GvplIcons.ExportCsv, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Export Full Workspace JSON Backup")
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val updDir = File(context.cacheDir, "updates")
+                                    val expDir = File(context.cacheDir, "exports")
+                                    var freed = 0
+                                    updDir.listFiles()?.forEach { if (it.delete()) freed++ }
+                                    expDir.listFiles()?.forEach { if (it.delete()) freed++ }
+                                    viewModel.showMessage("Cleared $freed cached APK / export files.")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_clear_cache_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.border)
+                            ) {
+                                Text("Clear Local Cache", color = t.textPrimary)
+                            }
+                            OutlinedButton(
+                                onClick = { showResetConfirm = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_reset_all_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.dangerBorder)
+                            ) {
+                                Text("Reset Settings", color = t.dangerInk)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPinDialog) {
+        var newPin by remember { mutableStateOf("") }
+        var confirmPin by remember { mutableStateOf("") }
+        var pinErr by remember { mutableStateOf<String?>(null) }
+        ErpFormDialog(
+            title = "Set 4-Digit Security PIN",
+            confirmLabel = "Save PIN",
+            onDismiss = { showPinDialog = false },
+            onConfirm = {
+                val p1 = newPin.filter { it.isDigit() }
+                val p2 = confirmPin.filter { it.isDigit() }
+                when {
+                    p1.length != 4 -> pinErr = "PIN must be exactly 4 digits."
+                    p1 != p2 -> pinErr = "Confirmation PIN does not match."
+                    else -> {
+                        onUpdateSettings {
+                            it.copy(
+                                pinLockEnabled = true,
+                                pinHash = AppSettingsRepository.hashPin(p1)
+                            )
+                        }
+                        viewModel.showMessage("4-Digit App Lock PIN enabled.")
+                        showPinDialog = false
+                    }
+                }
+            }
+        ) {
+            ErpTextField(
+                value = newPin,
+                onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) { newPin = it; pinErr = null } },
+                label = "New 4-Digit PIN",
+                placeholder = "e.g. 2486"
+            )
+            ErpTextField(
+                value = confirmPin,
+                onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) { confirmPin = it; pinErr = null } },
+                label = "Confirm 4-Digit PIN",
+                placeholder = "Re-enter 4 digits"
+            )
+            if (pinErr != null) {
+                Text(pinErr.orEmpty(), style = MaterialTheme.typography.bodySmall, color = t.dangerInk)
+            }
+        }
+    }
+
+    if (showResetConfirm) {
+        ErpFormDialog(
+            title = "Reset All App Settings?",
+            confirmLabel = "Reset Defaults",
+            onDismiss = { showResetConfirm = false },
+            onConfirm = {
+                onResetSettings()
+                showResetConfirm = false
+                viewModel.showMessage("Restored all app preferences to factory defaults.")
+            }
+        ) {
+            Text(
+                text = "This resets local Display, PC Mode, Theme, Alert preferences, and PIN lock on this phone. Your Cloud Firestore ERP records remain 100% safe.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = t.textSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    GvplCard {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = t.textPrimary
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = t.textSecondary
+        )
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider(color = t.border)
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    val t = LocalGvplTheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = t.textPrimary
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = t.textSecondary
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag),
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = t.accentPrimary
+            )
+        )
+    }
+}
+
+@Composable
+private fun SettingsSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    onValueChange: (Float) -> Unit
+) {
+    val t = LocalGvplTheme.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = t.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = valueText,
+                style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold),
+                color = t.accentPrimary
+            )
+        }
+        Slider(
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            steps = steps,
+            colors = SliderDefaults.colors(
+                thumbColor = t.accentPrimary,
+                activeTrackColor = t.accentPrimary,
+                inactiveTrackColor = t.headerSurface
+            )
+        )
+    }
+}
+
+@Composable
+private fun SettingsOptionChips(
+    label: String,
+    options: List<Pair<String, String>>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+    testTagPrefix: String
+) {
+    val t = LocalGvplTheme.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = t.textSecondary
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            options.forEach { (key, title) ->
+                val selected = key == selectedKey
+                Surface(
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .clickable { onSelect(key) }
+                        .testTag("${testTagPrefix}_${key.lowercase()}"),
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (selected) t.accentPrimary else t.headerSurface,
+                    border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else t.textPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

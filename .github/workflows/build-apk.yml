@@ -73,19 +73,43 @@ jobs:
           fi
 
       - name: Build Debug APK
+        id: build_apk
         run: |
+          APP_VER_CODE=$((200 + GITHUB_RUN_NUMBER))
+          APP_VER_NAME="2.0.${GITHUB_RUN_NUMBER}"
+          echo "version_code=${APP_VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${APP_VER_NAME}" >> "$GITHUB_OUTPUT"
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          ./gradlew :app:assembleDebug --no-daemon \
+            -PappVersionCode="${APP_VER_CODE}" \
+            -PappVersionName="${APP_VER_NAME}"
 
-      - name: Prepare downloadable APK
+      - name: Prepare downloadable APK and Update Manifest
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk GVPL-Nexus-ERP.apk
+          APK_SIZE=$(stat -c%s GVPL-Nexus-ERP.apk 2>/dev/null || wc -c < GVPL-Nexus-ERP.apk)
+          COMMIT_MSG=$(git log -1 --pretty=%s | sed 's/"/\\"/g')
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/GVPL-Nexus-ERP.apk"
+          cat > update-manifest.json <<EOF
+          {
+            "versionCode": ${{ steps.build_apk.outputs.version_code }},
+            "versionName": "${{ steps.build_apk.outputs.version_name }}",
+            "apkUrl": "${APK_URL}",
+            "sizeBytes": ${APK_SIZE},
+            "sha1": "${{ steps.keystore.outputs.sha1 }}",
+            "publishedAt": "${PUBLISHED_AT}",
+            "releaseNotes": "${COMMIT_MSG}"
+          }
+          EOF
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: GVPL-Nexus-ERP-APK
-          path: GVPL-Nexus-ERP.apk
+          path: |
+            GVPL-Nexus-ERP.apk
+            update-manifest.json
           retention-days: 30
 
       - name: Publish direct-install APK to GitHub Releases
@@ -93,12 +117,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          NOTES="Download GVPL-Nexus-ERP.apk directly on your Android phone and tap to install. Signing SHA-1: ${{ steps.keystore.outputs.sha1 }} (${{ steps.keystore.outputs.status }})."
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          NOTES="GVPL Nexus ERP v${{ steps.build_apk.outputs.version_name }} (Build ${{ steps.build_apk.outputs.version_code }}) — ${COMMIT_MSG}. Signing SHA-1: ${{ steps.keystore.outputs.sha1 }} (${{ steps.keystore.outputs.status }})."
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest GVPL-Nexus-ERP.apk --clobber
-            gh release edit latest --notes "$NOTES"
+            gh release upload latest GVPL-Nexus-ERP.apk update-manifest.json --clobber
+            gh release edit latest --title "GVPL Nexus ERP v${{ steps.build_apk.outputs.version_name }}" --notes "$NOTES"
           else
-            gh release create latest GVPL-Nexus-ERP.apk \
-              --title "GVPL Nexus ERP (Latest Android APK)" \
+            gh release create latest GVPL-Nexus-ERP.apk update-manifest.json \
+              --title "GVPL Nexus ERP v${{ steps.build_apk.outputs.version_name }}" \
               --notes "$NOTES"
           fi

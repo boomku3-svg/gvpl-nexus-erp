@@ -1,6 +1,10 @@
 package com.example.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -21,11 +25,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -40,6 +48,8 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -60,6 +70,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -69,16 +80,21 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.BuildConfig
 import com.example.R
 import com.example.auth.isFirebaseReady
+import com.example.auth.saveAndInitializeFirebaseJson
 import com.example.auth.signOutFromErp
 import com.example.data.AccessStatus
 import com.example.data.AiSettingsRepository
+import com.example.data.AppSettingsState
+import com.example.data.DisplayMode
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
 import com.example.data.ErpRepository
@@ -89,10 +105,15 @@ import com.example.ui.icons.GvplIcons
 import com.example.ui.screens.AccountMasterScreen
 import com.example.ui.screens.AiAssistantDialog
 import com.example.ui.screens.AiSettingsScreen
+import com.example.ui.screens.AppLockPinGate
+import com.example.ui.screens.AppSettingsScreen
 import com.example.ui.screens.AuthSignInScreen
 import com.example.ui.screens.ConfigurationScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.EngineeringToolsScreen
+import com.example.ui.screens.InAppUpdateModalDialog
 import com.example.ui.screens.ItemMasterScreen
+import com.example.ui.screens.OperationsLogScreen
 import com.example.ui.screens.OutsourceScreen
 import com.example.ui.screens.PackingDispatchScreen
 import com.example.ui.screens.PendingApprovalScreen
@@ -100,102 +121,269 @@ import com.example.ui.screens.ProductionScreen
 import com.example.ui.screens.PurchaseScreen
 import com.example.ui.screens.QrScannerDialog
 import com.example.ui.screens.QualityNdtScreen
+import com.example.ui.screens.SmartAlertsScreen
 import com.example.ui.screens.StoreScreen
 import com.example.ui.screens.UserMasterScreen
-import com.example.ui.theme.CrispCardSurface
-import com.example.ui.theme.DeepCharcoalInk
-import com.example.ui.theme.GvplBlueBorder
-import com.example.ui.theme.GvplBlueContainer
-import com.example.ui.theme.GvplRoyalBlue
-import com.example.ui.theme.MutedCrimson
-import com.example.ui.theme.MutedSlateInk
-import com.example.ui.theme.SlatePaperBg
-import com.example.ui.theme.StructuralBorder
-import com.example.ui.theme.TableHeaderSurface
+import com.example.ui.theme.LocalGvplTheme
+import com.example.updater.ApkInstallResult
+import com.example.updater.GitHubUpdater
+import com.example.updater.ReleaseUpdateInfo
+import com.example.updater.UpdateUiState
 import com.example.viewmodel.ErpViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import com.example.auth.saveAndInitializeFirebaseJson
-
 @Composable
-fun ErpRootApp() {
+fun ErpRootApp(
+    appSettings: AppSettingsState = AppSettingsState(),
+    onUpdateSettings: ((AppSettingsState) -> AppSettingsState) -> Unit = {},
+    onResetSettings: () -> Unit = {},
+    updateNotificationTrigger: Int = 0,
+    onQuitApp: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
     var firebaseReady by remember(context) { mutableStateOf(isFirebaseReady(context)) }
 
+    // Global In-App GitHub Updater State (works even on Sign-In screen if notification tapped)
+    var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+
+    fun triggerUpdateCheck(manualOrNotification: Boolean) {
+        scope.launch {
+            if (manualOrNotification) {
+                showUpdateDialog = true
+                updateState = UpdateUiState.Checking
+            }
+            val result = GitHubUpdater.fetchLatestRelease(
+                repoOwner = appSettings.githubRepoOwner,
+                repoName = appSettings.githubRepoName
+            )
+            val checkedAt = GitHubUpdater.nowTimestamp()
+            onUpdateSettings { it.copy(lastCheckedTimestamp = checkedAt) }
+
+            result.fold(
+                onSuccess = { release ->
+                    val isNewer = release.versionCode > BuildConfig.VERSION_CODE
+                    if (isNewer) {
+                        val isSkipped = !manualOrNotification && release.versionCode == appSettings.skippedVersionCode
+                        if (!isSkipped) {
+                            updateState = UpdateUiState.UpdateAvailable(release)
+                            showUpdateDialog = true
+                        }
+                    } else if (manualOrNotification) {
+                        updateState = UpdateUiState.UpToDate(
+                            currentVersionName = BuildConfig.VERSION_NAME,
+                            currentVersionCode = BuildConfig.VERSION_CODE,
+                            checkedAt = checkedAt
+                        )
+                        showUpdateDialog = true
+                    }
+                },
+                onFailure = { err ->
+                    if (manualOrNotification) {
+                        updateState = UpdateUiState.Error(
+                            message = err.localizedMessage ?: "Unable to contact GitHub Releases. Check internet connection."
+                        )
+                        showUpdateDialog = true
+                    }
+                }
+            )
+        }
+    }
+
+    fun startApkDownload(release: ReleaseUpdateInfo) {
+        if (appSettings.wifiOnlyDownload && !GitHubUpdater.isOnWifi(context)) {
+            updateState = UpdateUiState.Error(
+                message = "Wi-Fi Only Download is enabled in App Settings. Connect to Wi-Fi or disable the toggle to download over mobile data.",
+                release = release
+            )
+            return
+        }
+        downloadJob?.cancel()
+        downloadJob = scope.launch {
+            updateState = UpdateUiState.Downloading(release, 0, 0L, release.sizeBytes)
+            val res = GitHubUpdater.downloadApk(context, release) { pct, dl, total ->
+                updateState = UpdateUiState.Downloading(release, pct, dl, total)
+            }
+            res.fold(
+                onSuccess = { file ->
+                    updateState = UpdateUiState.ReadyToInstall(release, file, needsPermissionPrompt = false)
+                },
+                onFailure = { err ->
+                    if (err !is CancellationException) {
+                        updateState = UpdateUiState.Error(
+                            message = err.localizedMessage ?: "Failed to download APK from GitHub Releases.",
+                            release = release
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    // Respond when user taps a background update notification
+    LaunchedEffect(updateNotificationTrigger) {
+        if (updateNotificationTrigger > 0) {
+            triggerUpdateCheck(manualOrNotification = true)
+        }
+    }
+
+    // Auto-check on launch when enabled
+    LaunchedEffect(appSettings.autoCheckUpdates) {
+        if (appSettings.autoCheckUpdates && updateNotificationTrigger == 0) {
+            triggerUpdateCheck(manualOrNotification = false)
+        }
+    }
+
+    // Request POST_NOTIFICATIONS once on Android 13+ so GitHub push background alerts work
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !GitHubUpdater.hasNotificationPermission(context)) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     if (!firebaseReady) {
         FirebaseSetupMissingScreen(
             onConfigured = { firebaseReady = isFirebaseReady(context) }
         )
-        return
-    }
-
-    var currentUserUid by remember {
-        mutableStateOf(
-            try {
-                Firebase.auth.currentUser?.uid
-            } catch (_: Exception) {
-                null
-            }
-        )
-    }
-
-    DisposableEffect(Unit) {
-        val auth = try {
-            Firebase.auth
-        } catch (_: Exception) {
-            null
-        }
-        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-            currentUserUid = firebaseAuth.currentUser?.uid
-        }
-        auth?.addAuthStateListener(listener)
-        onDispose { auth?.removeAuthStateListener(listener) }
-    }
-
-    val uid = currentUserUid
-    if (uid == null) {
-        AuthSignInScreen(
-            onSignedIn = {
-                currentUserUid = try {
+    } else {
+        var currentUserUid by remember {
+            mutableStateOf(
+                try {
                     Firebase.auth.currentUser?.uid
                 } catch (_: Exception) {
                     null
                 }
-            }
-        )
-    } else {
-        key(uid) {
-            val viewModel: ErpViewModel = viewModel(
-                key = uid,
-                factory = object : ViewModelProvider.Factory {
-                    @Suppress("UNCHECKED_CAST")
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                        return ErpViewModel(
-                            repository = ErpRepository(context.applicationContext),
-                            aiRepository = AiSettingsRepository(context.applicationContext)
-                        ) as T
-                    }
-                }
-            )
-            AuthenticatedErpHost(
-                viewModel = viewModel,
-                onSignOut = {
-                    signOutFromErp(context, credentialManager, scope) {
-                        currentUserUid = null
-                    }
-                }
             )
         }
+
+        DisposableEffect(Unit) {
+            val auth = try {
+                Firebase.auth
+            } catch (_: Exception) {
+                null
+            }
+            val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+                currentUserUid = firebaseAuth.currentUser?.uid
+            }
+            auth?.addAuthStateListener(listener)
+            onDispose { auth?.removeAuthStateListener(listener) }
+        }
+
+        val uid = currentUserUid
+        if (uid == null) {
+            AuthSignInScreen(
+                onSignedIn = {
+                    currentUserUid = try {
+                        Firebase.auth.currentUser?.uid
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            )
+        } else {
+            // App Lock 4-Digit Security PIN Gate
+            var isPinUnlocked by remember(uid, appSettings.pinLockEnabled) {
+                mutableStateOf(!(appSettings.pinLockEnabled && appSettings.pinHash.isNotBlank()))
+            }
+
+            if (appSettings.pinLockEnabled && appSettings.pinHash.isNotBlank() && !isPinUnlocked) {
+                AppLockPinGate(
+                    expectedPinHash = appSettings.pinHash,
+                    onUnlocked = { isPinUnlocked = true },
+                    onEmergencySignOut = {
+                        onUpdateSettings { it.copy(pinLockEnabled = false) }
+                        signOutFromErp(context, credentialManager, scope) {
+                            currentUserUid = null
+                        }
+                    }
+                )
+            } else {
+                key(uid) {
+                    val viewModel: ErpViewModel = viewModel(
+                        key = uid,
+                        factory = object : ViewModelProvider.Factory {
+                            @Suppress("UNCHECKED_CAST")
+                            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                                return ErpViewModel(
+                                    repository = ErpRepository(context.applicationContext),
+                                    aiRepository = AiSettingsRepository(context.applicationContext)
+                                ) as T
+                            }
+                        }
+                    )
+                    AuthenticatedErpHost(
+                        viewModel = viewModel,
+                        appSettings = appSettings,
+                        onUpdateSettings = onUpdateSettings,
+                        onResetSettings = onResetSettings,
+                        onCheckUpdatesNow = { triggerUpdateCheck(manualOrNotification = true) },
+                        onLockNow = { isPinUnlocked = false },
+                        onSignOut = {
+                            signOutFromErp(context, credentialManager, scope) {
+                                currentUserUid = null
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showUpdateDialog && updateState !is UpdateUiState.Idle) {
+        InAppUpdateModalDialog(
+            state = updateState,
+            onStartDownload = { rel -> startApkDownload(rel) },
+            onCancelDownload = {
+                downloadJob?.cancel()
+                downloadJob = null
+                val rel = (updateState as? UpdateUiState.Downloading)?.release
+                if (rel != null) {
+                    updateState = UpdateUiState.UpdateAvailable(rel)
+                } else {
+                    showUpdateDialog = false
+                    updateState = UpdateUiState.Idle
+                }
+            },
+            onInstallNow = {
+                val ready = updateState as? UpdateUiState.ReadyToInstall ?: return@InAppUpdateModalDialog
+                when (GitHubUpdater.installDownloadedApk(context, ready.apkFile)) {
+                    ApkInstallResult.LAUNCHED -> {
+                        // System package installer launched cleanly over current app
+                    }
+                    ApkInstallResult.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                        updateState = ready.copy(needsPermissionPrompt = true)
+                    }
+                    ApkInstallResult.FAILED -> {
+                        updateState = UpdateUiState.Error(
+                            message = "Unable to launch Android installer. You can open the GitHub Release in your browser instead.",
+                            release = ready.release
+                        )
+                    }
+                }
+            },
+            onLater = {
+                val avail = updateState as? UpdateUiState.UpdateAvailable
+                if (avail != null) {
+                    onUpdateSettings { it.copy(skippedVersionCode = avail.release.versionCode) }
+                }
+                showUpdateDialog = false
+                updateState = UpdateUiState.Idle
+            },
+            onQuitApp = onQuitApp,
+            onRetryCheck = { triggerUpdateCheck(manualOrNotification = true) }
+        )
     }
 }
 
@@ -203,6 +391,7 @@ fun ErpRootApp() {
 private fun FirebaseSetupMissingScreen(
     onConfigured: () -> Unit
 ) {
+    val t = LocalGvplTheme.current
     val context = LocalContext.current
     var jsonInput by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -210,7 +399,7 @@ private fun FirebaseSetupMissingScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SlatePaperBg)
+            .background(t.pageBackground)
             .safeDrawingPadding()
             .padding(20.dp),
         contentAlignment = Alignment.Center
@@ -226,8 +415,8 @@ private fun FirebaseSetupMissingScreen(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = GvplBlueContainer,
-                        border = BorderStroke(1.dp, GvplBlueBorder),
+                        color = t.accentContainer,
+                        border = BorderStroke(1.dp, t.accentBorder),
                         modifier = Modifier.size(48.dp)
                     ) {
                         Image(
@@ -238,14 +427,14 @@ private fun FirebaseSetupMissingScreen(
                         )
                     }
                     Column {
-                        Text("GVPL Nexus ERP", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
+                        Text("GVPL Nexus ERP", style = MaterialTheme.typography.titleLarge, color = t.textPrimary)
                         StatusBadge(label = "CONNECT FIREBASE", tone = BadgeTone.WARNING)
                     }
                 }
                 Text(
                     text = "This GitHub-built APK does not have app/google-services.json bundled yet. Paste your google-services.json below to connect immediately, or add GOOGLE_SERVICES_JSON in GitHub Actions Secrets.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MutedSlateInk
+                    color = t.textSecondary
                 )
                 OutlinedTextField(
                     value = jsonInput,
@@ -261,15 +450,17 @@ private fun FirebaseSetupMissingScreen(
                     maxLines = 8,
                     shape = RoundedCornerShape(6.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = GvplRoyalBlue,
-                        unfocusedBorderColor = StructuralBorder
+                        focusedBorderColor = t.accentPrimary,
+                        unfocusedBorderColor = t.border,
+                        focusedTextColor = t.textPrimary,
+                        unfocusedTextColor = t.textPrimary
                     )
                 )
                 if (errorText != null) {
                     Text(
                         text = errorText.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MutedCrimson
+                        color = t.dangerInk
                     )
                 }
                 Button(
@@ -286,7 +477,7 @@ private fun FirebaseSetupMissingScreen(
                         .heightIn(min = 48.dp)
                         .testTag("firebase_connect_btn"),
                     shape = RoundedCornerShape(6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                    colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
                 ) {
                     Text("Connect Firebase & Continue")
                 }
@@ -298,8 +489,14 @@ private fun FirebaseSetupMissingScreen(
 @Composable
 private fun AuthenticatedErpHost(
     viewModel: ErpViewModel,
+    appSettings: AppSettingsState,
+    onUpdateSettings: ((AppSettingsState) -> AppSettingsState) -> Unit,
+    onResetSettings: () -> Unit,
+    onCheckUpdatesNow: () -> Unit,
+    onLockNow: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    val t = LocalGvplTheme.current
     val session by viewModel.session.collectAsStateWithLifecycle()
 
     when (session.status) {
@@ -307,12 +504,12 @@ private fun AuthenticatedErpHost(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(SlatePaperBg),
+                    .background(t.pageBackground),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(color = GvplRoyalBlue)
-                    Text("Connecting to GVPL Nexus Cloud Workspace...", style = MaterialTheme.typography.bodyMedium, color = MutedSlateInk)
+                    CircularProgressIndicator(color = t.accentPrimary)
+                    Text("Connecting to GVPL Nexus Cloud Workspace...", style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
                 }
             }
         }
@@ -327,6 +524,11 @@ private fun AuthenticatedErpHost(
         AccessStatus.AUTHORIZED -> {
             AdaptiveErpShell(
                 viewModel = viewModel,
+                appSettings = appSettings,
+                onUpdateSettings = onUpdateSettings,
+                onResetSettings = onResetSettings,
+                onCheckUpdatesNow = onCheckUpdatesNow,
+                onLockNow = onLockNow,
                 onSignOut = onSignOut
             )
         }
@@ -337,13 +539,35 @@ private fun AuthenticatedErpHost(
 @Composable
 private fun AdaptiveErpShell(
     viewModel: ErpViewModel,
+    appSettings: AppSettingsState,
+    onUpdateSettings: ((AppSettingsState) -> AppSettingsState) -> Unit,
+    onResetSettings: () -> Unit,
+    onCheckUpdatesNow: () -> Unit,
+    onLockNow: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    val t = LocalGvplTheme.current
     val activeDestination by viewModel.activeDestination.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val streamError by viewModel.streamError.collectAsStateWithLifecycle()
+    val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
+
+    val activeAlertCount = remember(smartAlerts, appSettings) {
+        if (!appSettings.alertsEnabled) 0
+        else smartAlerts.count { alert ->
+            when (alert.category) {
+                "Inventory" -> appSettings.alertLowStock
+                "Production", "Logistics" -> appSettings.alertDelayedPrcDispatch
+                "Quality" -> appSettings.alertQcHoldReject
+                "Outsource" -> appSettings.alertPendingOutsource
+                "Maintenance" -> appSettings.alertMachineDowntime
+                "Security" -> appSettings.alertPendingApprovals
+                else -> true
+            }
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -353,9 +577,10 @@ private fun AdaptiveErpShell(
     var showAiAssistant by remember { mutableStateOf(false) }
     var qrLookupQuery by remember { mutableStateOf("") }
     var showFyDropdown by remember { mutableStateOf(false) }
-    var desktopSidebarExpanded by remember { mutableStateOf(true) }
+    var desktopSidebarExpanded by remember(appSettings.pcSidebarDefaultOpen) {
+        mutableStateOf(appSettings.pcSidebarDefaultOpen)
+    }
 
-    // Hardware back navigation from sub-modules returns to Dashboard
     BackHandler(enabled = activeDestination != ErpDestination.DASHBOARD) {
         viewModel.navigateTo(ErpDestination.DASHBOARD)
     }
@@ -379,28 +604,34 @@ private fun AdaptiveErpShell(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWideScreen = maxWidth >= 840.dp
+        val isWideViewport = maxWidth >= 840.dp
+        val isPcLayout = when (appSettings.displayMode) {
+            DisplayMode.PC -> true
+            DisplayMode.MOBILE -> false
+            DisplayMode.AUTO -> isWideViewport
+        }
+        val sidebarWidth = if (isWideViewport) 264.dp else 210.dp
 
         val mainScaffold: @Composable () -> Unit = {
             Scaffold(
-                containerColor = SlatePaperBg,
+                containerColor = t.pageBackground,
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
                     Surface(
-                        color = CrispCardSurface,
+                        color = t.cardSurface,
                         shadowElevation = 0.dp
                     ) {
                         Column {
                             TopAppBar(
                                 colors = TopAppBarDefaults.topAppBarColors(
-                                    containerColor = CrispCardSurface,
-                                    titleContentColor = DeepCharcoalInk
+                                    containerColor = t.cardSurface,
+                                    titleContentColor = t.textPrimary
                                 ),
                                 navigationIcon = {
                                     IconButton(
                                         onClick = {
-                                            if (isWideScreen) {
+                                            if (isPcLayout) {
                                                 desktopSidebarExpanded = !desktopSidebarExpanded
                                             } else {
                                                 scope.launch { drawerState.open() }
@@ -411,7 +642,7 @@ private fun AdaptiveErpShell(
                                         Icon(
                                             imageVector = GvplIcons.MenuDrawer,
                                             contentDescription = "Open ERP navigation menu",
-                                            tint = DeepCharcoalInk,
+                                            tint = t.textPrimary,
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
@@ -420,51 +651,131 @@ private fun AdaptiveErpShell(
                                     Column {
                                         Text(
                                             text = activeDestination.title,
-                                            style = MaterialTheme.typography.titleLarge,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = t.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "GVPL Nexus ERP",
+                                            text = if (isPcLayout) "GVPL ERP • PC Mode" else "GVPL Nexus ERP",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = GvplRoyalBlue
+                                            color = t.accentPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 },
                                 actions = {
-                                    // Financial Year Switcher
-                                    Box {
+                                    // 1-Tap PC / Mobile / Auto Mode Switcher
+                                    if (appSettings.showTopBarQuickModeToggle) {
                                         Surface(
                                             modifier = Modifier
-                                                .clickable { showFyDropdown = true }
-                                                .testTag("fy_selector_btn"),
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = TableHeaderSurface,
-                                            border = BorderStroke(1.dp, StructuralBorder)
-                                        ) {
-                                            Text(
-                                                text = "FY ${company.financialYear}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = DeepCharcoalInk,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = showFyDropdown,
-                                            onDismissRequest = { showFyDropdown = false },
-                                            containerColor = CrispCardSurface
-                                        ) {
-                                            ErpConstants.FINANCIAL_YEARS.forEach { fy ->
-                                                DropdownMenuItem(
-                                                    text = { Text("FY $fy") },
-                                                    onClick = {
-                                                        showFyDropdown = false
-                                                        viewModel.updateFinancialYear(fy)
+                                                .clickable {
+                                                    val next = when (appSettings.displayMode) {
+                                                        DisplayMode.AUTO -> DisplayMode.PC
+                                                        DisplayMode.PC -> DisplayMode.MOBILE
+                                                        DisplayMode.MOBILE -> DisplayMode.AUTO
                                                     }
+                                                    onUpdateSettings { it.copy(displayMode = next) }
+                                                    viewModel.showMessage("Display mode: ${next.label}")
+                                                }
+                                                .testTag("topbar_mode_toggle_btn"),
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (isPcLayout) t.accentContainer else t.headerSurface,
+                                            border = BorderStroke(1.dp, if (isPcLayout) t.accentBorder else t.border)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isPcLayout) GvplIcons.DesktopPc else GvplIcons.MobilePhone,
+                                                    contentDescription = "Switch PC or Mobile Mode",
+                                                    tint = if (isPcLayout) t.accentPrimary else t.textPrimary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = when (appSettings.displayMode) {
+                                                        DisplayMode.PC -> "PC"
+                                                        DisplayMode.MOBILE -> "MOB"
+                                                        DisplayMode.AUTO -> "AUTO"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (isPcLayout) t.accentPrimary else t.textPrimary
                                                 )
                                             }
                                         }
                                     }
+
+                                    // Smart Alerts Bell with live count badge
+                                    IconButton(
+                                        onClick = { viewModel.navigateTo(ErpDestination.ALERTS_CENTER) },
+                                        modifier = Modifier.testTag("topbar_alerts_btn")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = GvplIcons.BellAlert,
+                                                contentDescription = "Smart Alerts Center",
+                                                tint = if (activeAlertCount > 0) t.dangerInk else t.textPrimary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            if (activeAlertCount > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(15.dp)
+                                                        .clip(CircleShape)
+                                                        .background(t.dangerInk),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = if (activeAlertCount > 9) "9+" else activeAlertCount.toString(),
+                                                        color = Color.White,
+                                                        fontSize = 8.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Financial Year Switcher (compact on phones)
+                                    if (isWideViewport || !appSettings.showTopBarQuickModeToggle) {
+                                        Box {
+                                            Surface(
+                                                modifier = Modifier
+                                                    .clickable { showFyDropdown = true }
+                                                    .testTag("fy_selector_btn"),
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = t.headerSurface,
+                                                border = BorderStroke(1.dp, t.border)
+                                            ) {
+                                                Text(
+                                                    text = "FY ${company.financialYear}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = t.textPrimary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = showFyDropdown,
+                                                onDismissRequest = { showFyDropdown = false },
+                                                containerColor = t.cardSurface
+                                            ) {
+                                                ErpConstants.FINANCIAL_YEARS.forEach { fy ->
+                                                    DropdownMenuItem(
+                                                        text = { Text("FY $fy", color = t.textPrimary) },
+                                                        onClick = {
+                                                            showFyDropdown = false
+                                                            viewModel.updateFinancialYear(fy)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     IconButton(
                                         onClick = { showQrScanner = true },
                                         modifier = Modifier.testTag("topbar_qr_btn")
@@ -472,33 +783,33 @@ private fun AdaptiveErpShell(
                                         Icon(
                                             imageVector = GvplIcons.QrScan,
                                             contentDescription = "Scan PRC QR code",
-                                            tint = DeepCharcoalInk,
+                                            tint = t.textPrimary,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
                                     IconButton(
-                                        onClick = { showAiAssistant = true },
-                                        modifier = Modifier.testTag("topbar_ai_btn")
+                                        onClick = { viewModel.navigateTo(ErpDestination.APP_SETTINGS) },
+                                        modifier = Modifier.testTag("topbar_settings_btn")
                                     ) {
                                         Icon(
-                                            imageVector = GvplIcons.AiAssistant,
-                                            contentDescription = "Open AI Operational Assistant",
-                                            tint = GvplRoyalBlue,
+                                            imageVector = GvplIcons.SettingsGear,
+                                            contentDescription = "Open App Settings",
+                                            tint = t.accentPrimary,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
                             )
-                            HorizontalDivider(color = StructuralBorder)
+                            HorizontalDivider(color = t.border)
                         }
                     }
                 },
                 bottomBar = {
-                    if (!isWideScreen) {
+                    if (!isPcLayout) {
                         Column {
-                            HorizontalDivider(color = StructuralBorder)
+                            HorizontalDivider(color = t.border)
                             NavigationBar(
-                                containerColor = CrispCardSurface,
+                                containerColor = t.cardSurface,
                                 windowInsets = WindowInsets.navigationBars,
                                 tonalElevation = 0.dp
                             ) {
@@ -521,11 +832,11 @@ private fun AdaptiveErpShell(
                                             Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         },
                                         colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = GvplRoyalBlue,
-                                            selectedTextColor = GvplRoyalBlue,
-                                            indicatorColor = GvplBlueContainer,
-                                            unselectedIconColor = MutedSlateInk,
-                                            unselectedTextColor = MutedSlateInk
+                                            selectedIconColor = t.accentPrimary,
+                                            selectedTextColor = t.accentPrimary,
+                                            indicatorColor = t.accentContainer,
+                                            unselectedIconColor = t.textSecondary,
+                                            unselectedTextColor = t.textSecondary
                                         )
                                     )
                                 }
@@ -545,11 +856,11 @@ private fun AdaptiveErpShell(
                                         Text("More", style = MaterialTheme.typography.labelSmall)
                                     },
                                     colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = GvplRoyalBlue,
-                                        selectedTextColor = GvplRoyalBlue,
-                                        indicatorColor = GvplBlueContainer,
-                                        unselectedIconColor = MutedSlateInk,
-                                        unselectedTextColor = MutedSlateInk
+                                        selectedIconColor = t.accentPrimary,
+                                        selectedTextColor = t.accentPrimary,
+                                        indicatorColor = t.accentContainer,
+                                        unselectedIconColor = t.textSecondary,
+                                        unselectedTextColor = t.textSecondary
                                     )
                                 )
                             }
@@ -568,6 +879,10 @@ private fun AdaptiveErpShell(
                             onOpenAiAssistant = { showAiAssistant = true },
                             onOpenQrScanner = { showQrScanner = true }
                         )
+                        ErpDestination.ALERTS_CENTER -> SmartAlertsScreen(
+                            viewModel = viewModel,
+                            appSettings = appSettings
+                        )
                         ErpDestination.CONFIGURATION -> ConfigurationScreen(viewModel)
                         ErpDestination.ACCOUNT_MASTER -> AccountMasterScreen(viewModel)
                         ErpDestination.ITEM_MASTER -> ItemMasterScreen(viewModel)
@@ -583,29 +898,48 @@ private fun AdaptiveErpShell(
                         ErpDestination.OUTSOURCE -> OutsourceScreen(viewModel)
                         ErpDestination.QUALITY_NDT -> QualityNdtScreen(viewModel)
                         ErpDestination.PACKING_DISPATCH -> PackingDispatchScreen(viewModel)
+                        ErpDestination.OPERATIONS_LOG -> OperationsLogScreen(
+                            viewModel = viewModel,
+                            appSettings = appSettings,
+                            isPcLayout = isPcLayout
+                        )
+                        ErpDestination.ENGINEERING_TOOLS -> EngineeringToolsScreen()
                         ErpDestination.AI_SETTINGS -> AiSettingsScreen(
                             viewModel = viewModel,
                             onOpenAiAssistant = { showAiAssistant = true }
+                        )
+                        ErpDestination.APP_SETTINGS -> AppSettingsScreen(
+                            viewModel = viewModel,
+                            settings = appSettings,
+                            onUpdateSettings = onUpdateSettings,
+                            onResetSettings = onResetSettings,
+                            onCheckUpdatesNow = onCheckUpdatesNow,
+                            onLockNow = onLockNow,
+                            onSignOut = onSignOut
                         )
                     }
                 }
             }
         }
 
-        if (isWideScreen) {
+        if (isPcLayout) {
             Row(modifier = Modifier.fillMaxSize()) {
                 if (desktopSidebarExpanded) {
                     ErpSidebarContent(
                         activeDestination = activeDestination,
                         userName = session.member?.displayName ?: "GVPL Staff",
                         userRole = session.member?.role ?: "staff",
+                        financialYear = company.financialYear,
+                        alertCount = activeAlertCount,
                         onSelect = navigateAndCloseDrawer,
+                        onOpenAi = { showAiAssistant = true },
+                        onSwitchFy = { fy -> viewModel.updateFinancialYear(fy) },
                         onSignOut = onSignOut,
                         modifier = Modifier
-                            .width(264.dp)
+                            .width(sidebarWidth)
                             .fillMaxHeight()
                     )
-                    VerticalDivider(color = StructuralBorder)
+                    VerticalDivider(color = t.border)
                 }
                 Box(modifier = Modifier.weight(1f)) {
                     mainScaffold()
@@ -616,14 +950,21 @@ private fun AdaptiveErpShell(
                 drawerState = drawerState,
                 drawerContent = {
                     ModalDrawerSheet(
-                        drawerContainerColor = CrispCardSurface,
+                        drawerContainerColor = t.cardSurface,
                         modifier = Modifier.width(292.dp)
                     ) {
                         ErpSidebarContent(
                             activeDestination = activeDestination,
                             userName = session.member?.displayName ?: "GVPL Staff",
                             userRole = session.member?.role ?: "staff",
+                            financialYear = company.financialYear,
+                            alertCount = activeAlertCount,
                             onSelect = navigateAndCloseDrawer,
+                            onOpenAi = {
+                                scope.launch { drawerState.close() }
+                                showAiAssistant = true
+                            },
+                            onSwitchFy = { fy -> viewModel.updateFinancialYear(fy) },
                             onSignOut = onSignOut,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -640,7 +981,9 @@ private fun AdaptiveErpShell(
             onCodeResolved = { code ->
                 showQrScanner = false
                 qrLookupQuery = code
-                viewModel.navigateTo(ErpDestination.PRODUCTION)
+                if (appSettings.quickQrJumpToProduction) {
+                    viewModel.navigateTo(ErpDestination.PRODUCTION)
+                }
                 viewModel.showMessage("Resolved code: $code")
             },
             onDismiss = { showQrScanner = false }
@@ -661,13 +1004,19 @@ private fun ErpSidebarContent(
     activeDestination: ErpDestination,
     userName: String,
     userRole: String,
+    financialYear: String,
+    alertCount: Int,
     onSelect: (ErpDestination) -> Unit,
+    onOpenAi: () -> Unit,
+    onSwitchFy: (String) -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val t = LocalGvplTheme.current
     Column(
         modifier = modifier
-            .background(CrispCardSurface)
+            .background(t.cardSurface)
+            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -681,8 +1030,8 @@ private fun ErpSidebarContent(
         ) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = GvplBlueContainer,
-                border = BorderStroke(1.dp, GvplBlueBorder),
+                color = t.accentContainer,
+                border = BorderStroke(1.dp, t.accentBorder),
                 modifier = Modifier.size(44.dp)
             ) {
                 Image(
@@ -693,19 +1042,68 @@ private fun ErpSidebarContent(
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text("GVPL Nexus ERP", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
-                Text("Ghanshyam Valves Pvt Ltd", style = MaterialTheme.typography.labelSmall, color = GvplRoyalBlue, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("GVPL Nexus ERP", style = MaterialTheme.typography.titleMedium, color = t.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("v${BuildConfig.VERSION_NAME} • FY $financialYear", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        HorizontalDivider(color = StructuralBorder)
-        Spacer(Modifier.height(6.dp))
+
+        // Quick FY switcher + AI Assistant shortcut inside Drawer/Sidebar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ErpConstants.FINANCIAL_YEARS.forEach { fy ->
+                val selected = fy == financialYear
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onSwitchFy(fy) },
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (selected) t.accentContainer else t.headerSurface,
+                    border = BorderStroke(1.dp, if (selected) t.accentBorder else t.border)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "FY $fy",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (selected) t.accentPrimary else t.textSecondary
+                        )
+                    }
+                }
+            }
+            Surface(
+                modifier = Modifier
+                    .clickable(onClick = onOpenAi)
+                    .testTag("drawer_ai_btn"),
+                shape = RoundedCornerShape(6.dp),
+                color = t.accentContainer,
+                border = BorderStroke(1.dp, t.accentBorder)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(GvplIcons.AiAssistant, contentDescription = "AI Assistant", tint = t.accentPrimary, modifier = Modifier.size(14.dp))
+                    Text("AI", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.accentPrimary)
+                }
+            }
+        }
+
+        HorizontalDivider(color = t.border)
+        Spacer(Modifier.height(4.dp))
 
         val grouped = ErpDestination.entries.groupBy { it.group }
         grouped.forEach { (groupTitle, destinations) ->
             Text(
                 text = groupTitle.uppercase(),
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MutedSlateInk,
+                color = t.textMeta,
                 modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 4.dp)
             )
             destinations.forEach { dest ->
@@ -713,22 +1111,22 @@ private fun ErpSidebarContent(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 42.dp)
                         .clickable { onSelect(dest) }
                         .testTag("drawer_nav_${dest.name.lowercase()}"),
                     shape = RoundedCornerShape(6.dp),
-                    color = if (selected) GvplBlueContainer else Color.Transparent,
-                    border = if (selected) BorderStroke(1.dp, GvplBlueBorder) else null
+                    color = if (selected) t.accentContainer else Color.Transparent,
+                    border = if (selected) BorderStroke(1.dp, t.accentBorder) else null
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
                             imageVector = iconForDestination(dest),
                             contentDescription = null,
-                            tint = if (selected) GvplRoyalBlue else MutedSlateInk,
+                            tint = if (selected) t.accentPrimary else t.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
@@ -736,17 +1134,31 @@ private fun ErpSidebarContent(
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                             ),
-                            color = if (selected) GvplRoyalBlue else DeepCharcoalInk,
+                            color = if (selected) t.accentPrimary else t.textPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (dest == ErpDestination.ALERTS_CENTER && alertCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = t.dangerInk
+                            ) {
+                                Text(
+                                    text = alertCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
         Spacer(Modifier.height(14.dp))
-        HorizontalDivider(color = StructuralBorder)
+        HorizontalDivider(color = t.border)
         Spacer(Modifier.height(10.dp))
 
         Row(
@@ -757,14 +1169,14 @@ private fun ErpSidebarContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(userName, style = MaterialTheme.typography.labelMedium, color = DeepCharcoalInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Role: ${userRole.uppercase()}", style = MaterialTheme.typography.labelSmall, color = MutedSlateInk)
+                Text(userName, style = MaterialTheme.typography.labelMedium, color = t.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Role: ${userRole.uppercase()}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
             }
             IconButton(
                 onClick = onSignOut,
                 modifier = Modifier.testTag("drawer_sign_out_btn")
             ) {
-                Icon(GvplIcons.SignOut, contentDescription = "Sign out", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                Icon(GvplIcons.SignOut, contentDescription = "Sign out", tint = t.dangerInk, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -772,6 +1184,7 @@ private fun ErpSidebarContent(
 
 private fun iconForDestination(dest: ErpDestination): ImageVector = when (dest) {
     ErpDestination.DASHBOARD -> GvplIcons.Dashboard
+    ErpDestination.ALERTS_CENTER -> GvplIcons.BellAlert
     ErpDestination.CONFIGURATION -> GvplIcons.Configuration
     ErpDestination.ACCOUNT_MASTER -> GvplIcons.Accounts
     ErpDestination.ITEM_MASTER -> GvplIcons.ItemMaster
@@ -782,5 +1195,8 @@ private fun iconForDestination(dest: ErpDestination): ImageVector = when (dest) 
     ErpDestination.OUTSOURCE -> GvplIcons.Outsource
     ErpDestination.QUALITY_NDT -> GvplIcons.QualityNdt
     ErpDestination.PACKING_DISPATCH -> GvplIcons.PackingDispatch
+    ErpDestination.OPERATIONS_LOG -> GvplIcons.AttendanceLog
+    ErpDestination.ENGINEERING_TOOLS -> GvplIcons.CalculatorTools
     ErpDestination.AI_SETTINGS -> GvplIcons.AiAssistant
+    ErpDestination.APP_SETTINGS -> GvplIcons.SettingsGear
 }

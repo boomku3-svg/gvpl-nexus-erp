@@ -255,6 +255,30 @@ class ErpRepository(private val db: FirebaseFirestore) {
     fun observeOutsourceChallans(): Flow<List<OutsourceChallanRecord>> = observeScopedCollection("outsource_challans", OutsourceChallanRecord::class.java)
     fun observeQcRecords(): Flow<List<QcRecord>> = observeScopedCollection("qc_records", QcRecord::class.java)
     fun observeDispatches(): Flow<List<DispatchRecord>> = observeScopedCollection("dispatches", DispatchRecord::class.java)
+    fun observeShiftAttendance(): Flow<List<ShiftAttendanceRecord>> = observeScopedCollection("shift_attendance", ShiftAttendanceRecord::class.java)
+    fun observeMachineDowntime(): Flow<List<MachineDowntimeRecord>> = observeScopedCollection("machine_downtime", MachineDowntimeRecord::class.java)
+    fun observeAuditLogs(): Flow<List<AuditLogRecord>> = observeScopedCollection("audit_logs", AuditLogRecord::class.java)
+
+    suspend fun recordAuditLog(module: String, action: String, docRef: String, summary: String) {
+        try {
+            val user = auth.currentUser ?: return
+            val uid = user.uid
+            val members = getActiveMemberUids()
+            val timeStr = java.text.SimpleDateFormat("dd-MM-yyyy HH:mm", java.util.Locale.US).format(java.util.Date())
+            val record = AuditLogRecord(
+                logTime = timeStr,
+                actorEmail = user.email.orEmpty().ifBlank { "$uid@gvpl.local" },
+                actorName = user.displayName.orEmpty().ifBlank { user.email.orEmpty().substringBefore("@") },
+                module = module,
+                action = action,
+                docRef = docRef.take(110),
+                summary = summary.take(480)
+            )
+            workspaceRef.collection("audit_logs").document().set(record.toCreateMap(uid, members)).await()
+        } catch (_: Exception) {
+            // Non-fatal audit trail write
+        }
+    }
 
     suspend fun getActiveMemberUids(): List<String> {
         val uid = requireUserId()
