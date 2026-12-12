@@ -231,8 +231,21 @@ fun onGoogleSignInClicked(
                 onAuthError("Unexpected credential type returned.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            Log.w("Auth", "Google Sign-In flow cancelled or rejected: ${e.message}", e)
+            val msg = e.message.orEmpty()
+            val isPlayServicesFailure = msg.contains("reauth", ignoreCase = true) ||
+                msg.contains("16", ignoreCase = true) ||
+                msg.contains("284", ignoreCase = true) ||
+                msg.contains("failed", ignoreCase = true) ||
+                msg.contains("developer", ignoreCase = true)
+            if (isPlayServicesFailure) {
+                onAuthError(
+                    "Google Sign-In rejected this APK's signing key ($msg). " +
+                        "If built via GitHub Actions, add DEBUG_KEYSTORE_BASE64 (from debug.keystore.base64) and GOOGLE_SERVICES_JSON in GitHub Secrets, uninstall the old APK, and reinstall—or use Generate APK directly in AI Studio."
+                )
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
