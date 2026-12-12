@@ -105,14 +105,15 @@ fun AuthSignInScreen(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 460.dp)
-                .verticalScroll(rememberScrollState()),
+                .widthIn(max = 460.dp),
             shape = RoundedCornerShape(10.dp),
             color = CrispCardSurface,
             border = BorderStroke(1.dp, StructuralBorder)
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Surface(

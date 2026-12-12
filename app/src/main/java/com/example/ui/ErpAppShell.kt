@@ -75,12 +75,16 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.auth.isFirebaseReady
 import com.example.auth.signOutFromErp
 import com.example.data.AccessStatus
 import com.example.data.AiSettingsRepository
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
 import com.example.data.ErpRepository
+import com.example.ui.components.BadgeTone
+import com.example.ui.components.GvplCard
+import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.screens.AccountMasterScreen
 import com.example.ui.screens.AiAssistantDialog
@@ -119,22 +123,45 @@ fun ErpRootApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
+    val firebaseReady = remember(context) { isFirebaseReady(context) }
 
-    var currentUserUid by remember { mutableStateOf(Firebase.auth.currentUser?.uid) }
+    if (!firebaseReady) {
+        FirebaseSetupMissingScreen()
+        return
+    }
+
+    var currentUserUid by remember {
+        mutableStateOf(
+            try {
+                Firebase.auth.currentUser?.uid
+            } catch (_: Exception) {
+                null
+            }
+        )
+    }
 
     DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUserUid = auth.currentUser?.uid
+        val auth = try {
+            Firebase.auth
+        } catch (_: Exception) {
+            null
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUserUid = firebaseAuth.currentUser?.uid
+        }
+        auth?.addAuthStateListener(listener)
+        onDispose { auth?.removeAuthStateListener(listener) }
     }
 
     val uid = currentUserUid
     if (uid == null) {
         AuthSignInScreen(
             onSignedIn = {
-                currentUserUid = Firebase.auth.currentUser?.uid
+                currentUserUid = try {
+                    Firebase.auth.currentUser?.uid
+                } catch (_: Exception) {
+                    null
+                }
             }
         )
     } else {
@@ -154,10 +181,58 @@ fun ErpRootApp() {
             AuthenticatedErpHost(
                 viewModel = viewModel,
                 onSignOut = {
-                    signOutFromErp(credentialManager, scope) {
+                    signOutFromErp(context, credentialManager, scope) {
                         currentUserUid = null
                     }
                 }
+            )
+        }
+    }
+}
+
+@Composable
+private fun FirebaseSetupMissingScreen() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SlatePaperBg)
+            .padding(20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        GvplCard(contentPadding = PaddingValues(24.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = GvplBlueContainer,
+                    border = BorderStroke(1.dp, GvplBlueBorder),
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.gvpl_logo),
+                        contentDescription = "GVPL Logo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.padding(6.dp)
+                    )
+                }
+                Column {
+                    Text("GVPL Nexus ERP", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
+                    StatusBadge(label = "FIREBASE CONFIG MISSING", tone = BadgeTone.DANGER)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "This APK was compiled without app/google-services.json, so Firebase Authentication and Cloud Firestore could not initialize.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = DeepCharcoalInk
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "How to fix:\n1. In GitHub repo Settings -> Secrets and variables -> Actions, add secret GOOGLE_SERVICES_JSON with the contents of app/google-services.json from AI Studio.\n2. Re-run the Build GVPL Nexus ERP APK workflow and install the new APK (or build directly using Generate APK in AI Studio).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedSlateInk
             )
         }
     }
