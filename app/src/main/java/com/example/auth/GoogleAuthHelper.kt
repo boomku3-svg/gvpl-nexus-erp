@@ -3,7 +3,10 @@ package com.example.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import java.security.MessageDigest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -31,6 +34,51 @@ import org.json.JSONObject
 private const val PREFS_FIREBASE_RUNTIME = "gvpl_firebase_runtime_config"
 private const val KEY_GOOGLE_SERVICES_JSON = "google_services_json"
 private const val KEY_WEB_CLIENT_ID = "web_client_id"
+private const val EXPECTED_FIREBASE_SHA1 = "F4:5D:13:D9:FF:10:47:97:95:C6:19:37:94:C9:30:59:37:AD:85:AD"
+
+@Suppress("DEPRECATION")
+fun getInstalledApkSha1(context: Context): String? {
+    return try {
+        val pm = context.packageManager
+        val pkgName = context.packageName
+        val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo
+            val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo?.signingCertificateHistory
+            }
+            sigs?.firstOrNull()?.toByteArray()
+        } else {
+            val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES)
+            info.signatures?.firstOrNull()?.toByteArray()
+        } ?: return null
+        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { "%02X".format(it) }
+    } catch (e: Exception) {
+        Log.w("Auth", "Could not read APK SHA-1: ${e.message}")
+        null
+    }
+}
+
+private fun buildSigningKeyMismatchMessage(context: Context, fallbackMsg: String): String {
+    val installedSha1 = getInstalledApkSha1(context)
+    val isMismatch = installedSha1 != null && !installedSha1.equals(EXPECTED_FIREBASE_SHA1, ignoreCase = true)
+    return if (isMismatch || fallbackMsg.contains("certificate hash", ignoreCase = true) || fallbackMsg.contains("reauth", ignoreCase = true)) {
+        buildString {
+            append("APK signing key does not match Firebase.\n")
+            if (installedSha1 != null) {
+                append("This APK SHA-1: $installedSha1\n")
+            }
+            append("Required SHA-1: $EXPECTED_FIREBASE_SHA1\n\n")
+            append("Fastest fix: Download the APK from AI Studio (Settings -> Generate APK) and reinstall.\n")
+            append("Or for GitHub builds: add repository secret DEBUG_KEYSTORE_BASE64 (copy contents of debug.keystore.base64 from AI Studio), rebuild, uninstall this APK, and install the new one.")
+        }
+    } else {
+        fallbackMsg.ifBlank { "Google Sign-In failed. Please verify internet connection and try again." }
+    }
+}
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -299,11 +347,7 @@ fun onGoogleSignInClicked(
                         if (fbMsg.contains("cancel", ignoreCase = true)) {
                             onAuthCancelled()
                         } else {
-                            onAuthError(
-                                fbMsg.ifBlank {
-                                    "Google Sign-In failed. Please verify internet connection and try again."
-                                }
-                            )
+                            onAuthError(buildSigningKeyMismatchMessage(context, fbMsg))
                         }
                     }
                 )
@@ -322,11 +366,7 @@ fun onGoogleSignInClicked(
                     if (fbMsg.contains("cancel", ignoreCase = true)) {
                         onAuthCancelled()
                     } else {
-                        onAuthError(
-                            fbMsg.ifBlank {
-                                e.localizedMessage ?: "Sign in failed. Please try again."
-                            }
-                        )
+                        onAuthError(buildSigningKeyMismatchMessage(context, fbMsg.ifBlank { e.localizedMessage.orEmpty() }))
                     }
                 }
             )
