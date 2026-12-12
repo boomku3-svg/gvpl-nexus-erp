@@ -1,8 +1,13 @@
 {
   "name": "gvpl-nexus-erp-desktop",
   "version": "2.4.0",
+  "type": "module",
   "description": "GVPL Nexus ERP — Multi-Platform Desktop & Web Companion for Ghanshyam Valves Private Limited",
-  "author": "Ghanshyam Valves Private Limited",
+  "homepage": "https://github.com/boomku3-svg/gvpl-nexus-erp",
+  "author": {
+    "name": "Ghanshyam Valves Private Limited",
+    "email": "sales@gevalves.in"
+  },
   "private": true,
   "main": "electron/main.cjs",
   "scripts": {
@@ -83,6 +88,8 @@
     },
     "linux": {
       "category": "Office",
+      "maintainer": "Ghanshyam Valves Private Limited <sales@gevalves.in>",
+      "synopsis": "GVPL Nexus ERP — Industrial Valve Manufacturing ERP",
       "icon": "build/icon.png",
       "target": [
         {
