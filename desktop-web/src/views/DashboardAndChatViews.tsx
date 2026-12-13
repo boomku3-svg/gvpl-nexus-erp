@@ -260,6 +260,7 @@ export const TeamChatView: React.FC = () => {
   const [text, setText] = useState('');
   const [urgent, setUrgent] = useState(false);
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const activeThreadKey = channel === 'DIRECT' && dmTarget ? `DM:${dmTarget.uid}` : channel;
@@ -309,22 +310,27 @@ export const TeamChatView: React.FC = () => {
     e.preventDefault();
     if (!text.trim() || sending) return;
     if (channel === 'DIRECT' && !dmTarget) {
-      notify('Select a staff member before sending a direct message.', 'error');
+      const msg = 'Select a staff member before sending a direct message.';
+      setSendError(msg);
+      notify(msg, 'error');
       return;
     }
+    setSendError(null);
     setSending(true);
     try {
-      const ok = await sendTeamMessage(
+      const res = await sendTeamMessage(
         channel,
         text,
         channel === 'DIRECT' && dmTarget ? dmTarget.uid : 'ALL',
         channel === 'DIRECT' && dmTarget ? dmTarget.name : 'All Staff',
         urgent ? 'URGENT' : 'NORMAL'
       );
-      if (ok) {
+      if (res.ok) {
         setText('');
         setUrgent(false);
         markChatThreadRead(activeThreadKey);
+      } else {
+        setSendError(res.error || 'Could not send message. Please check your connection and try again.');
       }
     } finally {
       setSending(false);
@@ -354,6 +360,7 @@ export const TeamChatView: React.FC = () => {
                 onClick={() => {
                   setChannel(ch.id);
                   setDmTarget(null);
+                  setSendError(null);
                   markChatThreadRead(ch.id);
                 }}
                 className={`w-full text-left px-2.5 py-2 rounded-md text-xs font-semibold flex items-center justify-between gap-2 ${
@@ -390,6 +397,7 @@ export const TeamChatView: React.FC = () => {
                 onClick={() => {
                   setChannel('DIRECT');
                   setDmTarget({ uid: m.uid, name: m.displayName });
+                  setSendError(null);
                   markChatThreadRead(dmKey);
                 }}
                 className={`w-full text-left px-2.5 py-2 rounded-md text-xs flex items-center justify-between gap-2 ${
@@ -499,6 +507,24 @@ export const TeamChatView: React.FC = () => {
           )}
           <div ref={messagesEndRef} />
         </div>
+        {sendError && (
+          <div
+            role="alert"
+            className="px-4 py-2 bg-rose-50 dark:bg-rose-950/60 border-t border-rose-300 dark:border-rose-800 flex items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-200"
+          >
+            <span className="break-words">{sendError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setSendError(null);
+                void resyncAll();
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 text-white text-[11px] font-semibold shrink-0"
+            >
+              <RefreshCw className="w-3 h-3" /> Re-Sync
+            </button>
+          </div>
+        )}
         <form onSubmit={handleSend} className="p-3 border-t border-[var(--gvpl-border)] flex items-center gap-2">
           <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--gvpl-text-sec)] cursor-pointer select-none px-2">
             <input type="checkbox" checked={urgent} onChange={(e) => setUrgent(e.target.checked)} />
@@ -506,7 +532,10 @@ export const TeamChatView: React.FC = () => {
           </label>
           <input
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (sendError) setSendError(null);
+            }}
             disabled={sending}
             placeholder={
               channel === 'DIRECT' && dmTarget

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Edit2, Shield, Trash2, UserCheck, UserX } from 'lucide-react';
+import { Edit2, Shield, Trash2, UserCheck, UserX } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { DataGrid, Field, Modal, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
+import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { FIRESTORE_COLLECTIONS, type EmployeeRecord, type ItemRecord, type PurchaseDocRecord, type StoreTxnRecord, type WorkspaceMember } from '../types/erp';
 
@@ -11,6 +11,8 @@ export const ItemMasterView: React.FC = () => {
   const [tab, setTab] = useState<ItemRecord['itemType']>('FINISH_GOODS');
   const [editing, setEditing] = useState<ItemRecord | null>(null);
   const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const [itemCode, setItemCode] = useState('');
   const [itemName, setItemName] = useState('');
@@ -39,6 +41,7 @@ export const ItemMasterView: React.FC = () => {
     setMinStockQty(String(it?.minStockQty ?? 0));
     setStockQty(String(it?.stockQty ?? 0));
     setBomSummary(it?.bomSummary || '');
+    setFormError(null);
     setOpen(true);
   };
 
@@ -120,59 +123,69 @@ export const ItemMasterView: React.FC = () => {
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => !saving && setOpen(false)}
         title={`${editing ? 'Update' : 'Add'} Item (${tab.replace('_', ' ')})`}
         footer={
           <>
-            <button type="button" onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            <button type="button" disabled={saving} onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">
               Cancel
             </button>
-            <button
-              type="button"
+            <SaveActionButton
+              saving={saving}
+              label="Save Item"
               onClick={async () => {
+                if (saving) return;
                 if (!itemName.trim()) {
-                  notify('Item Name is required.', 'error');
+                  const msg = 'Item Name is required.';
+                  setFormError(msg);
+                  notify(msg, 'error');
                   return;
                 }
-                await saveRecord(
-                  FIRESTORE_COLLECTIONS.ITEMS,
-                  editing?.id || null,
-                  {
-                    itemType: editing?.itemType || tab,
-                    itemCode: itemCode.trim().toUpperCase(),
-                    itemName: itemName.trim(),
-                    category: category.trim(),
-                    groupName: editing?.groupName || '',
-                    materialGrade: materialGrade.trim(),
-                    uom: uom.trim() || 'NOS',
-                    hsnCode: hsnCode.trim(),
-                    gstPercent: Number(gstPercent) || 18,
-                    price: Number(price) || 0,
-                    weightKg: Number(weightKg) || 0,
-                    minStockQty: Number(minStockQty) || 0,
-                    stockQty: Number(stockQty) || 0,
-                    wipQty: editing?.wipQty || 0,
-                    demandQty: editing?.demandQty || 0,
-                    poQty: editing?.poQty || 0,
-                    pendingQcQty: editing?.pendingQcQty || 0,
-                    mfgStatus: editing?.mfgStatus || 'Regular',
-                    makeBrand: editing?.makeBrand || '',
-                    packingType: editing?.packingType || 'Box',
-                    bomSummary: bomSummary.trim(),
-                    remark: editing?.remark || '',
-                  },
-                  'Item Master',
-                  itemName.trim()
-                );
-                setOpen(false);
+                setFormError(null);
+                setSaving(true);
+                try {
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.ITEMS,
+                    editing?.id || null,
+                    {
+                      itemType: editing?.itemType || tab,
+                      itemCode: itemCode.trim().toUpperCase(),
+                      itemName: itemName.trim(),
+                      category: category.trim(),
+                      groupName: editing?.groupName || '',
+                      materialGrade: materialGrade.trim(),
+                      uom: uom.trim() || 'NOS',
+                      hsnCode: hsnCode.trim(),
+                      gstPercent: Number(gstPercent) || 18,
+                      price: Number(price) || 0,
+                      weightKg: Number(weightKg) || 0,
+                      minStockQty: Number(minStockQty) || 0,
+                      stockQty: Number(stockQty) || 0,
+                      wipQty: editing?.wipQty || 0,
+                      demandQty: editing?.demandQty || 0,
+                      poQty: editing?.poQty || 0,
+                      pendingQcQty: editing?.pendingQcQty || 0,
+                      mfgStatus: editing?.mfgStatus || 'Regular',
+                      makeBrand: editing?.makeBrand || '',
+                      packingType: editing?.packingType || 'Box',
+                      bomSummary: bomSummary.trim(),
+                      remark: editing?.remark || '',
+                    },
+                    'Item Master',
+                    itemName.trim()
+                  );
+                  setOpen(false);
+                } catch (err) {
+                  setFormError(err instanceof Error ? err.message : 'Failed to save item.');
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-            >
-              <Check className="w-3.5 h-3.5" /> Save Item
-            </button>
+            />
           </>
         }
       >
+        <InlineFormError message={formError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Item Code" value={itemCode} onChange={setItemCode} mono />
           <Field label="Item Name *" value={itemName} onChange={setItemName} />
@@ -198,6 +211,8 @@ export const UserMasterView: React.FC = () => {
   const [tab, setTab] = useState<'RBAC' | 'EMPLOYEES'>('RBAC');
   const [empOpen, setEmpOpen] = useState(false);
   const [editingEmp, setEditingEmp] = useState<EmployeeRecord | null>(null);
+  const [savingEmp, setSavingEmp] = useState(false);
+  const [empError, setEmpError] = useState<string | null>(null);
   const [empCode, setEmpCode] = useState('');
   const [empName, setEmpName] = useState('');
   const [department, setDepartment] = useState('Production');
@@ -215,6 +230,7 @@ export const UserMasterView: React.FC = () => {
     setShift(e?.shift || 'Day Shift');
     setPhone(e?.phone || '');
     setEmail(e?.email || '');
+    setEmpError(null);
     setEmpOpen(true);
   };
 
@@ -359,58 +375,74 @@ export const UserMasterView: React.FC = () => {
 
       <Modal
         open={empOpen}
-        onClose={() => setEmpOpen(false)}
+        onClose={() => !savingEmp && setEmpOpen(false)}
         title={`${editingEmp ? 'Update' : 'Add'} Employee`}
         footer={
           <>
-            <button type="button" onClick={() => setEmpOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            <button type="button" disabled={savingEmp} onClick={() => setEmpOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">
               Cancel
             </button>
-            <button
-              type="button"
+            <SaveActionButton
+              saving={savingEmp}
+              label="Save Employee"
               onClick={async () => {
+                if (savingEmp) return;
                 if (!empName.trim() || !empCode.trim()) {
-                  notify('Employee Code and Name are required.', 'error');
+                  const msg = 'Employee Code and Full Name are required.';
+                  setEmpError(msg);
+                  notify(msg, 'error');
                   return;
                 }
-                await saveRecord(
-                  FIRESTORE_COLLECTIONS.EMPLOYEES,
-                  editingEmp?.id || null,
-                  {
-                    empCode: empCode.trim(),
-                    name: empName.trim(),
-                    category: editingEmp?.category || 'Office Staff',
-                    department: department.trim(),
-                    designation: designation.trim(),
-                    shift,
-                    phone: phone.trim(),
-                    emergencyContact: editingEmp?.emergencyContact || '',
-                    email: email.trim(),
-                    joiningDate: editingEmp?.joiningDate || todayIsoDate(),
-                    gender: editingEmp?.gender || 'Male',
-                    address: editingEmp?.address || '',
-                    active: editingEmp?.active ?? true,
-                    linkedUid: editingEmp?.linkedUid || '',
-                    role: editingEmp?.role || 'staff',
-                    permissions: editingEmp?.permissions || {},
-                  },
-                  'User Master',
-                  empName.trim()
-                );
-                setEmpOpen(false);
+                if (!department.trim() || !designation.trim()) {
+                  const msg = 'Department and Designation are required.';
+                  setEmpError(msg);
+                  notify(msg, 'error');
+                  return;
+                }
+                setEmpError(null);
+                setSavingEmp(true);
+                try {
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.EMPLOYEES,
+                    editingEmp?.id || null,
+                    {
+                      empCode: empCode.trim(),
+                      name: empName.trim(),
+                      category: editingEmp?.category || 'Office Staff',
+                      department: department.trim(),
+                      designation: designation.trim(),
+                      shift,
+                      phone: phone.trim(),
+                      emergencyContact: editingEmp?.emergencyContact || '',
+                      email: email.trim(),
+                      joiningDate: editingEmp?.joiningDate || todayIsoDate(),
+                      gender: editingEmp?.gender || 'Male',
+                      address: editingEmp?.address || '',
+                      active: editingEmp?.active ?? true,
+                      linkedUid: editingEmp?.linkedUid || '',
+                      role: editingEmp?.role || 'staff',
+                      permissions: editingEmp?.permissions || {},
+                    },
+                    'User Master',
+                    empName.trim()
+                  );
+                  setEmpOpen(false);
+                } catch (err) {
+                  setEmpError(err instanceof Error ? err.message : 'Failed to save employee.');
+                } finally {
+                  setSavingEmp(false);
+                }
               }}
-              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-            >
-              Save Employee
-            </button>
+            />
           </>
         }
       >
+        <InlineFormError message={empError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Employee Code *" value={empCode} onChange={setEmpCode} mono />
           <Field label="Full Name *" value={empName} onChange={setEmpName} />
-          <Field label="Department" value={department} onChange={setDepartment} />
-          <Field label="Designation" value={designation} onChange={setDesignation} />
+          <Field label="Department *" value={department} onChange={setDepartment} />
+          <Field label="Designation *" value={designation} onChange={setDesignation} />
           <SelectField label="Shift" value={shift} options={['Day Shift', 'Night Shift', 'General']} onChange={setShift} />
           <Field label="Phone" value={phone} onChange={setPhone} mono />
           <Field label="Email" value={email} onChange={setEmail} type="email" />
@@ -426,6 +458,8 @@ export const PurchaseView: React.FC = () => {
   const [tab, setTab] = useState<PurchaseDocRecord['docType']>('PO');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<PurchaseDocRecord | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const [docNo, setDocNo] = useState('');
   const [docDate, setDocDate] = useState(todayIsoDate());
@@ -446,6 +480,7 @@ export const PurchaseView: React.FC = () => {
     setRate(String(p?.rate ?? 0));
     setStatus(p?.status || 'PENDING');
     setRemark(p?.remark || '');
+    setFormError(null);
     setOpen(true);
   };
 
@@ -503,66 +538,77 @@ export const PurchaseView: React.FC = () => {
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => !saving && setOpen(false)}
         title={`${editing ? 'Update' : 'Create'} Purchase ${tab}`}
         footer={
           <>
-            <button type="button" onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
-            <button
-              type="button"
+            <button type="button" disabled={saving} onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">Cancel</button>
+            <SaveActionButton
+              saving={saving}
+              label={`Save ${tab}`}
               onClick={async () => {
+                if (saving) return;
                 if (!docNo.trim() || !itemName.trim()) {
-                  notify('Document No and Item Name are required.', 'error');
+                  const msg = 'Document No and Item Name are required.';
+                  setFormError(msg);
+                  notify(msg, 'error');
                   return;
                 }
+                const safeDate = docDate.trim() || todayIsoDate();
                 const qty = Number(orderQty) || 0;
                 const rt = Number(rate) || 0;
                 const sub = qty * rt;
                 const net = sub * 1.18;
-                await saveRecord(
-                  FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
-                  editing?.id || null,
-                  {
-                    docType: editing?.docType || tab,
-                    docNo: docNo.trim(),
-                    docDate,
-                    deliveryDate: editing?.deliveryDate || docDate,
-                    partyName: partyName.trim(),
-                    gstin: editing?.gstin || '',
-                    refNo: editing?.refNo || '',
-                    itemName: itemName.trim(),
-                    uom: editing?.uom || 'NOS',
-                    orderQty: qty,
-                    receiveQty: editing?.receiveQty || 0,
-                    pendingQty: Math.max(0, qty - (editing?.receiveQty || 0)),
-                    rate: rt,
-                    discount: 0,
-                    cgstPercent: 9,
-                    sgstPercent: 9,
-                    igstPercent: 0,
-                    tcsAmount: 0,
-                    tdsAmount: 0,
-                    roundOff: 0,
-                    subTotal: sub,
-                    netAmount: net,
-                    leadTimeDays: 7,
-                    moq: 1,
-                    status,
-                    lineItemsText: editing?.lineItemsText || '',
-                    remark: remark.trim(),
-                  },
-                  'Purchase',
-                  docNo.trim()
-                );
-                setOpen(false);
+                setFormError(null);
+                setSaving(true);
+                try {
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+                    editing?.id || null,
+                    {
+                      docType: editing?.docType || tab,
+                      docNo: docNo.trim(),
+                      docDate: safeDate,
+                      deliveryDate: editing?.deliveryDate || safeDate,
+                      partyName: partyName.trim(),
+                      gstin: editing?.gstin || '',
+                      refNo: editing?.refNo || '',
+                      itemName: itemName.trim(),
+                      uom: editing?.uom || 'NOS',
+                      orderQty: qty,
+                      receiveQty: editing?.receiveQty || 0,
+                      pendingQty: Math.max(0, qty - (editing?.receiveQty || 0)),
+                      rate: rt,
+                      discount: 0,
+                      cgstPercent: 9,
+                      sgstPercent: 9,
+                      igstPercent: 0,
+                      tcsAmount: 0,
+                      tdsAmount: 0,
+                      roundOff: 0,
+                      subTotal: sub,
+                      netAmount: net,
+                      leadTimeDays: 7,
+                      moq: 1,
+                      status,
+                      lineItemsText: editing?.lineItemsText || '',
+                      remark: remark.trim(),
+                    },
+                    'Purchase',
+                    docNo.trim()
+                  );
+                  setOpen(false);
+                } catch (err) {
+                  setFormError(err instanceof Error ? err.message : `Failed to save ${tab}.`);
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-            >
-              Save {tab}
-            </button>
+            />
           </>
         }
       >
+        <InlineFormError message={formError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Document No. *" value={docNo} onChange={setDocNo} mono />
           <Field label="Date *" value={docDate} onChange={setDocDate} type="date" />
@@ -584,6 +630,8 @@ export const StoreView: React.FC = () => {
   const [tab, setTab] = useState<StoreTxnRecord['txnType']>('GRN');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<StoreTxnRecord | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [docNo, setDocNo] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [partyName, setPartyName] = useState('');
@@ -603,6 +651,7 @@ export const StoreView: React.FC = () => {
     setRack(s?.rack || 'RM A-1');
     setHeatBatchNo(s?.heatBatchNo || '');
     setQty(String(s?.qty ?? 1));
+    setFormError(null);
     setOpen(true);
   };
 
@@ -671,55 +720,65 @@ export const StoreView: React.FC = () => {
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => !saving && setOpen(false)}
         title={`${editing ? 'Update' : 'Log'} Store Transaction (${tab.replace('_', ' ')})`}
         footer={
           <>
-            <button type="button" onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
-            <button
-              type="button"
+            <button type="button" disabled={saving} onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">Cancel</button>
+            <SaveActionButton
+              saving={saving}
+              label="Save Transaction"
               onClick={async () => {
+                if (saving) return;
                 if (!docNo.trim() || !itemName.trim()) {
-                  notify('Doc No and Item Name are required.', 'error');
+                  const msg = 'Doc No and Item Name are required.';
+                  setFormError(msg);
+                  notify(msg, 'error');
                   return;
                 }
-                await saveRecord(
-                  FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
-                  editing?.id || null,
-                  {
-                    txnType: editing?.txnType || tab,
-                    docNo: docNo.trim(),
-                    txnDate,
-                    partyName: partyName.trim(),
-                    poNo: editing?.poNo || '',
-                    prcNo: editing?.prcNo || '',
-                    challanInvNo: editing?.challanInvNo || '',
-                    itemName: itemName.trim(),
-                    itemCategory: editing?.itemCategory || '',
-                    location: location.trim(),
-                    rack: rack.trim(),
-                    heatBatchNo: heatBatchNo.trim(),
-                    qty: Number(qty) || 0,
-                    stockBefore: editing?.stockBefore || 0,
-                    price: editing?.price || 0,
-                    returnable: editing?.returnable || false,
-                    finalStore: editing?.finalStore || false,
-                    issuedTo: editing?.issuedTo || '',
-                    status: editing?.status || 'COMPLETED',
-                    remark: editing?.remark || '',
-                  },
-                  'Store',
-                  docNo.trim()
-                );
-                setOpen(false);
+                setFormError(null);
+                setSaving(true);
+                try {
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+                    editing?.id || null,
+                    {
+                      txnType: editing?.txnType || tab,
+                      docNo: docNo.trim(),
+                      txnDate: txnDate.trim() || todayIsoDate(),
+                      partyName: partyName.trim(),
+                      poNo: editing?.poNo || '',
+                      prcNo: editing?.prcNo || '',
+                      challanInvNo: editing?.challanInvNo || '',
+                      itemName: itemName.trim(),
+                      itemCategory: editing?.itemCategory || '',
+                      location: location.trim(),
+                      rack: rack.trim(),
+                      heatBatchNo: heatBatchNo.trim(),
+                      qty: Number(qty) || 0,
+                      stockBefore: editing?.stockBefore || 0,
+                      price: editing?.price || 0,
+                      returnable: editing?.returnable || false,
+                      finalStore: editing?.finalStore || false,
+                      issuedTo: editing?.issuedTo || '',
+                      status: editing?.status || 'COMPLETED',
+                      remark: editing?.remark || '',
+                    },
+                    'Store',
+                    docNo.trim()
+                  );
+                  setOpen(false);
+                } catch (err) {
+                  setFormError(err instanceof Error ? err.message : 'Failed to save store transaction.');
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-            >
-              Save Transaction
-            </button>
+            />
           </>
         }
       >
+        <InlineFormError message={formError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Doc No. *" value={docNo} onChange={setDocNo} mono />
           <Field label="Date *" value={txnDate} onChange={setTxnDate} type="date" />

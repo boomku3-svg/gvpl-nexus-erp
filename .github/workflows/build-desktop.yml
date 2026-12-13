@@ -31,8 +31,8 @@ jobs:
       - name: Compute release version
         id: ver
         run: |
-          VER="2.5.${GITHUB_RUN_NUMBER}"
-          CODE=$((250 + GITHUB_RUN_NUMBER))
+          VER="2.6.${GITHUB_RUN_NUMBER}"
+          CODE=$((260 + GITHUB_RUN_NUMBER))
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "build_code=${CODE}" >> "$GITHUB_OUTPUT"
 
@@ -104,6 +104,7 @@ jobs:
           retention-days: 30
 
       - name: Upload GitHub Pages bundle
+        continue-on-error: true
         uses: actions/upload-pages-artifact@v3
         with:
           path: desktop-web/dist
@@ -197,9 +198,12 @@ jobs:
 
       - name: Install dependencies & package desktop installer
         working-directory: desktop-web
+        shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
+          mkdir -p build
+          [ -f build/icon.png ] || cp public/icon.png build/icon.png
           npm install --no-audit --no-fund
           npm run ${{ matrix.script }}
 
@@ -287,6 +291,11 @@ jobs:
           COMMIT_MSG=$(git log -1 --pretty=%s)
           NOTES="GVPL Nexus ERP Desktop & Web v${APP_VER} (Build ${APP_BUILD}) — ${COMMIT_MSG}"
           if gh release view desktop-latest >/dev/null 2>&1; then
+            # Prune superseded versioned desktop binaries from desktop-latest so old versions never shadow new aliases
+            OLD_DESKTOP=$(gh release view desktop-latest --json assets --jq '.assets[].name | select(test("-[0-9]+\\.[0-9]+\\.[0-9]+-"))' 2>/dev/null || true)
+            for ASSET in $OLD_DESKTOP; do
+              gh release delete-asset desktop-latest "$ASSET" --yes 2>/dev/null || true
+            done
             gh release upload desktop-latest $FILES --clobber
             gh release edit desktop-latest --title "GVPL Nexus ERP Desktop v${APP_VER}" --notes "$NOTES"
           else
@@ -295,7 +304,7 @@ jobs:
               --notes "$NOTES"
           fi
 
-      - name: Bridge legacy v2.4.1 installer aliases on latest release
+      - name: Bridge legacy v2.4.x installer aliases on latest release
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -304,12 +313,15 @@ jobs:
             echo "Legacy 'latest' release does not exist yet; skipping alias bridge."
             exit 0
           fi
-          # Remove stale versioned 2.4.1 desktop files left in 'latest' so old clients never re-download v2.4.1
-          STALE_ASSETS=$(gh release view latest --json assets --jq '.assets[].name | select(test("2\\.4\\.1"))' 2>/dev/null || true)
+          # Remove ALL stale versioned desktop binaries (2.4.1, 2.4.2, etc.) from 'latest' so old clients
+          # never match a stale versioned .exe/.dmg/.AppImage/.deb alphabetically ahead of the fresh unversioned alias.
+          # Android APK (GVPL-Nexus-ERP.apk) and update-manifest.json are never matched and remain untouched.
+          STALE_ASSETS=$(gh release view latest --json assets --jq '.assets[].name | select(test("\\.(exe|dmg|AppImage|deb)$") and test("-[0-9]+\\.[0-9]+\\.[0-9]+-"))' 2>/dev/null || true)
           for ASSET in $STALE_ASSETS; do
+            echo "Removing stale legacy desktop asset from latest: $ASSET"
             gh release delete-asset latest "$ASSET" --yes 2>/dev/null || true
           done
-          # Overwrite stable desktop installer aliases on 'latest' so existing v2.4.1 apps upgrade straight to v2.5.x
+          # Overwrite stable unversioned desktop installer aliases on 'latest' so existing v2.4.1/v2.4.2 apps upgrade straight to v2.6.x
           BRIDGE_FILES=""
           for F in \
             publish-files/GVPL-Nexus-ERP-Setup-win-x64.exe \

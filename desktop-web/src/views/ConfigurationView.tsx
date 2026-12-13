@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Edit2, Save, Sparkles, Trash2 } from 'lucide-react';
+import { Edit2, Save, Sparkles, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { DataGrid, Field, Modal, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
+import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import { COUNTRIES, DEFAULT_COMPANY_INFO, INDIAN_STATES } from '../data/gvplCatalogs';
 import { exportToCsv } from '../lib/csv';
 import { FIRESTORE_COLLECTIONS, type ConfigMasterRecord } from '../types/erp';
@@ -74,6 +74,9 @@ export const ConfigurationView: React.FC = () => {
   const [editing, setEditing] = useState<ConfigMasterRecord | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [savingCompany, setSavingCompany] = useState(false);
+  const [companyError, setCompanyError] = useState<string | null>(null);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
 
   // Company Info form state
   const [ci, setCi] = useState(DEFAULT_COMPANY_INFO);
@@ -137,44 +140,56 @@ export const ConfigurationView: React.FC = () => {
     setTaxNames(rec?.taxNames || '');
     setExpenseNames(rec?.expenseNames || '');
     setSymbol(rec?.symbol || '');
+    setConfigError(null);
     setModalOpen(true);
   };
 
   const handleSaveConfig = async () => {
+    if (savingConfig) return;
     if (!name.trim()) {
-      notify('Name / Title is required.', 'error');
+      const msg = 'Name / Title is required.';
+      setConfigError(msg);
+      notify(msg, 'error');
       return;
     }
-    const payload = {
-      masterType: tab,
-      code: code.trim(),
-      name: name.trim(),
-      subtitle: subtitle.trim(),
-      category: category.trim(),
-      status,
-      numericA: Number(numericA) || 0,
-      numericB: Number(numericB) || 0,
-      numericC: Number(numericC) || 0,
-      flagA: editing?.flagA ?? false,
-      flagB: editing?.flagB ?? false,
-      colorCode: editing?.colorCode || '',
-      refCode: refCode.trim(),
-      details: details.trim(),
-      entryType,
-      calcType,
-      calcOn,
-      amountEffect,
-      position,
-      ledgerName: ledgerName.trim(),
-      parentGroup: parentGroup.trim(),
-      nature,
-      effectIn,
-      taxNames: taxNames.trim(),
-      expenseNames: expenseNames.trim(),
-      symbol: symbol.trim(),
-    };
-    await saveRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, editing?.id || null, payload, 'Configuration', `${tab}: ${payload.name}`);
-    setModalOpen(false);
+    setConfigError(null);
+    setSavingConfig(true);
+    try {
+      const payload = {
+        masterType: tab,
+        code: code.trim(),
+        name: name.trim(),
+        subtitle: subtitle.trim(),
+        category: category.trim(),
+        status,
+        numericA: Number(numericA) || 0,
+        numericB: Number(numericB) || 0,
+        numericC: Number(numericC) || 0,
+        flagA: editing?.flagA ?? false,
+        flagB: editing?.flagB ?? false,
+        colorCode: editing?.colorCode || '',
+        refCode: refCode.trim(),
+        details: details.trim(),
+        entryType,
+        calcType,
+        calcOn,
+        amountEffect,
+        position,
+        ledgerName: ledgerName.trim(),
+        parentGroup: parentGroup.trim(),
+        nature,
+        effectIn,
+        taxNames: taxNames.trim(),
+        expenseNames: expenseNames.trim(),
+        symbol: symbol.trim(),
+      };
+      await saveRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, editing?.id || null, payload, 'Configuration', `${tab}: ${payload.name}`);
+      setModalOpen(false);
+    } catch (err) {
+      setConfigError(err instanceof Error ? err.message : 'Failed to save configuration entry.');
+    } finally {
+      setSavingConfig(false);
+    }
   };
 
   const tabRows = useMemo(() => configMasters.filter((c) => c.masterType === tab), [configMasters, tab]);
@@ -348,9 +363,45 @@ export const ConfigurationView: React.FC = () => {
                 type="button"
                 disabled={savingCompany}
                 onClick={async () => {
+                  const trimmed = {
+                    ...ci,
+                    companyName: ci.companyName.trim(),
+                    contactPerson: ci.contactPerson.trim(),
+                    email: ci.email.trim(),
+                    city: ci.city.trim(),
+                    pincode: ci.pincode.trim(),
+                    address: ci.address.trim(),
+                  };
+                  if (trimmed.companyName.length < 2) {
+                    setCompanyError('Company Name must be at least 2 characters.');
+                    return;
+                  }
+                  if (!trimmed.contactPerson) {
+                    setCompanyError('Contact Person is required.');
+                    return;
+                  }
+                  if (trimmed.email.length < 3) {
+                    setCompanyError('Company Email is required.');
+                    return;
+                  }
+                  if (!trimmed.city) {
+                    setCompanyError('City is required.');
+                    return;
+                  }
+                  if (trimmed.pincode.length < 4) {
+                    setCompanyError('Pincode must be at least 4 characters.');
+                    return;
+                  }
+                  if (trimmed.address.length < 4) {
+                    setCompanyError('Company Address must be at least 4 characters.');
+                    return;
+                  }
+                  setCompanyError(null);
                   setSavingCompany(true);
                   try {
-                    await saveCompanyInfo(ci);
+                    await saveCompanyInfo(trimmed);
+                  } catch (err) {
+                    setCompanyError(err instanceof Error ? err.message : 'Failed to save Company Info.');
                   } finally {
                     setSavingCompany(false);
                   }
@@ -362,6 +413,8 @@ export const ConfigurationView: React.FC = () => {
               </button>
             )}
           </div>
+
+          <InlineFormError message={companyError} />
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
             <Field label="Company Name *" value={ci.companyName} onChange={(v) => setCi({ ...ci, companyName: v })} />
@@ -478,28 +531,23 @@ export const ConfigurationView: React.FC = () => {
 
       <Modal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => !savingConfig && setModalOpen(false)}
         title={`${editing ? 'Update' : 'Add'} ${activeTabLabel}`}
         footer={
           <>
             <button
               type="button"
+              disabled={savingConfig}
               onClick={() => setModalOpen(false)}
-              className="px-4 py-2 text-xs font-medium rounded-md border border-[var(--gvpl-border)]"
+              className="px-4 py-2 text-xs font-medium rounded-md border border-[var(--gvpl-border)] disabled:opacity-50"
             >
               Cancel
             </button>
-            <button
-              type="button"
-              onClick={() => void handleSaveConfig()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
-            >
-              <Check className="w-3.5 h-3.5" />
-              Save to Cloud
-            </button>
+            <SaveActionButton saving={savingConfig} onClick={() => void handleSaveConfig()} />
           </>
         }
       >
+        <InlineFormError message={configError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label={tab === 'HSN' ? 'HSN Code *' : tab === 'CURRENCY' ? 'Currency Code *' : 'Code'} value={code} onChange={setCode} mono />
           <Field label="Name / Title *" value={name} onChange={setName} />

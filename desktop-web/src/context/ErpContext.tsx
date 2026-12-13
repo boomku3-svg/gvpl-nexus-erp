@@ -125,7 +125,7 @@ interface ErpContextValue {
   ) => Promise<void>;
   deleteRecord: (collectionName: string, id: string, moduleLabel: string, docRef: string) => Promise<void>;
   approveOrUpdateMember: (member: WorkspaceMember, role: WorkspaceMember['role'], active: boolean, permissions?: Record<string, string>) => Promise<void>;
-  sendTeamMessage: (channel: TeamMessageRecord['channel'], text: string, recipientUid?: string, recipientName?: string, priority?: 'NORMAL' | 'URGENT') => Promise<boolean>;
+  sendTeamMessage: (channel: TeamMessageRecord['channel'], text: string, recipientUid?: string, recipientName?: string, priority?: 'NORMAL' | 'URGENT') => Promise<{ ok: boolean; error?: string }>;
   deleteTeamMessage: (id: string) => Promise<void>;
   seedConfigDefaults: () => Promise<number>;
   seedAccountDefaults: () => Promise<number>;
@@ -135,7 +135,115 @@ const ErpContext = createContext<ErpContextValue | null>(null);
 
 const PREFS_KEY = 'gvpl_desktop_prefs_v1';
 const CHAT_READ_KEY = 'gvpl_chat_last_read_v1';
-const STRICT_INT_FIELDS = ['creditDays', 'leadTimeDays', 'holdTimeSec', 'boxCount', 'downtimeMinutes'] as const;
+const STRICT_INT_FIELDS = new Set(['creditDays', 'leadTimeDays', 'holdTimeSec', 'boxCount', 'downtimeMinutes']);
+
+// Exact writable field allowlists matching firestore.rules `hasOnly(...)` per collection
+const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
+  [FIRESTORE_COLLECTIONS.COMPANY_INFO]: new Set([
+    'companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address',
+    'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress',
+    'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo',
+    'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear',
+  ]),
+  [FIRESTORE_COLLECTIONS.CONFIG_MASTERS]: new Set([
+    'masterType', 'code', 'name', 'subtitle', 'category', 'status', 'numericA', 'numericB', 'numericC',
+    'flagA', 'flagB', 'colorCode', 'refCode', 'details', 'entryType', 'calcType', 'calcOn', 'amountEffect',
+    'position', 'ledgerName', 'parentGroup', 'nature', 'effectIn', 'taxNames', 'expenseNames', 'symbol',
+  ]),
+  [FIRESTORE_COLLECTIONS.EMPLOYEES]: new Set([
+    'empCode', 'name', 'category', 'department', 'designation', 'shift', 'phone', 'emergencyContact',
+    'email', 'joiningDate', 'gender', 'address', 'active', 'linkedUid', 'role', 'permissions',
+  ]),
+  [FIRESTORE_COLLECTIONS.PARTIES]: new Set([
+    'partyType', 'partyCode', 'companyName', 'salesExecutive', 'contactPerson', 'designation',
+    'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency',
+    'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'extraContacts', 'gstDetails',
+    'vendorProcesses', 'active',
+  ]),
+  [FIRESTORE_COLLECTIONS.ITEMS]: new Set([
+    'itemType', 'itemCode', 'itemName', 'category', 'groupName', 'materialGrade', 'uom', 'hsnCode',
+    'gstPercent', 'price', 'weightKg', 'minStockQty', 'stockQty', 'wipQty', 'demandQty', 'poQty',
+    'pendingQcQty', 'mfgStatus', 'makeBrand', 'packingType', 'bomSummary', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.PURCHASE_ORDERS]: new Set([
+    'docType', 'docNo', 'docDate', 'deliveryDate', 'partyName', 'gstin', 'refNo', 'itemName', 'uom',
+    'orderQty', 'receiveQty', 'pendingQty', 'rate', 'discount', 'cgstPercent', 'sgstPercent',
+    'igstPercent', 'tcsAmount', 'tdsAmount', 'roundOff', 'subTotal', 'netAmount', 'leadTimeDays',
+    'moq', 'status', 'lineItemsText', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS]: new Set([
+    'txnType', 'docNo', 'txnDate', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'itemName',
+    'itemCategory', 'location', 'rack', 'heatBatchNo', 'qty', 'stockBefore', 'price', 'returnable',
+    'finalStore', 'issuedTo', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.PRCS]: new Set([
+    'prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'custPoNo', 'productName',
+    'valveCategory', 'mfgRoute', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty',
+    'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'orderValue',
+  ]),
+  [FIRESTORE_COLLECTIONS.PROCESS_LOGS]: new Set([
+    'prcId', 'prcNo', 'productName', 'batchNo', 'stageName', 'processFrom', 'nextStage',
+    'actionType', 'logDate', 'acceptedQty', 'rejectedQty', 'pendingQty', 'operatorName',
+    'machineName', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS]: new Set([
+    'challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName',
+    'batchNo', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'materialWeight',
+    'materialPrice', 'preProcessCost', 'materialValue', 'transportName', 'vehicleNo', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.QC_RECORDS]: new Set([
+    'reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName',
+    'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar',
+    'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty',
+    'inspectorName', 'result', 'remarks',
+  ]),
+  [FIRESTORE_COLLECTIONS.DISPATCHES]: new Set([
+    'dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo',
+    'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName',
+    'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE]: new Set([
+    'attendanceDate', 'empCode', 'employeeName', 'department', 'shift', 'checkInTime',
+    'checkOutTime', 'overtimeHours', 'machineName', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME]: new Set([
+    'logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime',
+    'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status',
+  ]),
+};
+
+function sanitizePayloadForCollection(collectionName: string, raw: Record<string, unknown>): Record<string, unknown> {
+  const allowed = COLLECTION_ALLOWED_KEYS[collectionName];
+  const out: Record<string, unknown> = {};
+  Object.entries(raw).forEach(([key, value]) => {
+    if (key === 'id' || key === 'createdAt' || key === 'updatedAt' || key === 'createdBy' || key === 'memberUids' || key === 'createdAtMillis') {
+      return;
+    }
+    if (allowed && !allowed.has(key)) return;
+    if (value === undefined) return;
+    if (STRICT_INT_FIELDS.has(key)) {
+      const parsed = Number(value);
+      out[key] = Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
+    } else if (typeof value === 'number') {
+      out[key] = Number.isFinite(value) ? value : 0;
+    } else {
+      out[key] = value;
+    }
+  });
+  return out;
+}
+
+function formatCloudError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : fallback;
+  const lower = raw.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+    return `Cloud write blocked (${raw}). Verify all required fields and your GVPL workspace role, or tap Force Re-Sync.`;
+  }
+  if (lower.includes('unavailable') || lower.includes('network') || lower.includes('offline')) {
+    return `Cloud connection unreachable (${raw}). Check internet access and try again.`;
+  }
+  return raw || fallback;
+}
 
 function loadChatReadMap(): Record<string, number> {
   try {
@@ -680,7 +788,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [syncErrors, lastSyncedAt]);
 
   const saveCompanyInfo = async (info: Omit<CompanyInfo, 'id' | 'memberUids' | 'createdBy'>) => {
-    if (!handles || !user) return;
+    if (!handles || !user) {
+      const msg = 'Not connected to GVPL Cloud. Please sign in and retry.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    if (!isAdmin) {
+      const msg = 'Only GVPL Workspace Administrators can update Company Info.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
     try {
       const targetId = companyInfo?.id || FIRESTORE_COLLECTIONS.COMPANY_PRIMARY_DOC_ID;
       const ref = doc(
@@ -690,12 +807,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         FIRESTORE_COLLECTIONS.COMPANY_INFO,
         targetId
       );
-      const cleanInfo: Record<string, unknown> = { ...(info as Record<string, unknown>) };
-      delete cleanInfo.id;
-      delete cleanInfo.createdAt;
-      delete cleanInfo.updatedAt;
-      delete cleanInfo.createdBy;
-      delete cleanInfo.memberUids;
+      const cleanInfo = sanitizePayloadForCollection(
+        FIRESTORE_COLLECTIONS.COMPANY_INFO,
+        info as unknown as Record<string, unknown>
+      );
 
       const existingSnap = await getDoc(ref);
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
@@ -713,9 +828,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await writeAudit(handles.db, user, 'Configuration', 'UPDATE', 'Company Info', `Updated company profile for ${info.companyName}`);
       notify('Company Info saved to GVPL Cloud.', 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to save Company Info.';
+      const msg = formatCloudError(err, 'Failed to save Company Info.');
       notify(msg, 'error');
-      throw err;
+      throw new Error(msg);
     }
   };
 
@@ -726,20 +841,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     moduleLabel: string,
     docRefLabel: string
   ) => {
-    if (!handles || !user) return;
+    if (!handles || !user) {
+      const msg = 'Not connected to GVPL Cloud. Please sign in and retry.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    if (!canWrite) {
+      const msg = 'Your account is currently read-only. Ask a GVPL Admin for write permission.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
     try {
-      const clean: Record<string, unknown> = { ...payload };
-      delete clean.id;
-      delete clean.createdAt;
-      delete clean.updatedAt;
-      delete clean.createdBy;
-      delete clean.createdAtMillis;
-      STRICT_INT_FIELDS.forEach((field) => {
-        if (field in clean && clean[field] !== undefined && clean[field] !== null) {
-          const parsed = Number(clean[field]);
-          clean[field] = Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
-        }
-      });
+      const clean = sanitizePayloadForCollection(collectionName, payload);
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
 
       if (id) {
@@ -765,9 +878,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify(`${docRefLabel} saved to cloud.`, 'success');
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : `Failed to save ${docRefLabel}.`;
+      const msg = formatCloudError(err, `Failed to save ${docRefLabel}.`);
       notify(msg, 'error');
-      throw err;
+      throw new Error(msg);
     }
   };
 
@@ -828,20 +941,32 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     recipientUid = 'ALL',
     recipientName = 'All Staff',
     priority: 'NORMAL' | 'URGENT' = 'NORMAL'
-  ): Promise<boolean> => {
-    if (!handles || !user || !text.trim()) return false;
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!handles || !user) {
+      const error = 'Not connected to GVPL Cloud. Please sign in and retry.';
+      notify(error, 'error');
+      return { ok: false, error };
+    }
+    const cleanText = text.trim();
+    if (!cleanText) {
+      return { ok: false, error: 'Message cannot be empty.' };
+    }
     try {
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      const safeSenderName = (currentMember?.displayName || user.displayName || user.email || 'GVPL User').trim().slice(0, 120);
+      const safeSenderEmail = (user.email || currentMember?.email || 'user@gvpl.in').trim().slice(0, 180);
+      const safeRecipientUid = (recipientUid || 'ALL').trim().slice(0, 128);
+      const safeRecipientName = (recipientName || 'All Staff').trim().slice(0, 120);
       const ref = doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.TEAM_MESSAGES), slugId('msg'));
       await setDoc(ref, {
         senderUid: user.uid,
-        senderName: currentMember?.displayName || user.displayName || 'GVPL User',
-        senderEmail: user.email || 'user@gvpl.in',
-        senderRole: currentMember?.role || (isAdmin ? 'admin' : 'staff'),
-        recipientUid,
-        recipientName,
+        senderName: safeSenderName,
+        senderEmail: safeSenderEmail,
+        senderRole: (currentMember?.role || (isAdmin ? 'admin' : 'staff')).slice(0, 32),
+        recipientUid: safeRecipientUid,
+        recipientName: safeRecipientName,
         channel,
-        messageText: text.trim().slice(0, 1200),
+        messageText: cleanText.slice(0, 1950),
         sentTimeText: nowDisplayTime(),
         priority,
         memberUids: membersList,
@@ -849,11 +974,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      return true;
+      return { ok: true };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to send message.';
-      notify(`Chat send error: ${msg}`, 'error');
-      return false;
+      const error = formatCloudError(err, 'Failed to send message.');
+      notify(`Chat send error: ${error}`, 'error');
+      return { ok: false, error };
     }
   };
 

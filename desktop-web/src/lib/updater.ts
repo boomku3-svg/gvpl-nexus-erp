@@ -16,8 +16,8 @@ export interface DesktopReleaseManifest {
 
 export type DesktopPlatform = 'windows' | 'mac' | 'linux' | 'web';
 
-export const APP_VERSION = (import.meta.env.VITE_APP_VERSION || '2.5.0').trim();
-export const APP_BUILD_CODE = Number(import.meta.env.VITE_APP_BUILD || '250') || 250;
+export const APP_VERSION = (import.meta.env.VITE_APP_VERSION || '2.6.0').trim();
+export const APP_BUILD_CODE = Number(import.meta.env.VITE_APP_BUILD || '260') || 260;
 export const GITHUB_OWNER = (import.meta.env.VITE_GITHUB_REPO_OWNER || 'boomku3-svg').trim();
 export const GITHUB_REPO = (import.meta.env.VITE_GITHUB_REPO_NAME || 'gvpl-nexus-erp').trim();
 export const DESKTOP_RELEASE_TAG = 'desktop-latest';
@@ -190,8 +190,12 @@ export async function checkDesktopUpdate(
 
   const rel = apiRes.data;
   const assets = rel.assets || [];
-  const findAsset = (pred: (name: string) => boolean) =>
-    assets.find((a) => pred(a.name.toLowerCase()))?.browser_download_url;
+  const findExactOrMatch = (exactName: string, pred: (name: string) => boolean) => {
+    const exactLower = exactName.toLowerCase();
+    const exactHit = assets.find((a) => a.name.toLowerCase() === exactLower);
+    if (exactHit) return exactHit.browser_download_url;
+    return assets.find((a) => pred(a.name.toLowerCase()))?.browser_download_url;
+  };
 
   const versionMatch = (rel.name || rel.tag_name || '').match(/v?(\d+\.\d+\.\d+)/);
   const buildMatch = (rel.body || '').match(/Build\s+(\d+)/i);
@@ -204,13 +208,13 @@ export async function checkDesktopUpdate(
     publishedAt: rel.published_at || '',
     releaseNotes: rel.body || 'Latest GVPL Nexus ERP Desktop & Web release.',
     releasePageUrl: rel.html_url || releasePageUrl,
-    windowsInstallerUrl: findAsset((n) => n.endsWith('.exe') && n.includes('setup')),
-    windowsPortableUrl: findAsset((n) => n.endsWith('.exe') && n.includes('portable')),
-    macArm64Url: findAsset((n) => n.endsWith('.dmg') && n.includes('arm64')),
-    macX64Url: findAsset((n) => n.endsWith('.dmg') && n.includes('x64')),
-    linuxAppImageUrl: findAsset((n) => n.endsWith('.appimage')),
-    linuxDebUrl: findAsset((n) => n.endsWith('.deb')),
-    webZipUrl: findAsset((n) => n.endsWith('.zip') && n.includes('web')),
+    windowsInstallerUrl: findExactOrMatch('GVPL-Nexus-ERP-Setup-win-x64.exe', (n) => n.endsWith('.exe') && n.includes('setup')),
+    windowsPortableUrl: findExactOrMatch('GVPL-Nexus-ERP-Portable-win-x64.exe', (n) => n.endsWith('.exe') && n.includes('portable')),
+    macArm64Url: findExactOrMatch('GVPL-Nexus-ERP-mac-arm64.dmg', (n) => n.endsWith('.dmg') && n.includes('arm64')),
+    macX64Url: findExactOrMatch('GVPL-Nexus-ERP-mac-x64.dmg', (n) => n.endsWith('.dmg') && n.includes('x64')),
+    linuxAppImageUrl: findExactOrMatch('GVPL-Nexus-ERP-linux-x64.AppImage', (n) => n.endsWith('.appimage')),
+    linuxDebUrl: findExactOrMatch('GVPL-Nexus-ERP-linux-x64.deb', (n) => n.endsWith('.deb')),
+    webZipUrl: findExactOrMatch('GVPL-Nexus-ERP-Web.zip', (n) => n.endsWith('.zip') && n.includes('web')),
     androidApkUrl: `https://github.com/${owner}/${repo}/releases/download/latest/GVPL-Nexus-ERP.apk`,
   };
 

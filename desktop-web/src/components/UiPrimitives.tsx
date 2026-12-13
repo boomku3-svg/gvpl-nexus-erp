@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  Check,
   ChevronLeft,
   ChevronRight,
   Download,
   ExternalLink,
   FileSpreadsheet,
+  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -116,6 +119,36 @@ export const Modal: React.FC<{
     </div>
   );
 };
+
+export const InlineFormError: React.FC<{ message: string | null }> = ({ message }) => {
+  if (!message) return null;
+  return (
+    <div
+      role="alert"
+      className="px-3.5 py-2.5 rounded-lg border border-rose-300 bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:border-rose-800 dark:text-rose-200 text-xs font-medium flex items-start gap-2"
+    >
+      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+      <span className="leading-relaxed break-words">{message}</span>
+    </div>
+  );
+};
+
+export const SaveActionButton: React.FC<{
+  saving: boolean;
+  label?: string;
+  savingLabel?: string;
+  onClick: () => void;
+}> = ({ saving, label = 'Save to Cloud', savingLabel = 'Saving...', onClick }) => (
+  <button
+    type="button"
+    disabled={saving}
+    onClick={onClick}
+    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white hover:opacity-95 disabled:opacity-60 disabled:cursor-not-allowed"
+  >
+    {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+    {saving ? savingLabel : label}
+  </button>
+);
 
 export const Field: React.FC<{
   label: string;

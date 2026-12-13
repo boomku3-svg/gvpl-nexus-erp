@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   Building2,
-  Check,
   Cog,
   Edit2,
   Mail,
@@ -14,7 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { DataGrid, Field, Modal, SelectField, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
+import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import {
   COUNTRIES,
   INDIAN_STATES,
@@ -77,6 +76,10 @@ export const AccountMasterView: React.FC = () => {
   const [pincode, setPincode] = useState('360024');
   const [address, setAddress] = useState('');
   const [verifyRes, setVerifyRes] = useState<GstinVerifyResult | null>(null);
+  const [savingParty, setSavingParty] = useState(false);
+  const [partyError, setPartyError] = useState<string | null>(null);
+  const [savingSub, setSavingSub] = useState(false);
+  const [subError, setSubError] = useState<string | null>(null);
 
   // Action popups (Contacts, GST Branches, Vendor Processes)
   const [contactsParty, setContactsParty] = useState<PartyRecord | null>(null);
@@ -139,42 +142,54 @@ export const AccountMasterView: React.FC = () => {
     setPincode(p?.pincode || '360024');
     setAddress(p?.address || '');
     setVerifyRes(null);
+    setPartyError(null);
     setFormOpen(true);
   };
 
   const handleSaveParty = async () => {
+    if (savingParty) return;
     if (!companyName.trim()) {
-      notify('Company Name is required.', 'error');
+      const msg = 'Company Name is required.';
+      setPartyError(msg);
+      notify(msg, 'error');
       return;
     }
-    const payload = {
-      partyType: editing?.partyType || activePartyType,
-      partyCode: partyCode.trim().toUpperCase(),
-      companyName: companyName.trim(),
-      salesExecutive: salesExecutive === 'None' ? '' : salesExecutive,
-      contactPerson: contactPerson.trim(),
-      designation: isCustomerOrLead ? designation.trim() : '',
-      mobile: mobile.trim(),
-      whatsapp: whatsapp.trim(),
-      email: email.trim(),
-      gstin: gstin.trim().toUpperCase(),
-      pan: pan.trim().toUpperCase(),
-      creditDays: Math.max(0, parseInt(creditDays, 10) || 0),
-      registrationType,
-      currency: currency || 'INR',
-      distanceKm: isCustomerOrLead ? Number(distanceKm) || 0 : 0,
-      country,
-      state,
-      city: city.trim(),
-      pincode: pincode.trim(),
-      address: address.trim(),
-      extraContacts: editing?.extraContacts || '',
-      gstDetails: editing?.gstDetails || '',
-      vendorProcesses: editing?.vendorProcesses || '',
-      active: editing?.active ?? true,
-    };
-    await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, editing?.id || null, payload, 'Account Master', `${payload.partyType}: ${payload.companyName}`);
-    setFormOpen(false);
+    setPartyError(null);
+    setSavingParty(true);
+    try {
+      const payload = {
+        partyType: editing?.partyType || activePartyType,
+        partyCode: partyCode.trim().toUpperCase(),
+        companyName: companyName.trim(),
+        salesExecutive: salesExecutive === 'None' ? '' : salesExecutive,
+        contactPerson: contactPerson.trim(),
+        designation: isCustomerOrLead ? designation.trim() : '',
+        mobile: mobile.trim(),
+        whatsapp: whatsapp.trim(),
+        email: email.trim(),
+        gstin: gstin.trim().toUpperCase(),
+        pan: pan.trim().toUpperCase(),
+        creditDays: Math.max(0, parseInt(creditDays, 10) || 0),
+        registrationType,
+        currency: (currency || 'INR').trim() || 'INR',
+        distanceKm: isCustomerOrLead ? Number(distanceKm) || 0 : 0,
+        country,
+        state,
+        city: city.trim(),
+        pincode: pincode.trim(),
+        address: address.trim(),
+        extraContacts: editing?.extraContacts || '',
+        gstDetails: editing?.gstDetails || '',
+        vendorProcesses: editing?.vendorProcesses || '',
+        active: editing?.active ?? true,
+      };
+      await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, editing?.id || null, payload, 'Account Master', `${payload.partyType}: ${payload.companyName}`);
+      setFormOpen(false);
+    } catch (err) {
+      setPartyError(err instanceof Error ? err.message : 'Failed to save account.');
+    } finally {
+      setSavingParty(false);
+    }
   };
 
   const convertLead = async (lead: PartyRecord) => {
@@ -308,6 +323,7 @@ export const AccountMasterView: React.FC = () => {
               type="button"
               title="Contact Details"
               onClick={() => {
+                setSubError(null);
                 setContactsParty(row);
                 setContactItems(parseExtraContacts(row.extraContacts));
               }}
@@ -319,6 +335,7 @@ export const AccountMasterView: React.FC = () => {
               type="button"
               title="GST & Delivery Details"
               onClick={() => {
+                setSubError(null);
                 setGstParty(row);
                 setGstBranches(parseGstBranches(row.gstDetails));
               }}
@@ -331,6 +348,7 @@ export const AccountMasterView: React.FC = () => {
                 type="button"
                 title="Vendor Jobwork Processes"
                 onClick={() => {
+                  setSubError(null);
                   setProcParty(row);
                   setProcItems(parseVendorProcesses(row.vendorProcesses));
                 }}
@@ -380,7 +398,7 @@ export const AccountMasterView: React.FC = () => {
       {/* Tailored Add / Update Party Modal */}
       <Modal
         open={formOpen}
-        onClose={() => setFormOpen(false)}
+        onClose={() => !savingParty && setFormOpen(false)}
         title={`${editing ? 'Update' : 'Add'} ${
           activePartyType === 'LEAD'
             ? 'Lead'
@@ -393,20 +411,14 @@ export const AccountMasterView: React.FC = () => {
         maxWidthClass="max-w-3xl"
         footer={
           <>
-            <button type="button" onClick={() => setFormOpen(false)} className="px-4 py-2 text-xs rounded-md border border-[var(--gvpl-border)]">
+            <button type="button" disabled={savingParty} onClick={() => setFormOpen(false)} className="px-4 py-2 text-xs rounded-md border border-[var(--gvpl-border)] disabled:opacity-50">
               Cancel
             </button>
-            <button
-              type="button"
-              onClick={() => void handleSaveParty()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
-            >
-              <Check className="w-3.5 h-3.5" />
-              Save to Cloud
-            </button>
+            <SaveActionButton saving={savingParty} onClick={() => void handleSaveParty()} />
           </>
         }
       >
+        <InlineFormError message={partyError} />
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="sm:col-span-2">
             <Field label="Company Name *" value={companyName} onChange={setCompanyName} placeholder="Company Name" />
@@ -486,29 +498,36 @@ export const AccountMasterView: React.FC = () => {
       {/* Contacts Modal */}
       <Modal
         open={Boolean(contactsParty)}
-        onClose={() => setContactsParty(null)}
+        onClose={() => !savingSub && setContactsParty(null)}
         title={`Contact Details — ${contactsParty?.companyName || ''}`}
         footer={
           <>
-            <button type="button" onClick={() => setContactsParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            <button type="button" disabled={savingSub} onClick={() => setContactsParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">
               Close
             </button>
             {canWrite && contactsParty && (
-              <button
-                type="button"
+              <SaveActionButton
+                saving={savingSub}
+                label="Save Contacts"
                 onClick={async () => {
-                  const { id, memberUids: _m, createdBy: _c, ...rest } = contactsParty;
-                  await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, id, { ...rest, extraContacts: serializeExtraContacts(contactItems) }, 'Account Master', `Contacts: ${contactsParty.companyName}`);
-                  setContactsParty(null);
+                  setSubError(null);
+                  setSavingSub(true);
+                  try {
+                    const { id, memberUids: _m, createdBy: _c, ...rest } = contactsParty;
+                    await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, id, { ...rest, extraContacts: serializeExtraContacts(contactItems) }, 'Account Master', `Contacts: ${contactsParty.companyName}`);
+                    setContactsParty(null);
+                  } catch (err) {
+                    setSubError(err instanceof Error ? err.message : 'Failed to save contacts.');
+                  } finally {
+                    setSavingSub(false);
+                  }
                 }}
-                className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-              >
-                Save Contacts
-              </button>
+              />
             )}
           </>
         }
       >
+        <InlineFormError message={subError} />
         {contactsParty && (
           <div className="space-y-3 text-xs">
             <div className="p-3 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] flex flex-wrap items-center justify-between gap-2">
@@ -584,29 +603,36 @@ export const AccountMasterView: React.FC = () => {
       {/* GST & Delivery Details Modal */}
       <Modal
         open={Boolean(gstParty)}
-        onClose={() => setGstParty(null)}
+        onClose={() => !savingSub && setGstParty(null)}
         title={`GST & Delivery Details — ${gstParty?.companyName || ''}`}
         footer={
           <>
-            <button type="button" onClick={() => setGstParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            <button type="button" disabled={savingSub} onClick={() => setGstParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">
               Close
             </button>
             {canWrite && gstParty && (
-              <button
-                type="button"
+              <SaveActionButton
+                saving={savingSub}
+                label="Save GST Details"
                 onClick={async () => {
-                  const { id, memberUids: _m, createdBy: _c, ...rest } = gstParty;
-                  await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, id, { ...rest, gstDetails: serializeGstBranches(gstBranches) }, 'Account Master', `GST Branches: ${gstParty.companyName}`);
-                  setGstParty(null);
+                  setSubError(null);
+                  setSavingSub(true);
+                  try {
+                    const { id, memberUids: _m, createdBy: _c, ...rest } = gstParty;
+                    await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, id, { ...rest, gstDetails: serializeGstBranches(gstBranches) }, 'Account Master', `GST Branches: ${gstParty.companyName}`);
+                    setGstParty(null);
+                  } catch (err) {
+                    setSubError(err instanceof Error ? err.message : 'Failed to save GST details.');
+                  } finally {
+                    setSavingSub(false);
+                  }
                 }}
-                className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-              >
-                Save GST Details
-              </button>
+              />
             )}
           </>
         }
       >
+        <InlineFormError message={subError} />
         {gstParty && (
           <div className="space-y-3 text-xs">
             <div className="p-3 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] grid grid-cols-2 gap-2">
@@ -660,29 +686,36 @@ export const AccountMasterView: React.FC = () => {
       {/* Vendor Processes Modal */}
       <Modal
         open={Boolean(procParty)}
-        onClose={() => setProcParty(null)}
+        onClose={() => !savingSub && setProcParty(null)}
         title={`Vendor Jobwork Processes — ${procParty?.companyName || ''}`}
         footer={
           <>
-            <button type="button" onClick={() => setProcParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            <button type="button" disabled={savingSub} onClick={() => setProcParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">
               Close
             </button>
             {canWrite && procParty && (
-              <button
-                type="button"
+              <SaveActionButton
+                saving={savingSub}
+                label="Save Processes"
                 onClick={async () => {
-                  const { id, memberUids: _m, createdBy: _c, ...rest } = procParty;
-                  await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, id, { ...rest, vendorProcesses: serializeVendorProcesses(procItems) }, 'Account Master', `Processes: ${procParty.companyName}`);
-                  setProcParty(null);
+                  setSubError(null);
+                  setSavingSub(true);
+                  try {
+                    const { id, memberUids: _m, createdBy: _c, ...rest } = procParty;
+                    await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, id, { ...rest, vendorProcesses: serializeVendorProcesses(procItems) }, 'Account Master', `Processes: ${procParty.companyName}`);
+                    setProcParty(null);
+                  } catch (err) {
+                    setSubError(err instanceof Error ? err.message : 'Failed to save vendor processes.');
+                  } finally {
+                    setSavingSub(false);
+                  }
                 }}
-                className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-              >
-                Save Processes
-              </button>
+              />
             )}
           </>
         }
       >
+        <InlineFormError message={subError} />
         <div className="space-y-3 text-xs">
           {procItems.map((pr, idx) => (
             <div key={idx} className="flex items-center justify-between p-2.5 rounded border border-[var(--gvpl-border)]">

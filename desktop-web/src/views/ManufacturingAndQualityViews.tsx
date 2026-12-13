@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Edit2, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { DataGrid, Field, Modal, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
+import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import {
   ERP_CONSTANTS,
@@ -18,6 +18,8 @@ export const ProductionView: React.FC = () => {
   const [tab, setTab] = useState<'PRC' | 'LOGS'>('PRC');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<PrcRecord | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const [prcNo, setPrcNo] = useState('');
   const [prcDate, setPrcDate] = useState(todayIsoDate());
@@ -44,6 +46,7 @@ export const ProductionView: React.FC = () => {
     setCompletedQty(String(p?.completedQty ?? 0));
     setCurrentStage(p?.currentStage || 'Cutting');
     setStatus(p?.status || 'IN_PROGRESS');
+    setFormError(null);
     setOpen(true);
   };
 
@@ -124,56 +127,67 @@ export const ProductionView: React.FC = () => {
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => !saving && setOpen(false)}
         title={`${editing ? 'Update' : 'Create'} Production Route Card`}
         footer={
           <>
-            <button type="button" onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
-            <button
-              type="button"
+            <button type="button" disabled={saving} onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">Cancel</button>
+            <SaveActionButton
+              saving={saving}
+              label="Save PRC"
               onClick={async () => {
+                if (saving) return;
                 if (!prcNo.trim() || !productName.trim()) {
-                  notify('PRC No and Product Name are required.', 'error');
+                  const msg = 'PRC No and Product Name are required.';
+                  setFormError(msg);
+                  notify(msg, 'error');
                   return;
                 }
-                await saveRecord(
-                  FIRESTORE_COLLECTIONS.PRCS,
-                  editing?.id || null,
-                  {
-                    prcNo: prcNo.trim(),
-                    prcDate,
-                    targetDate: editing?.targetDate || prcDate,
-                    customerName: customerName.trim() || 'SELF',
-                    soNo: editing?.soNo || '',
-                    custPoNo: editing?.custPoNo || '',
-                    productName: productName.trim(),
-                    valveCategory,
-                    mfgRoute: editing?.mfgRoute || 'REGULAR',
-                    batchNo: batchNo.trim(),
-                    heatNo: heatNo.trim(),
-                    qty: Number(qty) || 0,
-                    completedQty: Number(completedQty) || 0,
-                    rejectedQty: editing?.rejectedQty || 0,
-                    currentStage,
-                    pendingQcQty: editing?.pendingQcQty || 0,
-                    stageStockQty: editing?.stageStockQty || 0,
-                    status,
-                    revisionNo: editing?.revisionNo || 'R0',
-                    instruction: editing?.instruction || '',
-                    orderValue: editing?.orderValue || 0,
-                  },
-                  'Production',
-                  prcNo.trim()
-                );
-                setOpen(false);
+                const safeDate = prcDate.trim() || todayIsoDate();
+                setFormError(null);
+                setSaving(true);
+                try {
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.PRCS,
+                    editing?.id || null,
+                    {
+                      prcNo: prcNo.trim(),
+                      prcDate: safeDate,
+                      targetDate: editing?.targetDate || safeDate,
+                      customerName: customerName.trim() || 'SELF',
+                      soNo: editing?.soNo || '',
+                      custPoNo: editing?.custPoNo || '',
+                      productName: productName.trim(),
+                      valveCategory,
+                      mfgRoute: editing?.mfgRoute || 'REGULAR',
+                      batchNo: batchNo.trim(),
+                      heatNo: heatNo.trim(),
+                      qty: Number(qty) || 0,
+                      completedQty: Number(completedQty) || 0,
+                      rejectedQty: editing?.rejectedQty || 0,
+                      currentStage,
+                      pendingQcQty: editing?.pendingQcQty || 0,
+                      stageStockQty: editing?.stageStockQty || 0,
+                      status,
+                      revisionNo: editing?.revisionNo || 'R0',
+                      instruction: editing?.instruction || '',
+                      orderValue: editing?.orderValue || 0,
+                    },
+                    'Production',
+                    prcNo.trim()
+                  );
+                  setOpen(false);
+                } catch (err) {
+                  setFormError(err instanceof Error ? err.message : 'Failed to save PRC.');
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-            >
-              Save PRC
-            </button>
+            />
           </>
         }
       >
+        <InlineFormError message={formError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="PRC No. *" value={prcNo} onChange={setPrcNo} mono />
           <Field label="PRC Date *" value={prcDate} onChange={setPrcDate} type="date" />
@@ -197,6 +211,8 @@ export const OutsourceView: React.FC = () => {
   const { outsourceChallans, parties, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<OutsourceChallanRecord | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [challanNo, setChallanNo] = useState('');
   const [challanDate, setChallanDate] = useState(todayIsoDate());
   const [vendorName, setVendorName] = useState('');
@@ -218,6 +234,7 @@ export const OutsourceView: React.FC = () => {
     setChallanQty(String(c?.challanQty ?? 10));
     setOkQty(String(c?.okQty ?? 0));
     setStatus(c?.status || 'PENDING');
+    setFormError(null);
     setOpen(true);
   };
 
@@ -257,59 +274,70 @@ export const OutsourceView: React.FC = () => {
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => !saving && setOpen(false)}
         title={`${editing ? 'Update' : 'Create'} Outsource Vendor Challan`}
         footer={
           <>
-            <button type="button" onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
-            <button
-              type="button"
+            <button type="button" disabled={saving} onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">Cancel</button>
+            <SaveActionButton
+              saving={saving}
+              label="Save Challan"
               onClick={async () => {
+                if (saving) return;
                 if (!challanNo.trim() || !vendorName.trim() || !prcNo.trim()) {
-                  notify('Challan No, Vendor Name, and PRC No are required.', 'error');
+                  const msg = 'Challan No, Vendor Name, and PRC No are required.';
+                  setFormError(msg);
+                  notify(msg, 'error');
                   return;
                 }
+                const safeDate = challanDate.trim() || todayIsoDate();
                 const sent = Number(challanQty) || 0;
                 const ok = Number(okQty) || 0;
-                await saveRecord(
-                  FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
-                  editing?.id || null,
-                  {
-                    challanNo: challanNo.trim(),
-                    challanDate,
-                    deliveryDate: editing?.deliveryDate || challanDate,
-                    vendorName: vendorName.trim(),
-                    prcNo: prcNo.trim(),
-                    productName: productName.trim() || 'Valve Component',
-                    processName,
-                    batchNo: editing?.batchNo || '',
-                    challanQty: sent,
-                    okQty: ok,
-                    rejQty: editing?.rejQty || 0,
-                    wpReturnQty: editing?.wpReturnQty || 0,
-                    pendingQty: Math.max(0, sent - ok),
-                    rate: editing?.rate || 0,
-                    materialWeight: editing?.materialWeight || 0,
-                    materialPrice: editing?.materialPrice || 0,
-                    preProcessCost: editing?.preProcessCost || 0,
-                    materialValue: editing?.materialValue || 0,
-                    transportName: editing?.transportName || '',
-                    vehicleNo: editing?.vehicleNo || '',
-                    status,
-                    remark: editing?.remark || '',
-                  },
-                  'Outsource',
-                  challanNo.trim()
-                );
-                setOpen(false);
+                setFormError(null);
+                setSaving(true);
+                try {
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
+                    editing?.id || null,
+                    {
+                      challanNo: challanNo.trim(),
+                      challanDate: safeDate,
+                      deliveryDate: editing?.deliveryDate || safeDate,
+                      vendorName: vendorName.trim(),
+                      prcNo: prcNo.trim(),
+                      productName: productName.trim() || 'Valve Component',
+                      processName,
+                      batchNo: editing?.batchNo || '',
+                      challanQty: sent,
+                      okQty: ok,
+                      rejQty: editing?.rejQty || 0,
+                      wpReturnQty: editing?.wpReturnQty || 0,
+                      pendingQty: Math.max(0, sent - ok),
+                      rate: editing?.rate || 0,
+                      materialWeight: editing?.materialWeight || 0,
+                      materialPrice: editing?.materialPrice || 0,
+                      preProcessCost: editing?.preProcessCost || 0,
+                      materialValue: editing?.materialValue || 0,
+                      transportName: editing?.transportName || '',
+                      vehicleNo: editing?.vehicleNo || '',
+                      status,
+                      remark: editing?.remark || '',
+                    },
+                    'Outsource',
+                    challanNo.trim()
+                  );
+                  setOpen(false);
+                } catch (err) {
+                  setFormError(err instanceof Error ? err.message : 'Failed to save outsource challan.');
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-            >
-              Save Challan
-            </button>
+            />
           </>
         }
       >
+        <InlineFormError message={formError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Challan No. *" value={challanNo} onChange={setChallanNo} mono />
           <Field label="Challan Date *" value={challanDate} onChange={setChallanDate} type="date" />
@@ -331,6 +359,8 @@ export const QualityNdtView: React.FC = () => {
   const { qcRecords, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<QcRecord | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [reportNo, setReportNo] = useState('');
   const [inspectionDate, setInspectionDate] = useState(todayIsoDate());
   const [prcNo, setPrcNo] = useState('');
@@ -356,6 +386,7 @@ export const QualityNdtView: React.FC = () => {
     setAcceptedQty(String(q?.acceptedQty ?? 10));
     setResult(q?.result || 'PASS');
     setRemarks(q?.remarks || '');
+    setFormError(null);
     setOpen(true);
   };
 
@@ -396,64 +427,74 @@ export const QualityNdtView: React.FC = () => {
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => !saving && setOpen(false)}
         title={`${editing ? 'Update' : 'Log'} API 598 / NDT Inspection Report`}
         footer={
           <>
-            <button type="button" onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
-            <button
-              type="button"
+            <button type="button" disabled={saving} onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">Cancel</button>
+            <SaveActionButton
+              saving={saving}
+              label="Save QC Report"
               onClick={async () => {
+                if (saving) return;
                 if (!reportNo.trim() || !prcNo.trim() || !productName.trim()) {
-                  notify('Report No, PRC No, and Product Name are required.', 'error');
+                  const msg = 'Report No, PRC No, and Product Name are required.';
+                  setFormError(msg);
+                  notify(msg, 'error');
                   return;
                 }
                 const insp = Number(inspectedQty) || 0;
                 const acc = Number(acceptedQty) || 0;
-                await saveRecord(
-                  FIRESTORE_COLLECTIONS.QC_RECORDS,
-                  editing?.id || null,
-                  {
-                    reportNo: reportNo.trim(),
-                    inspectionDate,
-                    prcNo: prcNo.trim(),
-                    batchNo: editing?.batchNo || '',
-                    heatNo: editing?.heatNo || '',
-                    productName: productName.trim(),
-                    customerName: editing?.customerName || '',
-                    testCategory,
-                    testMethod: editing?.testMethod || 'HYDROSTATIC_SHELL',
-                    standardSpec: editing?.standardSpec || 'API 598 / ASME B16.34',
-                    shellPressureBar: Number(shellPressureBar) || 0,
-                    seatPressureBar: Number(seatPressureBar) || 0,
-                    pneumaticPressureBar: 6,
-                    holdTimeSec: 60,
-                    inspectedQty: insp,
-                    acceptedQty: acc,
-                    rejectedQty: Math.max(0, insp - acc),
-                    inspectorName: editing?.inspectorName || 'GVPL QC Engineer',
-                    result,
-                    remarks: remarks.trim(),
-                  },
-                  'Quality & NDT',
-                  reportNo.trim()
-                );
-                setOpen(false);
+                setFormError(null);
+                setSaving(true);
+                try {
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.QC_RECORDS,
+                    editing?.id || null,
+                    {
+                      reportNo: reportNo.trim(),
+                      inspectionDate: inspectionDate.trim() || todayIsoDate(),
+                      prcNo: prcNo.trim(),
+                      batchNo: editing?.batchNo || '',
+                      heatNo: editing?.heatNo || '',
+                      productName: productName.trim(),
+                      customerName: editing?.customerName || '',
+                      testCategory,
+                      testMethod: editing?.testMethod || 'HYDROSTATIC_SHELL',
+                      standardSpec: editing?.standardSpec || 'API 598 / ASME B16.34',
+                      shellPressureBar: Number(shellPressureBar) || 0,
+                      seatPressureBar: Number(seatPressureBar) || 0,
+                      pneumaticPressureBar: 6,
+                      holdTimeSec: 60,
+                      inspectedQty: insp,
+                      acceptedQty: acc,
+                      rejectedQty: Math.max(0, insp - acc),
+                      inspectorName: editing?.inspectorName || 'GVPL QC Engineer',
+                      result,
+                      remarks: remarks.trim(),
+                    },
+                    'Quality & NDT',
+                    reportNo.trim()
+                  );
+                  setOpen(false);
+                } catch (err) {
+                  setFormError(err instanceof Error ? err.message : 'Failed to save QC report.');
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-            >
-              Save QC Report
-            </button>
+            />
           </>
         }
       >
+        <InlineFormError message={formError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Report No. *" value={reportNo} onChange={setReportNo} mono />
           <Field label="Inspection Date *" value={inspectionDate} onChange={setInspectionDate} type="date" />
           <Field label="PRC No. *" value={prcNo} onChange={setPrcNo} mono />
           <Field label="Valve / Product *" value={productName} onChange={setProductName} />
           <SelectField label="Test Category" value={testCategory} options={['HYDRO_PNEUMATIC', 'NDT', 'LINE_INSPECTION', 'FINAL_INSPECTION']} onChange={setTestCategory} />
-          <SelectField label="Result" value={result} options={['PASS', 'HOLD', 'FAIL']} onChange={(v) => setResult(v as QcRecord['result'])} />
+          <SelectField label="Result" value={result} options={['PASS', 'PENDING', 'HOLD', 'FAIL']} onChange={(v) => setResult(v as QcRecord['result'])} />
           <Field label="Shell Pressure (Bar)" value={shellPressureBar} onChange={setShellPressureBar} type="number" />
           <Field label="Seat Pressure (Bar)" value={seatPressureBar} onChange={setSeatPressureBar} type="number" />
           <Field label="Inspected Qty" value={inspectedQty} onChange={setInspectedQty} type="number" />
@@ -470,6 +511,8 @@ export const DispatchView: React.FC = () => {
   const { dispatchRecords, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<DispatchRecord | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [dispatchNo, setDispatchNo] = useState('');
   const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
   const [customerName, setCustomerName] = useState('');
@@ -493,6 +536,7 @@ export const DispatchView: React.FC = () => {
     setTransportName(d?.transportName || 'CHAUDHARY PARCEL');
     setLrNo(d?.lrNo || '');
     setStatus(d?.status || 'PACKING');
+    setFormError(null);
     setOpen(true);
   };
 
@@ -533,54 +577,65 @@ export const DispatchView: React.FC = () => {
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => !saving && setOpen(false)}
         title={`${editing ? 'Update' : 'Create'} Packing & Dispatch`}
         footer={
           <>
-            <button type="button" onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
-            <button
-              type="button"
+            <button type="button" disabled={saving} onClick={() => setOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">Cancel</button>
+            <SaveActionButton
+              saving={saving}
+              label="Save Dispatch"
               onClick={async () => {
+                if (saving) return;
                 if (!dispatchNo.trim() || !customerName.trim()) {
-                  notify('Dispatch No and Customer Name are required.', 'error');
+                  const msg = 'Dispatch No and Customer Name are required.';
+                  setFormError(msg);
+                  notify(msg, 'error');
                   return;
                 }
+                const safeDate = dispatchDate.trim() || todayIsoDate();
                 const gross = Number(grossWeightKg) || 0;
-                await saveRecord(
-                  FIRESTORE_COLLECTIONS.DISPATCHES,
-                  editing?.id || null,
-                  {
-                    dispatchNo: dispatchNo.trim(),
-                    dispatchDate,
-                    targetDate: editing?.targetDate || dispatchDate,
-                    prcNo: editing?.prcNo || '',
-                    customerName: customerName.trim(),
-                    soNo: editing?.soNo || '',
-                    invoiceNo: invoiceNo.trim(),
-                    packingMaterial: editing?.packingMaterial || '18*11*12 inch Box',
-                    boxCount: parseInt(boxCount, 10) || 1,
-                    totalQty: Number(totalQty) || 0,
-                    netWeightKg: Math.max(0, gross - 4),
-                    grossWeightKg: gross,
-                    transportName: transportName.trim(),
-                    vehicleNo: editing?.vehicleNo || '',
-                    lrNo: lrNo.trim(),
-                    boxDetailsText: editing?.boxDetailsText || '',
-                    status,
-                    remark: editing?.remark || '',
-                  },
-                  'Dispatch',
-                  dispatchNo.trim()
-                );
-                setOpen(false);
+                setFormError(null);
+                setSaving(true);
+                try {
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.DISPATCHES,
+                    editing?.id || null,
+                    {
+                      dispatchNo: dispatchNo.trim(),
+                      dispatchDate: safeDate,
+                      targetDate: editing?.targetDate || safeDate,
+                      prcNo: editing?.prcNo || '',
+                      customerName: customerName.trim(),
+                      soNo: editing?.soNo || '',
+                      invoiceNo: invoiceNo.trim(),
+                      packingMaterial: editing?.packingMaterial || '18*11*12 inch Box',
+                      boxCount: Math.max(1, parseInt(boxCount, 10) || 1),
+                      totalQty: Number(totalQty) || 0,
+                      netWeightKg: Math.max(0, gross - 4),
+                      grossWeightKg: gross,
+                      transportName: transportName.trim(),
+                      vehicleNo: editing?.vehicleNo || '',
+                      lrNo: lrNo.trim(),
+                      boxDetailsText: editing?.boxDetailsText || '',
+                      status,
+                      remark: editing?.remark || '',
+                    },
+                    'Dispatch',
+                    dispatchNo.trim()
+                  );
+                  setOpen(false);
+                } catch (err) {
+                  setFormError(err instanceof Error ? err.message : 'Failed to save dispatch.');
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-            >
-              Save Dispatch
-            </button>
+            />
           </>
         }
       >
+        <InlineFormError message={formError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Dispatch No. *" value={dispatchNo} onChange={setDispatchNo} mono />
           <Field label="Dispatch Date *" value={dispatchDate} onChange={setDispatchDate} type="date" />
@@ -591,7 +646,7 @@ export const DispatchView: React.FC = () => {
           <Field label="Gross Weight (Kg)" value={grossWeightKg} onChange={setGrossWeightKg} type="number" />
           <Field label="Transport Name" value={transportName} onChange={setTransportName} />
           <Field label="LR / Docket No." value={lrNo} onChange={setLrNo} mono />
-          <SelectField label="Status" value={status} options={['PACKING', 'READY', 'DISPATCHED']} onChange={(v) => setStatus(v as DispatchRecord['status'])} />
+          <SelectField label="Status" value={status} options={['PACKING', 'READY', 'DISPATCHED', 'DELAYED']} onChange={(v) => setStatus(v as DispatchRecord['status'])} />
         </div>
       </Modal>
     </div>

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Calculator, Download, ExternalLink, RefreshCw, Shield, Wrench } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { DataGrid, Field, Modal, SelectField, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import {
   APP_BUILD_CODE,
@@ -20,6 +20,8 @@ export const OperationsLogView: React.FC = () => {
   const { shiftAttendance, machineDowntime, auditLogs, canWrite, saveRecord, notify } = useErp();
   const [tab, setTab] = useState<'ATTENDANCE' | 'DOWNTIME' | 'AUDIT'>('ATTENDANCE');
   const [openAtt, setOpenAtt] = useState(false);
+  const [savingAtt, setSavingAtt] = useState(false);
+  const [attError, setAttError] = useState<string | null>(null);
   const [empName, setEmpName] = useState('');
   const [empCode, setEmpCode] = useState('');
   const [dept, setDept] = useState('Production');
@@ -27,6 +29,8 @@ export const OperationsLogView: React.FC = () => {
   const [attStatus, setAttStatus] = useState<ShiftAttendanceRecord['status']>('PRESENT');
 
   const [openDt, setOpenDt] = useState(false);
+  const [savingDt, setSavingDt] = useState(false);
+  const [dtError, setDtError] = useState<string | null>(null);
   const [machineName, setMachineName] = useState('');
   const [dtCat, setDtCat] = useState<MachineDowntimeRecord['category']>('MECHANICAL');
   const [dtMins, setDtMins] = useState('30');
@@ -90,7 +94,14 @@ export const OperationsLogView: React.FC = () => {
           rows={shiftAttendance}
           columns={attCols}
           addLabel={canWrite ? 'Log Attendance' : undefined}
-          onAdd={canWrite ? () => setOpenAtt(true) : undefined}
+          onAdd={
+            canWrite
+              ? () => {
+                  setAttError(null);
+                  setOpenAtt(true);
+                }
+              : undefined
+          }
           onExport={(f) => exportToCsv('GVPL_Attendance.csv', attCols.map((c) => c.label), f.map((r) => attCols.map((c) => c.accessor(r))))}
         />
       )}
@@ -100,7 +111,14 @@ export const OperationsLogView: React.FC = () => {
           rows={machineDowntime}
           columns={dtCols}
           addLabel={canWrite ? 'Log Downtime' : undefined}
-          onAdd={canWrite ? () => setOpenDt(true) : undefined}
+          onAdd={
+            canWrite
+              ? () => {
+                  setDtError(null);
+                  setOpenDt(true);
+                }
+              : undefined
+          }
           onExport={(f) => exportToCsv('GVPL_Downtime.csv', dtCols.map((c) => c.label), f.map((r) => dtCols.map((c) => c.accessor(r))))}
         />
       )}
@@ -115,47 +133,57 @@ export const OperationsLogView: React.FC = () => {
 
       <Modal
         open={openAtt}
-        onClose={() => setOpenAtt(false)}
+        onClose={() => !savingAtt && setOpenAtt(false)}
         title="Log Shift Attendance"
         footer={
           <>
-            <button type="button" onClick={() => setOpenAtt(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
-            <button
-              type="button"
+            <button type="button" disabled={savingAtt} onClick={() => setOpenAtt(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">Cancel</button>
+            <SaveActionButton
+              saving={savingAtt}
+              label="Save Attendance"
               onClick={async () => {
+                if (savingAtt) return;
                 if (!empName.trim()) {
-                  notify('Employee name is required.', 'error');
+                  const msg = 'Employee name is required.';
+                  setAttError(msg);
+                  notify(msg, 'error');
                   return;
                 }
-                await saveRecord(
-                  FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE,
-                  null,
-                  {
-                    attendanceDate: todayIsoDate(),
-                    empCode: empCode.trim() || 'EMP',
-                    employeeName: empName.trim(),
-                    department: dept,
-                    shift,
-                    checkInTime: '08:00',
-                    checkOutTime: '17:00',
-                    overtimeHours: 0,
-                    machineName: '',
-                    status: attStatus,
-                    remark: '',
-                  },
-                  'Operations',
-                  empName.trim()
-                );
-                setOpenAtt(false);
-                setEmpName('');
+                setAttError(null);
+                setSavingAtt(true);
+                try {
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE,
+                    null,
+                    {
+                      attendanceDate: todayIsoDate(),
+                      empCode: empCode.trim() || 'EMP',
+                      employeeName: empName.trim(),
+                      department: dept.trim() || 'Production',
+                      shift,
+                      checkInTime: '08:00',
+                      checkOutTime: '17:00',
+                      overtimeHours: 0,
+                      machineName: '',
+                      status: attStatus,
+                      remark: '',
+                    },
+                    'Operations',
+                    empName.trim()
+                  );
+                  setOpenAtt(false);
+                  setEmpName('');
+                } catch (err) {
+                  setAttError(err instanceof Error ? err.message : 'Failed to save attendance.');
+                } finally {
+                  setSavingAtt(false);
+                }
               }}
-              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-            >
-              Save Attendance
-            </button>
+            />
           </>
         }
       >
+        <InlineFormError message={attError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Employee Code" value={empCode} onChange={setEmpCode} mono />
           <Field label="Employee Name *" value={empName} onChange={setEmpName} />
@@ -167,50 +195,60 @@ export const OperationsLogView: React.FC = () => {
 
       <Modal
         open={openDt}
-        onClose={() => setOpenDt(false)}
+        onClose={() => !savingDt && setOpenDt(false)}
         title="Log Machine Downtime"
         footer={
           <>
-            <button type="button" onClick={() => setOpenDt(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
-            <button
-              type="button"
+            <button type="button" disabled={savingDt} onClick={() => setOpenDt(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">Cancel</button>
+            <SaveActionButton
+              saving={savingDt}
+              label="Save Downtime"
               onClick={async () => {
+                if (savingDt) return;
                 if (!machineName.trim()) {
-                  notify('Machine name is required.', 'error');
+                  const msg = 'Machine name is required.';
+                  setDtError(msg);
+                  notify(msg, 'error');
                   return;
                 }
                 const logNo = `DT-${String(machineDowntime.length + 1).padStart(3, '0')}`;
-                await saveRecord(
-                  FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
-                  null,
-                  {
-                    logNo,
-                    logDate: todayIsoDate(),
-                    machineName: machineName.trim(),
-                    department: 'Machining',
-                    category: dtCat,
-                    startTime: '09:00',
-                    endTime: '09:30',
-                    downtimeMinutes: parseInt(dtMins, 10) || 0,
-                    reportedBy: 'Desktop ERP',
-                    rootCause: rootCause.trim(),
-                    actionTaken: '',
-                    status: 'OPEN',
-                  },
-                  'Maintenance',
-                  logNo
-                );
-                setOpenDt(false);
-                setMachineName('');
-                setRootCause('');
+                setDtError(null);
+                setSavingDt(true);
+                try {
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+                    null,
+                    {
+                      logNo,
+                      logDate: todayIsoDate(),
+                      machineName: machineName.trim(),
+                      department: 'Machining',
+                      category: dtCat,
+                      startTime: '09:00',
+                      endTime: '09:30',
+                      downtimeMinutes: Math.max(0, parseInt(dtMins, 10) || 0),
+                      reportedBy: 'Desktop ERP',
+                      rootCause: rootCause.trim(),
+                      actionTaken: '',
+                      status: 'OPEN',
+                    },
+                    'Maintenance',
+                    logNo
+                  );
+                  setOpenDt(false);
+                  setMachineName('');
+                  setRootCause('');
+                } catch (err) {
+                  setDtError(err instanceof Error ? err.message : 'Failed to save downtime log.');
+                } finally {
+                  setSavingDt(false);
+                }
               }}
-              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
-            >
-              Save Downtime
-            </button>
+            />
           </>
         }
       >
+        <InlineFormError message={dtError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Machine Name *" value={machineName} onChange={setMachineName} placeholder="CNC Turning #2" />
           <SelectField label="Category" value={dtCat} options={['MECHANICAL', 'ELECTRICAL', 'TOOLING', 'POWER', 'PREVENTIVE']} onChange={(v) => setDtCat(v as MachineDowntimeRecord['category'])} />
