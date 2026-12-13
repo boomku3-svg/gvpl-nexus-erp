@@ -173,7 +173,8 @@ service cloud.firestore {
           'TERMS', 'TRANSPORT', 'HSN', 'TAX', 'TAX_CLASS', 'EXPENSE', 'GROUP',
           'TEST_TYPE', 'CURRENCY', 'ITEM_CATEGORY', 'MATERIAL_GRADE', 'SCRAP_GROUP',
           'MACHINE', 'GAUGE', 'USER_CATEGORY', 'DEPARTMENT', 'DESIGNATION', 'SHIFT',
-          'PROCESS_STAGE'
+          'PROCESS_STAGE', 'REJECTION_REASON', 'IDLE_REASON', 'REWORK_REASON',
+          'NON_FEASIBILITY_REASON'
         ] &&
         optString(data, 'code', 64) &&
         reqString(data, 'name', 1, 180) &&
@@ -360,10 +361,12 @@ service cloud.firestore {
         reqString(data, 'targetDate', 4, 32) &&
         reqString(data, 'customerName', 1, 180) &&
         optString(data, 'soNo', 60) &&
+        optString(data, 'soDate', 32) &&
         optString(data, 'custPoNo', 60) &&
         reqString(data, 'productName', 1, 220) &&
         data.valveCategory in ['FORGED', 'CAST'] &&
         optString(data, 'mfgRoute', 60) &&
+        optString(data, 'prcType', 32) &&
         optString(data, 'batchNo', 60) &&
         optString(data, 'heatNo', 60) &&
         optNumber(data, 'qty') &&
@@ -375,6 +378,7 @@ service cloud.firestore {
         data.status in ['PLANNING', 'IN_PROGRESS', 'COMPLETED', 'ON_HOLD', 'SHORT_CLOSED'] &&
         optString(data, 'revisionNo', 32) &&
         optString(data, 'instruction', 500) &&
+        optString(data, 'remark', 500) &&
         optNumber(data, 'orderValue') &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
@@ -397,6 +401,9 @@ service cloud.firestore {
         optNumber(data, 'pendingQty') &&
         optString(data, 'operatorName', 120) &&
         optString(data, 'machineName', 80) &&
+        optString(data, 'shiftName', 60) &&
+        optString(data, 'reasonCode', 40) &&
+        optString(data, 'reasonText', 200) &&
         optString(data, 'remark', 400) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
@@ -413,16 +420,26 @@ service cloud.firestore {
         reqString(data, 'productName', 1, 220) &&
         reqString(data, 'processName', 1, 100) &&
         optString(data, 'batchNo', 60) &&
+        optString(data, 'hsnCode', 24) &&
+        optString(data, 'materialGrade', 100) &&
+        optString(data, 'descriptionOfGoods', 200) &&
         optNumber(data, 'challanQty') &&
         optNumber(data, 'okQty') &&
         optNumber(data, 'rejQty') &&
         optNumber(data, 'wpReturnQty') &&
         optNumber(data, 'pendingQty') &&
         optNumber(data, 'rate') &&
+        optNumber(data, 'approxRate') &&
         optNumber(data, 'materialWeight') &&
         optNumber(data, 'materialPrice') &&
         optNumber(data, 'preProcessCost') &&
         optNumber(data, 'materialValue') &&
+        optString(data, 'nextProcess', 100) &&
+        optNumber(data, 'nextProcessQty') &&
+        optNumber(data, 'netWeightBefore') &&
+        optNumber(data, 'scrapWeight') &&
+        optNumber(data, 'processLost') &&
+        optNumber(data, 'netWeightAfter') &&
         optString(data, 'transportName', 120) &&
         optString(data, 'vehicleNo', 40) &&
         data.status in ['PENDING', 'COMPLETED'] &&
@@ -747,7 +764,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['prcNo', 'prcDate', 'targetDate', 'customerName', 'productName', 'valveCategory', 'currentStage', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'orderValue', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidPrc(incoming()) &&
           canWriteWorkspace(workspaceId);
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -756,7 +773,7 @@ service cloud.firestore {
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           (isWorkspaceAdmin(workspaceId) || existing().status != 'SHORT_CLOSED') &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'orderValue', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 
@@ -767,7 +784,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['prcNo', 'productName', 'stageName', 'actionType', 'logDate', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['prcId', 'prcNo', 'productName', 'batchNo', 'stageName', 'processFrom', 'nextStage', 'actionType', 'logDate', 'acceptedQty', 'rejectedQty', 'pendingQty', 'operatorName', 'machineName', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['prcId', 'prcNo', 'productName', 'batchNo', 'stageName', 'processFrom', 'nextStage', 'actionType', 'logDate', 'acceptedQty', 'rejectedQty', 'pendingQty', 'operatorName', 'machineName', 'shiftName', 'reasonCode', 'reasonText', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidProcessLog(incoming()) &&
           canWriteWorkspace(workspaceId);
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -775,7 +792,7 @@ service cloud.firestore {
           isWorkspaceAdmin(workspaceId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['prcId', 'prcNo', 'productName', 'batchNo', 'stageName', 'processFrom', 'nextStage', 'actionType', 'logDate', 'acceptedQty', 'rejectedQty', 'pendingQty', 'operatorName', 'machineName', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['prcId', 'prcNo', 'productName', 'batchNo', 'stageName', 'processFrom', 'nextStage', 'actionType', 'logDate', 'acceptedQty', 'rejectedQty', 'pendingQty', 'operatorName', 'machineName', 'shiftName', 'reasonCode', 'reasonText', 'remark', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 
@@ -786,7 +803,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['challanNo', 'challanDate', 'vendorName', 'prcNo', 'productName', 'processName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName', 'batchNo', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue', 'transportName', 'vehicleNo', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName', 'batchNo', 'hsnCode', 'materialGrade', 'descriptionOfGoods', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'approxRate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue', 'nextProcess', 'nextProcessQty', 'netWeightBefore', 'scrapWeight', 'processLost', 'netWeightAfter', 'transportName', 'vehicleNo', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidOutsourceChallan(incoming()) &&
           canWriteWorkspace(workspaceId);
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -794,7 +811,7 @@ service cloud.firestore {
           canWriteWorkspace(workspaceId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName', 'batchNo', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue', 'transportName', 'vehicleNo', 'status', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName', 'batchNo', 'hsnCode', 'materialGrade', 'descriptionOfGoods', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'approxRate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue', 'nextProcess', 'nextProcessQty', 'netWeightBefore', 'scrapWeight', 'processLost', 'netWeightAfter', 'transportName', 'vehicleNo', 'status', 'remark', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 

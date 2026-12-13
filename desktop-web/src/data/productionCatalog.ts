@@ -1,0 +1,597 @@
+import type {
+  ConfigMasterRecord,
+  ItemRecord,
+  OutsourceChallanRecord,
+  PrcRecord,
+  PurchaseDocRecord,
+  QcRecord,
+  StoreTxnRecord,
+} from '../types/erp';
+
+export const GVPL_STAGE_ORDER: string[] = [
+  'Final Inspection',
+  'Cutting',
+  'Forging',
+  'Shot Blasting',
+  'Heat Treatment',
+  'Electro Polishing',
+  'Ruff Machining',
+  'Finish Machining',
+  'Drilling',
+  'VMC Machining',
+  'Welding',
+  'Phosphating',
+  'Radiography',
+  'MPI',
+  'UT',
+  'DP',
+  'PMI',
+  'Assembly',
+  'Testing',
+];
+
+export interface ProductionProcessSeed {
+  id: string;
+  code: string;
+  name: string;
+  category: 'Machining' | 'Forging' | 'Other';
+  lineInspection: boolean;
+  remark: string;
+}
+
+export const GVPL_DEFAULT_PROCESSES: ProductionProcessSeed[] = [
+  { id: 'proc_cutting', code: 'PRC-01', name: 'Cutting', category: 'Other', lineInspection: false, remark: 'Raw bar cutting' },
+  { id: 'proc_forging', code: 'PRC-02', name: 'Forging', category: 'Forging', lineInspection: true, remark: 'Closed die forging' },
+  { id: 'proc_shot_blasting', code: 'PRC-03', name: 'Shot Blasting', category: 'Other', lineInspection: false, remark: 'Surface descaling' },
+  { id: 'proc_heat_treatment', code: 'PRC-04', name: 'Heat Treatment', category: 'Other', lineInspection: true, remark: 'Normalizing / solution annealing' },
+  { id: 'proc_electro_polishing', code: 'PRC-05', name: 'Electro Polishing', category: 'Other', lineInspection: false, remark: 'Surface finishing' },
+  { id: 'proc_ruff_machining', code: 'PRC-06', name: 'Ruff Machining', category: 'Machining', lineInspection: true, remark: 'CNC rough turning' },
+  { id: 'proc_finish_machining', code: 'PRC-07', name: 'Finish Machining', category: 'Machining', lineInspection: true, remark: 'CNC precision finish' },
+  { id: 'proc_drilling', code: 'PRC-08', name: 'Drilling', category: 'Machining', lineInspection: true, remark: 'Flange / bonnet hole drilling' },
+  { id: 'proc_vmc_machining', code: 'PRC-09', name: 'VMC Machining', category: 'Machining', lineInspection: true, remark: 'Multi-axis VMC profiling' },
+  { id: 'proc_welding', code: 'PRC-10', name: 'Welding', category: 'Other', lineInspection: true, remark: 'Stellite / hardfacing / BW weld' },
+  { id: 'proc_phosphating', code: 'PRC-11', name: 'Phosphating', category: 'Other', lineInspection: false, remark: 'Anti-rust coating' },
+  { id: 'proc_radiography', code: 'PRC-12', name: 'Radiography', category: 'Other', lineInspection: true, remark: 'NDT RT examination' },
+  { id: 'proc_mpi', code: 'PRC-13', name: 'MPI', category: 'Other', lineInspection: true, remark: 'Magnetic particle NDT' },
+  { id: 'proc_ut', code: 'PRC-14', name: 'UT', category: 'Other', lineInspection: true, remark: 'Ultrasonic NDT' },
+  { id: 'proc_dp', code: 'PRC-15', name: 'DP', category: 'Other', lineInspection: true, remark: 'Dye penetrant NDT' },
+  { id: 'proc_pmi', code: 'PRC-16', name: 'PMI', category: 'Other', lineInspection: true, remark: 'Positive material identification' },
+  { id: 'proc_assembly', code: 'PRC-17', name: 'Assembly', category: 'Other', lineInspection: true, remark: 'Valve sub-assembly & torque' },
+  { id: 'proc_testing', code: 'PRC-18', name: 'Testing', category: 'Other', lineInspection: true, remark: 'API 598 hydro & pneumatic test' },
+];
+
+export interface ProductionReasonSeed {
+  id: string;
+  masterType: 'REJECTION_REASON' | 'IDLE_REASON' | 'REWORK_REASON' | 'NON_FEASIBILITY_REASON';
+  code: string;
+  name: string;
+}
+
+export const GVPL_DEFAULT_REASONS: ProductionReasonSeed[] = [
+  { id: 'rsn_rj_001', masterType: 'REJECTION_REASON', code: 'RJ - 001', name: 'U/S' },
+  { id: 'rsn_rj_002', masterType: 'REJECTION_REASON', code: 'RJ - 002', name: 'O/S' },
+  { id: 'rsn_rj_003', masterType: 'REJECTION_REASON', code: 'RJ - 003', name: 'Dent' },
+  { id: 'rsn_rj_004', masterType: 'REJECTION_REASON', code: 'RJ - 004', name: 'Scratch' },
+  { id: 'rsn_rj_005', masterType: 'REJECTION_REASON', code: 'RJ - 005', name: 'Crack' },
+  { id: 'rsn_rj_006', masterType: 'REJECTION_REASON', code: 'RJ - 006', name: 'Dented' },
+  { id: 'rsn_rj_007', masterType: 'REJECTION_REASON', code: 'RJ - 007', name: 'Material' },
+  { id: 'rsn_rj_008', masterType: 'REJECTION_REASON', code: 'RJ - 008', name: 'Scaling' },
+  { id: 'rsn_rj_009', masterType: 'REJECTION_REASON', code: 'RJ - 009', name: 'Flat/Thinness' },
+  { id: 'rsn_rj_010', masterType: 'REJECTION_REASON', code: 'RJ - 010', name: 'Bending' },
+  { id: 'rsn_rj_011', masterType: 'REJECTION_REASON', code: 'RJ - 011', name: 'Out Round' },
+  { id: 'rsn_rj_012', masterType: 'REJECTION_REASON', code: 'RJ - 012', name: 'Cutting Damage' },
+  { id: 'rsn_rj_013', masterType: 'REJECTION_REASON', code: 'RJ - 013', name: 'Shrinkage - Forging' },
+  { id: 'rsn_rj_014', masterType: 'REJECTION_REASON', code: 'RJ - 014', name: 'Finish N/G' },
+  { id: 'rsn_rj_015', masterType: 'REJECTION_REASON', code: 'RJ - 015', name: 'Weight U/S' },
+  { id: 'rsn_rj_016', masterType: 'REJECTION_REASON', code: 'RJ - 016', name: 'Thread N/G' },
+  { id: 'rsn_rj_017', masterType: 'REJECTION_REASON', code: 'RJ - 017', name: 'Porosity / Blow Hole' },
+  { id: 'rsn_idl_001', masterType: 'IDLE_REASON', code: 'ID - 001', name: 'Power Failure' },
+  { id: 'rsn_idl_002', masterType: 'IDLE_REASON', code: 'ID - 002', name: 'Tool Change / Setting' },
+  { id: 'rsn_idl_003', masterType: 'IDLE_REASON', code: 'ID - 003', name: 'Material Waiting' },
+  { id: 'rsn_idl_004', masterType: 'IDLE_REASON', code: 'ID - 004', name: 'Machine Breakdown' },
+  { id: 'rsn_rwk_001', masterType: 'REWORK_REASON', code: 'RW - 001', name: 'Seat Lapping Rework' },
+  { id: 'rsn_rwk_002', masterType: 'REWORK_REASON', code: 'RW - 002', name: 'Thread Chasing' },
+  { id: 'rsn_rwk_003', masterType: 'REWORK_REASON', code: 'RW - 003', name: 'Hydro Leak Re-Assembly' },
+  { id: 'rsn_nf_001', masterType: 'NON_FEASIBILITY_REASON', code: 'NF - 001', name: 'Manufacturing facility not available.' },
+  { id: 'rsn_nf_002', masterType: 'NON_FEASIBILITY_REASON', code: 'NF - 002', name: 'Critical Parts' },
+  { id: 'rsn_nf_003', masterType: 'NON_FEASIBILITY_REASON', code: 'NF - 003', name: "Customer's stringent requirement" },
+  { id: 'rsn_nf_004', masterType: 'NON_FEASIBILITY_REASON', code: 'NF - 004', name: 'Not suitable for our machines.' },
+];
+
+export function authenticGvplSamplePrcs(): Array<Omit<PrcRecord, 'memberUids' | 'createdBy'>> {
+  return [
+    {
+      id: 'prc_gvpl_16',
+      prcNo: 'PRC/26-27/16',
+      prcDate: '11-12-2026',
+      targetDate: '25-12-2026',
+      customerName: 'SELF',
+      soNo: '',
+      soDate: '',
+      custPoNo: '',
+      productName: '25MM GLOBE BONNET A-105',
+      valveCategory: 'FORGED',
+      mfgRoute: 'REGULAR',
+      prcType: 'REGULAR',
+      batchNo: 'CE005',
+      heatNo: 'HT-A105-16',
+      qty: 500,
+      completedQty: 0,
+      rejectedQty: 0,
+      currentStage: 'Cutting',
+      pendingQcQty: 0,
+      stageStockQty: 500,
+      status: 'PLANNING',
+      revisionNo: 'R0',
+      instruction: 'Standard A-105 forging route',
+      remark: '',
+      orderValue: 85000,
+    },
+    {
+      id: 'prc_gvpl_15',
+      prcNo: 'PRC/26-27/15',
+      prcDate: '11-12-2026',
+      targetDate: '25-12-2026',
+      customerName: 'SELF',
+      soNo: '',
+      soDate: '',
+      custPoNo: '',
+      productName: '25MM GLOBE BODY 800# A-105 SOCKET WELD',
+      valveCategory: 'FORGED',
+      mfgRoute: 'REGULAR',
+      prcType: 'REGULAR',
+      batchNo: 'CE004',
+      heatNo: 'HT-A105-15',
+      qty: 500,
+      completedQty: 0,
+      rejectedQty: 0,
+      currentStage: 'Cutting',
+      pendingQcQty: 0,
+      stageStockQty: 500,
+      status: 'PLANNING',
+      revisionNo: 'R0',
+      instruction: 'SW Ends ASME B16.11',
+      remark: '',
+      orderValue: 120000,
+    },
+    {
+      id: 'prc_gvpl_14',
+      prcNo: 'PRC/26-27/14',
+      prcDate: '11-12-2026',
+      targetDate: '25-12-2026',
+      customerName: 'SELF',
+      soNo: '',
+      soDate: '',
+      custPoNo: '',
+      productName: '25MM RB GLOBE VALVE 800# A-105 SOCKET WELD, TRIM-SS316+ST6, B/N, H/W',
+      valveCategory: 'FORGED',
+      mfgRoute: 'REGULAR',
+      prcType: 'REGULAR',
+      batchNo: 'CG002',
+      heatNo: 'HT-A105-14',
+      qty: 500,
+      completedQty: 0,
+      rejectedQty: 0,
+      currentStage: 'Assembly',
+      pendingQcQty: 0,
+      stageStockQty: 500,
+      status: 'PLANNING',
+      revisionNo: 'R0',
+      instruction: 'API 602 / API 598 testing mandatory',
+      remark: '',
+      orderValue: 425000,
+    },
+    {
+      id: 'prc_gvpl_11',
+      prcNo: 'PRC/26-27/11',
+      prcDate: '22-07-2026',
+      targetDate: '22-07-2026',
+      customerName: 'JAIN ENTERPRISE',
+      soNo: 'SO/26-27/11',
+      soDate: '18-07-2026',
+      custPoNo: 'JE-2026-88',
+      productName: '15MM RB GATE VALVE 800# A-105 SOCKET WELD, TRIM-SS316+ST6, B/N, H/W',
+      valveCategory: 'FORGED',
+      mfgRoute: 'REGULAR',
+      prcType: 'REGULAR',
+      batchNo: 'CG002',
+      heatNo: 'HT-A105-11',
+      qty: 480,
+      completedQty: 190,
+      rejectedQty: 0,
+      currentStage: 'Assembly',
+      pendingQcQty: 190,
+      stageStockQty: 290,
+      status: 'IN_PROGRESS',
+      revisionNo: 'R0',
+      instruction: 'PACKING LOOSE',
+      remark: 'PACKING LOOSE',
+      orderValue: 384000,
+    },
+    {
+      id: 'prc_gvpl_9',
+      prcNo: 'PRC/26-27/9',
+      prcDate: '24-06-2026',
+      targetDate: '24-06-2026',
+      customerName: 'HAWA ENGINEERS LTD.',
+      soNo: 'SO/26-27/09',
+      soDate: '20-06-2026',
+      custPoNo: 'HEL/26/401',
+      productName: '15MM RB GATE VALVE 800# A-105 SOCKET WELD, TRIM-SS316+ST6, B/N, H/W',
+      valveCategory: 'FORGED',
+      mfgRoute: 'REGULAR',
+      prcType: 'REGULAR',
+      batchNo: 'CE002',
+      heatNo: 'HT-A105-09',
+      qty: 102,
+      completedQty: 0,
+      rejectedQty: 0,
+      currentStage: 'Cutting',
+      pendingQcQty: 0,
+      stageStockQty: 102,
+      status: 'PLANNING',
+      revisionNo: 'R0',
+      instruction: 'IBR Witness required',
+      remark: '',
+      orderValue: 96000,
+    },
+    {
+      id: 'prc_gvpl_6',
+      prcNo: 'PRC/26-27/6',
+      prcDate: '23-06-2026',
+      targetDate: '23-06-2026',
+      customerName: 'SELF',
+      soNo: '',
+      soDate: '',
+      custPoNo: '',
+      productName: '15MM BODY 800# A-105',
+      valveCategory: 'FORGED',
+      mfgRoute: 'REGULAR',
+      prcType: 'REGULAR',
+      batchNo: 'CE002',
+      heatNo: 'HT-A105-06',
+      qty: 600,
+      completedQty: 418,
+      rejectedQty: 0,
+      currentStage: 'Cutting',
+      pendingQcQty: 0,
+      stageStockQty: 182,
+      status: 'IN_PROGRESS',
+      revisionNo: 'R0',
+      instruction: 'Cutting -> Forging -> Shot Blasting',
+      remark: '',
+      orderValue: 92000,
+    },
+    {
+      id: 'prc_gvpl_5',
+      prcNo: 'PRC/26-27/5',
+      prcDate: '23-06-2026',
+      targetDate: '23-06-2026',
+      customerName: 'SELF',
+      soNo: '',
+      soDate: '',
+      custPoNo: '',
+      productName: '25MM BONNET 800# A-105',
+      valveCategory: 'FORGED',
+      mfgRoute: 'REGULAR',
+      prcType: 'REGULAR',
+      batchNo: 'CE001',
+      heatNo: 'HT-A105-05',
+      qty: 600,
+      completedQty: 600,
+      rejectedQty: 0,
+      currentStage: 'Shot Blasting',
+      pendingQcQty: 0,
+      stageStockQty: 600,
+      status: 'IN_PROGRESS',
+      revisionNo: 'R0',
+      instruction: 'Drop forging at Siddheshwar Technoforge',
+      remark: '',
+      orderValue: 47625,
+    },
+    {
+      id: 'prc_gvpl_2',
+      prcNo: 'PRC/26-27/2',
+      prcDate: '19-05-2026',
+      targetDate: '19-05-2026',
+      customerName: 'SELF',
+      soNo: '',
+      soDate: '',
+      custPoNo: '',
+      productName: '25MM BONNET 800# A-105',
+      valveCategory: 'FORGED',
+      mfgRoute: 'REGULAR',
+      prcType: 'REGULAR',
+      batchNo: 'CE001',
+      heatNo: 'HT-A105-02',
+      qty: 100,
+      completedQty: 100,
+      rejectedQty: 0,
+      currentStage: 'Final Inspection',
+      pendingQcQty: 0,
+      stageStockQty: 100,
+      status: 'COMPLETED',
+      revisionNo: 'R0',
+      instruction: 'Completed stock batch',
+      remark: '',
+      orderValue: 18000,
+    },
+  ];
+}
+
+export function authenticGvplSampleChallans(): Array<Omit<OutsourceChallanRecord, 'memberUids' | 'createdBy'>> {
+  return [
+    {
+      id: 'vc_gvpl_5',
+      challanNo: 'VC/26-27/5',
+      challanDate: '23-07-2026',
+      deliveryDate: '28-07-2026',
+      vendorName: 'SIDDHESHWAR TECHNOFORGE PVT. LTD.',
+      prcNo: 'PRC/26-27/6',
+      productName: '15MM BODY 800# A-105',
+      processName: 'Forging',
+      batchNo: 'CE002',
+      hsnCode: '73261990',
+      materialGrade: 'ASTM A 105',
+      descriptionOfGoods: 'Forged Artical',
+      challanQty: 600,
+      okQty: 600,
+      rejQty: 0,
+      wpReturnQty: 0,
+      pendingQty: 0,
+      rate: 0,
+      approxRate: 0,
+      materialWeight: 0.996,
+      materialPrice: 0,
+      preProcessCost: 0,
+      materialValue: 47625,
+      nextProcess: 'Shot Blasting',
+      nextProcessQty: 600,
+      netWeightBefore: 0,
+      scrapWeight: 0,
+      processLost: 0,
+      netWeightAfter: 0,
+      transportName: 'CHAUDHARY PARCEL',
+      vehicleNo: '',
+      status: 'COMPLETED',
+      remark: '',
+    },
+    {
+      id: 'vc_gvpl_4',
+      challanNo: 'VC/26-27/4',
+      challanDate: '23-07-2026',
+      deliveryDate: '28-07-2026',
+      vendorName: 'SIDDHESHWAR TECHNOFORGE PVT. LTD.',
+      prcNo: 'PRC/26-27/5',
+      productName: '25MM BONNET 800# A-105',
+      processName: 'Forging',
+      batchNo: 'CE001',
+      hsnCode: '73261990',
+      materialGrade: 'ASTM A 105',
+      descriptionOfGoods: 'Forged Artical',
+      challanQty: 600,
+      okQty: 600,
+      rejQty: 0,
+      wpReturnQty: 0,
+      pendingQty: 0,
+      rate: 0,
+      approxRate: 0,
+      materialWeight: 0.996,
+      materialPrice: 0,
+      preProcessCost: 0,
+      materialValue: 47625,
+      nextProcess: 'Shot Blasting',
+      nextProcessQty: 600,
+      netWeightBefore: 0,
+      scrapWeight: 0,
+      processLost: 0,
+      netWeightAfter: 0,
+      transportName: 'CHAUDHARY PARCEL',
+      vehicleNo: '',
+      status: 'COMPLETED',
+      remark: '',
+    },
+    {
+      id: 'vc_gvpl_3',
+      challanNo: 'VC/26-27/3',
+      challanDate: '23-06-2026',
+      deliveryDate: '28-06-2026',
+      vendorName: 'RADHARAMAN INDUTRIES',
+      prcNo: 'PRC/26-27/6',
+      productName: '15MM BODY 800# A-105',
+      processName: 'Cutting',
+      batchNo: 'CE002',
+      hsnCode: '73261990',
+      materialGrade: 'ASTM A 105',
+      descriptionOfGoods: 'Forged Artical',
+      challanQty: 600,
+      okQty: 600,
+      rejQty: 0,
+      wpReturnQty: 0,
+      pendingQty: 0,
+      rate: 2.25,
+      approxRate: 1350,
+      materialWeight: 0.996,
+      materialPrice: 77,
+      preProcessCost: 1350,
+      materialValue: 50003.8,
+      nextProcess: 'Forging',
+      nextProcessQty: 600,
+      netWeightBefore: 597.6,
+      scrapWeight: 0,
+      processLost: 0,
+      netWeightAfter: 597.6,
+      transportName: 'CHAUDHARY PARCEL',
+      vehicleNo: '',
+      status: 'COMPLETED',
+      remark: '',
+    },
+  ];
+}
+
+export interface OrderDemandRow {
+  id: string;
+  itemName: string;
+  itemCode: string;
+  itemType: string;
+  totalDemand: number;
+  mrpQty: number;
+  prodFinish: number;
+  rtdQty: number;
+  shortageQty: number;
+}
+
+export interface MrpForecastRow {
+  id: string;
+  itemName: string;
+  itemCode: string;
+  itemType: string;
+  uom: string;
+  materialGrade: string;
+  hsnCode: string;
+  price: number;
+  demand: number;
+  availableStock: number;
+  wipStock: number;
+  prGenerated: number;
+  pendingPo: number;
+  netShortage: number;
+}
+
+export interface StageBoardCard {
+  stageName: string;
+  pendingQc: number;
+  pending: number;
+  stock: number;
+  activePrcCount: number;
+}
+
+export function computeOrderDemandRows(items: ItemRecord[], prcs: PrcRecord[]): OrderDemandRow[] {
+  const fgItems = items.filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH');
+  return fgItems.map((it) => {
+    const matchingPrcs = prcs.filter((p) => p.productName.trim().toLowerCase() === it.itemName.trim().toLowerCase());
+    const activeWip = matchingPrcs
+      .filter((p) => p.status === 'PLANNING' || p.status === 'IN_PROGRESS' || p.status === 'ON_HOLD')
+      .reduce((acc, p) => acc + Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0)), 0);
+    const prodFinish = matchingPrcs.reduce((acc, p) => acc + Number(p.completedQty || 0), 0);
+    const rtdQty = Number(it.stockQty || 0);
+    const totalDemand = Math.max(Number(it.demandQty || 0), Number(it.minStockQty || 0));
+    const mrpQty = activeWip;
+    const shortageQty = Math.max(0, totalDemand - (rtdQty + mrpQty));
+    return {
+      id: it.id,
+      itemName: it.itemName,
+      itemCode: it.itemCode,
+      itemType: it.itemType,
+      totalDemand,
+      mrpQty,
+      prodFinish,
+      rtdQty,
+      shortageQty,
+    };
+  });
+}
+
+export function computeMrpRows(
+  items: ItemRecord[],
+  prcs: PrcRecord[],
+  purchaseDocs: PurchaseDocRecord[],
+  storeTxns: StoreTxnRecord[]
+): MrpForecastRow[] {
+  const planningItems = items.filter((i) => i.itemType !== 'PRODUCT_GROUP');
+  return planningItems.map((it) => {
+    const key = it.itemName.trim().toLowerCase();
+    const wipStock = prcs
+      .filter((p) => p.productName.trim().toLowerCase() === key && (p.status === 'PLANNING' || p.status === 'IN_PROGRESS' || p.status === 'ON_HOLD'))
+      .reduce((acc, p) => acc + Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0)), 0);
+
+    const prGenerated = purchaseDocs
+      .filter((d) => d.docType === 'INDENT' && d.status === 'PENDING' && d.itemName.trim().toLowerCase().includes(key))
+      .reduce((acc, d) => acc + Number(d.orderQty || 0), 0);
+
+    const pendingPo = purchaseDocs
+      .filter((d) => d.docType === 'PO' && (d.status === 'PENDING' || d.status === 'APPROVED') && d.itemName.trim().toLowerCase().includes(key))
+      .reduce((acc, d) => acc + Math.max(0, Number(d.pendingQty || d.orderQty - d.receiveQty || 0)), 0);
+
+    // Live stock uses Item Master stockQty synced with Store transactions
+    const grnBonus = storeTxns
+      .filter((t) => (t.txnType === 'GRN' || t.txnType === 'OPENING_STOCK') && t.status === 'COMPLETED' && t.itemName.trim().toLowerCase() === key)
+      .reduce((acc, t) => acc + Number(t.qty || 0), 0);
+    const availableStock = Number(it.stockQty || 0) > 0 ? Number(it.stockQty || 0) : grnBonus;
+    const demand = Math.max(Number(it.demandQty || 0), Number(it.minStockQty || 0));
+    const netShortage = Math.max(0, demand - (availableStock + wipStock + prGenerated + pendingPo));
+
+    return {
+      id: it.id,
+      itemName: it.itemName,
+      itemCode: it.itemCode,
+      itemType: it.itemType,
+      uom: it.uom || 'NOS',
+      materialGrade: it.materialGrade || '',
+      hsnCode: it.hsnCode || '',
+      price: Number(it.price || 0),
+      demand,
+      availableStock,
+      wipStock,
+      prGenerated,
+      pendingPo,
+      netShortage,
+    };
+  });
+}
+
+export function computeStageBoardCards(
+  configMasters: ConfigMasterRecord[],
+  prcs: PrcRecord[],
+  qcRecords: QcRecord[]
+): StageBoardCard[] {
+  const customStages = configMasters
+    .filter((c) => c.masterType === 'PROCESS_STAGE' && c.status === 'ACTIVE')
+    .map((c) => c.name.trim())
+    .filter(Boolean);
+
+  const stageSet = new Set<string>(['Final Inspection', ...GVPL_STAGE_ORDER.slice(1), ...customStages]);
+  const stages = Array.from(stageSet);
+
+  return stages.map((stage) => {
+    const stagePrcs = prcs.filter(
+      (p) => p.currentStage.trim().toLowerCase() === stage.toLowerCase() && (p.status === 'IN_PROGRESS' || p.status === 'PLANNING')
+    );
+    const pending = stagePrcs.reduce((acc, p) => acc + Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0)), 0);
+    const stock = stagePrcs.reduce((acc, p) => acc + Number(p.stageStockQty || 0), 0);
+    let pendingQc = stagePrcs.reduce((acc, p) => acc + Number(p.pendingQcQty || 0), 0);
+    if (stage.toLowerCase() === 'final inspection') {
+      const qcPending = qcRecords
+        .filter((q) => q.testCategory === 'FINAL_INSPECTION' && q.result !== 'PASS')
+        .reduce((acc, q) => acc + Math.max(0, Number(q.inspectedQty || 0) - Number(q.acceptedQty || 0)), 0);
+      pendingQc = Math.max(pendingQc, qcPending);
+    }
+    return {
+      stageName: stage,
+      pendingQc,
+      pending,
+      stock,
+      activePrcCount: stagePrcs.length,
+    };
+  });
+}
+
+export function nextPrcNumber(prcs: PrcRecord[], fy = '26-27'): string {
+  const prefix = `PRC/${fy}/`;
+  let maxN = 0;
+  prcs.forEach((p) => {
+    const m = p.prcNo.match(/(\d+)$/);
+    if (m) maxN = Math.max(maxN, parseInt(m[1], 10) || 0);
+  });
+  return `${prefix}${maxN + 1}`;
+}
+
+export function nextOutsourceChallanNumber(challans: OutsourceChallanRecord[], fy = '26-27'): string {
+  const prefix = `VC/${fy}/`;
+  let maxN = 0;
+  challans.forEach((c) => {
+    const m = c.challanNo.match(/(\d+)$/);
+    if (m) maxN = Math.max(maxN, parseInt(m[1], 10) || 0);
+  });
+  return `${prefix}${maxN + 1}`;
+}

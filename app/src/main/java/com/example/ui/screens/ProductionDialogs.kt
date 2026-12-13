@@ -1,0 +1,520 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.example.data.ConfigMasterRecord
+import com.example.data.ItemRecord
+import com.example.data.OutsourceChallanRecord
+import com.example.data.PartyRecord
+import com.example.data.PrcRecord
+import com.example.data.ProductionCatalog
+import com.example.ui.components.ErpDropdownField
+import com.example.ui.components.ErpFormDialog
+import com.example.ui.components.ErpSearchableDropdownField
+import com.example.ui.components.ErpTextField
+import com.example.ui.components.SearchableOption
+
+@Composable
+fun PrcEditorDialog(
+    initial: PrcRecord?,
+    nextPrcNo: String,
+    today: String,
+    itemsList: List<ItemRecord>,
+    parties: List<PartyRecord>,
+    stageOptions: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (PrcRecord) -> Unit
+) {
+    val isEdit = initial != null && initial.id.isNotBlank()
+    var prcNo by remember { mutableStateOf(initial?.prcNo?.ifBlank { nextPrcNo } ?: nextPrcNo) }
+    var prcDate by remember { mutableStateOf(initial?.prcDate?.ifBlank { today } ?: today) }
+    var targetDate by remember { mutableStateOf(initial?.targetDate?.ifBlank { today } ?: today) }
+    var customerName by remember { mutableStateOf(initial?.customerName?.ifBlank { "SELF" } ?: "SELF") }
+    var soNo by remember { mutableStateOf(initial?.soNo ?: "") }
+    var soDate by remember { mutableStateOf(initial?.soDate ?: "") }
+    var custPoNo by remember { mutableStateOf(initial?.custPoNo ?: "") }
+    var productName by remember { mutableStateOf(initial?.productName ?: "") }
+    var valveCategory by remember { mutableStateOf(initial?.valveCategory?.ifBlank { "FORGED" } ?: "FORGED") }
+    var mfgRoute by remember { mutableStateOf(initial?.mfgRoute?.ifBlank { "REGULAR" } ?: "REGULAR") }
+    var prcType by remember { mutableStateOf(initial?.prcType?.ifBlank { "REGULAR" } ?: "REGULAR") }
+    var batchNo by remember { mutableStateOf(initial?.batchNo ?: "") }
+    var heatNo by remember { mutableStateOf(initial?.heatNo ?: "") }
+    var qty by remember { mutableStateOf(if ((initial?.qty ?: 0.0) > 0.0) initial!!.qty.toString() else "100") }
+    var completedQty by remember { mutableStateOf((initial?.completedQty ?: 0.0).toString()) }
+    var currentStage by remember { mutableStateOf(initial?.currentStage?.ifBlank { "Cutting" } ?: "Cutting") }
+    var status by remember { mutableStateOf(initial?.status?.ifBlank { "PLANNING" } ?: "PLANNING") }
+    var revisionNo by remember { mutableStateOf(initial?.revisionNo?.ifBlank { "R0" } ?: "R0") }
+    var instruction by remember { mutableStateOf(initial?.instruction ?: "") }
+    var remark by remember { mutableStateOf(initial?.remark ?: "") }
+
+    val customerOptions = remember(parties) {
+        buildList {
+            add(SearchableOption("SELF", "SELF (Stock Production)", "Internal stock batch", "SELF"))
+            parties.filter { it.partyType == "CUSTOMER" || it.partyType == "BOTH" }.forEach { p ->
+                add(
+                    SearchableOption(
+                        value = p.companyName,
+                        label = p.companyName,
+                        sublabel = listOf(p.city, p.gstin).filter { it.isNotBlank() }.joinToString(" • "),
+                        badge = p.partyCode.ifBlank { "CUST" }
+                    )
+                )
+            }
+        }
+    }
+
+    val itemOptions = remember(itemsList) {
+        itemsList.filter { it.itemType != "PRODUCT_GROUP" }.map { i ->
+            SearchableOption(
+                value = i.itemName,
+                label = i.itemName,
+                sublabel = listOf(i.itemCode, i.materialGrade, i.category).filter { it.isNotBlank() }.joinToString(" • "),
+                badge = "Stk: ${i.stockQty.toInt()} ${i.uom.ifBlank { "NOS" }}"
+            )
+        }
+    }
+
+    ErpFormDialog(
+        title = if (isEdit) "Edit PRC ${initial?.prcNo}" else "Create Production Route Card",
+        confirmLabel = if (isEdit) "Update PRC" else "Create PRC",
+        onDismiss = onDismiss,
+        confirmEnabled = prcNo.isNotBlank() && productName.isNotBlank(),
+        onConfirm = {
+            val qVal = qty.toDoubleOrNull() ?: 0.0
+            val matchedItem = itemsList.firstOrNull { it.itemName.equals(productName.trim(), ignoreCase = true) }
+            onSave(
+                (initial ?: PrcRecord()).copy(
+                    prcNo = prcNo.trim(),
+                    prcDate = prcDate.trim().ifBlank { today },
+                    targetDate = targetDate.trim().ifBlank { today },
+                    customerName = customerName.trim().ifBlank { "SELF" },
+                    soNo = soNo.trim(),
+                    soDate = soDate.trim(),
+                    custPoNo = custPoNo.trim(),
+                    productName = productName.trim(),
+                    valveCategory = valveCategory,
+                    mfgRoute = mfgRoute,
+                    prcType = prcType,
+                    batchNo = batchNo.trim(),
+                    heatNo = heatNo.trim(),
+                    qty = qVal,
+                    completedQty = completedQty.toDoubleOrNull() ?: 0.0,
+                    currentStage = currentStage,
+                    stageStockQty = if (isEdit) initial!!.stageStockQty else qVal,
+                    status = status,
+                    revisionNo = revisionNo.trim().ifBlank { "R0" },
+                    instruction = instruction.trim(),
+                    remark = remark.trim(),
+                    orderValue = if ((initial?.orderValue ?: 0.0) > 0.0) initial!!.orderValue else (matchedItem?.price ?: 0.0) * qVal
+                )
+            )
+        }
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(prcNo, { prcNo = it }, "PRC No. *", modifier = Modifier.weight(1f))
+            ErpTextField(prcDate, { prcDate = it }, "PRC Date *", modifier = Modifier.weight(1f))
+        }
+        ErpSearchableDropdownField(
+            label = "Customer *",
+            selectedValue = customerName,
+            options = customerOptions,
+            onSelect = { customerName = it },
+            allowCustom = true,
+            testTag = "prc_customer_picker"
+        )
+        ErpSearchableDropdownField(
+            label = "Product / Valve Item (Item Master) *",
+            selectedValue = productName,
+            options = itemOptions,
+            onSelect = { selected ->
+                productName = selected
+                val m = itemsList.firstOrNull { it.itemName.equals(selected, ignoreCase = true) }
+                if (m?.category?.uppercase()?.contains("CAST") == true) valveCategory = "CAST"
+            },
+            allowCustom = true,
+            testTag = "prc_product_picker"
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(qty, { qty = it }, "Order Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(completedQty, { completedQty = it }, "Done Qty", modifier = Modifier.weight(1f))
+            ErpTextField(revisionNo, { revisionNo = it }, "Rev.", modifier = Modifier.weight(0.7f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(soNo, { soNo = it }, "SO No.", modifier = Modifier.weight(1f))
+            ErpTextField(custPoNo, { custPoNo = it }, "Cust. PO", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(batchNo, { batchNo = it }, "Batch No.", modifier = Modifier.weight(1f))
+            ErpTextField(heatNo, { heatNo = it }, "Heat No.", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpDropdownField("Mfg. Route", mfgRoute, listOf("REGULAR", "NPD"), { mfgRoute = it }, modifier = Modifier.weight(1f))
+            ErpDropdownField("PRC Type", prcType, listOf("REGULAR", "REWORK"), { prcType = it }, modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpDropdownField("Category", valveCategory, listOf("FORGED", "CAST"), { valveCategory = it }, modifier = Modifier.weight(1f))
+            ErpDropdownField("Stage", currentStage, stageOptions, { currentStage = it }, modifier = Modifier.weight(1f))
+        }
+        ErpDropdownField("Status", status, listOf("PLANNING", "IN_PROGRESS", "ON_HOLD", "COMPLETED", "SHORT_CLOSED"), { status = it })
+        ErpTextField(instruction, { instruction = it }, "Production Instruction", singleLine = false, minLines = 2)
+        ErpTextField(remark, { remark = it }, "Remark")
+    }
+}
+
+@Composable
+fun OutsourceChallanEditorDialog(
+    initial: OutsourceChallanRecord?,
+    prefillPrc: PrcRecord?,
+    nextChallanNo: String,
+    today: String,
+    parties: List<PartyRecord>,
+    prcs: List<PrcRecord>,
+    itemsList: List<ItemRecord>,
+    configMasters: List<ConfigMasterRecord>,
+    stageOptions: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (OutsourceChallanRecord) -> Unit
+) {
+    val isEdit = initial != null && initial.id.isNotBlank()
+    val seedItem = remember(prefillPrc, itemsList) {
+        prefillPrc?.let { p -> itemsList.firstOrNull { it.itemName.equals(p.productName, ignoreCase = true) } }
+    }
+
+    var challanNo by remember { mutableStateOf(initial?.challanNo?.ifBlank { nextChallanNo } ?: nextChallanNo) }
+    var challanDate by remember { mutableStateOf(initial?.challanDate?.ifBlank { today } ?: today) }
+    var deliveryDate by remember { mutableStateOf(initial?.deliveryDate?.ifBlank { today } ?: today) }
+    var vendorName by remember { mutableStateOf(initial?.vendorName ?: "") }
+    var prcNo by remember { mutableStateOf(initial?.prcNo ?: prefillPrc?.prcNo ?: "") }
+    var productName by remember { mutableStateOf(initial?.productName ?: prefillPrc?.productName ?: "") }
+    var processName by remember { mutableStateOf(initial?.processName?.ifBlank { "Forging" } ?: prefillPrc?.currentStage ?: "Forging") }
+    var batchNo by remember { mutableStateOf(initial?.batchNo ?: prefillPrc?.batchNo ?: "") }
+    var hsnCode by remember { mutableStateOf(initial?.hsnCode?.ifBlank { "73261990" } ?: seedItem?.hsnCode?.ifBlank { "73261990" } ?: "73261990") }
+    var materialGrade by remember { mutableStateOf(initial?.materialGrade?.ifBlank { "ASTM A 105" } ?: seedItem?.materialGrade?.ifBlank { "ASTM A 105" } ?: "ASTM A 105") }
+    var challanQty by remember {
+        mutableStateOf(
+            when {
+                initial != null -> initial.challanQty.toString()
+                prefillPrc != null -> (prefillPrc.qty - prefillPrc.completedQty).coerceAtLeast(1.0).toString()
+                else -> "100"
+            }
+        )
+    }
+    var rate by remember { mutableStateOf((initial?.rate ?: 0.0).toString()) }
+    var materialWeight by remember { mutableStateOf((initial?.materialWeight ?: seedItem?.weightKg ?: 0.996).toString()) }
+    var materialPrice by remember { mutableStateOf((initial?.materialPrice ?: seedItem?.price ?: 77.0).toString()) }
+    var preProcessCost by remember { mutableStateOf((initial?.preProcessCost ?: 0.0).toString()) }
+    var transportName by remember { mutableStateOf(initial?.transportName?.ifBlank { "CHAUDHARY PARCEL" } ?: "CHAUDHARY PARCEL") }
+    var vehicleNo by remember { mutableStateOf(initial?.vehicleNo ?: "") }
+    var remark by remember { mutableStateOf(initial?.remark ?: "") }
+
+    val vendorOptions = remember(parties) {
+        val list = parties.filter { it.partyType in listOf("VENDOR", "SUPPLIER", "BOTH") }.ifEmpty { parties }
+        list.map { p ->
+            SearchableOption(
+                value = p.companyName,
+                label = p.companyName,
+                sublabel = listOf(p.city, p.gstin).filter { it.isNotBlank() }.joinToString(" • "),
+                badge = p.partyType
+            )
+        }
+    }
+
+    val prcOptions = remember(prcs) {
+        prcs.filter { it.status != "SHORT_CLOSED" }.map { p ->
+            SearchableOption(
+                value = p.prcNo,
+                label = "${p.prcNo} — ${p.productName}",
+                sublabel = "Stage: ${p.currentStage} • Batch: ${p.batchNo.ifBlank { "-" }}",
+                badge = "Qty: ${p.qty.toInt()}"
+            )
+        }
+    }
+
+    val transportOptions = remember(configMasters) {
+        buildList {
+            add(SearchableOption("CHAUDHARY PARCEL", "CHAUDHARY PARCEL", "Default GVPL Carrier", "TR"))
+            configMasters.filter { it.masterType == "TRANSPORT" && it.status == "ACTIVE" }.forEach { t ->
+                if (!t.name.equals("CHAUDHARY PARCEL", ignoreCase = true)) {
+                    add(SearchableOption(t.name, t.name, t.subtitle, t.code))
+                }
+            }
+        }
+    }
+
+    ErpFormDialog(
+        title = if (isEdit) "Edit Challan ${initial?.challanNo}" else "Add Outsource Challan (GST Sec 143)",
+        confirmLabel = if (isEdit) "Update Challan" else "Save Challan",
+        onDismiss = onDismiss,
+        confirmEnabled = challanNo.isNotBlank() && vendorName.isNotBlank() && prcNo.isNotBlank(),
+        onConfirm = {
+            val q = challanQty.toDoubleOrNull() ?: 0.0
+            val r = rate.toDoubleOrNull() ?: 0.0
+            val wt = materialWeight.toDoubleOrNull() ?: 0.0
+            val mp = materialPrice.toDoubleOrNull() ?: 0.0
+            val pre = preProcessCost.toDoubleOrNull() ?: 0.0
+            onSave(
+                (initial ?: OutsourceChallanRecord()).copy(
+                    challanNo = challanNo.trim(),
+                    challanDate = challanDate.trim().ifBlank { today },
+                    deliveryDate = deliveryDate.trim().ifBlank { today },
+                    vendorName = vendorName.trim(),
+                    prcNo = prcNo.trim(),
+                    productName = productName.trim().ifBlank { "Valve Component" },
+                    processName = processName,
+                    batchNo = batchNo.trim(),
+                    hsnCode = hsnCode.trim().ifBlank { "73261990" },
+                    materialGrade = materialGrade.trim().ifBlank { "ASTM A 105" },
+                    challanQty = q,
+                    rate = r,
+                    approxRate = q * r,
+                    materialWeight = wt,
+                    materialPrice = mp,
+                    preProcessCost = pre,
+                    netWeightBefore = q * wt,
+                    transportName = transportName.trim(),
+                    vehicleNo = vehicleNo.trim(),
+                    remark = remark.trim()
+                )
+            )
+        }
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(challanNo, { challanNo = it }, "Challan No. *", modifier = Modifier.weight(1f))
+            ErpTextField(challanDate, { challanDate = it }, "Challan Date *", modifier = Modifier.weight(1f))
+        }
+        ErpSearchableDropdownField(
+            label = "Jobwork Vendor *",
+            selectedValue = vendorName,
+            options = vendorOptions,
+            onSelect = { vendorName = it },
+            allowCustom = true,
+            testTag = "challan_vendor_picker"
+        )
+        ErpSearchableDropdownField(
+            label = "Select PRC *",
+            selectedValue = prcNo,
+            options = prcOptions,
+            onSelect = { selected ->
+                prcNo = selected
+                val p = prcs.firstOrNull { it.prcNo.equals(selected, ignoreCase = true) }
+                if (p != null) {
+                    productName = p.productName
+                    batchNo = p.batchNo
+                    if (p.currentStage != "Final Inspection") processName = p.currentStage
+                    challanQty = (p.qty - p.completedQty).coerceAtLeast(1.0).toString()
+                    val m = itemsList.firstOrNull { it.itemName.equals(p.productName, ignoreCase = true) }
+                    if (m != null) {
+                        if (m.hsnCode.isNotBlank()) hsnCode = m.hsnCode
+                        if (m.materialGrade.isNotBlank()) materialGrade = m.materialGrade
+                        if (m.weightKg > 0.0) materialWeight = m.weightKg.toString()
+                        if (m.price > 0.0) materialPrice = m.price.toString()
+                    }
+                }
+            },
+            allowCustom = true,
+            testTag = "challan_prc_picker"
+        )
+        ErpTextField(productName, { productName = it }, "Item / Product Name")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpDropdownField("Challan Process", processName, stageOptions, { processName = it }, modifier = Modifier.weight(1f))
+            ErpTextField(challanQty, { challanQty = it }, "Challan Qty *", modifier = Modifier.weight(0.8f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(hsnCode, { hsnCode = it }, "HSN Code", modifier = Modifier.weight(1f))
+            ErpTextField(materialGrade, { materialGrade = it }, "Grade", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(materialWeight, { materialWeight = it }, "Unit Wt (Kg)", modifier = Modifier.weight(1f))
+            ErpTextField(rate, { rate = it }, "Process Rate", modifier = Modifier.weight(1f))
+            ErpTextField(materialPrice, { materialPrice = it }, "Mat. Price/Kg", modifier = Modifier.weight(1f))
+        }
+        ErpSearchableDropdownField(
+            label = "Transport",
+            selectedValue = transportName,
+            options = transportOptions,
+            onSelect = { transportName = it },
+            allowCustom = true,
+            testTag = "challan_transport_picker"
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(vehicleNo, { vehicleNo = it }, "Vehicle No.", modifier = Modifier.weight(1f))
+            ErpTextField(deliveryDate, { deliveryDate = it }, "Delivery Date", modifier = Modifier.weight(1f))
+        }
+        ErpTextField(remark, { remark = it }, "Remark")
+    }
+}
+
+@Composable
+fun ReceiveJobworkDialog(
+    challan: OutsourceChallanRecord,
+    stageOptions: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (
+        okQty: Double,
+        rejQty: Double,
+        wpReturnQty: Double,
+        nextProcess: String,
+        netWtBefore: Double,
+        scrapWt: Double,
+        processLost: Double,
+        netWtAfter: Double,
+        remark: String
+    ) -> Unit
+) {
+    val suggestedNext = remember(challan, stageOptions) {
+        val idx = ProductionCatalog.STAGE_ORDER.indexOfFirst { it.equals(challan.processName, ignoreCase = true) }
+        if (idx >= 0 && idx < ProductionCatalog.STAGE_ORDER.lastIndex) ProductionCatalog.STAGE_ORDER[idx + 1] else "Final Inspection"
+    }
+    var okQty by remember { mutableStateOf(challan.pendingQty.coerceAtLeast(0.0).toString()) }
+    var rejQty by remember { mutableStateOf("0") }
+    var wpReturn by remember { mutableStateOf("0") }
+    var nextProcess by remember { mutableStateOf(challan.nextProcess.ifBlank { suggestedNext }) }
+    val initWt = if (challan.netWeightBefore > 0.0) challan.netWeightBefore else challan.challanQty * challan.materialWeight
+    var netWtBefore by remember { mutableStateOf(String.format(java.util.Locale.US, "%.2f", initWt)) }
+    var scrapWt by remember { mutableStateOf(challan.scrapWeight.toString()) }
+    var processLost by remember { mutableStateOf(challan.processLost.toString()) }
+    var netWtAfter by remember { mutableStateOf(String.format(java.util.Locale.US, "%.2f", initWt)) }
+    var remark by remember { mutableStateOf("") }
+
+    ErpFormDialog(
+        title = "Receive Jobwork — ${challan.challanNo}",
+        confirmLabel = "Record Inward",
+        onDismiss = onDismiss,
+        confirmEnabled = ((okQty.toDoubleOrNull() ?: 0.0) + (rejQty.toDoubleOrNull() ?: 0.0) + (wpReturn.toDoubleOrNull() ?: 0.0)) > 0.0,
+        onConfirm = {
+            onConfirm(
+                okQty.toDoubleOrNull() ?: 0.0,
+                rejQty.toDoubleOrNull() ?: 0.0,
+                wpReturn.toDoubleOrNull() ?: 0.0,
+                nextProcess,
+                netWtBefore.toDoubleOrNull() ?: 0.0,
+                scrapWt.toDoubleOrNull() ?: 0.0,
+                processLost.toDoubleOrNull() ?: 0.0,
+                netWtAfter.toDoubleOrNull() ?: 0.0,
+                remark.trim()
+            )
+        }
+    ) {
+        Text(
+            "${challan.vendorName} • ${challan.prcNo} (${challan.processName}) • Pending: ${challan.pendingQty.toInt()}",
+            style = MaterialTheme.typography.labelMedium
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(okQty, { okQty = it }, "OK Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(rejQty, { rejQty = it }, "Rej Qty", modifier = Modifier.weight(1f))
+            ErpTextField(wpReturn, { wpReturn = it }, "W.P. Ret", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(netWtBefore, { netWtBefore = it }, "Wt Before (Kg)", modifier = Modifier.weight(1f))
+            ErpTextField(scrapWt, { scrapWt = it }, "Scrap Wt", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(processLost, { processLost = it }, "Process Lost", modifier = Modifier.weight(1f))
+            ErpTextField(netWtAfter, { netWtAfter = it }, "Wt After (Kg)", modifier = Modifier.weight(1f))
+        }
+        ErpDropdownField("Move PRC To Next Process", nextProcess, stageOptions, { nextProcess = it })
+        ErpTextField(remark, { remark = it }, "Inward Remark")
+    }
+}
+
+@Composable
+fun ProcessMasterDialog(
+    initial: ConfigMasterRecord?,
+    nextCode: String,
+    onDismiss: () -> Unit,
+    onSave: (ConfigMasterRecord) -> Unit
+) {
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var code by remember { mutableStateOf(initial?.code?.ifBlank { nextCode } ?: nextCode) }
+    var category by remember { mutableStateOf(initial?.category?.ifBlank { "Machining" } ?: "Machining") }
+    var lineInspection by remember { mutableStateOf(initial?.flagA ?: true) }
+    var remark by remember { mutableStateOf(initial?.subtitle ?: initial?.details ?: "") }
+
+    ErpFormDialog(
+        title = if (initial == null) "Add Production Process" else "Edit Process",
+        confirmLabel = "Save Process",
+        onDismiss = onDismiss,
+        confirmEnabled = name.isNotBlank(),
+        onConfirm = {
+            onSave(
+                (initial ?: ConfigMasterRecord(masterType = "PROCESS_STAGE")).copy(
+                    masterType = "PROCESS_STAGE",
+                    code = code.trim().ifBlank { nextCode },
+                    name = name.trim(),
+                    category = category,
+                    flagA = lineInspection,
+                    subtitle = remark.trim(),
+                    details = remark.trim(),
+                    status = "ACTIVE"
+                )
+            )
+        }
+    ) {
+        ErpTextField(name, { name = it }, "Process Name *")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(code, { code = it }, "Code", modifier = Modifier.weight(1f))
+            ErpDropdownField("Type", category, listOf("Machining", "Forging", "Other"), { category = it }, modifier = Modifier.weight(1f))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Line Inspection Required", style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = lineInspection, onCheckedChange = { lineInspection = it })
+        }
+        ErpTextField(remark, { remark = it }, "Remark")
+    }
+}
+
+@Composable
+fun ReasonMasterDialog(
+    initial: ConfigMasterRecord?,
+    defaultType: String,
+    nextCode: String,
+    onDismiss: () -> Unit,
+    onSave: (ConfigMasterRecord) -> Unit
+) {
+    var masterType by remember { mutableStateOf(initial?.masterType?.ifBlank { defaultType } ?: defaultType) }
+    var code by remember { mutableStateOf(initial?.code?.ifBlank { nextCode } ?: nextCode) }
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+
+    ErpFormDialog(
+        title = if (initial == null) "Add Reason Master" else "Edit Reason",
+        confirmLabel = "Save Reason",
+        onDismiss = onDismiss,
+        confirmEnabled = name.isNotBlank(),
+        onConfirm = {
+            onSave(
+                (initial ?: ConfigMasterRecord(masterType = masterType)).copy(
+                    masterType = masterType,
+                    code = code.trim().ifBlank { nextCode },
+                    name = name.trim(),
+                    category = masterType,
+                    status = "ACTIVE"
+                )
+            )
+        }
+    ) {
+        ErpDropdownField(
+            label = "Reason Type",
+            selectedValue = masterType,
+            options = listOf("REJECTION_REASON", "IDLE_REASON", "REWORK_REASON", "NON_FEASIBILITY_REASON"),
+            onSelect = { masterType = it }
+        )
+        ErpTextField(code, { code = it }, "Reason Code *")
+        ErpTextField(name, { name = it }, "Reason Description *")
+    }
+}

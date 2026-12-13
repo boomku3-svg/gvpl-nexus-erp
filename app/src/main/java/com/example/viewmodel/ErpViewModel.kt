@@ -26,6 +26,7 @@ import com.example.data.OutsourceChallanRecord
 import com.example.data.PartyRecord
 import com.example.data.PrcRecord
 import com.example.data.ProcessLogRecord
+import com.example.data.ProductionCatalog
 import com.example.data.PurchaseDocRecord
 import com.example.data.QcRecord
 import com.example.data.ShiftAttendanceRecord
@@ -1180,6 +1181,69 @@ class ErpViewModel(
         }
     }
 
+    fun seedProductionDefaults() {
+        viewModelScope.launch {
+            _isSeeding.value = true
+            val res = repository.seedProductionDefaults()
+            _isSeeding.value = false
+            res.fold(
+                onSuccess = { count ->
+                    if (count > 0) {
+                        showMessage("Loaded $count GVPL Production defaults (18 Processes, Reasons, PRCs & Challans).")
+                        repository.recordAuditLog("Production", "SETTINGS", "Production Defaults", "Loaded $count GVPL Production defaults")
+                    } else {
+                        showMessage("GVPL Production defaults are already loaded.")
+                    }
+                },
+                onFailure = { showMessage("Production defaults failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun createPurchaseIndentFromMrp(row: ProductionCatalog.MrpForecastRow) {
+        val fy = companyInfo.value.financialYear.ifBlank { "26-27" }
+        val existingIndents = purchaseDocs.value.count { it.docType == "INDENT" }
+        val indentNo = "PR/$fy/${String.format(java.util.Locale.US, "%03d", existingIndents + 1)}"
+        val qty = if (row.netShortage > 0.0) row.netShortage else maxOf(1.0, row.demand)
+        val rate = row.price
+        val subTotal = qty * rate
+        val comp = companyInfo.value
+        val actor = session.value.member?.displayName ?: "GVPL"
+        savePurchaseDoc(
+            PurchaseDocRecord(
+                docType = "INDENT",
+                docNo = indentNo,
+                docDate = todayStr(),
+                deliveryDate = todayStr(),
+                partyName = "MRP AUTO INDENT",
+                refNo = row.itemCode.ifBlank { "MRP" },
+                refDate = todayStr(),
+                indentRefNo = indentNo,
+                deliveryAddress = comp.deliveryAddress.ifBlank { comp.address },
+                deliveryPincode = comp.deliveryPincode.ifBlank { comp.pincode },
+                itemName = row.itemName,
+                uom = row.uom.ifBlank { "NOS" },
+                orderQty = qty,
+                receiveQty = 0.0,
+                pendingQty = qty,
+                rate = rate,
+                cgstPercent = 9.0,
+                sgstPercent = 9.0,
+                subTotal = subTotal,
+                netAmount = subTotal * 1.18,
+                leadTimeDays = 7,
+                moq = 1.0,
+                feasible = "YES",
+                termsText = "Raised automatically from Production MRP shortage.",
+                status = "PENDING",
+                lineItemsText = "${row.itemName} | $qty ${row.uom} @ $rate",
+                remark = "MRP Shortage Indent (Avail: ${row.availableStock}, Demand: ${row.demand})",
+                createdByName = actor,
+                updatedByName = actor
+            )
+        )
+    }
+
     fun savePrc(prc: PrcRecord) {
         viewModelScope.launch {
             val updates = mapOf(
@@ -1188,10 +1252,12 @@ class ErpViewModel(
                 "targetDate" to prc.targetDate,
                 "customerName" to prc.customerName,
                 "soNo" to prc.soNo,
+                "soDate" to prc.soDate,
                 "custPoNo" to prc.custPoNo,
                 "productName" to prc.productName,
                 "valveCategory" to prc.valveCategory,
                 "mfgRoute" to prc.mfgRoute,
+                "prcType" to prc.prcType,
                 "batchNo" to prc.batchNo,
                 "heatNo" to prc.heatNo,
                 "qty" to prc.qty,
@@ -1203,6 +1269,7 @@ class ErpViewModel(
                 "status" to prc.status,
                 "revisionNo" to prc.revisionNo,
                 "instruction" to prc.instruction,
+                "remark" to prc.remark,
                 "orderValue" to prc.orderValue
             )
             repository.saveDocument("prcs", prc.id.ifBlank { null }, { u, m -> prc.toCreateMap(u, m) }, updates)
@@ -1221,18 +1288,30 @@ class ErpViewModel(
         nextStage: String,
         operatorName: String,
         machineName: String,
-        remark: String
+        remark: String,
+        shiftName: String = "DAY SHIFT",
+        reasonCode: String = "",
+        reasonText: String = "",
+        stageNameOverride: String = ""
     ) {
         viewModelScope.launch {
-            val pendingAfter = (prc.qty - (prc.completedQty + acceptedQty + prc.rejectedQty + rejectedQty)).coerceAtLeast(0.0)
+            val activeStage = stageNameOverride.ifBlank { prc.currentStage }
+            val effectiveNext = if (actionType == "MOVEMENT" && nextStage.isNotBlank()) nextStage else prc.currentStage
+            val newCompleted = if (actionType == "ADD_LOG" || (actionType == "MOVEMENT" && effectiveNext == "Final Inspection")) {
+                (prc.completedQty + acceptedQty).coerceAtMost(prc.qty)
+            } else {
+                prc.completedQty
+            }
+            val newRejected = prc.rejectedQty + rejectedQty
+            val pendingAfter = (prc.qty - newCompleted - newRejected).coerceAtLeast(0.0)
             val log = ProcessLogRecord(
                 prcId = prc.id,
                 prcNo = prc.prcNo,
                 productName = prc.productName,
                 batchNo = prc.batchNo,
-                stageName = prc.currentStage,
+                stageName = activeStage,
                 processFrom = prc.currentStage,
-                nextStage = nextStage,
+                nextStage = effectiveNext,
                 actionType = actionType,
                 logDate = todayStr(),
                 acceptedQty = acceptedQty,
@@ -1240,23 +1319,51 @@ class ErpViewModel(
                 pendingQty = pendingAfter,
                 operatorName = operatorName.ifBlank { session.value.member?.displayName ?: "Operator" },
                 machineName = machineName,
+                shiftName = shiftName,
+                reasonCode = reasonCode,
+                reasonText = reasonText,
                 remark = remark
             )
             val logRes = repository.saveDocument("process_logs", null, { u, m -> log.toCreateMap(u, m) })
             if (logRes.isSuccess) {
                 val updatedStatus = when {
-                    nextStage == "Final Inspection" && pendingAfter == 0.0 -> "COMPLETED"
+                    effectiveNext == "Final Inspection" && pendingAfter == 0.0 -> "COMPLETED"
                     prc.status == "PLANNING" -> "IN_PROGRESS"
                     else -> prc.status
                 }
                 val updatedPrc = prc.copy(
-                    currentStage = if (nextStage.isNotBlank()) nextStage else prc.currentStage,
-                    completedQty = (prc.completedQty + acceptedQty).coerceAtMost(prc.qty),
-                    rejectedQty = prc.rejectedQty + rejectedQty,
-                    stageStockQty = prc.stageStockQty + acceptedQty,
+                    currentStage = effectiveNext,
+                    completedQty = newCompleted,
+                    rejectedQty = newRejected,
+                    pendingQcQty = if (actionType == "MOVEMENT" && effectiveNext == "Final Inspection") prc.pendingQcQty + acceptedQty else prc.pendingQcQty,
+                    stageStockQty = if (actionType == "ACCEPT") acceptedQty else pendingAfter,
                     status = updatedStatus
                 )
                 savePrc(updatedPrc)
+                if (actionType == "MOVEMENT" && effectiveNext == "Final Inspection") {
+                    val fy = companyInfo.value.financialYear.ifBlank { "26-27" }
+                    val repNo = "QC/$fy/${String.format(java.util.Locale.US, "%03d", qcRecords.value.size + 1)}"
+                    saveQcRecord(
+                        QcRecord(
+                            reportNo = repNo,
+                            inspectionDate = todayStr(),
+                            prcNo = prc.prcNo,
+                            batchNo = prc.batchNo,
+                            heatNo = prc.heatNo,
+                            productName = prc.productName,
+                            customerName = prc.customerName,
+                            testCategory = "FINAL_INSPECTION",
+                            testMethod = "API 598 FINAL",
+                            standardSpec = "API 598 / ASME B16.34",
+                            inspectedQty = acceptedQty,
+                            acceptedQty = 0.0,
+                            rejectedQty = 0.0,
+                            inspectorName = session.value.member?.displayName ?: "GVPL QC",
+                            result = "PENDING",
+                            remarks = "Auto-queued from Production Movement (${prc.prcNo})"
+                        )
+                    )
+                }
                 showMessage("Logged $actionType for ${prc.prcNo} (${acceptedQty.toInt()} OK, ${rejectedQty.toInt()} Rej)")
             } else {
                 showMessage("Log failed: ${logRes.exceptionOrNull()?.localizedMessage}")
@@ -1267,9 +1374,16 @@ class ErpViewModel(
     fun saveOutsourceChallan(vc: OutsourceChallanRecord) {
         viewModelScope.launch {
             val pending = (vc.challanQty - vc.okQty - vc.rejQty - vc.wpReturnQty).coerceAtLeast(0.0)
-            val matVal = (vc.challanQty * vc.materialWeight * vc.materialPrice) + (vc.challanQty * vc.preProcessCost)
+            val approxRate = if (vc.approxRate > 0.0) vc.approxRate else vc.challanQty * vc.rate
+            val computedMatVal = (vc.challanQty * vc.materialWeight * vc.materialPrice) + approxRate + vc.preProcessCost
+            val matVal = if (vc.materialValue > 0.0 && computedMatVal <= 0.0) vc.materialValue else computedMatVal
             val status = if (pending <= 0.0 && vc.challanQty > 0.0) "COMPLETED" else "PENDING"
-            val computed = vc.copy(pendingQty = pending, materialValue = matVal, status = status)
+            val computed = vc.copy(
+                pendingQty = pending,
+                approxRate = approxRate,
+                materialValue = matVal,
+                status = status
+            )
             val updates = mapOf(
                 "challanNo" to computed.challanNo,
                 "challanDate" to computed.challanDate,
@@ -1279,16 +1393,26 @@ class ErpViewModel(
                 "productName" to computed.productName,
                 "processName" to computed.processName,
                 "batchNo" to computed.batchNo,
+                "hsnCode" to computed.hsnCode,
+                "materialGrade" to computed.materialGrade,
+                "descriptionOfGoods" to computed.descriptionOfGoods,
                 "challanQty" to computed.challanQty,
                 "okQty" to computed.okQty,
                 "rejQty" to computed.rejQty,
                 "wpReturnQty" to computed.wpReturnQty,
                 "pendingQty" to computed.pendingQty,
                 "rate" to computed.rate,
+                "approxRate" to computed.approxRate,
                 "materialWeight" to computed.materialWeight,
                 "materialPrice" to computed.materialPrice,
                 "preProcessCost" to computed.preProcessCost,
                 "materialValue" to computed.materialValue,
+                "nextProcess" to computed.nextProcess,
+                "nextProcessQty" to computed.nextProcessQty,
+                "netWeightBefore" to computed.netWeightBefore,
+                "scrapWeight" to computed.scrapWeight,
+                "processLost" to computed.processLost,
+                "netWeightAfter" to computed.netWeightAfter,
                 "transportName" to computed.transportName,
                 "vehicleNo" to computed.vehicleNo,
                 "status" to computed.status,
@@ -1299,6 +1423,50 @@ class ErpViewModel(
                     onSuccess = { showMessage("Saved Outsource Challan ${computed.challanNo}") },
                     onFailure = { showMessage("Challan save failed: ${it.localizedMessage}") }
                 )
+        }
+    }
+
+    fun receiveOutsourceJobwork(
+        vc: OutsourceChallanRecord,
+        addOkQty: Double,
+        addRejQty: Double,
+        addWpReturnQty: Double,
+        nextProcess: String,
+        netWeightBefore: Double,
+        scrapWeight: Double,
+        processLost: Double,
+        netWeightAfter: Double,
+        remark: String
+    ) {
+        val totalOk = vc.okQty + addOkQty
+        val totalRej = vc.rejQty + addRejQty
+        val totalWp = vc.wpReturnQty + addWpReturnQty
+        val updatedVc = vc.copy(
+            okQty = totalOk,
+            rejQty = totalRej,
+            wpReturnQty = totalWp,
+            nextProcess = nextProcess,
+            nextProcessQty = totalOk,
+            netWeightBefore = netWeightBefore,
+            scrapWeight = scrapWeight,
+            processLost = processLost,
+            netWeightAfter = netWeightAfter,
+            remark = remark.ifBlank { vc.remark }
+        )
+        saveOutsourceChallan(updatedVc)
+        val linkedPrc = prcs.value.firstOrNull { it.prcNo.equals(vc.prcNo, ignoreCase = true) }
+        if (linkedPrc != null) {
+            recordStageLogAndAdvance(
+                prc = linkedPrc,
+                actionType = "MOVEMENT",
+                acceptedQty = addOkQty,
+                rejectedQty = addRejQty,
+                nextStage = nextProcess.ifBlank { linkedPrc.currentStage },
+                operatorName = vc.vendorName,
+                machineName = "Outsource Jobwork",
+                remark = "Inward from ${vc.challanNo}${if (remark.isNotBlank()) " — $remark" else ""}",
+                stageNameOverride = vc.processName
+            )
         }
     }
 

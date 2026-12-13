@@ -729,6 +729,69 @@ class ErpRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun seedProductionDefaults(): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/production_defaults"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            var added = 0
+
+            val existingConfigSnap = workspaceRef.collection("config_masters").get().await()
+            val existingConfigKeys = existingConfigSnap.documents.mapNotNull { doc ->
+                val mt = doc.getString("masterType")?.trim().orEmpty()
+                val nm = doc.getString("name")?.trim()?.lowercase().orEmpty()
+                if (mt.isNotBlank() && nm.isNotBlank()) "$mt::$nm" else null
+            }.toSet()
+
+            val configToWrite = (ProductionCatalog.defaultProcesses() + ProductionCatalog.defaultReasons()).filter { (_, rec) ->
+                "${rec.masterType}::${rec.name.trim().lowercase()}" !in existingConfigKeys
+            }
+            configToWrite.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (docId, rec) ->
+                    batch.set(workspaceRef.collection("config_masters").document(docId), rec.toCreateMap(uid, members))
+                }
+                batch.commit().await()
+            }
+            added += configToWrite.size
+
+            val existingPrcSnap = workspaceRef.collection("prcs").get().await()
+            val existingPrcNos = existingPrcSnap.documents.mapNotNull { it.getString("prcNo")?.trim()?.uppercase() }.toSet()
+            val prcsToWrite = ProductionCatalog.samplePrcs().filter { (_, rec) ->
+                rec.prcNo.trim().uppercase() !in existingPrcNos
+            }
+            if (prcsToWrite.isNotEmpty()) {
+                val batch = db.batch()
+                prcsToWrite.forEach { (docId, rec) ->
+                    batch.set(workspaceRef.collection("prcs").document(docId), rec.toCreateMap(uid, members))
+                }
+                batch.commit().await()
+                added += prcsToWrite.size
+            }
+
+            val existingVcSnap = workspaceRef.collection("outsource_challans").get().await()
+            val existingVcNos = existingVcSnap.documents.mapNotNull { it.getString("challanNo")?.trim()?.uppercase() }.toSet()
+            val vcsToWrite = ProductionCatalog.sampleChallans().filter { (_, rec) ->
+                rec.challanNo.trim().uppercase() !in existingVcNos
+            }
+            if (vcsToWrite.isNotEmpty()) {
+                val batch = db.batch()
+                vcsToWrite.forEach { (docId, rec) ->
+                    batch.set(workspaceRef.collection("outsource_challans").document(docId), rec.toCreateMap(uid, members))
+                }
+                batch.commit().await()
+                added += vcsToWrite.size
+            }
+
+            Result.success(added)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveUserPermissions(
         employeeId: String?,
         memberUid: String?,

@@ -38,7 +38,8 @@ import { ItemMasterView } from './views/ItemMasterView';
 import { UserMasterView } from './views/UserMasterView';
 import { PurchaseView } from './views/PurchaseView';
 import { StoreView } from './views/StoreView';
-import { DispatchView, OutsourceView, ProductionView, QualityNdtView } from './views/ManufacturingAndQualityViews';
+import { ProductionView } from './views/ProductionView';
+import { DispatchView, QualityNdtView } from './views/ManufacturingAndQualityViews';
 import { AppSettingsView, EngineeringToolsView, OperationsLogView } from './views/OperationsToolsAndSettingsViews';
 import {
   APP_VERSION,
@@ -53,6 +54,7 @@ import {
   ERP_CONSTANTS,
   ITEM_MASTER_SECTIONS,
   NAV_ITEMS,
+  PRODUCTION_SECTIONS,
   PURCHASE_SECTIONS,
   STORE_SECTIONS,
   USER_MASTER_SECTIONS,
@@ -96,6 +98,8 @@ const ErpWorkspaceShell: React.FC = () => {
     setPurchaseSubSection,
     storeSubSection,
     setStoreSubSection,
+    productionSubSection,
+    setProductionSubSection,
     canAccessModule,
     isAdmin,
     financialYear,
@@ -122,7 +126,8 @@ const ErpWorkspaceShell: React.FC = () => {
   const [itemMenuExpanded, setItemMenuExpanded] = useState(false);
   const [userMenuExpanded, setUserMenuExpanded] = useState(false);
   const [purchaseMenuExpanded, setPurchaseMenuExpanded] = useState(false);
-  const [storeMenuExpanded, setStoreMenuExpanded] = useState(true);
+  const [storeMenuExpanded, setStoreMenuExpanded] = useState(false);
+  const [productionMenuExpanded, setProductionMenuExpanded] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -246,6 +251,7 @@ const ErpWorkspaceShell: React.FC = () => {
                 const isUserMaster = item.id === 'USER_MASTER';
                 const isPurchase = item.id === 'PURCHASE';
                 const isStore = item.id === 'STORE';
+                const isProduction = item.id === 'PRODUCTION';
                 return (
                   <div key={item.id} className="space-y-0.5">
                     <button
@@ -280,6 +286,17 @@ const ErpWorkspaceShell: React.FC = () => {
                             setDestination('STORE');
                             setStoreMenuExpanded(true);
                           }
+                        } else if (isProduction) {
+                          if (destination === 'PRODUCTION') {
+                            setProductionMenuExpanded((prev) => !prev);
+                          } else {
+                            setDestination('PRODUCTION');
+                            setProductionMenuExpanded(true);
+                          }
+                        } else if (item.id === 'OUTSOURCE') {
+                          setDestination('PRODUCTION');
+                          setProductionSubSection('OUTSOURCE');
+                          setProductionMenuExpanded(true);
                         } else {
                           setDestination(item.id);
                         }
@@ -308,6 +325,9 @@ const ErpWorkspaceShell: React.FC = () => {
                       )}
                       {sidebarOpen && isStore && (
                         storeMenuExpanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-80" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                      )}
+                      {sidebarOpen && isProduction && (
+                        productionMenuExpanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-80" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-80" />
                       )}
                       {sidebarOpen && item.id === 'TEAM_CHAT' && unreadChatCount > 0 && (
                         <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-600 text-white">
@@ -424,6 +444,32 @@ const ErpWorkspaceShell: React.FC = () => {
                         })}
                       </div>
                     )}
+
+                    {sidebarOpen && isProduction && productionMenuExpanded && (
+                      <div className="ml-2 pl-2 border-l border-[var(--gvpl-border)] space-y-0.5 py-0.5">
+                        {PRODUCTION_SECTIONS.map((sec) => {
+                          const subActive = destination === 'PRODUCTION' && productionSubSection === sec.id;
+                          return (
+                            <button
+                              key={sec.id}
+                              type="button"
+                              onClick={() => {
+                                setDestination('PRODUCTION');
+                                setProductionSubSection(sec.id);
+                              }}
+                              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-[11px] transition ${
+                                subActive
+                                  ? 'bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] font-bold'
+                                  : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)] hover:text-[var(--gvpl-text)] font-medium'
+                              }`}
+                            >
+                              <CircleDot className={`w-3 h-3 shrink-0 ${subActive ? 'text-[var(--gvpl-accent)]' : 'opacity-50'}`} />
+                              <span className="truncate text-left">{sec.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -467,6 +513,8 @@ const ErpWorkspaceShell: React.FC = () => {
                   ? PURCHASE_SECTIONS.find((s) => s.id === purchaseSubSection)?.shortLabel || 'Purchase Order'
                   : destination === 'STORE'
                   ? `Store — ${STORE_SECTIONS.find((s) => s.id === storeSubSection)?.label || 'Stock Register'}`
+                  : destination === 'PRODUCTION'
+                  ? `Production — ${PRODUCTION_SECTIONS.find((s) => s.id === productionSubSection)?.label || 'SOP Desk'}`
                   : currentNav?.title || 'GVPL Nexus ERP'}
               </h1>
               <div className="text-[11px] text-[var(--gvpl-text-meta)] flex items-center gap-2">
@@ -590,7 +638,7 @@ const ErpWorkspaceShell: React.FC = () => {
           {destination === 'PURCHASE' && <PurchaseView />}
           {destination === 'STORE' && <StoreView />}
           {destination === 'PRODUCTION' && <ProductionView />}
-          {destination === 'OUTSOURCE' && <OutsourceView />}
+          {destination === 'OUTSOURCE' && <ProductionView />}
           {destination === 'QUALITY_NDT' && <QualityNdtView />}
           {destination === 'PACKING_DISPATCH' && <DispatchView />}
           {destination === 'OPERATIONS_LOG' && <OperationsLogView />}

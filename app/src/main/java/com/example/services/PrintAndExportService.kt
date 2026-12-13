@@ -486,27 +486,162 @@ object PrintAndExportService {
         """.trimIndent()
     }
 
-    fun buildOutsourceChallanHtml(company: CompanyInfo, vc: OutsourceChallanRecord): String = buildString {
-        append(baseHeader(company, "JOBWORK OUTSOURCE CHALLAN", vc.challanNo, vc.challanDate))
-        append("""
-            <table>
-              <tr><th>Jobwork Vendor</th><td><b>${escapeHtml(vc.vendorName)}</b></td><th>PRC / Batch</th><td>${escapeHtml(vc.prcNo)} / ${escapeHtml(vc.batchNo)}</td></tr>
-              <tr><th>Process</th><td><b>${escapeHtml(vc.processName)}</b></td><th>Transport / Vehicle</th><td>${escapeHtml(vc.transportName)} / ${escapeHtml(vc.vehicleNo)}</td></tr>
-            </table>
-            <table>
-              <tr><th>Item</th><th class="num">Challan Qty</th><th class="num">OK Qty</th><th class="num">Rej Qty</th><th class="num">Pending</th><th class="num">Mat. Weight (kg)</th><th class="num">Mat. Value (INR)</th></tr>
-              <tr>
-                <td>${escapeHtml(vc.productName)}</td>
-                <td class="num">${numFmt.format(vc.challanQty)}</td>
-                <td class="num">${numFmt.format(vc.okQty)}</td>
-                <td class="num">${numFmt.format(vc.rejQty)}</td>
-                <td class="num">${numFmt.format(vc.pendingQty)}</td>
-                <td class="num">${numFmt.format(vc.materialWeight)}</td>
-                <td class="num">${numFmt.format(vc.materialValue)}</td>
-              </tr>
-            </table>
-        """.trimIndent())
-        append(baseFooter())
+    fun buildOutsourceChallanHtml(
+        company: CompanyInfo,
+        vc: OutsourceChallanRecord,
+        vendorParty: com.example.data.PartyRecord? = null,
+        itemMatch: com.example.data.ItemRecord? = null
+    ): String {
+        val hsn = vc.hsnCode.ifBlank { itemMatch?.hsnCode.orEmpty().ifBlank { "73261990" } }
+        val grade = vc.materialGrade.ifBlank { itemMatch?.materialGrade.orEmpty().ifBlank { "ASTM A 105" } }
+        val descGoods = vc.descriptionOfGoods.ifBlank { "Forged Artical" }
+        val unitWt = if (vc.materialWeight > 0.0) vc.materialWeight else (itemMatch?.weightKg ?: 0.0)
+        val totalWt = if (vc.netWeightBefore > 0.0) vc.netWeightBefore else vc.challanQty * unitWt
+        val approxRate = if (vc.approxRate > 0.0) vc.approxRate else vc.challanQty * vc.rate
+        val approxValue = if (vc.materialValue > 0.0) vc.materialValue else (totalWt * vc.materialPrice) + approxRate + vc.preProcessCost
+        val vendorAddr = vendorParty?.address.orEmpty().ifBlank {
+            listOfNotNull(vendorParty?.city?.takeIf { it.isNotBlank() }, vendorParty?.state?.takeIf { it.isNotBlank() }).joinToString(", ")
+        }
+        val vendorGstin = vendorParty?.gstin.orEmpty().ifBlank { "-" }
+        val vendorState = vendorParty?.state.orEmpty().ifBlank { "Gujarat (Code: 24)" }
+        val companyName = company.companyName.ifBlank { "GHANSHYAM VALVES PRIVATE LIMITED" }
+
+        fun renderCopy(copyTitle: String, pageBreak: Boolean): String = """
+            <div class="sheet"${if (pageBreak) " style=\"page-break-after: always;\"" else ""}>
+              <div class="gvpl-lh"><img src="$TOKEN_LETTERHEAD_URI" alt="Ghanshyam Valves Pvt. Ltd." /></div>
+              <div class="challan-banner">
+                <span class="sec-note">CHALLAN FOR MOVEMENT OF INPUTS / SEMI-FINISHED GOODS FOR JOB WORK U/S 143 OF CGST ACT, 2017 (RULE 55)</span>
+                <span class="copy-tag">$copyTitle</span>
+              </div>
+              <div class="main-title">JOB WORK DELIVERY CHALLAN</div>
+              <table>
+                <tr>
+                  <td style="width:58%;" rowspan="5">
+                    <div class="lbl">Name &amp; Address of Job Worker (Consignee):</div>
+                    <div class="b" style="font-size:11.5px;margin-top:2px;">M/S. ${escapeHtml(vc.vendorName)}</div>
+                    ${if (vendorAddr.isNotBlank()) "<div>${escapeHtml(vendorAddr)}</div>" else ""}
+                    <div><b>State:</b> ${escapeHtml(vendorState)}</div>
+                    <div><b>GSTIN:</b> <span class="mono">${escapeHtml(vendorGstin)}</span></div>
+                  </td>
+                  <td class="b bg" style="width:18%;">Challan No.</td>
+                  <td class="b mono">${escapeHtml(vc.challanNo)}</td>
+                </tr>
+                <tr><td class="b bg">Challan Date</td><td class="mono">${escapeHtml(vc.challanDate)}</td></tr>
+                <tr><td class="b bg">PRC / Batch No.</td><td class="mono">${escapeHtml(vc.prcNo)}${if (vc.batchNo.isNotBlank()) " / ${escapeHtml(vc.batchNo)}" else ""}</td></tr>
+                <tr><td class="b bg">Transport</td><td>${escapeHtml(vc.transportName.ifBlank { "BY ROAD" })}</td></tr>
+                <tr><td class="b bg">Vehicle / Del. Date</td><td class="mono">${escapeHtml(vc.vehicleNo.ifBlank { "-" })} / ${escapeHtml(vc.deliveryDate.ifBlank { vc.challanDate })}</td></tr>
+              </table>
+
+              <div class="items-wrap">
+                <div class="gvpl-wm"><img src="$TOKEN_WATERMARK_URI" alt="" /></div>
+                <table class="items-table">
+                  <thead>
+                    <tr>
+                      <th style="width:5%;">Sr.</th>
+                      <th style="width:28%;">Description of Goods / Item</th>
+                      <th style="width:10%;">HSN Code</th>
+                      <th style="width:13%;">Process</th>
+                      <th style="width:11%;">Grade</th>
+                      <th style="width:9%;">Qty (PCS)</th>
+                      <th style="width:11%;">Total Wt (Kg)</th>
+                      <th style="width:13%;">Approx Value (₹)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td class="c">1</td>
+                      <td>
+                        <div class="b">${escapeHtml(vc.productName)}</div>
+                        <div style="font-size:9px;color:#475569;">${escapeHtml(descGoods)} | PRC: ${escapeHtml(vc.prcNo)}</div>
+                      </td>
+                      <td class="c mono">${escapeHtml(hsn)}</td>
+                      <td class="c b">${escapeHtml(vc.processName)}</td>
+                      <td class="c">${escapeHtml(grade)}</td>
+                      <td class="r b mono">${numFmt.format(vc.challanQty)}</td>
+                      <td class="r mono">${String.format(java.util.Locale.US, "%.3f", totalWt)}</td>
+                      <td class="r b mono">${numFmt.format(approxValue)}</td>
+                    </tr>
+                    <tr class="bg">
+                      <td colspan="5" class="r b">TOTAL</td>
+                      <td class="r b mono">${numFmt.format(vc.challanQty)}</td>
+                      <td class="r b mono">${String.format(java.util.Locale.US, "%.3f", totalWt)}</td>
+                      <td class="r b mono">${numFmt.format(approxValue)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                <div class="part2-title">PART – II : TO BE FILLED BY JOB WORKER AT THE TIME OF DISPATCH BACK TO PRINCIPAL</div>
+                <table class="items-table" style="margin-top:0;">
+                  <thead>
+                    <tr>
+                      <th>Process Done</th>
+                      <th>OK Qty (PCS)</th>
+                      <th>Rej. Qty</th>
+                      <th>W.P. Return</th>
+                      <th>Net Wt Before (Kg)</th>
+                      <th>Scrap Wt (Kg)</th>
+                      <th>Process Lost (Kg)</th>
+                      <th>Net Wt After (Kg)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td class="c">${escapeHtml(vc.processName)}</td>
+                      <td class="r mono">${if (vc.okQty > 0) numFmt.format(vc.okQty) else "&nbsp;"}</td>
+                      <td class="r mono">${if (vc.rejQty > 0) numFmt.format(vc.rejQty) else "&nbsp;"}</td>
+                      <td class="r mono">${if (vc.wpReturnQty > 0) numFmt.format(vc.wpReturnQty) else "&nbsp;"}</td>
+                      <td class="r mono">${if (vc.netWeightBefore > 0) String.format(java.util.Locale.US, "%.3f", vc.netWeightBefore) else "&nbsp;"}</td>
+                      <td class="r mono">${if (vc.scrapWeight > 0) String.format(java.util.Locale.US, "%.3f", vc.scrapWeight) else "&nbsp;"}</td>
+                      <td class="r mono">${if (vc.processLost > 0) String.format(java.util.Locale.US, "%.3f", vc.processLost) else "&nbsp;"}</td>
+                      <td class="r mono">${if (vc.netWeightAfter > 0) String.format(java.util.Locale.US, "%.3f", vc.netWeightAfter) else "&nbsp;"}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="decl">
+                <b>NOT FOR SALE — MATERIAL SENT FOR JOB WORK ONLY UNDER SECTION 143 OF CGST ACT 2017.</b>
+                ${if (vc.remark.isNotBlank()) "<br/><b>Remark:</b> ${escapeHtml(vc.remark)}" else ""}
+              </div>
+              <div class="sig">
+                <span>Receiver's / Job Worker Signature</span>
+                <span>Prepared By</span>
+                <span>For, ${escapeHtml(companyName)}<br/><br/>Authorised Signatory</span>
+              </div>
+            </div>
+        """.trimIndent()
+
+        return """
+            <!DOCTYPE html><html><head><meta charset="utf-8"/>
+            <style>
+              @page { size: A4 portrait; margin: 9mm; }
+              * { box-sizing: border-box; }
+              body { font-family: Arial, Helvetica, sans-serif; color: #111827; font-size: 10px; margin: 0; background: #FFFFFF; }
+              .sheet { border: 1.5px solid #1e293b; background: #FFFFFF; }
+              .gvpl-lh { width: 100%; background: #FFFFFF; padding: 4px 6px 2px 6px; border-bottom: 1.5px solid #1e293b; }
+              .gvpl-lh img { width: 100%; height: auto; display: block; object-fit: contain; }
+              .challan-banner { display: flex; justify-content: space-between; align-items: center; padding: 3px 8px; background: #F8FAFC; border-bottom: 1px solid #334155; font-size: 8.5px; }
+              .sec-note { font-weight: 700; color: #334155; }
+              .copy-tag { font-weight: 800; color: #0f172a; border: 1px solid #0f172a; padding: 1px 6px; font-size: 9px; }
+              .main-title { text-align: center; font-size: 13px; font-weight: 800; letter-spacing: 0.7px; padding: 5px; background: #EFF6FF; color: #0B3A75; border-bottom: 1.5px solid #1e293b; }
+              .items-wrap { position: relative; overflow: hidden; min-height: 112mm; }
+              .gvpl-wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }
+              .gvpl-wm img { width: 66%; max-width: 430px; height: auto; opacity: 0.085; transform: rotate(-22deg); object-fit: contain; }
+              .items-table { position: relative; z-index: 1; margin-top: 6px; }
+              .part2-title { position: relative; z-index: 1; margin-top: 14px; padding: 4px 8px; background: rgba(241, 245, 249, 0.94); border-top: 1px solid #334155; border-bottom: 1px solid #334155; font-weight: 800; font-size: 9.5px; color: #0f172a; }
+              table { width: 100%; border-collapse: collapse; }
+              th, td { border: 1px solid #334155; padding: 4.5px 5px; vertical-align: top; }
+              th { background: rgba(241, 245, 249, 0.94); font-weight: 700; font-size: 9.2px; text-align: center; }
+              .bg { background: rgba(248, 250, 252, 0.94); }
+              .lbl { font-size: 8.8px; color: #475569; text-transform: uppercase; font-weight: 700; }
+              .c { text-align: center; } .r { text-align: right; } .b { font-weight: 700; } .mono { font-family: monospace; }
+              .decl { padding: 7px 9px; border-top: 1px solid #334155; font-size: 9px; color: #1e293b; background: #FAFAFA; }
+              .sig { display: flex; justify-content: space-between; align-items: flex-end; padding: 26px 14px 10px 14px; border-top: 1px solid #334155; font-size: 9.5px; font-weight: 700; text-align: center; }
+            </style></head><body>
+            ${renderCopy("ORIGINAL FOR JOB WORKER", true)}
+            ${renderCopy("DUPLICATE FOR CONSIGNOR", false)}
+            </body></html>
+        """.trimIndent()
     }
 
     fun buildPackingDispatchHtml(company: CompanyInfo, dsp: DispatchRecord): String = buildString {

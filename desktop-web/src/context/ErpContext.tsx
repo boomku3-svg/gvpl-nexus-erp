@@ -30,6 +30,7 @@ import {
   type PartyRecord,
   type PrcRecord,
   type ProcessLogRecord,
+  type ProductionSection,
   type PurchaseDocRecord,
   type PurchaseSection,
   type QcRecord,
@@ -61,6 +62,12 @@ import {
 } from '../data/userMasterCatalog';
 import { authenticGvplSamplePurchaseOrders, parsePurchaseLineItems, serializePurchaseLineItems } from '../data/purchaseCatalog';
 import { authenticGvplStoreDefaults } from '../data/storeCatalog';
+import {
+  authenticGvplSampleChallans,
+  authenticGvplSamplePrcs,
+  GVPL_DEFAULT_PROCESSES,
+  GVPL_DEFAULT_REASONS,
+} from '../data/productionCatalog';
 import { nowDisplayTime, slugId } from '../lib/csv';
 
 export type AccessStatus = 'CONFIG_REQUIRED' | 'SIGNED_OUT' | 'LOADING' | 'PENDING_APPROVAL' | 'ACTIVE';
@@ -98,6 +105,8 @@ interface ErpContextValue {
   setPurchaseSubSection: (s: PurchaseSection) => void;
   storeSubSection: StoreSection;
   setStoreSubSection: (s: StoreSection) => void;
+  productionSubSection: ProductionSection;
+  setProductionSubSection: (s: ProductionSection) => void;
   permissionTargetKey: string;
   setPermissionTargetKey: (key: string) => void;
   financialYear: string;
@@ -162,6 +171,7 @@ interface ErpContextValue {
   seedUserMasterDefaults: () => Promise<number>;
   seedSamplePurchaseOrders: () => Promise<number>;
   seedStoreDefaults: () => Promise<number>;
+  seedProductionDefaults: () => Promise<number>;
   adjustItemStock: (itemName: string, delta: number, absoluteValue?: number) => Promise<void>;
   applyGrnToPurchaseOrder: (
     poNo: string,
@@ -217,19 +227,21 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'rejectedQty', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.PRCS]: new Set([
-    'prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'custPoNo', 'productName',
-    'valveCategory', 'mfgRoute', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty',
-    'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'orderValue',
+    'prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName',
+    'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty',
+    'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue',
   ]),
   [FIRESTORE_COLLECTIONS.PROCESS_LOGS]: new Set([
     'prcId', 'prcNo', 'productName', 'batchNo', 'stageName', 'processFrom', 'nextStage',
     'actionType', 'logDate', 'acceptedQty', 'rejectedQty', 'pendingQty', 'operatorName',
-    'machineName', 'remark',
+    'machineName', 'shiftName', 'reasonCode', 'reasonText', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS]: new Set([
     'challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName',
-    'batchNo', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'materialWeight',
-    'materialPrice', 'preProcessCost', 'materialValue', 'transportName', 'vehicleNo', 'status', 'remark',
+    'batchNo', 'hsnCode', 'materialGrade', 'descriptionOfGoods', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty',
+    'pendingQty', 'rate', 'approxRate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue',
+    'nextProcess', 'nextProcessQty', 'netWeightBefore', 'scrapWeight', 'processLost', 'netWeightAfter',
+    'transportName', 'vehicleNo', 'status', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.QC_RECORDS]: new Set([
     'reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName',
@@ -334,6 +346,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [userSubSection, setUserSubSection] = useState<UserMasterSection>('USER_MASTER');
   const [purchaseSubSection, setPurchaseSubSection] = useState<PurchaseSection>('PURCHASE_ORDER');
   const [storeSubSection, setStoreSubSection] = useState<StoreSection>('GRN');
+  const [productionSubSection, setProductionSubSection] = useState<ProductionSection>('SOP_DESK');
   const [permissionTargetKey, setPermissionTargetKey] = useState<string>('');
   const [financialYear, setFinancialYear] = useState<string>(initialPrefs.financialYear);
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialPrefs.themeMode);
@@ -1176,6 +1189,148 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const seedProductionDefaults = async (): Promise<number> => {
+    if (!handles || !user || !canWrite) return 0;
+    try {
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      let added = 0;
+
+      // 1. 18 GVPL Processes in config_masters
+      const existingConfigKeys = new Set(configMasters.map((c) => `${c.masterType}::${c.name.trim().toLowerCase()}`));
+      for (const proc of GVPL_DEFAULT_PROCESSES) {
+        const key = `PROCESS_STAGE::${proc.name.trim().toLowerCase()}`;
+        if (!existingConfigKeys.has(key)) {
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS), proc.id), {
+            masterType: 'PROCESS_STAGE',
+            code: proc.code,
+            name: proc.name,
+            subtitle: proc.remark,
+            category: proc.category,
+            status: 'ACTIVE',
+            numericA: 0,
+            numericB: 0,
+            numericC: 0,
+            flagA: proc.lineInspection,
+            flagB: false,
+            colorCode: '',
+            refCode: '',
+            details: proc.remark,
+            entryType: '',
+            calcType: '',
+            calcOn: '',
+            amountEffect: '',
+            position: '',
+            ledgerName: '',
+            parentGroup: '',
+            nature: '',
+            effectIn: '',
+            taxNames: '',
+            expenseNames: '',
+            symbol: '',
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added++;
+        }
+      }
+
+      // 2. 28 GVPL Reason Master entries across 4 reason categories
+      for (const rsn of GVPL_DEFAULT_REASONS) {
+        const key = `${rsn.masterType}::${rsn.name.trim().toLowerCase()}`;
+        if (!existingConfigKeys.has(key)) {
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS), rsn.id), {
+            masterType: rsn.masterType,
+            code: rsn.code,
+            name: rsn.name,
+            subtitle: '',
+            category: rsn.masterType,
+            status: 'ACTIVE',
+            numericA: 0,
+            numericB: 0,
+            numericC: 0,
+            flagA: false,
+            flagB: false,
+            colorCode: '',
+            refCode: '',
+            details: '',
+            entryType: '',
+            calcType: '',
+            calcOn: '',
+            amountEffect: '',
+            position: '',
+            ledgerName: '',
+            parentGroup: '',
+            nature: '',
+            effectIn: '',
+            taxNames: '',
+            expenseNames: '',
+            symbol: '',
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added++;
+        }
+      }
+
+      // 3. Authentic Sample PRCs
+      const existingPrcNos = new Set(prcOrders.map((p) => p.prcNo.trim().toUpperCase()));
+      for (const prc of authenticGvplSamplePrcs()) {
+        if (!existingPrcNos.has(prc.prcNo.trim().toUpperCase())) {
+          const { id: prcDocId, ...rest } = prc;
+          const cleanPrc = sanitizePayloadForCollection(FIRESTORE_COLLECTIONS.PRCS, rest as Record<string, unknown>);
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.PRCS), prcDocId), {
+            ...cleanPrc,
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added++;
+        }
+      }
+
+      // 4. Authentic Sample Outsource Challans
+      const existingVcNos = new Set(outsourceChallans.map((c) => c.challanNo.trim().toUpperCase()));
+      for (const vc of authenticGvplSampleChallans()) {
+        if (!existingVcNos.has(vc.challanNo.trim().toUpperCase())) {
+          const { id: vcDocId, ...rest } = vc;
+          const cleanVc = sanitizePayloadForCollection(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, rest as Record<string, unknown>);
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS), vcDocId), {
+            ...cleanVc,
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added++;
+        }
+      }
+
+      if (added > 0) {
+        await writeAudit(
+          handles.db,
+          user,
+          'Production',
+          'CREATE',
+          'GVPL Production Defaults',
+          `Loaded ${added} GVPL Processes, Reasons, Sample PRCs & Jobwork Challans`
+        );
+        notify(`Loaded ${added} GVPL Production defaults (18 Processes, Reasons, PRCs & Challans).`, 'success');
+      } else {
+        notify('All GVPL Production defaults are already loaded.', 'info');
+      }
+      return added;
+    } catch (err) {
+      const msg = formatCloudError(err, 'Failed to load Production defaults.');
+      notify(msg, 'error');
+      return 0;
+    }
+  };
+
   const seedAccountDefaults = async (): Promise<number> => {
     if (!handles || !user || !canWrite) return 0;
     try {
@@ -1488,6 +1643,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPurchaseSubSection,
     storeSubSection,
     setStoreSubSection,
+    productionSubSection,
+    setProductionSubSection,
     permissionTargetKey,
     setPermissionTargetKey,
     financialYear,
@@ -1537,6 +1694,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     seedUserMasterDefaults,
     seedSamplePurchaseOrders,
     seedStoreDefaults,
+    seedProductionDefaults,
     adjustItemStock,
     applyGrnToPurchaseOrder,
   };

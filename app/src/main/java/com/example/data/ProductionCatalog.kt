@@ -1,0 +1,246 @@
+package com.example.data
+
+object ProductionCatalog {
+
+    val STAGE_ORDER: List<String> = listOf(
+        "Final Inspection",
+        "Cutting",
+        "Forging",
+        "Shot Blasting",
+        "Heat Treatment",
+        "Electro Polishing",
+        "Ruff Machining",
+        "Finish Machining",
+        "Drilling",
+        "VMC Machining",
+        "Welding",
+        "Phosphating",
+        "Radiography",
+        "MPI",
+        "UT",
+        "DP",
+        "PMI",
+        "Assembly",
+        "Testing"
+    )
+
+    data class OrderDemandRow(
+        val id: String,
+        val itemName: String,
+        val itemCode: String,
+        val itemType: String,
+        val totalDemand: Double,
+        val mrpQty: Double,
+        val prodFinish: Double,
+        val rtdQty: Double,
+        val shortageQty: Double
+    )
+
+    data class MrpForecastRow(
+        val id: String,
+        val itemName: String,
+        val itemCode: String,
+        val itemType: String,
+        val uom: String,
+        val materialGrade: String,
+        val hsnCode: String,
+        val price: Double,
+        val demand: Double,
+        val availableStock: Double,
+        val wipStock: Double,
+        val prGenerated: Double,
+        val pendingPo: Double,
+        val netShortage: Double
+    )
+
+    data class StageBoardCard(
+        val stageName: String,
+        val pendingQc: Double,
+        val pending: Double,
+        val stock: Double,
+        val activePrcCount: Int
+    )
+
+    fun defaultProcesses(): List<Pair<String, ConfigMasterRecord>> = listOf(
+        "proc_cutting" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-01", name = "Cutting", category = "Other", flagA = false, subtitle = "Raw bar cutting", details = "Raw bar cutting", status = "ACTIVE"),
+        "proc_forging" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-02", name = "Forging", category = "Forging", flagA = true, subtitle = "Closed die forging", details = "Closed die forging", status = "ACTIVE"),
+        "proc_shot_blasting" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-03", name = "Shot Blasting", category = "Other", flagA = false, subtitle = "Surface descaling", details = "Surface descaling", status = "ACTIVE"),
+        "proc_heat_treatment" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-04", name = "Heat Treatment", category = "Other", flagA = true, subtitle = "Normalizing / solution annealing", details = "Normalizing / solution annealing", status = "ACTIVE"),
+        "proc_electro_polishing" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-05", name = "Electro Polishing", category = "Other", flagA = false, subtitle = "Surface finishing", details = "Surface finishing", status = "ACTIVE"),
+        "proc_ruff_machining" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-06", name = "Ruff Machining", category = "Machining", flagA = true, subtitle = "CNC rough turning", details = "CNC rough turning", status = "ACTIVE"),
+        "proc_finish_machining" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-07", name = "Finish Machining", category = "Machining", flagA = true, subtitle = "CNC precision finish", details = "CNC precision finish", status = "ACTIVE"),
+        "proc_drilling" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-08", name = "Drilling", category = "Machining", flagA = true, subtitle = "Flange / bonnet hole drilling", details = "Flange / bonnet hole drilling", status = "ACTIVE"),
+        "proc_vmc_machining" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-09", name = "VMC Machining", category = "Machining", flagA = true, subtitle = "Multi-axis VMC profiling", details = "Multi-axis VMC profiling", status = "ACTIVE"),
+        "proc_welding" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-10", name = "Welding", category = "Other", flagA = true, subtitle = "Stellite / hardfacing / BW weld", details = "Stellite / hardfacing / BW weld", status = "ACTIVE"),
+        "proc_phosphating" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-11", name = "Phosphating", category = "Other", flagA = false, subtitle = "Anti-rust coating", details = "Anti-rust coating", status = "ACTIVE"),
+        "proc_radiography" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-12", name = "Radiography", category = "Other", flagA = true, subtitle = "NDT RT examination", details = "NDT RT examination", status = "ACTIVE"),
+        "proc_mpi" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-13", name = "MPI", category = "Other", flagA = true, subtitle = "Magnetic particle NDT", details = "Magnetic particle NDT", status = "ACTIVE"),
+        "proc_ut" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-14", name = "UT", category = "Other", flagA = true, subtitle = "Ultrasonic NDT", details = "Ultrasonic NDT", status = "ACTIVE"),
+        "proc_dp" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-15", name = "DP", category = "Other", flagA = true, subtitle = "Dye penetrant NDT", details = "Dye penetrant NDT", status = "ACTIVE"),
+        "proc_pmi" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-16", name = "PMI", category = "Other", flagA = true, subtitle = "Positive material identification", details = "Positive material identification", status = "ACTIVE"),
+        "proc_assembly" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-17", name = "Assembly", category = "Other", flagA = true, subtitle = "Valve sub-assembly & torque", details = "Valve sub-assembly & torque", status = "ACTIVE"),
+        "proc_testing" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-18", name = "Testing", category = "Other", flagA = true, subtitle = "API 598 hydro & pneumatic test", details = "API 598 hydro & pneumatic test", status = "ACTIVE")
+    )
+
+    fun defaultReasons(): List<Pair<String, ConfigMasterRecord>> = listOf(
+        "rsn_rj_001" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 001", name = "U/S", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_002" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 002", name = "O/S", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_003" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 003", name = "Dent", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_004" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 004", name = "Scratch", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_005" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 005", name = "Crack", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_006" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 006", name = "Dented", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_007" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 007", name = "Material", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_008" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 008", name = "Scaling", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_009" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 009", name = "Flat/Thinness", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_010" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 010", name = "Bending", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_011" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 011", name = "Out Round", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_012" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 012", name = "Cutting Damage", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_013" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 013", name = "Shrinkage - Forging", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_014" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 014", name = "Finish N/G", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_015" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 015", name = "Weight U/S", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_016" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 016", name = "Thread N/G", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_rj_017" to ConfigMasterRecord(masterType = "REJECTION_REASON", code = "RJ - 017", name = "Porosity / Blow Hole", category = "REJECTION_REASON", status = "ACTIVE"),
+        "rsn_idl_001" to ConfigMasterRecord(masterType = "IDLE_REASON", code = "ID - 001", name = "Power Failure", category = "IDLE_REASON", status = "ACTIVE"),
+        "rsn_idl_002" to ConfigMasterRecord(masterType = "IDLE_REASON", code = "ID - 002", name = "Tool Change / Setting", category = "IDLE_REASON", status = "ACTIVE"),
+        "rsn_idl_003" to ConfigMasterRecord(masterType = "IDLE_REASON", code = "ID - 003", name = "Material Waiting", category = "IDLE_REASON", status = "ACTIVE"),
+        "rsn_idl_004" to ConfigMasterRecord(masterType = "IDLE_REASON", code = "ID - 004", name = "Machine Breakdown", category = "IDLE_REASON", status = "ACTIVE"),
+        "rsn_rwk_001" to ConfigMasterRecord(masterType = "REWORK_REASON", code = "RW - 001", name = "Seat Lapping Rework", category = "REWORK_REASON", status = "ACTIVE"),
+        "rsn_rwk_002" to ConfigMasterRecord(masterType = "REWORK_REASON", code = "RW - 002", name = "Thread Chasing", category = "REWORK_REASON", status = "ACTIVE"),
+        "rsn_rwk_003" to ConfigMasterRecord(masterType = "REWORK_REASON", code = "RW - 003", name = "Hydro Leak Re-Assembly", category = "REWORK_REASON", status = "ACTIVE"),
+        "rsn_nf_001" to ConfigMasterRecord(masterType = "NON_FEASIBILITY_REASON", code = "NF - 001", name = "Manufacturing facility not available.", category = "NON_FEASIBILITY_REASON", status = "ACTIVE"),
+        "rsn_nf_002" to ConfigMasterRecord(masterType = "NON_FEASIBILITY_REASON", code = "NF - 002", name = "Critical Parts", category = "NON_FEASIBILITY_REASON", status = "ACTIVE"),
+        "rsn_nf_003" to ConfigMasterRecord(masterType = "NON_FEASIBILITY_REASON", code = "NF - 003", name = "Customer's stringent requirement", category = "NON_FEASIBILITY_REASON", status = "ACTIVE"),
+        "rsn_nf_004" to ConfigMasterRecord(masterType = "NON_FEASIBILITY_REASON", code = "NF - 004", name = "Not suitable for our machines.", category = "NON_FEASIBILITY_REASON", status = "ACTIVE")
+    )
+
+    fun samplePrcs(): List<Pair<String, PrcRecord>> = listOf(
+        "prc_gvpl_16" to PrcRecord(prcNo = "PRC/26-27/16", prcDate = "11-12-2026", targetDate = "25-12-2026", customerName = "SELF", productName = "25MM GLOBE BONNET A-105", valveCategory = "FORGED", mfgRoute = "REGULAR", prcType = "REGULAR", batchNo = "CE005", heatNo = "HT-A105-16", qty = 500.0, completedQty = 0.0, currentStage = "Cutting", stageStockQty = 500.0, status = "PLANNING", revisionNo = "R0", instruction = "Standard A-105 forging route", orderValue = 85000.0),
+        "prc_gvpl_15" to PrcRecord(prcNo = "PRC/26-27/15", prcDate = "11-12-2026", targetDate = "25-12-2026", customerName = "SELF", productName = "25MM GLOBE BODY 800# A-105 SOCKET WELD", valveCategory = "FORGED", mfgRoute = "REGULAR", prcType = "REGULAR", batchNo = "CE004", heatNo = "HT-A105-15", qty = 500.0, completedQty = 0.0, currentStage = "Cutting", stageStockQty = 500.0, status = "PLANNING", revisionNo = "R0", instruction = "SW Ends ASME B16.11", orderValue = 120000.0),
+        "prc_gvpl_14" to PrcRecord(prcNo = "PRC/26-27/14", prcDate = "11-12-2026", targetDate = "25-12-2026", customerName = "SELF", productName = "25MM RB GLOBE VALVE 800# A-105 SOCKET WELD, TRIM-SS316+ST6, B/N, H/W", valveCategory = "FORGED", mfgRoute = "REGULAR", prcType = "REGULAR", batchNo = "CG002", heatNo = "HT-A105-14", qty = 500.0, completedQty = 0.0, currentStage = "Assembly", stageStockQty = 500.0, status = "PLANNING", revisionNo = "R0", instruction = "API 602 / API 598 testing mandatory", orderValue = 425000.0),
+        "prc_gvpl_11" to PrcRecord(prcNo = "PRC/26-27/11", prcDate = "22-07-2026", targetDate = "22-07-2026", customerName = "JAIN ENTERPRISE", soNo = "SO/26-27/11", soDate = "18-07-2026", custPoNo = "JE-2026-88", productName = "15MM RB GATE VALVE 800# A-105 SOCKET WELD, TRIM-SS316+ST6, B/N, H/W", valveCategory = "FORGED", mfgRoute = "REGULAR", prcType = "REGULAR", batchNo = "CG002", heatNo = "HT-A105-11", qty = 480.0, completedQty = 190.0, currentStage = "Assembly", pendingQcQty = 190.0, stageStockQty = 290.0, status = "IN_PROGRESS", revisionNo = "R0", instruction = "PACKING LOOSE", remark = "PACKING LOOSE", orderValue = 384000.0),
+        "prc_gvpl_9" to PrcRecord(prcNo = "PRC/26-27/9", prcDate = "24-06-2026", targetDate = "24-06-2026", customerName = "HAWA ENGINEERS LTD.", soNo = "SO/26-27/09", soDate = "20-06-2026", custPoNo = "HEL/26/401", productName = "15MM RB GATE VALVE 800# A-105 SOCKET WELD, TRIM-SS316+ST6, B/N, H/W", valveCategory = "FORGED", mfgRoute = "REGULAR", prcType = "REGULAR", batchNo = "CE002", heatNo = "HT-A105-09", qty = 102.0, completedQty = 0.0, currentStage = "Cutting", stageStockQty = 102.0, status = "PLANNING", revisionNo = "R0", instruction = "IBR Witness required", orderValue = 96000.0),
+        "prc_gvpl_6" to PrcRecord(prcNo = "PRC/26-27/6", prcDate = "23-06-2026", targetDate = "23-06-2026", customerName = "SELF", productName = "15MM BODY 800# A-105", valveCategory = "FORGED", mfgRoute = "REGULAR", prcType = "REGULAR", batchNo = "CE002", heatNo = "HT-A105-06", qty = 600.0, completedQty = 418.0, currentStage = "Cutting", stageStockQty = 182.0, status = "IN_PROGRESS", revisionNo = "R0", instruction = "Cutting -> Forging -> Shot Blasting", orderValue = 92000.0),
+        "prc_gvpl_5" to PrcRecord(prcNo = "PRC/26-27/5", prcDate = "23-06-2026", targetDate = "23-06-2026", customerName = "SELF", productName = "25MM BONNET 800# A-105", valveCategory = "FORGED", mfgRoute = "REGULAR", prcType = "REGULAR", batchNo = "CE001", heatNo = "HT-A105-05", qty = 600.0, completedQty = 600.0, currentStage = "Shot Blasting", stageStockQty = 600.0, status = "IN_PROGRESS", revisionNo = "R0", instruction = "Drop forging at Siddheshwar Technoforge", orderValue = 47625.0),
+        "prc_gvpl_2" to PrcRecord(prcNo = "PRC/26-27/2", prcDate = "19-05-2026", targetDate = "19-05-2026", customerName = "SELF", productName = "25MM BONNET 800# A-105", valveCategory = "FORGED", mfgRoute = "REGULAR", prcType = "REGULAR", batchNo = "CE001", heatNo = "HT-A105-02", qty = 100.0, completedQty = 100.0, currentStage = "Final Inspection", stageStockQty = 100.0, status = "COMPLETED", revisionNo = "R0", instruction = "Completed stock batch", orderValue = 18000.0)
+    )
+
+    fun sampleChallans(): List<Pair<String, OutsourceChallanRecord>> = listOf(
+        "vc_gvpl_5" to OutsourceChallanRecord(challanNo = "VC/26-27/5", challanDate = "23-07-2026", deliveryDate = "28-07-2026", vendorName = "SIDDHESHWAR TECHNOFORGE PVT. LTD.", prcNo = "PRC/26-27/6", productName = "15MM BODY 800# A-105", processName = "Forging", batchNo = "CE002", hsnCode = "73261990", materialGrade = "ASTM A 105", descriptionOfGoods = "Forged Artical", challanQty = 600.0, okQty = 600.0, pendingQty = 0.0, materialWeight = 0.996, materialValue = 47625.0, nextProcess = "Shot Blasting", nextProcessQty = 600.0, transportName = "CHAUDHARY PARCEL", status = "COMPLETED"),
+        "vc_gvpl_4" to OutsourceChallanRecord(challanNo = "VC/26-27/4", challanDate = "23-07-2026", deliveryDate = "28-07-2026", vendorName = "SIDDHESHWAR TECHNOFORGE PVT. LTD.", prcNo = "PRC/26-27/5", productName = "25MM BONNET 800# A-105", processName = "Forging", batchNo = "CE001", hsnCode = "73261990", materialGrade = "ASTM A 105", descriptionOfGoods = "Forged Artical", challanQty = 600.0, okQty = 600.0, pendingQty = 0.0, materialWeight = 0.996, materialValue = 47625.0, nextProcess = "Shot Blasting", nextProcessQty = 600.0, transportName = "CHAUDHARY PARCEL", status = "COMPLETED"),
+        "vc_gvpl_3" to OutsourceChallanRecord(challanNo = "VC/26-27/3", challanDate = "23-06-2026", deliveryDate = "28-06-2026", vendorName = "RADHARAMAN INDUTRIES", prcNo = "PRC/26-27/6", productName = "15MM BODY 800# A-105", processName = "Cutting", batchNo = "CE002", hsnCode = "73261990", materialGrade = "ASTM A 105", descriptionOfGoods = "Forged Artical", challanQty = 600.0, okQty = 600.0, pendingQty = 0.0, rate = 2.25, approxRate = 1350.0, materialWeight = 0.996, materialPrice = 77.0, preProcessCost = 1350.0, materialValue = 50003.8, nextProcess = "Forging", nextProcessQty = 600.0, netWeightBefore = 597.6, netWeightAfter = 597.6, transportName = "CHAUDHARY PARCEL", status = "COMPLETED")
+    )
+
+    fun computeOrderDemandRows(items: List<ItemRecord>, prcs: List<PrcRecord>): List<OrderDemandRow> {
+        return items.filter { it.itemType == "FINISH_GOODS" || it.itemType == "SEMI_FINISH" }.map { it ->
+            val key = it.itemName.trim().lowercase()
+            val matching = prcs.filter { p -> p.productName.trim().lowercase() == key }
+            val activeWip = matching
+                .filter { p -> p.status in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD") }
+                .sumOf { p -> (p.qty - p.completedQty).coerceAtLeast(0.0) }
+            val prodFinish = matching.sumOf { p -> p.completedQty }
+            val rtdQty = it.stockQty
+            val totalDemand = maxOf(it.demandQty, it.minStockQty)
+            val shortage = (totalDemand - (rtdQty + activeWip)).coerceAtLeast(0.0)
+            OrderDemandRow(
+                id = it.id,
+                itemName = it.itemName,
+                itemCode = it.itemCode,
+                itemType = it.itemType,
+                totalDemand = totalDemand,
+                mrpQty = activeWip,
+                prodFinish = prodFinish,
+                rtdQty = rtdQty,
+                shortageQty = shortage
+            )
+        }
+    }
+
+    fun computeMrpRows(
+        items: List<ItemRecord>,
+        prcs: List<PrcRecord>,
+        purchaseDocs: List<PurchaseDocRecord>,
+        storeTxns: List<StoreTxnRecord>
+    ): List<MrpForecastRow> {
+        return items.filter { it.itemType != "PRODUCT_GROUP" }.map { it ->
+            val key = it.itemName.trim().lowercase()
+            val wipStock = prcs
+                .filter { p -> p.productName.trim().lowercase() == key && p.status in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD") }
+                .sumOf { p -> (p.qty - p.completedQty).coerceAtLeast(0.0) }
+            val prGen = purchaseDocs
+                .filter { d -> d.docType == "INDENT" && d.status == "PENDING" && d.itemName.trim().lowercase().contains(key) }
+                .sumOf { d -> d.orderQty }
+            val pendingPo = purchaseDocs
+                .filter { d -> d.docType == "PO" && d.status in listOf("PENDING", "APPROVED") && d.itemName.trim().lowercase().contains(key) }
+                .sumOf { d -> (if (d.pendingQty > 0.0) d.pendingQty else (d.orderQty - d.receiveQty)).coerceAtLeast(0.0) }
+            val grnBonus = storeTxns
+                .filter { t -> t.txnType in listOf("GRN", "OPENING_STOCK") && t.status == "COMPLETED" && t.itemName.trim().lowercase() == key }
+                .sumOf { t -> t.qty }
+            val avail = if (it.stockQty > 0.0) it.stockQty else grnBonus
+            val demand = maxOf(it.demandQty, it.minStockQty)
+            val netShortage = (demand - (avail + wipStock + prGen + pendingPo)).coerceAtLeast(0.0)
+            MrpForecastRow(
+                id = it.id,
+                itemName = it.itemName,
+                itemCode = it.itemCode,
+                itemType = it.itemType,
+                uom = it.uom.ifBlank { "NOS" },
+                materialGrade = it.materialGrade,
+                hsnCode = it.hsnCode,
+                price = it.price,
+                demand = demand,
+                availableStock = avail,
+                wipStock = wipStock,
+                prGenerated = prGen,
+                pendingPo = pendingPo,
+                netShortage = netShortage
+            )
+        }
+    }
+
+    fun computeStageBoardCards(
+        configMasters: List<ConfigMasterRecord>,
+        prcs: List<PrcRecord>,
+        qcRecords: List<QcRecord>
+    ): List<StageBoardCard> {
+        val custom = configMasters
+            .filter { it.masterType == "PROCESS_STAGE" && it.status == "ACTIVE" }
+            .map { it.name.trim() }
+            .filter { it.isNotBlank() }
+        val stages = linkedSetOf<String>().apply {
+            addAll(STAGE_ORDER)
+            addAll(custom)
+        }.toList()
+
+        return stages.map { stage ->
+            val stagePrcs = prcs.filter {
+                it.currentStage.trim().equals(stage, ignoreCase = true) && it.status in listOf("IN_PROGRESS", "PLANNING")
+            }
+            val pending = stagePrcs.sumOf { (it.qty - it.completedQty).coerceAtLeast(0.0) }
+            val stock = stagePrcs.sumOf { it.stageStockQty }
+            var pendingQc = stagePrcs.sumOf { it.pendingQcQty }
+            if (stage.equals("Final Inspection", ignoreCase = true)) {
+                val qcPending = qcRecords
+                    .filter { it.testCategory == "FINAL_INSPECTION" && it.result != "PASS" }
+                    .sumOf { (it.inspectedQty - it.acceptedQty).coerceAtLeast(0.0) }
+                pendingQc = maxOf(pendingQc, qcPending)
+            }
+            StageBoardCard(
+                stageName = stage,
+                pendingQc = pendingQc,
+                pending = pending,
+                stock = stock,
+                activePrcCount = stagePrcs.size
+            )
+        }
+    }
+
+    fun nextPrcNumber(prcs: List<PrcRecord>, fy: String = "26-27"): String {
+        val maxN = prcs.mapNotNull { Regex("(\\d+)$").find(it.prcNo)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0
+        return "PRC/$fy/${maxN + 1}"
+    }
+
+    fun nextOutsourceChallanNumber(challans: List<OutsourceChallanRecord>, fy: String = "26-27"): String {
+        val maxN = challans.mapNotNull { Regex("(\\d+)$").find(it.challanNo)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0
+        return "VC/$fy/${maxN + 1}"
+    }
+}

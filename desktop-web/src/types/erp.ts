@@ -192,6 +192,33 @@ export const STORE_SECTIONS: StoreSectionDef[] = [
   { id: 'OUT_CHALLAN', label: 'Out Challan', shortLabel: 'Out Challan' },
 ];
 
+export type ProductionSection =
+  | 'ORDER_DEMAND'
+  | 'MRP'
+  | 'SOP_DESK'
+  | 'PRODUCTION_LOG'
+  | 'PRODUCTION_LOG_QR'
+  | 'OUTSOURCE'
+  | 'PROCESS_MASTER'
+  | 'REASON_MASTER';
+
+export interface ProductionSectionDef {
+  id: ProductionSection;
+  label: string;
+  shortLabel: string;
+}
+
+export const PRODUCTION_SECTIONS: ProductionSectionDef[] = [
+  { id: 'ORDER_DEMAND', label: 'Order Demand', shortLabel: 'Order Demand' },
+  { id: 'MRP', label: 'MRP', shortLabel: 'MRP' },
+  { id: 'SOP_DESK', label: 'SOP Desk', shortLabel: 'SOP Desk' },
+  { id: 'PRODUCTION_LOG', label: 'Production Log', shortLabel: 'Production Log' },
+  { id: 'PRODUCTION_LOG_QR', label: 'Production Log (QR)', shortLabel: 'Production Log(QR)' },
+  { id: 'OUTSOURCE', label: 'Outsource', shortLabel: 'Outsource' },
+  { id: 'PROCESS_MASTER', label: 'Process', shortLabel: 'Process' },
+  { id: 'REASON_MASTER', label: 'Reason Master', shortLabel: 'Reason Master' },
+];
+
 export const NAV_ITEMS: NavItemDef[] = [
   { id: 'DASHBOARD', title: 'Dashboard', group: 'Core' },
   { id: 'TEAM_CHAT', title: 'Team Chat', group: 'Core' },
@@ -487,10 +514,12 @@ export interface PrcRecord {
   targetDate: string;
   customerName: string;
   soNo: string;
+  soDate?: string;
   custPoNo: string;
   productName: string;
   valveCategory: string;
   mfgRoute: string;
+  prcType?: string;
   batchNo: string;
   heatNo: string;
   qty: number;
@@ -502,6 +531,7 @@ export interface PrcRecord {
   status: 'PLANNING' | 'IN_PROGRESS' | 'ON_HOLD' | 'COMPLETED' | 'SHORT_CLOSED';
   revisionNo: string;
   instruction: string;
+  remark?: string;
   orderValue: number;
   memberUids: string[];
   createdBy: string;
@@ -523,6 +553,9 @@ export interface ProcessLogRecord {
   pendingQty: number;
   operatorName: string;
   machineName: string;
+  shiftName?: string;
+  reasonCode?: string;
+  reasonText?: string;
   remark: string;
   memberUids: string[];
   createdBy: string;
@@ -538,16 +571,26 @@ export interface OutsourceChallanRecord {
   productName: string;
   processName: string;
   batchNo: string;
+  hsnCode?: string;
+  materialGrade?: string;
+  descriptionOfGoods?: string;
   challanQty: number;
   okQty: number;
   rejQty: number;
   wpReturnQty: number;
   pendingQty: number;
   rate: number;
+  approxRate?: number;
   materialWeight: number;
   materialPrice: number;
   preProcessCost: number;
   materialValue: number;
+  nextProcess?: string;
+  nextProcessQty?: number;
+  netWeightBefore?: number;
+  scrapWeight?: number;
+  processLost?: number;
+  netWeightAfter?: number;
   transportName: string;
   vehicleNo: string;
   status: 'PENDING' | 'COMPLETED';

@@ -2,7 +2,9 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,843 +35,1119 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.ErpConstants
+import com.example.data.ConfigMasterRecord
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PrcRecord
+import com.example.data.ProductionCatalog
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
-import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
+import com.example.ui.components.SearchableOption
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
-import com.example.ui.theme.DeepCharcoalInk
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.GvplRoyalBlue
+import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.MutedCrimson
-import com.example.ui.theme.MutedSlateInk
-import com.example.ui.theme.SlatePaperBg
-import com.example.ui.theme.StructuralBorder
 import com.example.ui.theme.WarmAmber
 import com.example.viewmodel.ErpViewModel
+
+private val PROD_SUB_TABS = listOf(
+    "ORDER_DEMAND" to "Order Demand",
+    "MRP" to "MRP",
+    "SOP_DESK" to "SOP Desk",
+    "STAGE_BOARD" to "Production Log",
+    "QR_LOG" to "Production Log(QR)",
+    "OUTSOURCE" to "Outsource",
+    "PROCESS" to "Process",
+    "REASON_MASTER" to "Reason Master"
+)
+
+@Composable
+fun OutsourceScreen(viewModel: ErpViewModel) {
+    ProductionScreen(
+        viewModel = viewModel,
+        initialSection = "OUTSOURCE",
+        onOpenQrScanner = {}
+    )
+}
 
 @Composable
 fun ProductionScreen(
     viewModel: ErpViewModel,
     initialQrQuery: String = "",
     onClearQrQuery: () -> Unit = {},
-    onOpenQrScanner: () -> Unit
+    onOpenQrScanner: () -> Unit,
+    initialSection: String = "SOP_DESK"
 ) {
     val context = LocalContext.current
+    val t = LocalGvplTheme.current
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
     val processLogs by viewModel.processLogs.collectAsStateWithLifecycle()
+    val outsourceChallans by viewModel.outsourceChallans.collectAsStateWithLifecycle()
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
-    val kpis by viewModel.dashboardKpis.collectAsStateWithLifecycle()
+    val employees by viewModel.employees.collectAsStateWithLifecycle()
+    val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
+    val purchaseDocs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
+    val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
+    val qcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
 
-    var prodTab by remember(initialQrQuery) {
-        mutableStateOf(if (initialQrQuery.isNotBlank()) "QR_LOG" else "PRC_DESK")
+    val canWrite = session.isAdmin || (session.member?.active == true && session.member?.role?.lowercase() != "viewer")
+    val isAdmin = session.isAdmin
+    val fy = company.financialYear.ifBlank { "26-27" }
+    val today = remember { viewModel.todayStr() }
+
+    var activeSection by remember(initialQrQuery, initialSection) {
+        mutableStateOf(if (initialQrQuery.isNotBlank()) "QR_LOG" else initialSection)
     }
-    var prcStatusFilter by remember { mutableStateOf("ALL") }
     var searchQuery by remember(initialQrQuery) { mutableStateOf(initialQrQuery) }
-    var showAddPrc by remember { mutableStateOf(false) }
-    var prefillPrc by remember { mutableStateOf<PrcRecord?>(null) }
-    var loggingPrc by remember { mutableStateOf<PrcRecord?>(null) }
 
-    val filteredPrcs = remember(prcs, prcStatusFilter, searchQuery) {
-        prcs.filter {
-            (prcStatusFilter == "ALL" || it.status == prcStatusFilter) &&
-                (searchQuery.isBlank() ||
-                    it.prcNo.contains(searchQuery, true) ||
-                    it.productName.contains(searchQuery, true) ||
-                    it.batchNo.contains(searchQuery, true) ||
-                    it.heatNo.contains(searchQuery, true) ||
-                    it.customerName.contains(searchQuery, true) ||
-                    it.currentStage.contains(searchQuery, true))
-        }
+    // Sub-filters
+    var sopStatusTab by remember { mutableStateOf("PLANNING") }
+    var sopRouteFilter by remember { mutableStateOf("ALL") }
+    var outsourceTab by remember { mutableStateOf("PENDING") }
+    var reasonTab by remember { mutableStateOf("REJECTION_REASON") }
+    var stageFilterForQr by remember { mutableStateOf("ALL") }
+
+    // QR Workbench state
+    var qrActionTab by remember { mutableStateOf("ADD_LOG") }
+    var selectedQrPrcId by remember { mutableStateOf("") }
+    var qrStage by remember { mutableStateOf("Cutting") }
+    var qrNextStage by remember { mutableStateOf("Forging") }
+    var qrOkQty by remember { mutableStateOf("10") }
+    var qrRejQty by remember { mutableStateOf("0") }
+    var qrOperator by remember { mutableStateOf("") }
+    var qrMachine by remember { mutableStateOf("") }
+    var qrShift by remember { mutableStateOf("DAY SHIFT") }
+    var qrReason by remember { mutableStateOf("") }
+    var qrRemark by remember { mutableStateOf("") }
+
+    // Dialog states
+    var editingPrc by remember { mutableStateOf<PrcRecord?>(null) }
+    var showPrcDialog by remember { mutableStateOf(false) }
+    var editingChallan by remember { mutableStateOf<OutsourceChallanRecord?>(null) }
+    var prefillChallanPrc by remember { mutableStateOf<PrcRecord?>(null) }
+    var showChallanDialog by remember { mutableStateOf(false) }
+    var receiveChallan by remember { mutableStateOf<OutsourceChallanRecord?>(null) }
+    var editingProcess by remember { mutableStateOf<ConfigMasterRecord?>(null) }
+    var showProcessDialog by remember { mutableStateOf(false) }
+    var editingReason by remember { mutableStateOf<ConfigMasterRecord?>(null) }
+    var showReasonDialog by remember { mutableStateOf(false) }
+
+    // Derived live datasets
+    val processRecords = remember(configMasters) {
+        configMasters.filter { it.masterType == "PROCESS_STAGE" }.sortedBy { it.code }
+    }
+    val stageOptions = remember(processRecords) {
+        linkedSetOf<String>().apply {
+            addAll(ProductionCatalog.STAGE_ORDER)
+            processRecords.filter { it.status == "ACTIVE" }.forEach { add(it.name) }
+        }.toList()
+    }
+    val orderDemandRows = remember(itemsList, prcs) { ProductionCatalog.computeOrderDemandRows(itemsList, prcs) }
+    val mrpRows = remember(itemsList, prcs, purchaseDocs, storeTxns) {
+        ProductionCatalog.computeMrpRows(itemsList, prcs, purchaseDocs, storeTxns)
+    }
+    val stageCards = remember(configMasters, prcs, qcRecords) {
+        ProductionCatalog.computeStageBoardCards(configMasters, prcs, qcRecords)
     }
 
-    val mrpItems = remember(itemsList, searchQuery) {
-        itemsList.filter {
-            (it.demandQty > 0.0 || it.itemType == "FINISH_GOODS" || it.itemType == "RAW_MATERIAL") &&
-                (searchQuery.isBlank() || it.itemName.contains(searchQuery, true) || it.materialGrade.contains(searchQuery, true))
-        }
+    val openNewPrc: (String, Double) -> Unit = { prod, q ->
+        editingPrc = PrcRecord(productName = prod, qty = if (q > 0.0) q else 100.0)
+        showPrcDialog = true
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SlatePaperBg),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            FilterChipStrip(
-                options = listOf(
-                    "PRC_DESK" to "SOP Desk / PRC (${prcs.size})",
-                    "MRP" to "Order Demand & MRP",
-                    "STAGES" to "21-Stage Board",
-                    "QR_LOG" to "Production Log (QR)"
-                ),
-                selectedKey = prodTab,
-                onSelect = {
-                    prodTab = it
-                    if (it != "QR_LOG" && initialQrQuery.isNotBlank()) onClearQrQuery()
-                },
-                testTagPrefix = "prod"
-            )
-        }
-
-        if (prodTab == "PRC_DESK") {
-            item {
-                FilterChipStrip(
-                    options = listOf(
-                        "ALL" to "All PRCs",
-                        "PLANNING" to "Planning",
-                        "IN_PROGRESS" to "In Progress",
-                        "COMPLETED" to "Completed",
-                        "ON_HOLD" to "On Hold",
-                        "SHORT_CLOSED" to "Short Closed"
-                    ),
-                    selectedKey = prcStatusFilter,
-                    onSelect = { prcStatusFilter = it },
-                    testTagPrefix = "prc_status"
-                )
-            }
-        }
-
-        item {
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Section Toolbar + Search + Optional GVPL Defaults Button
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             SectionToolbar(
-                title = when (prodTab) {
-                    "MRP" -> "Order Demand & MRP Shortage"
-                    "STAGES" -> "21-Stage Cast & Forged Valve Board"
-                    "QR_LOG" -> "Shop Floor QR Production Log"
-                    else -> "SOP Desk & Process Route Cards (PRC)"
-                },
-                subtitle = "A-to-Z Cast & Forged valve routing from Round Bar / Casting to Final Testing",
+                title = "Production",
+                subtitle = "Order Demand, MRP, SOP Desk, 18-Stage Log, QR Console & GST Sec 143 Outsource",
                 searchQuery = searchQuery,
-                onSearchChange = { searchQuery = it },
-                addButtonLabel = "New PRC",
-                onAddClick = {
-                    prefillPrc = null
-                    showAddPrc = true
+                onSearchChange = {
+                    searchQuery = it
+                    if (it.isBlank() && initialQrQuery.isNotBlank()) onClearQrQuery()
                 },
+                addButtonLabel = when (activeSection) {
+                    "OUTSOURCE" -> if (canWrite) "Add Challan" else null
+                    "PROCESS" -> if (canWrite) "Add Process" else null
+                    "REASON_MASTER" -> if (canWrite) "Add Reason" else null
+                    else -> if (canWrite) "New PRC" else null
+                },
+                onAddClick = if (canWrite) {
+                    {
+                        when (activeSection) {
+                            "OUTSOURCE" -> {
+                                editingChallan = null
+                                prefillChallanPrc = null
+                                showChallanDialog = true
+                            }
+                            "PROCESS" -> {
+                                editingProcess = null
+                                showProcessDialog = true
+                            }
+                            "REASON_MASTER" -> {
+                                editingReason = null
+                                showReasonDialog = true
+                            }
+                            else -> {
+                                editingPrc = null
+                                showPrcDialog = true
+                            }
+                        }
+                    }
+                } else null,
                 extraActionLabel = "Scan QR",
                 extraActionIcon = GvplIcons.QrScan,
                 onExtraAction = onOpenQrScanner,
-                onExportCsv = {
-                    val res = PrintAndExportService.exportCsvAndShare(
-                        context = context,
-                        fileNamePrefix = "GVPL_PRCs",
-                        headers = listOf("PRC No", "Date", "Customer", "SO No", "Product", "Route", "Batch", "Heat", "Qty", "Completed", "Rejected", "Current Stage", "Status"),
-                        rows = filteredPrcs.map {
-                            listOf(it.prcNo, it.prcDate, it.customerName, it.soNo, it.productName, it.valveCategory, it.batchNo, it.heatNo, "${it.qty}", "${it.completedQty}", "${it.rejectedQty}", it.currentStage, it.status)
-                        }
-                    )
-                    viewModel.showMessage(res.getOrElse { "Export failed" })
-                },
-                testTagPrefix = "prod"
+                testTagPrefix = "production"
+            )
+
+            if (canWrite) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.seedProductionDefaults() },
+                        enabled = !isSeeding,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("load_prod_defaults_btn")
+                    ) {
+                        Icon(
+                            GvplIcons.DownloadCloud,
+                            contentDescription = "Load GVPL Production Defaults",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (isSeeding) "Loading GVPL Defaults..." else "Load GVPL Production Defaults",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+
+            // 8-Module Navigation Strip
+            FilterChipStrip(
+                options = PROD_SUB_TABS,
+                selectedKey = activeSection,
+                onSelect = { activeSection = it },
+                testTagPrefix = "prod_section"
             )
         }
 
-        when (prodTab) {
-            "PRC_DESK" -> {
-                if (filteredPrcs.isEmpty()) {
-                    item {
-                        EmptyStateCard(
-                            title = "No Process Route Cards found",
-                            subtitle = "Create a new Forged or Cast Valve PRC to start shop-floor routing.",
-                            actionLabel = "Create PRC",
-                            onAction = { showAddPrc = true }
-                        )
+        when (activeSection) {
+            // ---------------- 1. ORDER DEMAND ----------------
+            "ORDER_DEMAND" -> {
+                val filtered = remember(orderDemandRows, searchQuery) {
+                    orderDemandRows.filter {
+                        searchQuery.isBlank() || it.itemName.contains(searchQuery, true) || it.itemCode.contains(searchQuery, true)
                     }
-                } else {
-                    items(filteredPrcs, key = { it.id }) { prc ->
-                        GvplCard(contentPadding = PaddingValues(14.dp)) {
+                }
+                LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (filtered.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No Order Demand Items",
+                                subtitle = "Add Finish Goods or Semi-Finish items in Item Master to calculate live demand & shortages."
+                            )
+                        }
+                    }
+                    items(filtered, key = { it.id }) { row ->
+                        GvplCard(modifier = Modifier.testTag("order_demand_${row.id}")) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(prc.prcNo, style = MonoCodeStyle, color = GvplRoyalBlue)
-                                        StatusBadge(label = prc.valveCategory, tone = BadgeTone.INFO)
-                                        StatusBadge(label = prc.status)
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(prc.productName, style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
-                                    Text("${prc.customerName} | SO: ${prc.soNo.ifBlank { "-" }} | Target: ${prc.targetDate}", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
-                                }
-                                Row {
-                                    IconButton(
-                                        onClick = {
-                                            val html = PrintAndExportService.buildPrcSheetHtml(company, prc)
-                                            PrintAndExportService.printHtmlDocument(context, "GVPL_${prc.prcNo}", html)
-                                        },
-                                        modifier = Modifier.testTag("print_prc_${prc.id}")
-                                    ) {
-                                        Icon(GvplIcons.PrintDoc, contentDescription = "Print PRC Route Sheet", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            prefillPrc = prc
-                                            showAddPrc = true
-                                        },
-                                        modifier = Modifier.testTag("edit_prc_${prc.id}")
-                                    ) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit PRC", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MetricPill("Order Qty", ErpFormatters.qty(prc.qty), DeepCharcoalInk, Modifier.weight(1f))
-                                MetricPill("Completed", ErpFormatters.qty(prc.completedQty), ForestGreen, Modifier.weight(1f))
-                                MetricPill("Rejected", ErpFormatters.qty(prc.rejectedQty), if (prc.rejectedQty > 0) MutedCrimson else MutedSlateInk, Modifier.weight(1f))
-                                MetricPill("Pend. QC", ErpFormatters.qty(prc.pendingQcQty), WarmAmber, Modifier.weight(1f))
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            KeyValueLine("Active Stage", prc.currentStage)
-                            KeyValueLine("Batch / Heat No.", "${prc.batchNo} / ${prc.heatNo}", isMono = true)
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = { loggingPrc = prc },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 44.dp)
-                                        .testTag("log_stage_${prc.id}"),
-                                    shape = RoundedCornerShape(6.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
-                                ) {
-                                    Text("Log Stage / Advance")
-                                }
-                                if (session.isAdmin) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.deleteRecord("prcs", prc.id, prc.prcNo) },
-                                        modifier = Modifier.heightIn(min = 44.dp),
-                                        shape = RoundedCornerShape(6.dp),
-                                        border = BorderStroke(1.dp, MutedCrimson)
-                                    ) {
-                                        Text("Delete", color = MutedCrimson)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            "MRP" -> {
-                items(mrpItems, key = { it.id }) { item ->
-                    GvplCard(contentPadding = PaddingValues(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(item.itemCode, style = MonoCodeStyle, color = GvplRoyalBlue)
-                                    StatusBadge(
-                                        label = if (item.netShortage > 0) "SHORTAGE" else "COVERED",
-                                        tone = if (item.netShortage > 0) BadgeTone.DANGER else BadgeTone.SUCCESS
+                                    Text(row.itemName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "${row.itemCode.ifBlank { "-" }} • ${row.itemType.replace('_', ' ')}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = t.textSecondary
                                     )
                                 }
-                                Spacer(Modifier.height(4.dp))
-                                Text(item.itemName, style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
-                                Text(item.materialGrade, style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
-                            }
-                            if (item.netShortage > 0.0) {
-                                Button(
-                                    onClick = {
-                                        val isCast = item.itemName.contains("Cast", true) || item.materialGrade.contains("WCB", true) || item.materialGrade.contains("CF8", true)
-                                        prefillPrc = PrcRecord(
-                                            prcNo = "PRC/26-27/${101 + prcs.size}",
-                                            prcDate = viewModel.todayStr(),
-                                            targetDate = viewModel.todayStr(),
-                                            productName = item.itemName,
-                                            valveCategory = if (isCast) "CAST" else "FORGED",
-                                            qty = item.netShortage,
-                                            currentStage = if (isCast) "Shot Blasting" else "Cutting",
-                                            batchNo = "B-26-${200 + prcs.size}",
-                                            orderValue = item.netShortage * item.price
-                                        )
-                                        showAddPrc = true
-                                    },
-                                    modifier = Modifier
-                                        .heightIn(min = 44.dp)
-                                        .testTag("mrp_create_prc_${item.id}"),
-                                    shape = RoundedCornerShape(6.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text("+ New PRC")
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            MetricPill("Demand", ErpFormatters.qty(item.demandQty), DeepCharcoalInk, Modifier.weight(1f))
-                            MetricPill("Avail.", ErpFormatters.qty(item.stockQty), ForestGreen, Modifier.weight(1f))
-                            MetricPill("WIP", ErpFormatters.qty(item.wipQty), GvplRoyalBlue, Modifier.weight(1f))
-                            MetricPill("PO/QC", ErpFormatters.qty(item.poQty + item.pendingQcQty), WarmAmber, Modifier.weight(1f))
-                            MetricPill("Shortage", ErpFormatters.qty(item.netShortage), if (item.netShortage > 0) MutedCrimson else ForestGreen, Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-
-            "STAGES" -> {
-                items(kpis.stageWorkloads, key = { it.stageName }) { stage ->
-                    GvplCard(contentPadding = PaddingValues(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = GvplIcons.forProcessStage(stage.stageName),
-                                    contentDescription = null,
-                                    tint = GvplRoyalBlue,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column {
-                                    Text(stage.stageName, style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
-                                    Text("${stage.prcCount} active PRCs at this operation", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
-                                }
-                            }
-                            StatusBadge(
-                                label = if (stage.pendingQty > 0 || stage.pendingQc > 0) "ACTIVE" else "IDLE",
-                                tone = if (stage.pendingQty > 0 || stage.pendingQc > 0) BadgeTone.INFO else BadgeTone.NEUTRAL
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricPill("Pending QC", ErpFormatters.qty(stage.pendingQc), WarmAmber, Modifier.weight(1f))
-                            MetricPill("Pending Qty", ErpFormatters.qty(stage.pendingQty), GvplRoyalBlue, Modifier.weight(1f))
-                            MetricPill("Stage Stock", ErpFormatters.qty(stage.stockQty), ForestGreen, Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-
-            "QR_LOG" -> {
-                // Quick PRC Lookup Card
-                item {
-                    val matchedPrc = filteredPrcs.firstOrNull()
-                    GvplCard(contentPadding = PaddingValues(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("QR / Manual PRC Stage Entry", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
-                                Text(
-                                    if (matchedPrc != null) "Matched ${matchedPrc.prcNo} (${matchedPrc.productName}) at ${matchedPrc.currentStage}"
-                                    else "Scan a PRC QR label or type PRC / Batch No. in the search bar above.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MutedSlateInk
+                                StatusBadge(
+                                    label = if (row.shortageQty > 0) "SHORT ${row.shortageQty.toInt()}" else "COVERED",
+                                    tone = if (row.shortageQty > 0) BadgeTone.DANGER else BadgeTone.SUCCESS
                                 )
                             }
-                            if (matchedPrc != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                MetricPill("Demand", ErpFormatters.qty(row.totalDemand), modifier = Modifier.weight(1f))
+                                MetricPill("MRP/PRC", ErpFormatters.qty(row.mrpQty), modifier = Modifier.weight(1f))
+                                MetricPill("RTD Stk", ErpFormatters.qty(row.rtdQty), modifier = Modifier.weight(1f))
+                                MetricPill("Shortage", ErpFormatters.qty(row.shortageQty), modifier = Modifier.weight(1f))
+                            }
+                            if (canWrite) {
+                                Spacer(Modifier.height(8.dp))
                                 Button(
-                                    onClick = { loggingPrc = matchedPrc },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("qr_quick_log_btn"),
-                                    shape = RoundedCornerShape(6.dp),
+                                    onClick = { openNewPrc(row.itemName, row.shortageQty) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
                                 ) {
-                                    Text("Record Qty")
+                                    Icon(GvplIcons.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Create PRC")
                                 }
                             }
                         }
                     }
                 }
-                item {
-                    Text(
-                        text = "Recent Process Transaction History (${processLogs.size})",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = DeepCharcoalInk
-                    )
+            }
+
+            // ---------------- 2. MRP FORECAST ----------------
+            "MRP" -> {
+                val filtered = remember(mrpRows, searchQuery) {
+                    mrpRows.filter {
+                        searchQuery.isBlank() || it.itemName.contains(searchQuery, true) || it.itemCode.contains(searchQuery, true)
+                    }
                 }
-                items(processLogs.filter {
-                    searchQuery.isBlank() || it.prcNo.contains(searchQuery, true) || it.batchNo.contains(searchQuery, true) || it.stageName.contains(searchQuery, true)
-                }, key = { it.id }) { log ->
-                    GvplCard(contentPadding = PaddingValues(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(log.prcNo, style = MonoCodeStyle, color = GvplRoyalBlue)
-                                StatusBadge(label = log.actionType, tone = BadgeTone.INFO)
-                            }
-                            Text(log.logDate, style = MaterialTheme.typography.labelSmall, color = MutedSlateInk)
+                LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (filtered.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No MRP Items",
+                                subtitle = "Items added in Item Master appear here automatically with live Store stock, WIP, PR, and PO metrics."
+                            )
                         }
-                        Spacer(Modifier.height(4.dp))
-                        Text("${log.stageName} -> ${log.nextStage.ifBlank { "Hold" }}", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
-                        Text("${log.productName} | Operator: ${log.operatorName} | Machine: ${log.machineName.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
-                        Spacer(Modifier.height(6.dp))
-                        KeyValueLine("Accept / Rej / Pending", "${ErpFormatters.qty(log.acceptedQty)} OK | ${ErpFormatters.qty(log.rejectedQty)} Rej | ${ErpFormatters.qty(log.pendingQty)} Rem", isMono = true)
+                    }
+                    items(filtered, key = { it.id }) { row ->
+                        GvplCard(modifier = Modifier.testTag("mrp_row_${row.id}")) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(row.itemName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "${row.itemType.replace('_', ' ')} • ${row.materialGrade.ifBlank { row.itemCode }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = t.textSecondary
+                                    )
+                                }
+                                StatusBadge(
+                                    label = if (row.netShortage > 0) "NET -${row.netShortage.toInt()} ${row.uom}" else "OK",
+                                    tone = if (row.netShortage > 0) BadgeTone.DANGER else BadgeTone.SUCCESS
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                MetricPill("Demand", ErpFormatters.qty(row.demand), modifier = Modifier.weight(1f))
+                                MetricPill("Avail", ErpFormatters.qty(row.availableStock), modifier = Modifier.weight(1f))
+                                MetricPill("WIP", ErpFormatters.qty(row.wipStock), modifier = Modifier.weight(1f))
+                                MetricPill("PR/PO", "${row.prGenerated.toInt()}/${row.pendingPo.toInt()}", modifier = Modifier.weight(1f))
+                            }
+                            if (canWrite) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = { openNewPrc(row.itemName, row.netShortage) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                                    ) {
+                                        Text("+ Create PRC")
+                                    }
+                                    Button(
+                                        onClick = { viewModel.createPurchaseIndentFromMrp(row) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                                    ) {
+                                        Text("+ Raise PR")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
-    }
 
-    if (showAddPrc) {
-        val base = prefillPrc ?: PrcRecord(
-            prcNo = "PRC/26-27/${101 + prcs.size}",
-            prcDate = viewModel.todayStr(),
-            targetDate = viewModel.todayStr(),
-            customerName = parties.firstOrNull { it.partyType == "CUSTOMER" }?.companyName ?: "SELF",
-            productName = itemsList.firstOrNull { it.itemType == "FINISH_GOODS" }?.itemName ?: "",
-            batchNo = "B-26-${201 + prcs.size}",
-            heatNo = "HT-A105-${880 + prcs.size}"
-        )
-        PrcFormDialog(
-            initial = base,
-            customers = listOf("SELF") + parties.filter { it.partyType == "CUSTOMER" }.map { it.companyName },
-            products = itemsList.map { it.itemName },
-            onDismiss = {
-                showAddPrc = false
-                prefillPrc = null
-            },
-            onSave = {
-                viewModel.savePrc(it)
-                showAddPrc = false
-                prefillPrc = null
-            }
-        )
-    }
-
-    if (loggingPrc != null) {
-        StageLogDialog(
-            prc = loggingPrc!!,
-            onDismiss = { loggingPrc = null },
-            onSave = { action, okQty, rejQty, nextStage, op, machine, remark ->
-                viewModel.recordStageLogAndAdvance(loggingPrc!!, action, okQty, rejQty, nextStage, op, machine, remark)
-                loggingPrc = null
-            }
-        )
-    }
-}
-
-@Composable
-private fun PrcFormDialog(
-    initial: PrcRecord,
-    customers: List<String>,
-    products: List<String>,
-    onDismiss: () -> Unit,
-    onSave: (PrcRecord) -> Unit
-) {
-    var prcNo by remember { mutableStateOf(initial.prcNo) }
-    var prcDate by remember { mutableStateOf(initial.prcDate) }
-    var targetDate by remember { mutableStateOf(initial.targetDate) }
-    var customerName by remember { mutableStateOf(initial.customerName) }
-    var soNo by remember { mutableStateOf(initial.soNo) }
-    var custPoNo by remember { mutableStateOf(initial.custPoNo) }
-    var productName by remember { mutableStateOf(initial.productName) }
-    var valveCategory by remember { mutableStateOf(initial.valveCategory) }
-    var mfgRoute by remember { mutableStateOf(initial.mfgRoute) }
-    var batchNo by remember { mutableStateOf(initial.batchNo) }
-    var heatNo by remember { mutableStateOf(initial.heatNo) }
-    var qty by remember { mutableStateOf(if (initial.qty == 0.0) "" else initial.qty.toString()) }
-    var currentStage by remember { mutableStateOf(initial.currentStage) }
-    var status by remember { mutableStateOf(initial.status) }
-    var orderValue by remember { mutableStateOf(if (initial.orderValue == 0.0) "" else initial.orderValue.toString()) }
-    var instruction by remember { mutableStateOf(initial.instruction) }
-
-    ErpFormDialog(
-        title = if (initial.id.isBlank()) "Create Process Route Card (PRC)" else "Edit PRC ${initial.prcNo}",
-        onDismiss = onDismiss,
-        confirmEnabled = prcNo.isNotBlank() && productName.isNotBlank(),
-        onConfirm = {
-            onSave(
-                initial.copy(
-                    prcNo = prcNo.trim(),
-                    prcDate = prcDate.trim(),
-                    targetDate = targetDate.trim(),
-                    customerName = customerName.trim(),
-                    soNo = soNo.trim(),
-                    custPoNo = custPoNo.trim(),
-                    productName = productName.trim(),
-                    valveCategory = valveCategory,
-                    mfgRoute = mfgRoute,
-                    batchNo = batchNo.trim(),
-                    heatNo = heatNo.trim(),
-                    qty = qty.toDoubleOrNull() ?: 0.0,
-                    currentStage = currentStage,
-                    status = status,
-                    orderValue = orderValue.toDoubleOrNull() ?: 0.0,
-                    instruction = instruction.trim()
-                )
-            )
-        }
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(prcNo, { prcNo = it }, "PRC No. *", modifier = Modifier.weight(1.1f))
-            ErpDropdownField("Valve Route", valveCategory, listOf("FORGED", "CAST"), { valveCategory = it }, modifier = Modifier.weight(0.9f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(prcDate, { prcDate = it }, "PRC Date", modifier = Modifier.weight(1f))
-            ErpTextField(targetDate, { targetDate = it }, "Target Date", modifier = Modifier.weight(1f))
-        }
-        if (customers.isNotEmpty()) {
-            ErpDropdownField("Customer", customerName, customers, { customerName = it })
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(soNo, { soNo = it }, "SO No.", modifier = Modifier.weight(1f))
-            ErpTextField(custPoNo, { custPoNo = it }, "Customer PO", modifier = Modifier.weight(1f))
-        }
-        if (products.isNotEmpty()) {
-            ErpDropdownField("Select Valve / Part", productName, products, { productName = it })
-        }
-        ErpTextField(productName, { productName = it }, "Product / Valve Description *")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(batchNo, { batchNo = it }, "Batch No.", modifier = Modifier.weight(1f))
-            ErpTextField(heatNo, { heatNo = it }, "Heat No.", modifier = Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(qty, { qty = it }, "Order Qty", modifier = Modifier.weight(1f))
-            ErpTextField(orderValue, { orderValue = it }, "Order Value (INR)", modifier = Modifier.weight(1f))
-        }
-        ErpDropdownField("Current Process Stage", currentStage, ErpConstants.PROCESS_STAGES, { currentStage = it })
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpDropdownField("Status", status, listOf("PLANNING", "IN_PROGRESS", "COMPLETED", "ON_HOLD", "SHORT_CLOSED"), { status = it }, modifier = Modifier.weight(1f))
-            ErpDropdownField("Mfg. Type", mfgRoute, listOf("REGULAR", "REWORK", "PROTOTYPE"), { mfgRoute = it }, modifier = Modifier.weight(1f))
-        }
-        ErpTextField(instruction, { instruction = it }, "Manufacturing / NDT Instructions", singleLine = false, minLines = 2)
-    }
-}
-
-@Composable
-private fun StageLogDialog(
-    prc: PrcRecord,
-    onDismiss: () -> Unit,
-    onSave: (String, Double, Double, String, String, String, String) -> Unit
-) {
-    val route = if (prc.valveCategory == "CAST") ErpConstants.CAST_VALVE_ROUTE else ErpConstants.FORGED_VALVE_ROUTE
-    val currentIdx = route.indexOfFirst { it.equals(prc.currentStage, true) }
-    val suggestedNext = if (currentIdx in 0 until route.lastIndex) route[currentIdx + 1] else "Final Inspection"
-
-    var actionType by remember { mutableStateOf("ACCEPT") }
-    var acceptedQty by remember { mutableStateOf(((prc.qty - prc.completedQty).coerceAtLeast(1.0)).toInt().toString()) }
-    var rejectedQty by remember { mutableStateOf("0") }
-    var nextStage by remember { mutableStateOf(suggestedNext) }
-    var operatorName by remember { mutableStateOf("") }
-    var machineName by remember { mutableStateOf("CNC1") }
-    var remark by remember { mutableStateOf("") }
-
-    ErpFormDialog(
-        title = "Stage Log: ${prc.prcNo}",
-        confirmLabel = "Record & Advance",
-        onDismiss = onDismiss,
-        onConfirm = {
-            onSave(
-                actionType,
-                acceptedQty.toDoubleOrNull() ?: 0.0,
-                rejectedQty.toDoubleOrNull() ?: 0.0,
-                nextStage,
-                operatorName.trim(),
-                machineName.trim(),
-                remark.trim()
-            )
-        }
-    ) {
-        KeyValueLine("Product", prc.productName)
-        KeyValueLine("Current Stage", prc.currentStage)
-        ErpDropdownField("Action Type", actionType, listOf("ACCEPT", "PRODUCTION_LOG", "MOVEMENT", "CHALLAN_REQ"), { actionType = it })
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(acceptedQty, { acceptedQty = it }, "Accept / OK Qty", modifier = Modifier.weight(1f))
-            ErpTextField(rejectedQty, { rejectedQty = it }, "Reject Qty", modifier = Modifier.weight(1f))
-        }
-        ErpDropdownField("Move To Next Stage", nextStage, ErpConstants.PROCESS_STAGES, { nextStage = it })
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(operatorName, { operatorName = it }, "Operator Name", modifier = Modifier.weight(1f))
-            ErpTextField(machineName, { machineName = it }, "Machine (e.g. CNC1)", modifier = Modifier.weight(1f))
-        }
-        ErpTextField(remark, { remark = it }, "Stage Remarks", singleLine = false, minLines = 2)
-    }
-}
-
-@Composable
-fun OutsourceScreen(viewModel: ErpViewModel) {
-    val context = LocalContext.current
-    val challans by viewModel.outsourceChallans.collectAsStateWithLifecycle()
-    val parties by viewModel.parties.collectAsStateWithLifecycle()
-    val prcs by viewModel.prcs.collectAsStateWithLifecycle()
-    val company by viewModel.companyInfo.collectAsStateWithLifecycle()
-    val session by viewModel.session.collectAsStateWithLifecycle()
-
-    var statusTab by remember { mutableStateOf("PENDING") }
-    var searchQuery by remember { mutableStateOf("") }
-    var showAdd by remember { mutableStateOf(false) }
-    var editingVc by remember { mutableStateOf<OutsourceChallanRecord?>(null) }
-
-    val filtered = remember(challans, statusTab, searchQuery) {
-        challans.filter {
-            (statusTab == "ALL" || it.status == statusTab) &&
-                (searchQuery.isBlank() ||
-                    it.challanNo.contains(searchQuery, true) ||
-                    it.vendorName.contains(searchQuery, true) ||
-                    it.prcNo.contains(searchQuery, true) ||
-                    it.processName.contains(searchQuery, true) ||
-                    it.batchNo.contains(searchQuery, true))
-        }
-    }
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SlatePaperBg),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            FilterChipStrip(
-                options = listOf(
-                    "PENDING" to "Pending (${challans.count { it.status == "PENDING" }})",
-                    "COMPLETED" to "Completed (${challans.count { it.status == "COMPLETED" }})",
-                    "ALL" to "All Challans"
-                ),
-                selectedKey = statusTab,
-                onSelect = { statusTab = it },
-                testTagPrefix = "vc"
-            )
-        }
-        item {
-            SectionToolbar(
-                title = "Outsource / Jobwork Challans",
-                subtitle = "Vendor Challans (VC), OK/Rej/WP Return reconciliation, material valuation & PDF print",
-                searchQuery = searchQuery,
-                onSearchChange = { searchQuery = it },
-                addButtonLabel = "New Challan",
-                onAddClick = { showAdd = true },
-                onExportCsv = {
-                    val res = PrintAndExportService.exportCsvAndShare(
-                        context = context,
-                        fileNamePrefix = "GVPL_Outsource_Challans",
-                        headers = listOf("VC No", "Date", "Vendor", "PRC", "Process", "Batch", "Challan Qty", "OK", "Rej", "WP Return", "Pending", "Rate", "Mat Wt", "Mat Price", "Pre-Process", "Mat Value", "Transport", "Vehicle", "Status"),
-                        rows = filtered.map {
-                            listOf(it.challanNo, it.challanDate, it.vendorName, it.prcNo, it.processName, it.batchNo, "${it.challanQty}", "${it.okQty}", "${it.rejQty}", "${it.wpReturnQty}", "${it.pendingQty}", "${it.rate}", "${it.materialWeight}", "${it.materialPrice}", "${it.preProcessCost}", "${it.materialValue}", it.transportName, it.vehicleNo, it.status)
-                        }
+            // ---------------- 3. SOP DESK ----------------
+            "SOP_DESK" -> {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChipStrip(
+                        options = listOf(
+                            "PLANNING" to "Planning (${prcs.count { it.status == "PLANNING" }})",
+                            "IN_PROGRESS" to "In Progress (${prcs.count { it.status == "IN_PROGRESS" }})",
+                            "COMPLETED" to "Completed (${prcs.count { it.status == "COMPLETED" }})",
+                            "ON_HOLD" to "On Hold (${prcs.count { it.status == "ON_HOLD" }})",
+                            "SHORT_CLOSED" to "Short Closed (${prcs.count { it.status == "SHORT_CLOSED" }})"
+                        ),
+                        selectedKey = sopStatusTab,
+                        onSelect = { sopStatusTab = it },
+                        testTagPrefix = "sop_status"
                     )
-                    viewModel.showMessage(res.getOrElse { "Export failed" })
-                },
-                testTagPrefix = "vc"
-            )
-        }
-        if (filtered.isEmpty()) {
-            item {
-                EmptyStateCard(
-                    title = "No outsource challans found",
-                    subtitle = "Create a Jobwork Challan for Forging, Heat Treatment, Shot Blasting, EP, or CNC machining.",
-                    actionLabel = "Create Challan",
-                    onAction = { showAdd = true }
-                )
-            }
-        } else {
-            items(filtered, key = { it.id }) { vc ->
-                GvplCard(contentPadding = PaddingValues(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(vc.challanNo, style = MonoCodeStyle, color = GvplRoyalBlue)
-                                StatusBadge(label = vc.processName, tone = BadgeTone.INFO)
-                                StatusBadge(label = vc.status)
+                    FilterChipStrip(
+                        options = listOf("ALL" to "All Routes", "REGULAR" to "Regular", "REWORK" to "Rework"),
+                        selectedKey = sopRouteFilter,
+                        onSelect = { sopRouteFilter = it },
+                        testTagPrefix = "sop_route"
+                    )
+                }
+                val filtered = remember(prcs, sopStatusTab, sopRouteFilter, searchQuery) {
+                    prcs.filter { p ->
+                        p.status == sopStatusTab &&
+                            (sopRouteFilter == "ALL" || (p.prcType.ifBlank { "REGULAR" }) == sopRouteFilter) &&
+                            (searchQuery.isBlank() ||
+                                p.prcNo.contains(searchQuery, true) ||
+                                p.productName.contains(searchQuery, true) ||
+                                p.customerName.contains(searchQuery, true) ||
+                                p.batchNo.contains(searchQuery, true))
+                    }
+                }
+                LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (filtered.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No PRCs in ${sopStatusTab.replace('_', ' ')}",
+                                subtitle = "Tap + New PRC or Load GVPL Defaults to get started."
+                            )
+                        }
+                    }
+                    items(filtered, key = { it.id }) { prc ->
+                        GvplCard(modifier = Modifier.testTag("prc_card_${prc.prcNo}")) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(prc.prcNo, style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold), color = GvplRoyalBlue)
+                                StatusBadge(
+                                    label = prc.status.replace('_', ' '),
+                                    tone = when (prc.status) {
+                                        "COMPLETED" -> BadgeTone.SUCCESS
+                                        "IN_PROGRESS" -> BadgeTone.INFO
+                                        "ON_HOLD" -> BadgeTone.WARNING
+                                        "SHORT_CLOSED" -> BadgeTone.DANGER
+                                        else -> BadgeTone.NEUTRAL
+                                    }
+                                )
                             }
                             Spacer(Modifier.height(4.dp))
-                            Text(vc.vendorName, style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
-                            Text("${vc.productName} | PRC: ${vc.prcNo} | Batch: ${vc.batchNo}", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
-                        }
-                        Row {
-                            IconButton(
-                                onClick = {
-                                    val html = PrintAndExportService.buildOutsourceChallanHtml(company, vc)
-                                    PrintAndExportService.printHtmlDocument(context, "GVPL_${vc.challanNo}", html)
-                                },
-                                modifier = Modifier.testTag("print_vc_${vc.id}")
-                            ) {
-                                Icon(GvplIcons.PrintDoc, contentDescription = "Print Outsource Challan", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
+                            Text(prc.productName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            KeyValueLine("Customer", prc.customerName.ifBlank { "SELF" })
+                            KeyValueLine("Date / Batch", "${prc.prcDate} • Batch ${prc.batchNo.ifBlank { "-" }} • Stage: ${prc.currentStage}")
+                            KeyValueLine("Progress", "${ErpFormatters.qty(prc.completedQty)} / ${ErpFormatters.qty(prc.qty)} (Rej: ${ErpFormatters.qty(prc.rejectedQty)})")
+                            if (prc.remark.isNotBlank() || prc.instruction.isNotBlank()) {
+                                KeyValueLine("Note", prc.remark.ifBlank { prc.instruction })
                             }
-                            IconButton(
-                                onClick = { editingVc = vc },
-                                modifier = Modifier.testTag("edit_vc_${vc.id}")
+                            Spacer(Modifier.height(8.dp))
+                            HorizontalDivider()
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(GvplIcons.EditPen, contentDescription = "Update challan return", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
-                            }
-                            if (session.isAdmin) {
-                                IconButton(onClick = { viewModel.deleteRecord("outsource_challans", vc.id, vc.challanNo) }) {
-                                    Icon(GvplIcons.TrashDelete, contentDescription = "Delete challan", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                                if (canWrite && prc.status == "PLANNING") {
+                                    Button(
+                                        onClick = { viewModel.savePrc(prc.copy(status = "IN_PROGRESS")) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text("Start") }
+                                }
+                                if (canWrite && prc.status == "IN_PROGRESS") {
+                                    Button(
+                                        onClick = {
+                                            selectedQrPrcId = prc.id
+                                            qrStage = prc.currentStage
+                                            activeSection = "QR_LOG"
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text("QR Log") }
+                                    OutlinedButton(
+                                        onClick = { viewModel.savePrc(prc.copy(status = "ON_HOLD")) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text("Hold") }
+                                }
+                                if (canWrite && prc.status == "ON_HOLD") {
+                                    Button(
+                                        onClick = { viewModel.savePrc(prc.copy(status = "IN_PROGRESS")) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text("Resume") }
+                                }
+                                Spacer(Modifier.weight(1f))
+                                IconButton(
+                                    onClick = {
+                                        val html = PrintAndExportService.buildPrcSheetHtml(company, prc)
+                                        PrintAndExportService.printHtmlDocument(context, "PRC_${prc.prcNo}", html)
+                                    }
+                                ) {
+                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print PRC Sheet", tint = GvplRoyalBlue)
+                                }
+                                if (canWrite) {
+                                    IconButton(onClick = {
+                                        editingPrc = prc
+                                        showPrcDialog = true
+                                    }) {
+                                        Icon(GvplIcons.EditPen, contentDescription = "Edit PRC", tint = WarmAmber)
+                                    }
+                                }
+                                if (isAdmin) {
+                                    IconButton(onClick = { viewModel.deleteRecord("prcs", prc.id, prc.prcNo) }) {
+                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete PRC", tint = MutedCrimson)
+                                    }
                                 }
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        MetricPill("Challan", ErpFormatters.qty(vc.challanQty), DeepCharcoalInk, Modifier.weight(1f))
-                        MetricPill("OK", ErpFormatters.qty(vc.okQty), ForestGreen, Modifier.weight(1f))
-                        MetricPill("Rej/WP", "${ErpFormatters.qty(vc.rejQty)}/${ErpFormatters.qty(vc.wpReturnQty)}", MutedCrimson, Modifier.weight(1f))
-                        MetricPill("Pending", ErpFormatters.qty(vc.pendingQty), if (vc.pendingQty > 0) WarmAmber else ForestGreen, Modifier.weight(1f))
+                }
+            }
+
+            // ---------------- 4. PRODUCTION LOG (18+ STAGE BOARD) ----------------
+            "STAGE_BOARD" -> {
+                val filteredStages = remember(stageCards, searchQuery) {
+                    stageCards.filter { searchQuery.isBlank() || it.stageName.contains(searchQuery, true) }
+                }
+                LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(filteredStages.chunked(2)) { pair ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            pair.forEach { card ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = t.cardSurface,
+                                    border = BorderStroke(1.dp, t.border),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            stageFilterForQr = card.stageName
+                                            qrStage = card.stageName
+                                            activeSection = "QR_LOG"
+                                        }
+                                        .testTag("stage_card_${card.stageName}")
+                                ) {
+                                    Column {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    card.stageName,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                if (card.activePrcCount > 0) {
+                                                    StatusBadge("${card.activePrcCount} PRC", BadgeTone.INFO)
+                                                }
+                                            }
+                                            Spacer(Modifier.height(8.dp))
+                                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                                Column {
+                                                    Text("PEND QC", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                                    Text(card.pendingQc.toInt().toString(), style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = WarmAmber)
+                                                }
+                                                Column {
+                                                    Text("PENDING", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                                    Text(card.pending.toInt().toString(), style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = MutedCrimson)
+                                                }
+                                                Column {
+                                                    Text("STOCK", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                                    Text(card.stock.toInt().toString(), style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = ForestGreen)
+                                                }
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(Color(0xFF0284C7))
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                "Manufacturing →",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    KeyValueLine("Rate / Mat. Value", "${ErpFormatters.inr(vc.rate)} | ${ErpFormatters.inr(vc.materialValue)}", isMono = true)
-                    KeyValueLine("Wt / Price / Pre-Proc", "${vc.materialWeight} kg | INR ${vc.materialPrice} | INR ${vc.preProcessCost}", isMono = true)
-                    KeyValueLine("Transport / Vehicle", "${vc.transportName.ifBlank { "-" }} | ${vc.vehicleNo.ifBlank { "-" }}")
+                }
+            }
+
+            // ---------------- 5. PRODUCTION LOG (QR) WORKBENCH ----------------
+            "QR_LOG" -> {
+                val activePrcs = remember(prcs, stageFilterForQr, searchQuery) {
+                    prcs.filter { p ->
+                        p.status != "SHORT_CLOSED" &&
+                            (stageFilterForQr == "ALL" || p.currentStage.equals(stageFilterForQr, ignoreCase = true)) &&
+                            (searchQuery.isBlank() ||
+                                p.prcNo.contains(searchQuery, true) ||
+                                p.productName.contains(searchQuery, true) ||
+                                p.batchNo.contains(searchQuery, true))
+                    }
+                }
+                val selectedPrc = prcs.firstOrNull { it.id == selectedQrPrcId } ?: activePrcs.firstOrNull()
+
+                val prcOptions = remember(activePrcs) {
+                    activePrcs.map { p ->
+                        SearchableOption(
+                            value = p.id,
+                            label = "${p.prcNo} — ${p.productName}",
+                            sublabel = "Stage: ${p.currentStage} • ${p.customerName}",
+                            badge = "${p.completedQty.toInt()}/${p.qty.toInt()}"
+                        )
+                    }
+                }
+                val operatorOptions = remember(employees) {
+                    employees.filter { it.active }.map { SearchableOption(it.name, it.name, "${it.department} • ${it.designation}", it.empCode) }
+                }
+                val machineOptions = remember(configMasters, itemsList) {
+                    val fromMaster = configMasters.filter { it.masterType == "MACHINE" && it.status == "ACTIVE" }
+                        .map { SearchableOption(it.name, it.name, it.category.ifBlank { "Machine Master" }, it.code) }
+                    val fromItems = itemsList.filter { it.itemType.equals("MACHINERY", true) || it.category.contains("Machin", true) }
+                        .map { SearchableOption(it.itemName, it.itemName, it.category, it.itemCode) }
+                    (fromMaster + fromItems).distinctBy { it.value.lowercase() }
+                }
+                val reasonOptions = remember(configMasters) {
+                    configMasters.filter { it.masterType == "REJECTION_REASON" && it.status == "ACTIVE" }
+                        .map { SearchableOption("${it.code} - ${it.name}", "${it.code} — ${it.name}", "", it.code) }
+                }
+                val shiftList = remember(configMasters) {
+                    configMasters.filter { it.masterType == "SHIFT" && it.status == "ACTIVE" }.map { it.name }
+                        .ifEmpty { listOf("DAY SHIFT", "NIGHT SHIFT", "GENERAL SHIFT") }
+                }
+
+                LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    item {
+                        FilterChipStrip(
+                            options = listOf(
+                                "ACCEPT" to "Accept",
+                                "ADD_LOG" to "Add Log",
+                                "CHALLAN_REQUEST" to "Challan Request",
+                                "MOVEMENT" to "Movement"
+                            ),
+                            selectedKey = qrActionTab,
+                            onSelect = { qrActionTab = it },
+                            testTagPrefix = "qr_action"
+                        )
+                    }
+                    item {
+                        GvplCard {
+                            if (stageFilterForQr != "ALL") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    StatusBadge("Stage Filter: $stageFilterForQr", BadgeTone.INFO)
+                                    OutlinedButton(
+                                        onClick = { stageFilterForQr = "ALL" },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text("Show All Stages") }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                            }
+                            ErpSearchableDropdownField(
+                                label = "Select Active PRC (or tap QR button above)",
+                                selectedValue = selectedPrc?.id ?: "",
+                                options = prcOptions,
+                                onSelect = { id ->
+                                    selectedQrPrcId = id
+                                    val p = prcs.firstOrNull { it.id == id }
+                                    if (p != null) {
+                                        qrStage = p.currentStage
+                                        val idx = stageOptions.indexOfFirst { it.equals(p.currentStage, true) }
+                                        qrNextStage = if (idx in 0 until stageOptions.lastIndex) stageOptions[idx + 1] else "Final Inspection"
+                                        qrOkQty = (p.qty - p.completedQty).coerceAtLeast(1.0).toInt().toString()
+                                    }
+                                },
+                                testTag = "qr_prc_picker"
+                            )
+                            if (selectedPrc != null) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "${selectedPrc.prcNo} • ${selectedPrc.productName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = GvplRoyalBlue
+                                )
+                                KeyValueLine("Current Stage", "${selectedPrc.currentStage} • Done ${selectedPrc.completedQty.toInt()}/${selectedPrc.qty.toInt()}")
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    ErpDropdownField("Stage", qrStage, stageOptions, { qrStage = it }, modifier = Modifier.weight(1f))
+                                    if (qrActionTab == "MOVEMENT") {
+                                        ErpDropdownField("Next Stage", qrNextStage, stageOptions, { qrNextStage = it }, modifier = Modifier.weight(1f))
+                                    } else {
+                                        ErpDropdownField("Shift", qrShift, shiftList, { qrShift = it }, modifier = Modifier.weight(1f))
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    ErpTextField(qrOkQty, { qrOkQty = it }, if (qrActionTab == "CHALLAN_REQUEST") "Challan Qty *" else "OK Qty *", modifier = Modifier.weight(1f))
+                                    if (qrActionTab != "CHALLAN_REQUEST") {
+                                        ErpTextField(qrRejQty, { qrRejQty = it }, "Rej Qty", modifier = Modifier.weight(1f))
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                ErpSearchableDropdownField("Operator", qrOperator, operatorOptions, { qrOperator = it }, allowCustom = true, testTag = "qr_operator_picker")
+                                Spacer(Modifier.height(8.dp))
+                                ErpSearchableDropdownField("Machine", qrMachine, machineOptions, { qrMachine = it }, allowCustom = true, testTag = "qr_machine_picker")
+                                Spacer(Modifier.height(8.dp))
+                                ErpSearchableDropdownField("Rejection / Idle Reason", qrReason, reasonOptions, { qrReason = it }, allowCustom = true, testTag = "qr_reason_picker")
+                                Spacer(Modifier.height(8.dp))
+                                ErpTextField(qrRemark, { qrRemark = it }, "Shop-Floor Remark")
+                                if (canWrite) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Button(
+                                        onClick = {
+                                            val ok = qrOkQty.toDoubleOrNull() ?: 0.0
+                                            val rej = qrRejQty.toDoubleOrNull() ?: 0.0
+                                            if (qrActionTab == "CHALLAN_REQUEST") {
+                                                viewModel.recordStageLogAndAdvance(
+                                                    prc = selectedPrc,
+                                                    actionType = "CHALLAN_REQUEST",
+                                                    acceptedQty = ok,
+                                                    rejectedQty = 0.0,
+                                                    nextStage = qrNextStage,
+                                                    operatorName = qrOperator,
+                                                    machineName = qrMachine.ifBlank { "Outsource Request" },
+                                                    remark = qrRemark.ifBlank { "Challan Request for $qrStage" },
+                                                    shiftName = qrShift,
+                                                    stageNameOverride = qrStage
+                                                )
+                                                prefillChallanPrc = selectedPrc
+                                                editingChallan = null
+                                                showChallanDialog = true
+                                            } else {
+                                                val parts = qrReason.split(" - ")
+                                                val rCode = if (parts.size > 1) parts[0].trim() else ""
+                                                val rText = if (parts.size > 1) parts.drop(1).joinToString(" - ").trim() else qrReason.trim()
+                                                viewModel.recordStageLogAndAdvance(
+                                                    prc = selectedPrc,
+                                                    actionType = qrActionTab,
+                                                    acceptedQty = ok,
+                                                    rejectedQty = rej,
+                                                    nextStage = if (qrActionTab == "MOVEMENT") qrNextStage else selectedPrc.currentStage,
+                                                    operatorName = qrOperator,
+                                                    machineName = qrMachine,
+                                                    remark = qrRemark,
+                                                    shiftName = qrShift,
+                                                    reasonCode = rCode,
+                                                    reasonText = rText,
+                                                    stageNameOverride = qrStage
+                                                )
+                                                qrRemark = ""
+                                                qrReason = ""
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("qr_submit_btn"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                                    ) {
+                                        Text(
+                                            when (qrActionTab) {
+                                                "ACCEPT" -> "Accept Batch"
+                                                "ADD_LOG" -> "Save Production Log"
+                                                "CHALLAN_REQUEST" -> "Request & Open Outsource Challan"
+                                                else -> "Record Stage Movement"
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val matchingLogs = processLogs.filter {
+                        selectedPrc == null || it.prcId == selectedPrc.id || it.prcNo.equals(selectedPrc.prcNo, true)
+                    }
+                    item {
+                        Text(
+                            "Process Transaction History (${matchingLogs.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    items(matchingLogs, key = { it.id }) { log ->
+                        GvplCard {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${log.prcNo} • ${log.logDate}", style = MonoCodeStyle, fontWeight = FontWeight.Bold)
+                                StatusBadge(log.actionType, BadgeTone.INFO)
+                            }
+                            KeyValueLine("Stage", "${log.stageName}${if (log.nextStage.isNotBlank() && log.nextStage != log.stageName) " → ${log.nextStage}" else ""}")
+                            KeyValueLine("OK / Rej", "${log.acceptedQty.toInt()} OK / ${log.rejectedQty.toInt()} Rej")
+                            if (log.operatorName.isNotBlank() || log.machineName.isNotBlank()) {
+                                KeyValueLine("By", listOf(log.operatorName, log.machineName, log.shiftName).filter { it.isNotBlank() }.joinToString(" • "))
+                            }
+                            if (log.reasonText.isNotBlank() || log.remark.isNotBlank()) {
+                                KeyValueLine("Note", listOf(log.reasonCode, log.reasonText, log.remark).filter { it.isNotBlank() }.joinToString(" — "))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------------- 6. OUTSOURCE (JOB WORK CHALLANS — GST SEC 143) ----------------
+            "OUTSOURCE" -> {
+                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                    FilterChipStrip(
+                        options = listOf(
+                            "PENDING" to "Pending (${outsourceChallans.count { it.status != "COMPLETED" }})",
+                            "COMPLETED" to "Completed (${outsourceChallans.count { it.status == "COMPLETED" }})"
+                        ),
+                        selectedKey = outsourceTab,
+                        onSelect = { outsourceTab = it },
+                        testTagPrefix = "outsource_tab"
+                    )
+                }
+                val filtered = remember(outsourceChallans, outsourceTab, searchQuery) {
+                    outsourceChallans.filter { c ->
+                        (if (outsourceTab == "COMPLETED") c.status == "COMPLETED" else c.status != "COMPLETED") &&
+                            (searchQuery.isBlank() ||
+                                c.challanNo.contains(searchQuery, true) ||
+                                c.vendorName.contains(searchQuery, true) ||
+                                c.prcNo.contains(searchQuery, true) ||
+                                c.productName.contains(searchQuery, true))
+                    }
+                }
+                LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (filtered.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No ${outsourceTab.lowercase().replaceFirstChar { it.uppercase() }} Outsource Challans",
+                                subtitle = "Tap + Add Challan to issue a 2-page GST Section 143 Job Work Delivery Challan."
+                            )
+                        }
+                    }
+                    items(filtered, key = { it.id }) { vc ->
+                        GvplCard(modifier = Modifier.testTag("challan_card_${vc.challanNo}")) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(vc.challanNo, style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold), color = GvplRoyalBlue)
+                                StatusBadge(vc.status, if (vc.status == "COMPLETED") BadgeTone.SUCCESS else BadgeTone.WARNING)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(vc.vendorName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            KeyValueLine("PRC / Item", "${vc.prcNo} • ${vc.productName}")
+                            KeyValueLine("Process / Date", "${vc.processName} • ${vc.challanDate}")
+                            KeyValueLine("Qty (OK/Rej/Pend)", "Sent ${vc.challanQty.toInt()} | ${vc.okQty.toInt()} OK / ${vc.rejQty.toInt()} Rej / ${vc.pendingQty.toInt()} Pend")
+                            KeyValueLine("Approx Value", "₹${ErpFormatters.qty(vc.materialValue)} • HSN ${vc.hsnCode.ifBlank { "73261990" }}")
+                            Spacer(Modifier.height(8.dp))
+                            HorizontalDivider()
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (canWrite && vc.status != "COMPLETED") {
+                                    Button(
+                                        onClick = { receiveChallan = vc },
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(GvplIcons.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Inward")
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
+                                IconButton(
+                                    onClick = {
+                                        val vendorParty = parties.firstOrNull { it.companyName.equals(vc.vendorName, true) }
+                                        val itemMatch = itemsList.firstOrNull { it.itemName.equals(vc.productName, true) }
+                                        val html = PrintAndExportService.buildOutsourceChallanHtml(company, vc, vendorParty, itemMatch)
+                                        PrintAndExportService.printHtmlDocument(context, "Challan_${vc.challanNo}", html)
+                                    }
+                                ) {
+                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print 2-Page GST Sec 143 Challan", tint = GvplRoyalBlue)
+                                }
+                                if (canWrite) {
+                                    IconButton(onClick = {
+                                        editingChallan = vc
+                                        prefillChallanPrc = null
+                                        showChallanDialog = true
+                                    }) {
+                                        Icon(GvplIcons.EditPen, contentDescription = "Edit Challan", tint = WarmAmber)
+                                    }
+                                }
+                                if (isAdmin) {
+                                    IconButton(onClick = { viewModel.deleteRecord("outsource_challans", vc.id, vc.challanNo) }) {
+                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete Challan", tint = MutedCrimson)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------------- 7. PROCESS MASTER ----------------
+            "PROCESS" -> {
+                val filtered = remember(processRecords, searchQuery) {
+                    processRecords.filter {
+                        searchQuery.isBlank() || it.name.contains(searchQuery, true) || it.code.contains(searchQuery, true)
+                    }
+                }
+                LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (filtered.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No Processes Configured",
+                                subtitle = "Tap GVPL Defaults to load all 18 GVPL manufacturing stages or + Add Process."
+                            )
+                        }
+                    }
+                    items(filtered, key = { it.id }) { proc ->
+                        GvplCard {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("${proc.code} — ${proc.name}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Type: ${proc.category.ifBlank { "Other" }} • Line Inspection: ${if (proc.flagA) "Yes" else "No"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = t.textSecondary
+                                    )
+                                    if (proc.subtitle.isNotBlank()) {
+                                        Text(proc.subtitle, style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+                                    }
+                                }
+                                if (canWrite) {
+                                    IconButton(onClick = {
+                                        editingProcess = proc
+                                        showProcessDialog = true
+                                    }) {
+                                        Icon(GvplIcons.EditPen, contentDescription = "Edit Process", tint = WarmAmber)
+                                    }
+                                }
+                                if (isAdmin) {
+                                    IconButton(onClick = { viewModel.deleteRecord("config_masters", proc.id, proc.name) }) {
+                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete Process", tint = MutedCrimson)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------------- 8. REASON MASTER (4 TABS) ----------------
+            "REASON_MASTER" -> {
+                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                    FilterChipStrip(
+                        options = listOf(
+                            "REJECTION_REASON" to "Rejection (${configMasters.count { it.masterType == "REJECTION_REASON" }})",
+                            "IDLE_REASON" to "Idle (${configMasters.count { it.masterType == "IDLE_REASON" }})",
+                            "REWORK_REASON" to "Rework (${configMasters.count { it.masterType == "REWORK_REASON" }})",
+                            "NON_FEASIBILITY_REASON" to "Non Feasibility (${configMasters.count { it.masterType == "NON_FEASIBILITY_REASON" }})"
+                        ),
+                        selectedKey = reasonTab,
+                        onSelect = { reasonTab = it },
+                        testTagPrefix = "reason_tab"
+                    )
+                }
+                val filtered = remember(configMasters, reasonTab, searchQuery) {
+                    configMasters
+                        .filter { it.masterType == reasonTab }
+                        .filter { searchQuery.isBlank() || it.name.contains(searchQuery, true) || it.code.contains(searchQuery, true) }
+                        .sortedBy { it.code }
+                }
+                LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (filtered.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No Reasons Found",
+                                subtitle = "Tap GVPL Defaults to load all standard GVPL rejection, idle, rework & non-feasibility reasons."
+                            )
+                        }
+                    }
+                    items(filtered, key = { it.id }) { rsn ->
+                        GvplCard {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(rsn.code, style = MonoCodeStyle, color = GvplRoyalBlue, fontWeight = FontWeight.Bold)
+                                    Text(rsn.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                                }
+                                if (canWrite) {
+                                    IconButton(onClick = {
+                                        editingReason = rsn
+                                        showReasonDialog = true
+                                    }) {
+                                        Icon(GvplIcons.EditPen, contentDescription = "Edit Reason", tint = WarmAmber)
+                                    }
+                                }
+                                if (isAdmin) {
+                                    IconButton(onClick = { viewModel.deleteRecord("config_masters", rsn.id, rsn.name) }) {
+                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete Reason", tint = MutedCrimson)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    if (showAdd || editingVc != null) {
-        val base = editingVc ?: OutsourceChallanRecord(
-            challanNo = "VC/26-27/${101 + challans.size}",
-            challanDate = viewModel.todayStr(),
-            deliveryDate = viewModel.todayStr(),
-            vendorName = parties.firstOrNull { it.partyType == "VENDOR" }?.companyName ?: "",
-            prcNo = prcs.firstOrNull()?.prcNo ?: "",
-            productName = prcs.firstOrNull()?.productName ?: "",
-            batchNo = prcs.firstOrNull()?.batchNo ?: ""
-        )
-        OutsourceFormDialog(
-            initial = base,
-            vendors = parties.filter { it.partyType == "VENDOR" }.map { it.companyName },
-            prcNos = prcs.map { it.prcNo },
-            onDismiss = {
-                showAdd = false
-                editingVc = null
-            },
-            onSave = {
-                viewModel.saveOutsourceChallan(it)
-                showAdd = false
-                editingVc = null
+    // ---------------- DIALOGS ----------------
+    if (showPrcDialog) {
+        PrcEditorDialog(
+            initial = editingPrc,
+            nextPrcNo = ProductionCatalog.nextPrcNumber(prcs, fy),
+            today = today,
+            itemsList = itemsList,
+            parties = parties,
+            stageOptions = stageOptions,
+            onDismiss = { showPrcDialog = false },
+            onSave = { prc ->
+                viewModel.savePrc(prc)
+                showPrcDialog = false
             }
         )
     }
-}
 
-@Composable
-private fun OutsourceFormDialog(
-    initial: OutsourceChallanRecord,
-    vendors: List<String>,
-    prcNos: List<String>,
-    onDismiss: () -> Unit,
-    onSave: (OutsourceChallanRecord) -> Unit
-) {
-    var challanNo by remember { mutableStateOf(initial.challanNo) }
-    var challanDate by remember { mutableStateOf(initial.challanDate) }
-    var vendorName by remember { mutableStateOf(initial.vendorName) }
-    var prcNo by remember { mutableStateOf(initial.prcNo) }
-    var productName by remember { mutableStateOf(initial.productName) }
-    var processName by remember { mutableStateOf(initial.processName) }
-    var batchNo by remember { mutableStateOf(initial.batchNo) }
-    var challanQty by remember { mutableStateOf(if (initial.challanQty == 0.0) "" else initial.challanQty.toString()) }
-    var okQty by remember { mutableStateOf(initial.okQty.toString()) }
-    var rejQty by remember { mutableStateOf(initial.rejQty.toString()) }
-    var wpReturnQty by remember { mutableStateOf(initial.wpReturnQty.toString()) }
-    var rate by remember { mutableStateOf(initial.rate.toString()) }
-    var matWt by remember { mutableStateOf(initial.materialWeight.toString()) }
-    var matPrice by remember { mutableStateOf(initial.materialPrice.toString()) }
-    var preCost by remember { mutableStateOf(initial.preProcessCost.toString()) }
-    var transport by remember { mutableStateOf(initial.transportName) }
-    var vehicleNo by remember { mutableStateOf(initial.vehicleNo) }
-
-    ErpFormDialog(
-        title = if (initial.id.isBlank()) "Create Outsource Challan" else "Update Challan / Return",
-        onDismiss = onDismiss,
-        confirmEnabled = challanNo.isNotBlank() && vendorName.isNotBlank(),
-        onConfirm = {
-            onSave(
-                initial.copy(
-                    challanNo = challanNo.trim(),
-                    challanDate = challanDate.trim(),
-                    vendorName = vendorName.trim(),
-                    prcNo = prcNo.trim(),
-                    productName = productName.trim(),
-                    processName = processName,
-                    batchNo = batchNo.trim(),
-                    challanQty = challanQty.toDoubleOrNull() ?: 0.0,
-                    okQty = okQty.toDoubleOrNull() ?: 0.0,
-                    rejQty = rejQty.toDoubleOrNull() ?: 0.0,
-                    wpReturnQty = wpReturnQty.toDoubleOrNull() ?: 0.0,
-                    rate = rate.toDoubleOrNull() ?: 0.0,
-                    materialWeight = matWt.toDoubleOrNull() ?: 0.0,
-                    materialPrice = matPrice.toDoubleOrNull() ?: 0.0,
-                    preProcessCost = preCost.toDoubleOrNull() ?: 0.0,
-                    transportName = transport.trim(),
-                    vehicleNo = vehicleNo.trim()
-                )
-            )
-        }
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(challanNo, { challanNo = it }, "VC No. *", modifier = Modifier.weight(1f))
-            ErpTextField(challanDate, { challanDate = it }, "Date", modifier = Modifier.weight(1f))
-        }
-        if (vendors.isNotEmpty()) {
-            ErpDropdownField("Select Vendor", vendorName, vendors, { vendorName = it })
-        }
-        ErpTextField(vendorName, { vendorName = it }, "Jobwork Vendor Name *")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (prcNos.isNotEmpty()) {
-                ErpDropdownField("PRC No.", prcNo, prcNos, { prcNo = it }, modifier = Modifier.weight(1f))
-            } else {
-                ErpTextField(prcNo, { prcNo = it }, "PRC No.", modifier = Modifier.weight(1f))
+    if (showChallanDialog) {
+        OutsourceChallanEditorDialog(
+            initial = editingChallan,
+            prefillPrc = prefillChallanPrc,
+            nextChallanNo = ProductionCatalog.nextOutsourceChallanNumber(outsourceChallans, fy),
+            today = today,
+            parties = parties,
+            prcs = prcs,
+            itemsList = itemsList,
+            configMasters = configMasters,
+            stageOptions = stageOptions,
+            onDismiss = { showChallanDialog = false },
+            onSave = { vc ->
+                viewModel.saveOutsourceChallan(vc)
+                showChallanDialog = false
             }
-            ErpTextField(batchNo, { batchNo = it }, "Batch No.", modifier = Modifier.weight(1f))
+        )
+    }
+
+    receiveChallan?.let { vc ->
+        ReceiveJobworkDialog(
+            challan = vc,
+            stageOptions = stageOptions,
+            onDismiss = { receiveChallan = null },
+            onConfirm = { ok, rej, wp, nextProc, wtBefore, scrap, lost, wtAfter, rem ->
+                viewModel.receiveOutsourceJobwork(
+                    vc = vc,
+                    addOkQty = ok,
+                    addRejQty = rej,
+                    addWpReturnQty = wp,
+                    nextProcess = nextProc,
+                    netWeightBefore = wtBefore,
+                    scrapWeight = scrap,
+                    processLost = lost,
+                    netWeightAfter = wtAfter,
+                    remark = rem
+                )
+                receiveChallan = null
+            }
+        )
+    }
+
+    if (showProcessDialog) {
+        val nextCode = "PRC-${String.format(java.util.Locale.US, "%02d", processRecords.size + 1)}"
+        ProcessMasterDialog(
+            initial = editingProcess,
+            nextCode = nextCode,
+            onDismiss = { showProcessDialog = false },
+            onSave = { rec ->
+                viewModel.saveConfigMaster(rec)
+                showProcessDialog = false
+            }
+        )
+    }
+
+    if (showReasonDialog) {
+        val prefix = when (reasonTab) {
+            "REJECTION_REASON" -> "RJ"
+            "IDLE_REASON" -> "ID"
+            "REWORK_REASON" -> "RW"
+            else -> "NF"
         }
-        ErpTextField(productName, { productName = it }, "Product / Valve Part")
-        ErpDropdownField("Outsource Process", processName, ErpConstants.PROCESS_STAGES, { processName = it })
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(challanQty, { challanQty = it }, "Challan Qty", modifier = Modifier.weight(1f))
-            ErpTextField(okQty, { okQty = it }, "OK Recv", modifier = Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(rejQty, { rejQty = it }, "Rej Qty", modifier = Modifier.weight(1f))
-            ErpTextField(wpReturnQty, { wpReturnQty = it }, "W.P. Return", modifier = Modifier.weight(1f))
-            ErpTextField(rate, { rate = it }, "Job Rate", modifier = Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(matWt, { matWt = it }, "Mat Wt (kg)", modifier = Modifier.weight(1f))
-            ErpTextField(matPrice, { matPrice = it }, "Mat Price", modifier = Modifier.weight(1f))
-            ErpTextField(preCost, { preCost = it }, "Pre-Proc", modifier = Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(transport, { transport = it }, "Transport", modifier = Modifier.weight(1f))
-            ErpTextField(vehicleNo, { vehicleNo = it }, "Vehicle No.", modifier = Modifier.weight(1f))
-        }
+        val count = configMasters.count { it.masterType == reasonTab }
+        ReasonMasterDialog(
+            initial = editingReason,
+            defaultType = reasonTab,
+            nextCode = "$prefix - ${String.format(java.util.Locale.US, "%03d", count + 1)}",
+            onDismiss = { showReasonDialog = false },
+            onSave = { rec ->
+                viewModel.saveConfigMaster(rec)
+                showReasonDialog = false
+            }
+        )
     }
 }

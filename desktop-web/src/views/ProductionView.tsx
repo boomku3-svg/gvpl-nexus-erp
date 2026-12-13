@@ -1,0 +1,1495 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowRightLeft,
+  CheckCircle2,
+  ClipboardCheck,
+  Database,
+  Edit2,
+  Factory,
+  PauseCircle,
+  PlayCircle,
+  Plus,
+  Printer,
+  QrCode,
+  Search,
+  ShoppingCart,
+  Trash2,
+  Truck,
+  XCircle,
+} from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import {
+  DataGrid,
+  Field,
+  SaveActionButton,
+  SelectField,
+  StatusBadge,
+  type ColumnDef,
+} from '../components/UiPrimitives';
+import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
+import { exportToCsv, todayIsoDate } from '../lib/csv';
+import { openOfficialOutsourceChallanPrint, openOfficialPrcPrint } from '../lib/gvplPrintBrand';
+import {
+  computeMrpRows,
+  computeOrderDemandRows,
+  computeStageBoardCards,
+  GVPL_STAGE_ORDER,
+  type MrpForecastRow,
+  type OrderDemandRow,
+} from '../data/productionCatalog';
+import {
+  OutsourceChallanModal,
+  PrcEditorModal,
+  ProcessMasterModal,
+  ReasonMasterModal,
+  ReceiveJobworkModal,
+  type PrcModalPrefill,
+  type ReasonCategoryKey,
+} from './ProductionModals';
+import {
+  FIRESTORE_COLLECTIONS,
+  PRODUCTION_SECTIONS,
+  type ConfigMasterRecord,
+  type OutsourceChallanRecord,
+  type PrcRecord,
+  type ProcessLogRecord,
+} from '../types/erp';
+
+type SopStatusTab = 'PLANNING' | 'IN_PROGRESS' | 'COMPLETED' | 'ON_HOLD' | 'SHORT_CLOSED';
+type QrWorkbenchTab = 'ACCEPT' | 'ADD_LOG' | 'CHALLAN_REQUEST' | 'MOVEMENT';
+
+export const ProductionView: React.FC = () => {
+  const {
+    productionSubSection,
+    setProductionSubSection,
+    setDestination,
+    setPurchaseSubSection,
+    items,
+    parties,
+    employees,
+    configMasters,
+    purchaseDocs,
+    storeTxns,
+    prcOrders,
+    processLogs,
+    outsourceChallans,
+    qcRecords,
+    companyInfo,
+    financialYear,
+    currentMember,
+    user,
+    isAdmin,
+    canWrite,
+    saveRecord,
+    deleteRecord,
+    seedProductionDefaults,
+    notify,
+  } = useErp();
+
+  const [seeding, setSeeding] = useState(false);
+
+  // Modal states
+  const [prcModalOpen, setPrcModalOpen] = useState(false);
+  const [editingPrc, setEditingPrc] = useState<PrcRecord | null>(null);
+  const [prcPrefill, setPrcPrefill] = useState<PrcModalPrefill | null>(null);
+
+  const [challanModalOpen, setChallanModalOpen] = useState(false);
+  const [editingChallan, setEditingChallan] = useState<OutsourceChallanRecord | null>(null);
+  const [challanPrefillPrc, setChallanPrefillPrc] = useState<PrcRecord | null>(null);
+  const [receiveChallan, setReceiveChallan] = useState<OutsourceChallanRecord | null>(null);
+
+  const [processModalOpen, setProcessModalOpen] = useState(false);
+  const [editingProcess, setEditingProcess] = useState<ConfigMasterRecord | null>(null);
+
+  const [reasonModalOpen, setReasonModalOpen] = useState(false);
+  const [editingReason, setEditingReason] = useState<ConfigMasterRecord | null>(null);
+  const [reasonTab, setReasonTab] = useState<ReasonCategoryKey>('REJECTION_REASON');
+
+  // SOP Desk filters
+  const [sopTab, setSopTab] = useState<SopStatusTab>('PLANNING');
+  const [sopRouteFilter, setSopRouteFilter] = useState<'ALL' | 'REGULAR' | 'REWORK'>('ALL');
+
+  // Outsource tab
+  const [outsourceTab, setOutsourceTab] = useState<'PENDING' | 'COMPLETED'>('PENDING');
+
+  // Production Log Stage filter & QR Workbench state
+  const [selectedStageFilter, setSelectedStageFilter] = useState<string>('ALL');
+  const [qrTab, setQrTab] = useState<QrWorkbenchTab>('ADD_LOG');
+  const [qrPrcQuery, setQrPrcQuery] = useState('');
+  const [selectedPrcId, setSelectedPrcId] = useState<string>('');
+  const [qrLogDate, setQrLogDate] = useState(todayIsoDate());
+  const [qrStage, setQrStage] = useState('Cutting');
+  const [qrNextStage, setQrNextStage] = useState('Forging');
+  const [qrAcceptedQty, setQrAcceptedQty] = useState('10');
+  const [qrRejectedQty, setQrRejectedQty] = useState('0');
+  const [qrOperator, setQrOperator] = useState('');
+  const [qrMachine, setQrMachine] = useState('');
+  const [qrShift, setQrShift] = useState('DAY SHIFT');
+  const [qrReason, setQrReason] = useState('');
+  const [qrRemark, setQrRemark] = useState('');
+  const [qrSaving, setQrSaving] = useState(false);
+
+  // Derived data across modules
+  const orderDemandRows = useMemo(() => computeOrderDemandRows(items, prcOrders), [items, prcOrders]);
+  const mrpRows = useMemo(
+    () => computeMrpRows(items, prcOrders, purchaseDocs, storeTxns),
+    [items, prcOrders, purchaseDocs, storeTxns]
+  );
+  const stageCards = useMemo(
+    () => computeStageBoardCards(configMasters, prcOrders, qcRecords),
+    [configMasters, prcOrders, qcRecords]
+  );
+
+  const processList = useMemo(() => {
+    const rows = configMasters.filter((c) => c.masterType === 'PROCESS_STAGE');
+    return rows.sort((a, b) => a.code.localeCompare(b.code));
+  }, [configMasters]);
+
+  const stageNames = useMemo(() => {
+    const custom = processList.filter((p) => p.status === 'ACTIVE').map((p) => p.name);
+    return Array.from(new Set([...GVPL_STAGE_ORDER, ...custom]));
+  }, [processList]);
+
+  const reasonRows = useMemo(
+    () => configMasters.filter((c) => c.masterType === reasonTab).sort((a, b) => a.code.localeCompare(b.code)),
+    [configMasters, reasonTab]
+  );
+
+  const rejectionReasonOptions = useMemo<SearchableOption[]>(() => {
+    return configMasters
+      .filter((c) => c.masterType === 'REJECTION_REASON' && c.status === 'ACTIVE')
+      .map((c) => ({ value: `${c.code} - ${c.name}`, label: `${c.code} — ${c.name}`, badge: c.code }));
+  }, [configMasters]);
+
+  const operatorOptions = useMemo<SearchableOption[]>(() => {
+    return employees
+      .filter((e) => e.active)
+      .map((e) => ({ value: e.name, label: e.name, sublabel: `${e.department} • ${e.designation}`, badge: e.empCode }));
+  }, [employees]);
+
+  const machineOptions = useMemo<SearchableOption[]>(() => {
+    const fromMaster: SearchableOption[] = configMasters
+      .filter((c) => c.masterType === 'MACHINE' && c.status === 'ACTIVE')
+      .map((c) => ({ value: c.name, label: c.name, sublabel: c.category || 'Machine Master', badge: c.code }));
+    const fromItems: SearchableOption[] = items
+      .filter((i) => i.category.toLowerCase().includes('machin'))
+      .map((m) => ({ value: m.itemName, label: m.itemName, sublabel: m.category || m.makeBrand, badge: m.itemCode }));
+    const seen = new Set<string>();
+    return [...fromMaster, ...fromItems].filter((opt) => {
+      const k = opt.value.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }, [configMasters, items]);
+
+  const shiftOptions = useMemo(() => {
+    const s = configMasters.filter((c) => c.masterType === 'SHIFT' && c.status === 'ACTIVE').map((c) => c.name);
+    return s.length ? s : ['DAY SHIFT', 'NIGHT SHIFT', 'GENERAL SHIFT'];
+  }, [configMasters]);
+
+  const filteredSopPrcs = useMemo(() => {
+    return prcOrders.filter((p) => {
+      if (p.status !== sopTab) return false;
+      if (sopRouteFilter === 'REWORK') return (p.prcType || 'REGULAR') === 'REWORK';
+      if (sopRouteFilter === 'REGULAR') return (p.prcType || 'REGULAR') !== 'REWORK';
+      return true;
+    });
+  }, [prcOrders, sopTab, sopRouteFilter]);
+
+  const filteredOutsource = useMemo(() => {
+    return outsourceChallans.filter((c) => (outsourceTab === 'COMPLETED' ? c.status === 'COMPLETED' : c.status !== 'COMPLETED'));
+  }, [outsourceChallans, outsourceTab]);
+
+  // Active PRC for QR Workbench
+  const qrCandidatePrcs = useMemo(() => {
+    const q = qrPrcQuery.trim().toLowerCase();
+    return prcOrders.filter((p) => {
+      if (p.status === 'SHORT_CLOSED') return false;
+      if (selectedStageFilter !== 'ALL' && p.currentStage.toLowerCase() !== selectedStageFilter.toLowerCase()) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.prcNo.toLowerCase().includes(q) ||
+        p.productName.toLowerCase().includes(q) ||
+        (p.batchNo || '').toLowerCase().includes(q) ||
+        (p.customerName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [prcOrders, qrPrcQuery, selectedStageFilter]);
+
+  const activeQrPrc = useMemo(() => {
+    return (
+      prcOrders.find((p) => p.id === selectedPrcId) ||
+      qrCandidatePrcs[0] ||
+      null
+    );
+  }, [prcOrders, selectedPrcId, qrCandidatePrcs]);
+
+  const activePrcLogs = useMemo(() => {
+    if (!activeQrPrc) return processLogs.slice(0, 20);
+    return processLogs.filter(
+      (l) => l.prcId === activeQrPrc.id || l.prcNo.toLowerCase() === activeQrPrc.prcNo.toLowerCase()
+    );
+  }, [processLogs, activeQrPrc]);
+
+  // Helpers: 1-click Create PRC & 1-click Raise PR (Purchase Indent)
+  const openCreatePrc = (prefill?: PrcModalPrefill) => {
+    setEditingPrc(null);
+    setPrcPrefill(prefill || null);
+    setPrcModalOpen(true);
+  };
+
+  const handleRaisePurchaseIndent = async (row: MrpForecastRow) => {
+    if (!canWrite) {
+      notify('Write access required to raise a Purchase Indent.', 'error');
+      return;
+    }
+    const existingIndents = purchaseDocs.filter((d) => d.docType === 'INDENT');
+    const nextIdx = existingIndents.length + 1;
+    const indentNo = `PR/${financialYear}/${String(nextIdx).padStart(3, '0')}`;
+    const orderQty = row.netShortage > 0 ? row.netShortage : Math.max(1, row.demand || 10);
+    const rate = row.price || 0;
+    const subTotal = Number((orderQty * rate).toFixed(2));
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+        null,
+        {
+          docType: 'INDENT',
+          docNo: indentNo,
+          docDate: todayIsoDate(),
+          deliveryDate: todayIsoDate(),
+          partyName: 'MRP AUTO INDENT',
+          gstin: '',
+          refNo: row.itemCode || 'MRP',
+          refDate: todayIsoDate(),
+          indentRefNo: indentNo,
+          deliveryAddress: companyInfo?.deliveryAddress || companyInfo?.address || '',
+          deliveryPincode: companyInfo?.deliveryPincode || companyInfo?.pincode || '',
+          itemName: row.itemName,
+          uom: row.uom || 'NOS',
+          orderQty,
+          receiveQty: 0,
+          pendingQty: orderQty,
+          rate,
+          discount: 0,
+          cgstPercent: 9,
+          sgstPercent: 9,
+          igstPercent: 0,
+          tcsPercent: 0,
+          tcsAmount: 0,
+          tdsPercent: 0,
+          tdsAmount: 0,
+          roundOff: 0,
+          subTotal,
+          netAmount: Number((subTotal * 1.18).toFixed(2)),
+          leadTimeDays: 7,
+          moq: 1,
+          quotNo: '',
+          quotDate: '',
+          feasible: true,
+          quotRemark: '',
+          termsText: 'Raised automatically from Production MRP shortage.',
+          status: 'PENDING',
+          lineItemsText: `${row.itemName} | ${orderQty} ${row.uom || 'NOS'} @ ${rate}`,
+          remark: `MRP Shortage Indent (Avail: ${row.availableStock}, Demand: ${row.demand})`,
+          createdByName: currentMember?.displayName || user?.displayName || 'GVPL',
+          updatedByName: currentMember?.displayName || user?.displayName || 'GVPL',
+        },
+        'Purchase Indent',
+        indentNo
+      );
+      notify(`Raised Purchase Indent ${indentNo} for ${row.itemName} (${orderQty} ${row.uom}).`, 'success');
+    } catch {
+      // handled by saveRecord
+    }
+  };
+
+  const handlePrcLifecycle = async (prc: PrcRecord, nextStatus: PrcRecord['status']) => {
+    if (!canWrite) return;
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PRCS,
+        prc.id,
+        {
+          ...prc,
+          status: nextStatus,
+          completedQty: nextStatus === 'COMPLETED' ? Math.max(prc.completedQty, prc.qty) : prc.completedQty,
+        },
+        'Production SOP',
+        `${prc.prcNo} -> ${nextStatus}`
+      );
+    } catch {
+      // handled by saveRecord
+    }
+  };
+
+  const handleSelectQrPrc = (prc: PrcRecord) => {
+    setSelectedPrcId(prc.id);
+    setQrStage(prc.currentStage || 'Cutting');
+    const idx = stageNames.findIndex((s) => s.toLowerCase() === (prc.currentStage || '').toLowerCase());
+    setQrNextStage(idx >= 0 && idx < stageNames.length - 1 ? stageNames[idx + 1] : 'Final Inspection');
+    setQrAcceptedQty(String(Math.max(1, (prc.qty || 0) - (prc.completedQty || 0))));
+    setQrRejectedQty('0');
+  };
+
+  const handleSubmitQrAction = async () => {
+    if (!activeQrPrc || !canWrite || qrSaving) return;
+    const acc = Math.max(0, Number(qrAcceptedQty) || 0);
+    const rej = Math.max(0, Number(qrRejectedQty) || 0);
+    if (acc + rej <= 0) {
+      notify('Enter an Accepted or Rejected quantity greater than 0.', 'error');
+      return;
+    }
+
+    if (qrTab === 'CHALLAN_REQUEST') {
+      // Log challan request & open Outsource Add Challan prefilled!
+      setQrSaving(true);
+      try {
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.PROCESS_LOGS,
+          null,
+          {
+            prcId: activeQrPrc.id,
+            prcNo: activeQrPrc.prcNo,
+            productName: activeQrPrc.productName,
+            batchNo: activeQrPrc.batchNo || '',
+            stageName: qrStage,
+            processFrom: activeQrPrc.currentStage,
+            nextStage: qrNextStage,
+            actionType: 'CHALLAN_REQUEST',
+            logDate: qrLogDate || todayIsoDate(),
+            acceptedQty: acc,
+            rejectedQty: 0,
+            pendingQty: Math.max(0, activeQrPrc.qty - activeQrPrc.completedQty),
+            operatorName: qrOperator || currentMember?.displayName || 'Operator',
+            machineName: qrMachine || 'Outsource Request',
+            shiftName: qrShift,
+            reasonCode: '',
+            reasonText: '',
+            remark: qrRemark.trim() || `Challan request for ${qrStage}`,
+          },
+          'Production QR Log',
+          `${activeQrPrc.prcNo} Challan Req`
+        );
+        setChallanPrefillPrc(activeQrPrc);
+        setEditingChallan(null);
+        setChallanModalOpen(true);
+      } finally {
+        setQrSaving(false);
+      }
+      return;
+    }
+
+    setQrSaving(true);
+    try {
+      const reasonParts = qrReason.split(' - ');
+      const rCode = reasonParts.length > 1 ? reasonParts[0].trim() : '';
+      const rText = reasonParts.length > 1 ? reasonParts.slice(1).join(' - ').trim() : qrReason.trim();
+
+      const nextStageValue = qrTab === 'MOVEMENT' ? qrNextStage : activeQrPrc.currentStage;
+      const newCompleted =
+        qrTab === 'ADD_LOG' || (qrTab === 'MOVEMENT' && nextStageValue === 'Final Inspection')
+          ? Math.min(activeQrPrc.qty, Number(((activeQrPrc.completedQty || 0) + acc).toFixed(3)))
+          : activeQrPrc.completedQty;
+      const newRejected = Number(((activeQrPrc.rejectedQty || 0) + rej).toFixed(3));
+      const pendingQty = Math.max(0, Number((activeQrPrc.qty - newCompleted - newRejected).toFixed(3)));
+
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PROCESS_LOGS,
+        null,
+        {
+          prcId: activeQrPrc.id,
+          prcNo: activeQrPrc.prcNo,
+          productName: activeQrPrc.productName,
+          batchNo: activeQrPrc.batchNo || '',
+          stageName: qrStage,
+          processFrom: activeQrPrc.currentStage,
+          nextStage: nextStageValue,
+          actionType: qrTab,
+          logDate: qrLogDate || todayIsoDate(),
+          acceptedQty: acc,
+          rejectedQty: rej,
+          pendingQty,
+          operatorName: qrOperator || currentMember?.displayName || 'Operator',
+          machineName: qrMachine || '',
+          shiftName: qrShift,
+          reasonCode: rCode,
+          reasonText: rText,
+          remark: qrRemark.trim(),
+        },
+        'Production QR Log',
+        `${activeQrPrc.prcNo} (${qrTab})`
+      );
+
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PRCS,
+        activeQrPrc.id,
+        {
+          ...activeQrPrc,
+          currentStage: nextStageValue,
+          completedQty: newCompleted,
+          rejectedQty: newRejected,
+          pendingQcQty:
+            qrTab === 'MOVEMENT' && nextStageValue === 'Final Inspection'
+              ? Number(((activeQrPrc.pendingQcQty || 0) + acc).toFixed(3))
+              : activeQrPrc.pendingQcQty,
+          stageStockQty: qrTab === 'ACCEPT' ? acc : Math.max(0, pendingQty),
+          status:
+            activeQrPrc.status === 'PLANNING'
+              ? 'IN_PROGRESS'
+              : pendingQty <= 0 && nextStageValue === 'Final Inspection'
+              ? 'COMPLETED'
+              : activeQrPrc.status,
+        },
+        'Production',
+        activeQrPrc.prcNo
+      );
+
+      // If moved to Final Inspection, auto-create a PENDING Final Inspection QC record!
+      if (qrTab === 'MOVEMENT' && nextStageValue === 'Final Inspection') {
+        const repNo = `QC/${financialYear}/${String(qcRecords.length + 1).padStart(3, '0')}`;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.QC_RECORDS,
+          null,
+          {
+            reportNo: repNo,
+            inspectionDate: qrLogDate || todayIsoDate(),
+            prcNo: activeQrPrc.prcNo,
+            batchNo: activeQrPrc.batchNo || '',
+            heatNo: activeQrPrc.heatNo || '',
+            productName: activeQrPrc.productName,
+            customerName: activeQrPrc.customerName || 'SELF',
+            testCategory: 'FINAL_INSPECTION',
+            testMethod: 'API 598 FINAL',
+            standardSpec: 'API 598 / ASME B16.34',
+            shellPressureBar: 207,
+            seatPressureBar: 152,
+            pneumaticPressureBar: 6,
+            holdTimeSec: 60,
+            inspectedQty: acc,
+            acceptedQty: 0,
+            rejectedQty: 0,
+            inspectorName: currentMember?.displayName || 'GVPL QC',
+            result: 'PENDING',
+            remarks: `Auto-queued from Production Movement (${activeQrPrc.prcNo})`,
+          },
+          'Quality & NDT',
+          repNo
+        );
+      }
+
+      setQrRemark('');
+      setQrReason('');
+      notify(`Recorded ${qrTab.replace('_', ' ')} for ${activeQrPrc.prcNo}.`, 'success');
+    } finally {
+      setQrSaving(false);
+    }
+  };
+
+  // ---------------- COLUMN DEFINITIONS ----------------
+  const demandCols: ColumnDef<OrderDemandRow>[] = [
+    { key: 'itemName', label: 'Product / Valve', accessor: (r) => r.itemName },
+    { key: 'itemCode', label: 'Code', mono: true, accessor: (r) => r.itemCode || '-' },
+    { key: 'totalDemand', label: 'Total Demand', align: 'right', accessor: (r) => r.totalDemand },
+    { key: 'mrpQty', label: 'MRP / Active PRC', align: 'right', accessor: (r) => r.mrpQty },
+    { key: 'prodFinish', label: 'Prod. Finish', align: 'right', accessor: (r) => r.prodFinish },
+    { key: 'rtdQty', label: 'RTD Stock', align: 'right', accessor: (r) => r.rtdQty },
+    {
+      key: 'shortageQty',
+      label: 'Shortage Qty',
+      align: 'right',
+      accessor: (r) => r.shortageQty,
+      render: (r) => (
+        <span className={`font-mono font-bold ${r.shortageQty > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+          {r.shortageQty}
+        </span>
+      ),
+    },
+  ];
+
+  const mrpCols: ColumnDef<MrpForecastRow>[] = [
+    { key: 'itemName', label: 'Item Name', accessor: (r) => r.itemName },
+    { key: 'itemType', label: 'Type', accessor: (r) => r.itemType.replace('_', ' ') },
+    { key: 'demand', label: 'Demand', align: 'right', accessor: (r) => r.demand },
+    { key: 'availableStock', label: 'Available Stock', align: 'right', accessor: (r) => r.availableStock },
+    { key: 'wipStock', label: 'WIP Stock', align: 'right', accessor: (r) => r.wipStock },
+    { key: 'prGenerated', label: 'PR Generated', align: 'right', accessor: (r) => r.prGenerated },
+    { key: 'pendingPo', label: 'Pending PO', align: 'right', accessor: (r) => r.pendingPo },
+    {
+      key: 'netShortage',
+      label: 'Net Shortage',
+      align: 'right',
+      accessor: (r) => r.netShortage,
+      render: (r) => (
+        <span className={`font-mono font-bold ${r.netShortage > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+          {r.netShortage} {r.uom}
+        </span>
+      ),
+    },
+  ];
+
+  const sopCols: ColumnDef<PrcRecord>[] = [
+    { key: 'prcNo', label: 'PRC No.', mono: true, accessor: (r) => r.prcNo },
+    { key: 'prcDate', label: 'PRC Date', mono: true, accessor: (r) => r.prcDate },
+    { key: 'customerName', label: 'Customer', accessor: (r) => r.customerName || 'SELF' },
+    { key: 'soNo', label: 'SO No. / Date', mono: true, accessor: (r) => [r.soNo, r.soDate].filter(Boolean).join(' ') || '-' },
+    { key: 'productName', label: 'Item / Valve Name', accessor: (r) => r.productName },
+    { key: 'batchNo', label: 'Batch / Heat', mono: true, accessor: (r) => [r.batchNo, r.heatNo].filter(Boolean).join(' / ') || '-' },
+    { key: 'currentStage', label: 'Current Stage', accessor: (r) => r.currentStage },
+    { key: 'qty', label: 'Progress', align: 'right', accessor: (r) => `${r.completedQty} / ${r.qty}` },
+    { key: 'remark', label: 'Remark', accessor: (r) => r.remark || r.instruction || '-' },
+  ];
+
+  const outsourceCols: ColumnDef<OutsourceChallanRecord>[] = [
+    { key: 'challanNo', label: 'Challan No.', mono: true, accessor: (r) => r.challanNo },
+    { key: 'challanDate', label: 'Challan Date', mono: true, accessor: (r) => r.challanDate },
+    { key: 'vendorName', label: 'Vendor Name', accessor: (r) => r.vendorName },
+    { key: 'prcNo', label: 'PRC No.', mono: true, accessor: (r) => r.prcNo },
+    { key: 'productName', label: 'Item / Product', accessor: (r) => r.productName },
+    { key: 'processName', label: 'Process', accessor: (r) => r.processName },
+    { key: 'challanQty', label: 'Challan Qty', align: 'right', accessor: (r) => r.challanQty },
+    { key: 'okQty', label: 'OK / Rej / Pend', align: 'right', accessor: (r) => `${r.okQty} / ${r.rejQty} / ${r.pendingQty}` },
+    { key: 'status', label: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge label={r.status} /> },
+  ];
+
+  const processCols: ColumnDef<ConfigMasterRecord>[] = [
+    { key: 'code', label: 'Code', mono: true, accessor: (r) => r.code || '-' },
+    { key: 'name', label: 'Process Name', accessor: (r) => r.name },
+    { key: 'flagA', label: 'Line Inspection', accessor: (r) => (r.flagA ? 'Yes' : 'No'), render: (r) => <StatusBadge label={r.flagA ? 'YES' : 'NO'} /> },
+    { key: 'category', label: 'Process Type', accessor: (r) => r.category || 'Other' },
+    { key: 'subtitle', label: 'Remark', accessor: (r) => r.subtitle || r.details || '-' },
+  ];
+
+  const reasonCols: ColumnDef<ConfigMasterRecord>[] = [
+    { key: 'code', label: 'Reason Code', mono: true, accessor: (r) => r.code || '-' },
+    { key: 'name', label: 'Reason Description', accessor: (r) => r.name },
+    { key: 'status', label: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge label={r.status} /> },
+  ];
+
+  const sopStatusCounts = useMemo(() => {
+    const counts: Record<SopStatusTab, number> = {
+      PLANNING: 0,
+      IN_PROGRESS: 0,
+      COMPLETED: 0,
+      ON_HOLD: 0,
+      SHORT_CLOSED: 0,
+    };
+    prcOrders.forEach((p) => {
+      if (p.status in counts) counts[p.status as SopStatusTab]++;
+    });
+    return counts;
+  }, [prcOrders]);
+
+  return (
+    <div className="space-y-4">
+      {/* Top 8-Module Navigation Ribbon + Optional Defaults Loader */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--gvpl-border)]">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {PRODUCTION_SECTIONS.map((sec) => {
+            const active = productionSubSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => setProductionSubSection(sec.id)}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold border transition ${
+                  active
+                    ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)] shadow-sm'
+                    : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]/60'
+                }`}
+              >
+                {sec.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {canWrite && (
+          <button
+            type="button"
+            disabled={seeding}
+            onClick={async () => {
+              setSeeding(true);
+              try {
+                await seedProductionDefaults();
+              } finally {
+                setSeeding(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-accent)]/40 bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition disabled:opacity-50"
+          >
+            <Database className="w-3.5 h-3.5" />
+            {seeding ? 'Loading Defaults...' : 'Load GVPL Production Defaults'}
+          </button>
+        )}
+      </div>
+
+      {/* 1. ORDER DEMAND */}
+      {productionSubSection === 'ORDER_DEMAND' && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-bold text-[var(--gvpl-text)]">Order Demand Planning</h2>
+              <p className="text-xs text-[var(--gvpl-text-meta)]">
+                Live Finish Goods &amp; Semi-Finish demand synced with Item Master stock and active PRCs.
+              </p>
+            </div>
+          </div>
+          <DataGrid
+            rows={orderDemandRows}
+            columns={demandCols}
+            addLabel={canWrite ? 'New PRC' : undefined}
+            onAdd={canWrite ? () => openCreatePrc() : undefined}
+            onExport={(f) =>
+              exportToCsv(
+                'GVPL_Order_Demand.csv',
+                demandCols.map((c) => c.label),
+                f.map((r) => demandCols.map((c) => c.accessor(r)))
+              )
+            }
+            renderActions={(row) =>
+              canWrite ? (
+                <button
+                  type="button"
+                  onClick={() => openCreatePrc({ productName: row.itemName, qty: row.shortageQty > 0 ? row.shortageQty : 100 })}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[var(--gvpl-accent)] text-white hover:opacity-90"
+                >
+                  <Plus className="w-3 h-3" /> Create PRC
+                </button>
+              ) : null
+            }
+          />
+        </div>
+      )}
+
+      {/* 2. MRP (MATERIAL REQUIREMENTS PLANNING) */}
+      {productionSubSection === 'MRP' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-[var(--gvpl-text)]">MRP — Material Requirements Planning</h2>
+              <p className="text-xs text-[var(--gvpl-text-meta)]">
+                Auto-connected across Item Master, Store Stock, Production WIP, Purchase Indents &amp; Pending POs.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setDestination('PURCHASE');
+                setPurchaseSubSection('PURCHASE_INDENT');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:border-[var(--gvpl-accent)]"
+            >
+              <ShoppingCart className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" /> View Purchase Indents
+            </button>
+          </div>
+          <DataGrid
+            rows={mrpRows}
+            columns={mrpCols}
+            onExport={(f) =>
+              exportToCsv(
+                'GVPL_MRP_Forecast.csv',
+                mrpCols.map((c) => c.label),
+                f.map((r) => mrpCols.map((c) => c.accessor(r)))
+              )
+            }
+            renderActions={(row) =>
+              canWrite ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    title="Create PRC in Production"
+                    onClick={() => openCreatePrc({ productName: row.itemName, qty: row.netShortage > 0 ? row.netShortage : 100 })}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-600 text-white hover:bg-sky-700"
+                  >
+                    <Factory className="w-3 h-3" /> +PRC
+                  </button>
+                  <button
+                    type="button"
+                    title="Raise Purchase Indent (PR)"
+                    onClick={() => void handleRaisePurchaseIndent(row)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+                  >
+                    <ShoppingCart className="w-3 h-3" /> +PR
+                  </button>
+                </div>
+              ) : null
+            }
+          />
+        </div>
+      )}
+
+      {/* 3. SOP DESK */}
+      {productionSubSection === 'SOP_DESK' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'PLANNING', label: 'Planning Jobs' },
+                  { id: 'IN_PROGRESS', label: 'In Progress' },
+                  { id: 'COMPLETED', label: 'Completed' },
+                  { id: 'ON_HOLD', label: 'On Hold' },
+                  { id: 'SHORT_CLOSED', label: 'Short Closed' },
+                ] as Array<{ id: SopStatusTab; label: string }>
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSopTab(t.id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold border transition ${
+                    sopTab === t.id
+                      ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                      : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+                  }`}
+                >
+                  {t.label} ({sopStatusCounts[t.id]})
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <select
+                value={sopRouteFilter}
+                onChange={(e) => setSopRouteFilter(e.target.value as 'ALL' | 'REGULAR' | 'REWORK')}
+                aria-label="Route Type Filter"
+                className="px-2.5 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+              >
+                <option value="ALL">All Routes</option>
+                <option value="REGULAR">Regular PRC</option>
+                <option value="REWORK">Rework PRC</option>
+              </select>
+            </div>
+          </div>
+
+          <DataGrid
+            rows={filteredSopPrcs}
+            columns={sopCols}
+            addLabel={canWrite ? 'New PRC' : undefined}
+            onAdd={canWrite ? () => openCreatePrc() : undefined}
+            onExport={(f) =>
+              exportToCsv(
+                `GVPL_SOP_${sopTab}.csv`,
+                sopCols.map((c) => c.label),
+                f.map((r) => sopCols.map((c) => c.accessor(r)))
+              )
+            }
+            renderActions={(row) => (
+              <div className="flex items-center gap-1">
+                {canWrite && row.status === 'PLANNING' && (
+                  <button
+                    type="button"
+                    title="Start PRC (Move to In Progress)"
+                    onClick={() => void handlePrcLifecycle(row, 'IN_PROGRESS')}
+                    className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
+                  >
+                    <PlayCircle className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {canWrite && row.status === 'IN_PROGRESS' && (
+                  <>
+                    <button
+                      type="button"
+                      title="Open in QR Log Workbench"
+                      onClick={() => {
+                        handleSelectQrPrc(row);
+                        setProductionSubSection('PRODUCTION_LOG_QR');
+                      }}
+                      className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Put On Hold"
+                      onClick={() => void handlePrcLifecycle(row, 'ON_HOLD')}
+                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                    >
+                      <PauseCircle className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Mark Completed"
+                      onClick={() => void handlePrcLifecycle(row, 'COMPLETED')}
+                      className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+                {canWrite && row.status === 'ON_HOLD' && (
+                  <button
+                    type="button"
+                    title="Resume PRC"
+                    onClick={() => void handlePrcLifecycle(row, 'IN_PROGRESS')}
+                    className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
+                  >
+                    <PlayCircle className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {canWrite && row.status !== 'SHORT_CLOSED' && row.status !== 'COMPLETED' && (
+                  <button
+                    type="button"
+                    title="Short Close PRC"
+                    onClick={() => window.confirm(`Short close ${row.prcNo}?`) && void handlePrcLifecycle(row, 'SHORT_CLOSED')}
+                    className="p-1.5 rounded-full bg-slate-500/15 text-slate-600 hover:bg-slate-500/25"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  title={`Print Branded PRC Sheet (${row.prcNo})`}
+                  onClick={() => openOfficialPrcPrint(row, companyInfo)}
+                  className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                </button>
+                {canWrite && (
+                  <button
+                    type="button"
+                    title={`Edit ${row.prcNo}`}
+                    onClick={() => {
+                      setEditingPrc(row);
+                      setPrcPrefill(null);
+                      setPrcModalOpen(true);
+                    }}
+                    className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {isAdmin && (
+                  <button
+                    type="button"
+                    title={`Delete ${row.prcNo}`}
+                    onClick={() =>
+                      window.confirm(`Delete ${row.prcNo}?`) &&
+                      void deleteRecord(FIRESTORE_COLLECTIONS.PRCS, row.id, 'Production', row.prcNo)
+                    }
+                    className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+          />
+        </div>
+      )}
+
+      {/* 4. PRODUCTION LOG — 18+ STAGE BOARD */}
+      {productionSubSection === 'PRODUCTION_LOG' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-[var(--gvpl-text)]">Production Process Stage Board</h2>
+              <p className="text-xs text-[var(--gvpl-text-meta)]">
+                Click any process stage card to open its active PRCs directly in the QR Workbench.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedStageFilter('ALL');
+                setProductionSubSection('PRODUCTION_LOG_QR');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+            >
+              <QrCode className="w-3.5 h-3.5" /> Open Full QR Workbench
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+            {stageCards.map((card) => (
+              <button
+                key={card.stageName}
+                type="button"
+                onClick={() => {
+                  setSelectedStageFilter(card.stageName);
+                  setQrStage(card.stageName);
+                  setProductionSubSection('PRODUCTION_LOG_QR');
+                }}
+                className="text-left rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-sm hover:border-[var(--gvpl-accent)] hover:shadow-md transition overflow-hidden flex flex-col"
+              >
+                <div className="p-3.5 flex-1 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-[var(--gvpl-text)] truncate">{card.stageName}</span>
+                    {card.activePrcCount > 0 && (
+                      <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-sky-500/15 text-sky-600">
+                        {card.activePrcCount} PRC
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">PENDING QC</div>
+                      <div className={`text-base font-mono font-bold ${card.pendingQc > 0 ? 'text-amber-600' : 'text-[var(--gvpl-text)]'}`}>
+                        {card.pendingQc}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">PENDING</div>
+                      <div className={`text-base font-mono font-bold ${card.pending > 0 ? 'text-rose-600' : 'text-[var(--gvpl-text)]'}`}>
+                        {card.pending}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">STOCK</div>
+                      <div className="text-base font-mono font-bold text-emerald-600">{card.stock}</div>
+                    </div>
+                  </div>
+                </div>
+                <div className="px-3.5 py-1.5 bg-[#0284c7] text-white text-[11px] font-semibold flex items-center justify-between">
+                  <span>Manufacturing</span>
+                  <span>View Queue &rarr;</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 5. PRODUCTION LOG (QR) — SPLIT-PANE OPERATOR WORKBENCH */}
+      {productionSubSection === 'PRODUCTION_LOG_QR' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* LEFT PANE: PRODUCTION PROCESS DETAIL */}
+          <div className="lg:col-span-8 space-y-4">
+            <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <QrCode className="w-4 h-4 text-[var(--gvpl-accent)]" />
+                  <span className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
+                    PRODUCTION PROCESS DETAIL
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {(
+                    [
+                      { id: 'ACCEPT', label: 'Accept' },
+                      { id: 'ADD_LOG', label: 'Add Log' },
+                      { id: 'CHALLAN_REQUEST', label: 'Challan Request' },
+                      { id: 'MOVEMENT', label: 'Movement' },
+                    ] as Array<{ id: QrWorkbenchTab; label: string }>
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setQrTab(t.id)}
+                      className={`px-2.5 py-1 rounded text-xs font-semibold transition ${
+                        qrTab === t.id
+                          ? 'bg-[var(--gvpl-accent)] text-white'
+                          : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border border-[var(--gvpl-border)]'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-4 space-y-3.5">
+                {activeQrPrc ? (
+                  <div className="p-3 rounded-lg bg-[var(--gvpl-accent-soft)] border border-[var(--gvpl-accent)]/25 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-bold text-[var(--gvpl-text)]">
+                        {activeQrPrc.prcNo} — {activeQrPrc.productName}
+                      </div>
+                      <div className="text-xs text-[var(--gvpl-text-sec)]">
+                        Customer: <strong>{activeQrPrc.customerName}</strong> • Batch:{' '}
+                        <span className="font-mono">{activeQrPrc.batchNo || '-'}</span> • Current Stage:{' '}
+                        <strong>{activeQrPrc.currentStage}</strong>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <StatusBadge label={activeQrPrc.status} />
+                      <div className="text-xs font-mono font-bold mt-1 text-[var(--gvpl-accent)]">
+                        Done {activeQrPrc.completedQty} / {activeQrPrc.qty} (Rej: {activeQrPrc.rejectedQty})
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-4 text-center text-xs text-[var(--gvpl-text-meta)] border border-dashed border-[var(--gvpl-border)] rounded-lg">
+                    Select a PRC from the right pane or create a new PRC to log shop-floor production.
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <Field label="Log Date" value={qrLogDate} onChange={setQrLogDate} type="date" />
+                  <SelectField label="Process Stage" value={qrStage} options={stageNames} onChange={setQrStage} />
+                  {qrTab === 'MOVEMENT' ? (
+                    <SelectField label="Move To Next Stage" value={qrNextStage} options={stageNames} onChange={setQrNextStage} />
+                  ) : (
+                    <SelectField label="Shift" value={qrShift} options={shiftOptions} onChange={setQrShift} />
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <Field
+                    label={qrTab === 'CHALLAN_REQUEST' ? 'Challan Qty *' : 'OK / Accepted Qty *'}
+                    value={qrAcceptedQty}
+                    onChange={setQrAcceptedQty}
+                    type="number"
+                  />
+                  {qrTab !== 'CHALLAN_REQUEST' && (
+                    <Field label="Rejected Qty" value={qrRejectedQty} onChange={setQrRejectedQty} type="number" />
+                  )}
+                  <SearchableSelect
+                    label="Operator"
+                    value={qrOperator}
+                    options={operatorOptions}
+                    onChange={setQrOperator}
+                    placeholder="Select Operator..."
+                    allowCustom
+                  />
+                  <SearchableSelect
+                    label="Machine"
+                    value={qrMachine}
+                    options={machineOptions}
+                    onChange={setQrMachine}
+                    placeholder="Select Machine..."
+                    allowCustom
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <SearchableSelect
+                    label="Rejection / Idle Reason (from Reason Master)"
+                    value={qrReason}
+                    options={rejectionReasonOptions}
+                    onChange={setQrReason}
+                    placeholder="Optional reason..."
+                    allowCustom
+                  />
+                  <Field label="Shop-Floor Remark" value={qrRemark} onChange={setQrRemark} placeholder="Notes, heat no., inspection observation..." />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--gvpl-border)]">
+                  {activeQrPrc && (
+                    <button
+                      type="button"
+                      onClick={() => openOfficialPrcPrint(activeQrPrc, companyInfo)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> Print PRC
+                    </button>
+                  )}
+                  {canWrite && (
+                    <SaveActionButton
+                      saving={qrSaving}
+                      label={
+                        qrTab === 'ACCEPT'
+                          ? 'Accept Batch'
+                          : qrTab === 'ADD_LOG'
+                          ? 'Save Production Log'
+                          : qrTab === 'CHALLAN_REQUEST'
+                          ? 'Request & Create Outsource Challan'
+                          : 'Record Stage Movement'
+                      }
+                      onClick={handleSubmitQrAction}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Process Transaction History */}
+            <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
+                  Process Transaction History ({activePrcLogs.length})
+                </span>
+                <ArrowRightLeft className="w-4 h-4 text-[var(--gvpl-text-meta)]" />
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-[var(--gvpl-bg)] border-b border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
+                    <tr>
+                      <th className="text-left px-3 py-2">Date</th>
+                      <th className="text-left px-3 py-2">PRC No.</th>
+                      <th className="text-left px-3 py-2">Action</th>
+                      <th className="text-left px-3 py-2">Stage &rarr; Next</th>
+                      <th className="text-right px-3 py-2">OK / Rej</th>
+                      <th className="text-left px-3 py-2">Operator / Machine</th>
+                      <th className="text-left px-3 py-2">Reason / Remark</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--gvpl-border)]">
+                    {activePrcLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-3 py-6 text-center text-[var(--gvpl-text-meta)]">
+                          No process transactions logged for this PRC yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      activePrcLogs.map((log: ProcessLogRecord) => (
+                        <tr key={log.id} className="hover:bg-[var(--gvpl-header)]/50">
+                          <td className="px-3 py-2 font-mono">{log.logDate}</td>
+                          <td className="px-3 py-2 font-mono font-semibold">{log.prcNo}</td>
+                          <td className="px-3 py-2">
+                            <StatusBadge label={log.actionType} />
+                          </td>
+                          <td className="px-3 py-2">
+                            {log.stageName}
+                            {log.nextStage && log.nextStage !== log.stageName ? ` → ${log.nextStage}` : ''}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono">
+                            <span className="text-emerald-600 font-bold">{log.acceptedQty}</span> /{' '}
+                            <span className="text-rose-600">{log.rejectedQty}</span>
+                          </td>
+                          <td className="px-3 py-2">{[log.operatorName, log.machineName].filter(Boolean).join(' • ') || '-'}</td>
+                          <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">
+                            {[log.reasonCode, log.reasonText, log.remark].filter(Boolean).join(' — ') || '-'}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* RIGHT PANE: PRC DETAIL LIST */}
+          <div className="lg:col-span-4 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] flex flex-col max-h-[680px]">
+            <div className="px-3.5 py-2.5 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
+                  PRC DETAIL ({qrCandidatePrcs.length})
+                </span>
+                {selectedStageFilter !== 'ALL' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStageFilter('ALL')}
+                    className="text-[11px] font-semibold text-[var(--gvpl-accent)] hover:underline"
+                  >
+                    Clear Stage: {selectedStageFilter}
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[var(--gvpl-text-meta)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={qrPrcQuery}
+                  onChange={(e) => setQrPrcQuery(e.target.value)}
+                  placeholder="Scan QR or search PRC / Product..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-[var(--gvpl-border)]">
+              {qrCandidatePrcs.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[var(--gvpl-text-meta)]">No matching active PRCs.</div>
+              ) : (
+                qrCandidatePrcs.map((prc) => {
+                  const selected = activeQrPrc?.id === prc.id;
+                  return (
+                    <button
+                      key={prc.id}
+                      type="button"
+                      onClick={() => handleSelectQrPrc(prc)}
+                      className={`w-full text-left p-3 transition ${
+                        selected
+                          ? 'bg-[var(--gvpl-accent-soft)] border-l-4 border-l-[var(--gvpl-accent)]'
+                          : 'hover:bg-[var(--gvpl-header)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-mono font-bold text-[var(--gvpl-accent)]">{prc.prcNo}</span>
+                        <StatusBadge label={prc.status} />
+                      </div>
+                      <div className="text-xs font-semibold text-[var(--gvpl-text)] mt-1 line-clamp-2">{prc.productName}</div>
+                      <div className="flex items-center justify-between text-[11px] text-[var(--gvpl-text-meta)] mt-1.5">
+                        <span>Stage: {prc.currentStage}</span>
+                        <span className="font-mono font-semibold">
+                          {prc.completedQty}/{prc.qty}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 6. OUTSOURCE (JOB WORK CHALLANS — GST SEC 143) */}
+      {productionSubSection === 'OUTSOURCE' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setOutsourceTab('PENDING')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-semibold border ${
+                  outsourceTab === 'PENDING'
+                    ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                    : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+                }`}
+              >
+                Pending ({outsourceChallans.filter((c) => c.status !== 'COMPLETED').length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOutsourceTab('COMPLETED')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-semibold border ${
+                  outsourceTab === 'COMPLETED'
+                    ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                    : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+                }`}
+              >
+                Completed ({outsourceChallans.filter((c) => c.status === 'COMPLETED').length})
+              </button>
+            </div>
+            <div className="text-xs text-[var(--gvpl-text-meta)] flex items-center gap-1.5">
+              <Truck className="w-3.5 h-3.5" /> Official 2-Page GST Section 143 Original + Duplicate Challan PDF
+            </div>
+          </div>
+
+          <DataGrid
+            rows={filteredOutsource}
+            columns={outsourceCols}
+            addLabel={canWrite ? 'Add Challan' : undefined}
+            onAdd={
+              canWrite
+                ? () => {
+                    setEditingChallan(null);
+                    setChallanPrefillPrc(null);
+                    setChallanModalOpen(true);
+                  }
+                : undefined
+            }
+            onExport={(f) =>
+              exportToCsv(
+                `GVPL_Outsource_${outsourceTab}.csv`,
+                outsourceCols.map((c) => c.label),
+                f.map((r) => outsourceCols.map((c) => c.accessor(r)))
+              )
+            }
+            renderActions={(row) => (
+              <div className="flex items-center gap-1">
+                {canWrite && row.status !== 'COMPLETED' && (
+                  <button
+                    type="button"
+                    title={`Receive / Inward ${row.challanNo}`}
+                    onClick={() => setReceiveChallan(row)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+                  >
+                    <ClipboardCheck className="w-3 h-3" /> Inward
+                  </button>
+                )}
+                <button
+                  type="button"
+                  title={`Print 2-Page GST Sec 143 Challan (${row.challanNo})`}
+                  onClick={() => {
+                    const matchedVendor = parties.find(
+                      (p) => p.companyName.trim().toLowerCase() === row.vendorName.trim().toLowerCase()
+                    );
+                    const matchedItem = items.find(
+                      (i) => i.itemName.trim().toLowerCase() === row.productName.trim().toLowerCase()
+                    );
+                    openOfficialOutsourceChallanPrint(row, companyInfo, matchedVendor, matchedItem);
+                  }}
+                  className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                </button>
+                {canWrite && (
+                  <button
+                    type="button"
+                    title={`Edit ${row.challanNo}`}
+                    onClick={() => {
+                      setEditingChallan(row);
+                      setChallanPrefillPrc(null);
+                      setChallanModalOpen(true);
+                    }}
+                    className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {isAdmin && (
+                  <button
+                    type="button"
+                    title={`Delete ${row.challanNo}`}
+                    onClick={() =>
+                      window.confirm(`Delete ${row.challanNo}?`) &&
+                      void deleteRecord(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, row.id, 'Outsource', row.challanNo)
+                    }
+                    className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+          />
+        </div>
+      )}
+
+      {/* 7. PROCESS MASTER */}
+      {productionSubSection === 'PROCESS_MASTER' && (
+        <DataGrid
+          rows={processList}
+          columns={processCols}
+          addLabel={canWrite ? 'Add Process' : undefined}
+          onAdd={
+            canWrite
+              ? () => {
+                  setEditingProcess(null);
+                  setProcessModalOpen(true);
+                }
+              : undefined
+          }
+          onExport={(f) =>
+            exportToCsv(
+              'GVPL_Process_Master.csv',
+              processCols.map((c) => c.label),
+              f.map((r) => processCols.map((c) => c.accessor(r)))
+            )
+          }
+          renderActions={(row) => (
+            <div className="flex gap-1">
+              {canWrite && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingProcess(row);
+                    setProcessModalOpen(true);
+                  }}
+                  className="p-1.5 rounded-full bg-amber-500/15 text-amber-600"
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.confirm(`Delete process ${row.name}?`) &&
+                    void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Process Master', row.name)
+                  }
+                  className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+        />
+      )}
+
+      {/* 8. REASON MASTER (4 TABS) */}
+      {productionSubSection === 'REASON_MASTER' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'REJECTION_REASON', label: 'Rejection Reason' },
+                { id: 'IDLE_REASON', label: 'Idle Reason' },
+                { id: 'REWORK_REASON', label: 'Rework Reason' },
+                { id: 'NON_FEASIBILITY_REASON', label: 'Non Feasibility Reason' },
+              ] as Array<{ id: ReasonCategoryKey; label: string }>
+            ).map((t) => {
+              const count = configMasters.filter((c) => c.masterType === t.id).length;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setReasonTab(t.id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold border ${
+                    reasonTab === t.id
+                      ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                      : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+                  }`}
+                >
+                  {t.label} ({count})
+                </button>
+              );
+            })}
+          </div>
+
+          <DataGrid
+            rows={reasonRows}
+            columns={reasonCols}
+            addLabel={canWrite ? 'Add Reason' : undefined}
+            onAdd={
+              canWrite
+                ? () => {
+                    setEditingReason(null);
+                    setReasonModalOpen(true);
+                  }
+                : undefined
+            }
+            onExport={(f) =>
+              exportToCsv(
+                `GVPL_${reasonTab}.csv`,
+                reasonCols.map((c) => c.label),
+                f.map((r) => reasonCols.map((c) => c.accessor(r)))
+              )
+            }
+            renderActions={(row) => (
+              <div className="flex gap-1">
+                {canWrite && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingReason(row);
+                      setReasonModalOpen(true);
+                    }}
+                    className="p-1.5 rounded-full bg-amber-500/15 text-amber-600"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      window.confirm(`Delete reason ${row.name}?`) &&
+                      void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Reason Master', row.name)
+                    }
+                    className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+          />
+        </div>
+      )}
+
+      {/* Modals */}
+      <PrcEditorModal
+        open={prcModalOpen}
+        editing={editingPrc}
+        prefill={prcPrefill}
+        onClose={() => setPrcModalOpen(false)}
+      />
+      <OutsourceChallanModal
+        open={challanModalOpen}
+        editing={editingChallan}
+        prefillPrc={challanPrefillPrc}
+        onClose={() => setChallanModalOpen(false)}
+      />
+      <ReceiveJobworkModal challan={receiveChallan} onClose={() => setReceiveChallan(null)} />
+      <ProcessMasterModal
+        open={processModalOpen}
+        editing={editingProcess}
+        onClose={() => setProcessModalOpen(false)}
+      />
+      <ReasonMasterModal
+        open={reasonModalOpen}
+        editing={editingReason}
+        defaultCategory={reasonTab}
+        onClose={() => setReasonModalOpen(false)}
+      />
+    </div>
+  );
+};

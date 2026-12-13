@@ -1208,6 +1208,177 @@ test("Store 11-module workflow: GRN with chInvDate/UOM, RM/Tool Issue returnQty,
   );
 });
 
+test("Production 8-module workflow: Reason Master, Process Master, SOP Desk PRC, QR Log with Rejection Reason, and GST Sec 143 Outsource Challan", async () => {
+  await seedMembers();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // 1. Reason Master (Rejection & Non-Feasibility) + Process Master in config_masters
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("rsn_rj_001").set({
+      masterType: "REJECTION_REASON",
+      code: "RJ - 001",
+      name: "U/S",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("rsn_nf_001").set({
+      masterType: "NON_FEASIBILITY_REASON",
+      code: "NF-001",
+      name: "Manufacturing facility not available.",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("proc_forging").set({
+      masterType: "PROCESS_STAGE",
+      code: "PRC-02",
+      name: "Forging",
+      category: "Forging",
+      flagA: true,
+      subtitle: "Drop forging process",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. SOP Desk PRC with soDate, prcType, remark
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").doc("prc_5").set({
+      prcNo: "PRC/26-27/5",
+      prcDate: "23-06-2026",
+      targetDate: "23-06-2026",
+      customerName: "SELF",
+      soNo: "",
+      soDate: "",
+      custPoNo: "",
+      productName: "25MM BONNET 800# A-105",
+      valveCategory: "FORGED",
+      mfgRoute: "REGULAR",
+      prcType: "REGULAR",
+      batchNo: "CE001",
+      heatNo: "HT-A105-05",
+      qty: 600,
+      completedQty: 0,
+      rejectedQty: 0,
+      currentStage: "Forging",
+      pendingQcQty: 0,
+      stageStockQty: 600,
+      status: "IN_PROGRESS",
+      revisionNo: "R0",
+      instruction: "Standard forging tolerance",
+      remark: "For assembly batch",
+      orderValue: 47625,
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Process Log (QR Workbench) with rejection reasonCode, reasonText, shiftName
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("process_logs").doc("log_qr_1").set({
+      prcId: "prc_5",
+      prcNo: "PRC/26-27/5",
+      productName: "25MM BONNET 800# A-105",
+      batchNo: "CE001",
+      stageName: "Forging",
+      processFrom: "Cutting",
+      nextStage: "Shot Blasting",
+      actionType: "LOG",
+      logDate: "23-07-2026",
+      acceptedQty: 595,
+      rejectedQty: 5,
+      pendingQty: 0,
+      operatorName: "Kishan Bhai",
+      machineName: "CNC1",
+      shiftName: "Day Shift",
+      reasonCode: "RJ - 005",
+      reasonText: "Crack",
+      remark: "5 pcs cracked during forging",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. GST Sec 143 Outsource Job Work Challan (VC/26-27/4) with HSN, Grade, Next Process & Scrap Wt
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("outsource_challans").doc("vc_4").set({
+      challanNo: "VC/26-27/4",
+      challanDate: "23-07-2026",
+      deliveryDate: "28-07-2026",
+      vendorName: "SIDDHESHWAR TECHNOFORGE PVT. LTD.",
+      prcNo: "PRC/26-27/5",
+      productName: "25MM BONNET 800# A-105",
+      processName: "Forging",
+      batchNo: "CE001",
+      hsnCode: "73261990",
+      materialGrade: "ASTM A 105",
+      descriptionOfGoods: "Forged Artical",
+      challanQty: 600,
+      okQty: 600,
+      rejQty: 0,
+      wpReturnQty: 0,
+      pendingQty: 0,
+      rate: 0,
+      approxRate: 0,
+      materialWeight: 0.996,
+      materialPrice: 0,
+      preProcessCost: 0,
+      materialValue: 47625,
+      nextProcess: "Shot Blasting",
+      nextProcessQty: 600,
+      netWeightBefore: 597.6,
+      scrapWeight: 0,
+      processLost: 0,
+      netWeightAfter: 597.6,
+      transportName: "CHAUDHARY PARCEL",
+      vehicleNo: "GJ03AB1234",
+      status: "COMPLETED",
+      remark: "Jobwork completed",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. Viewer cannot write outsource_challans or process_logs
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("outsource_challans").doc("vc_bad").set({
+      challanNo: "VC/26-27/999",
+      challanDate: "13-12-2026",
+      vendorName: "Unauthorized Vendor",
+      prcNo: "PRC/26-27/5",
+      productName: "25MM BONNET",
+      processName: "Forging",
+      status: "PENDING",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+
 
 
 

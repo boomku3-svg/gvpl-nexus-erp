@@ -1,0 +1,1202 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { PackageCheck, Plus, Trash2 } from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import {
+  Field,
+  InlineFormError,
+  Modal,
+  SaveActionButton,
+  SelectField,
+  TextAreaField,
+} from '../components/UiPrimitives';
+import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
+import { todayIsoDate } from '../lib/csv';
+import {
+  GVPL_STAGE_ORDER,
+  nextOutsourceChallanNumber,
+  nextPrcNumber,
+} from '../data/productionCatalog';
+import {
+  FIRESTORE_COLLECTIONS,
+  type ConfigMasterRecord,
+  type OutsourceChallanRecord,
+  type PrcRecord,
+} from '../types/erp';
+
+// ---------------- 1. NEW / EDIT PRC MODAL ----------------
+export interface PrcModalPrefill {
+  productName?: string;
+  qty?: number;
+  customerName?: string;
+  valveCategory?: string;
+  prcType?: 'REGULAR' | 'REWORK';
+}
+
+interface PrcEditorModalProps {
+  open: boolean;
+  editing: PrcRecord | null;
+  prefill?: PrcModalPrefill | null;
+  onClose: () => void;
+}
+
+export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, prefill, onClose }) => {
+  const {
+    prcOrders,
+    items,
+    parties,
+    configMasters,
+    financialYear,
+    saveRecord,
+    setDestination,
+    setItemSubSection,
+    notify,
+  } = useErp();
+
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [prcNo, setPrcNo] = useState('');
+  const [prcDate, setPrcDate] = useState(todayIsoDate());
+  const [targetDate, setTargetDate] = useState(todayIsoDate());
+  const [customerName, setCustomerName] = useState('SELF');
+  const [soNo, setSoNo] = useState('');
+  const [soDate, setSoDate] = useState('');
+  const [custPoNo, setCustPoNo] = useState('');
+  const [productName, setProductName] = useState('');
+  const [valveCategory, setValveCategory] = useState('FORGED');
+  const [mfgRoute, setMfgRoute] = useState('REGULAR');
+  const [prcType, setPrcType] = useState<'REGULAR' | 'REWORK'>('REGULAR');
+  const [batchNo, setBatchNo] = useState('');
+  const [heatNo, setHeatNo] = useState('');
+  const [qty, setQty] = useState('100');
+  const [completedQty, setCompletedQty] = useState('0');
+  const [currentStage, setCurrentStage] = useState('Cutting');
+  const [status, setStatus] = useState<PrcRecord['status']>('PLANNING');
+  const [revisionNo, setRevisionNo] = useState('R0');
+  const [instruction, setInstruction] = useState('');
+  const [remark, setRemark] = useState('');
+  const [orderValue, setOrderValue] = useState('0');
+
+  const processOptions = useMemo(() => {
+    const custom = configMasters
+      .filter((c) => c.masterType === 'PROCESS_STAGE' && c.status === 'ACTIVE')
+      .map((c) => c.name.trim())
+      .filter(Boolean);
+    return Array.from(new Set([...GVPL_STAGE_ORDER, ...custom]));
+  }, [configMasters]);
+
+  const customerOptions = useMemo<SearchableOption[]>(() => {
+    const base: SearchableOption[] = [
+      { value: 'SELF', label: 'SELF (Stock Production)', sublabel: 'Internal stock order', badge: 'SELF' },
+    ];
+    parties
+      .filter((p) => p.partyType === 'CUSTOMER')
+      .forEach((p) => {
+        base.push({
+          value: p.companyName,
+          label: p.companyName,
+          sublabel: [p.city, p.gstin].filter(Boolean).join(' • '),
+          badge: p.partyCode || 'CUST',
+          keywords: `${p.contactPerson} ${p.mobile} ${p.state}`,
+        });
+      });
+    return base;
+  }, [parties]);
+
+  const itemOptions = useMemo<SearchableOption[]>(() => {
+    return items
+      .filter((i) => i.itemType !== 'PRODUCT_GROUP')
+      .map((i) => ({
+        value: i.itemName,
+        label: i.itemName,
+        sublabel: [i.itemCode, i.materialGrade, i.category].filter(Boolean).join(' • '),
+        badge: `Stk: ${i.stockQty || 0} ${i.uom || 'NOS'}`,
+        keywords: `${i.itemType} ${i.hsnCode} ${i.makeBrand}`,
+      }));
+  }, [items]);
+
+  useEffect(() => {
+    if (!open) return;
+    setFormError(null);
+    if (editing) {
+      setPrcNo(editing.prcNo);
+      setPrcDate(editing.prcDate || todayIsoDate());
+      setTargetDate(editing.targetDate || editing.prcDate || todayIsoDate());
+      setCustomerName(editing.customerName || 'SELF');
+      setSoNo(editing.soNo || '');
+      setSoDate(editing.soDate || '');
+      setCustPoNo(editing.custPoNo || '');
+      setProductName(editing.productName || '');
+      setValveCategory(editing.valveCategory || 'FORGED');
+      setMfgRoute(editing.mfgRoute || 'REGULAR');
+      setPrcType((editing.prcType as 'REGULAR' | 'REWORK') || 'REGULAR');
+      setBatchNo(editing.batchNo || '');
+      setHeatNo(editing.heatNo || '');
+      setQty(String(editing.qty ?? 100));
+      setCompletedQty(String(editing.completedQty ?? 0));
+      setCurrentStage(editing.currentStage || 'Cutting');
+      setStatus(editing.status || 'PLANNING');
+      setRevisionNo(editing.revisionNo || 'R0');
+      setInstruction(editing.instruction || '');
+      setRemark(editing.remark || '');
+      setOrderValue(String(editing.orderValue ?? 0));
+    } else {
+      const autoNo = nextPrcNumber(prcOrders, financialYear);
+      const preItem = prefill?.productName
+        ? items.find((i) => i.itemName.trim().toLowerCase() === prefill.productName?.trim().toLowerCase())
+        : undefined;
+      const defaultQty = prefill?.qty && prefill.qty > 0 ? prefill.qty : 100;
+      setPrcNo(autoNo);
+      setPrcDate(todayIsoDate());
+      setTargetDate(todayIsoDate());
+      setCustomerName(prefill?.customerName || 'SELF');
+      setSoNo('');
+      setSoDate('');
+      setCustPoNo('');
+      setProductName(prefill?.productName || '');
+      setValveCategory(prefill?.valveCategory || (preItem?.category?.toUpperCase().includes('CAST') ? 'CAST' : 'FORGED'));
+      setMfgRoute('REGULAR');
+      setPrcType(prefill?.prcType || 'REGULAR');
+      setBatchNo(`B-${autoNo.split('/').pop() || '01'}`);
+      setHeatNo('');
+      setQty(String(defaultQty));
+      setCompletedQty('0');
+      setCurrentStage('Cutting');
+      setStatus('PLANNING');
+      setRevisionNo('R0');
+      setInstruction('');
+      setRemark('');
+      setOrderValue(String(preItem ? Math.round((preItem.price || 0) * defaultQty) : 0));
+    }
+  }, [open, editing, prefill, financialYear, prcOrders, items]);
+
+  const handleProductChange = (val: string) => {
+    setProductName(val);
+    const match = items.find((i) => i.itemName.trim().toLowerCase() === val.trim().toLowerCase());
+    if (match) {
+      if (match.category?.toUpperCase().includes('CAST')) setValveCategory('CAST');
+      const q = Number(qty) || 0;
+      if (match.price > 0 && q > 0) {
+        setOrderValue(String(Math.round(match.price * q)));
+      }
+    }
+  };
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!prcNo.trim() || !productName.trim()) {
+      const msg = 'PRC No. and Product Name are required.';
+      setFormError(msg);
+      notify(msg, 'error');
+      return;
+    }
+    const parsedQty = Math.max(0, Number(qty) || 0);
+    const parsedDone = Math.max(0, Number(completedQty) || 0);
+    setFormError(null);
+    setSaving(true);
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PRCS,
+        editing?.id || null,
+        {
+          prcNo: prcNo.trim(),
+          prcDate: prcDate.trim() || todayIsoDate(),
+          targetDate: targetDate.trim() || prcDate.trim() || todayIsoDate(),
+          customerName: customerName.trim() || 'SELF',
+          soNo: soNo.trim(),
+          soDate: soDate.trim(),
+          custPoNo: custPoNo.trim(),
+          productName: productName.trim(),
+          valveCategory,
+          mfgRoute,
+          prcType,
+          batchNo: batchNo.trim(),
+          heatNo: heatNo.trim(),
+          qty: parsedQty,
+          completedQty: parsedDone,
+          rejectedQty: editing?.rejectedQty || 0,
+          currentStage,
+          pendingQcQty: editing?.pendingQcQty || 0,
+          stageStockQty: editing ? editing.stageStockQty : parsedQty,
+          status,
+          revisionNo: revisionNo.trim() || 'R0',
+          instruction: instruction.trim(),
+          remark: remark.trim(),
+          orderValue: Number(orderValue) || 0,
+        },
+        'Production',
+        prcNo.trim()
+      );
+      onClose();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to save PRC.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title={`${editing ? 'Edit' : 'Add'} Production Route Card (PRC)`}
+      maxWidthClass="max-w-3xl"
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label={editing ? 'Update PRC' : 'Create PRC'} onClick={handleSave} />
+        </>
+      }
+    >
+      <InlineFormError message={formError} />
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Field label="PRC Number *" value={prcNo} onChange={setPrcNo} mono />
+        <Field label="PRC Date *" value={prcDate} onChange={setPrcDate} type="date" />
+        <Field label="Target Date" value={targetDate} onChange={setTargetDate} type="date" />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <SearchableSelect
+          label="Customer *"
+          value={customerName}
+          options={customerOptions}
+          onChange={setCustomerName}
+          placeholder="Select Customer or SELF Stock..."
+          searchPlaceholder="Search customer name, city, GSTIN..."
+          allowCustom
+        />
+        <SearchableSelect
+          label="Product / Valve Item (from Item Master) *"
+          value={productName}
+          options={itemOptions}
+          onChange={handleProductChange}
+          placeholder="Search Finish Goods / Semi Finish..."
+          searchPlaceholder="Search item name, code, grade, HSN..."
+          allowCustom
+          addNewLabel="+ Add New Item in Item Master"
+          onAddNew={() => {
+            onClose();
+            setDestination('ITEM_MASTER');
+            setItemSubSection('FINISH_GOODS');
+          }}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+        <Field label="SO No." value={soNo} onChange={setSoNo} mono placeholder="SO/26-27/..." />
+        <Field label="SO Date" value={soDate} onChange={setSoDate} type="date" />
+        <Field label="Customer PO No." value={custPoNo} onChange={setCustPoNo} mono />
+        <Field label="Revision No." value={revisionNo} onChange={setRevisionNo} mono />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+        <Field label="Order Qty *" value={qty} onChange={setQty} type="number" />
+        <Field label="Completed Qty" value={completedQty} onChange={setCompletedQty} type="number" />
+        <SelectField label="Mfg. Route" value={mfgRoute} options={['REGULAR', 'NPD']} onChange={setMfgRoute} />
+        <SelectField
+          label="PRC Type"
+          value={prcType}
+          options={['REGULAR', 'REWORK']}
+          onChange={(v) => setPrcType(v as 'REGULAR' | 'REWORK')}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+        <SelectField label="Valve Category" value={valveCategory} options={['FORGED', 'CAST']} onChange={setValveCategory} />
+        <SelectField label="Current Stage" value={currentStage} options={processOptions} onChange={setCurrentStage} />
+        <SelectField
+          label="Status"
+          value={status}
+          options={['PLANNING', 'IN_PROGRESS', 'ON_HOLD', 'COMPLETED', 'SHORT_CLOSED']}
+          onChange={(v) => setStatus(v as PrcRecord['status'])}
+        />
+        <Field label="Order Value (INR)" value={orderValue} onChange={setOrderValue} type="number" />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="Batch No." value={batchNo} onChange={setBatchNo} mono placeholder="e.g. CE005" />
+        <Field label="Heat No." value={heatNo} onChange={setHeatNo} mono placeholder="e.g. HT-A105-16" />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <TextAreaField
+          label="Production Instruction"
+          value={instruction}
+          onChange={setInstruction}
+          rows={2}
+          placeholder="Special machining / IBR / API 598 test instructions..."
+        />
+        <TextAreaField
+          label="Remark"
+          value={remark}
+          onChange={setRemark}
+          rows={2}
+          placeholder="e.g. PACKING LOOSE, urgent dispatch..."
+        />
+      </div>
+    </Modal>
+  );
+};
+
+// ---------------- 2. ADD / EDIT OUTSOURCE JOBWORK CHALLAN MODAL ----------------
+interface ChallanDraftLine {
+  prcNo: string;
+  productName: string;
+  batchNo: string;
+  processName: string;
+  challanQty: string;
+  rate: string;
+  materialWeight: string;
+  materialPrice: string;
+  preProcessCost: string;
+  hsnCode: string;
+  materialGrade: string;
+  descriptionOfGoods: string;
+}
+
+interface OutsourceChallanModalProps {
+  open: boolean;
+  editing: OutsourceChallanRecord | null;
+  prefillPrc?: PrcRecord | null;
+  onClose: () => void;
+}
+
+export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
+  open,
+  editing,
+  prefillPrc,
+  onClose,
+}) => {
+  const {
+    outsourceChallans,
+    prcOrders,
+    parties,
+    items,
+    configMasters,
+    financialYear,
+    saveRecord,
+    notify,
+  } = useErp();
+
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [challanNo, setChallanNo] = useState('');
+  const [challanDate, setChallanDate] = useState(todayIsoDate());
+  const [deliveryDate, setDeliveryDate] = useState(todayIsoDate());
+  const [vendorName, setVendorName] = useState('');
+  const [transportName, setTransportName] = useState('CHAUDHARY PARCEL');
+  const [vehicleNo, setVehicleNo] = useState('');
+  const [remark, setRemark] = useState('');
+  const [lines, setLines] = useState<ChallanDraftLine[]>([]);
+
+  const processOptions = useMemo(() => {
+    const custom = configMasters
+      .filter((c) => c.masterType === 'PROCESS_STAGE' && c.status === 'ACTIVE')
+      .map((c) => c.name.trim())
+      .filter(Boolean);
+    return Array.from(new Set([...GVPL_STAGE_ORDER.slice(1), ...custom]));
+  }, [configMasters]);
+
+  const vendorOptions = useMemo<SearchableOption[]>(() => {
+    const filtered = parties.filter((p) => p.partyType === 'VENDOR' || p.partyType === 'SUPPLIER');
+    const source = filtered.length ? filtered : parties;
+    return source.map((p) => ({
+      value: p.companyName,
+      label: p.companyName,
+      sublabel: [p.city, p.gstin].filter(Boolean).join(' • '),
+      badge: p.partyType,
+      keywords: `${p.vendorProcesses} ${p.contactPerson}`,
+    }));
+  }, [parties]);
+
+  const transportOptions = useMemo<SearchableOption[]>(() => {
+    const list = configMasters
+      .filter((c) => c.masterType === 'TRANSPORT' && c.status === 'ACTIVE')
+      .map((c) => ({
+        value: c.name,
+        label: c.name,
+        sublabel: c.subtitle || c.details || '',
+        badge: c.code || 'TRANS',
+      }));
+    if (!list.some((t) => t.value.toUpperCase() === 'CHAUDHARY PARCEL')) {
+      list.unshift({ value: 'CHAUDHARY PARCEL', label: 'CHAUDHARY PARCEL', sublabel: 'Default GVPL Carrier', badge: 'TR' });
+    }
+    return list;
+  }, [configMasters]);
+
+  const prcOptions = useMemo<SearchableOption[]>(() => {
+    return prcOrders
+      .filter((p) => p.status !== 'SHORT_CLOSED')
+      .map((p) => ({
+        value: p.prcNo,
+        label: `${p.prcNo} — ${p.productName}`,
+        sublabel: `Stage: ${p.currentStage} • Batch: ${p.batchNo || '-'} • Customer: ${p.customerName}`,
+        badge: `Qty: ${p.qty}`,
+        keywords: `${p.heatNo} ${p.valveCategory}`,
+      }));
+  }, [prcOrders]);
+
+  const makeLineFromPrc = (prc?: PrcRecord | null): ChallanDraftLine => {
+    const matchedItem = prc
+      ? items.find((i) => i.itemName.trim().toLowerCase() === prc.productName.trim().toLowerCase())
+      : undefined;
+    return {
+      prcNo: prc?.prcNo || '',
+      productName: prc?.productName || '',
+      batchNo: prc?.batchNo || '',
+      processName: prc?.currentStage && prc.currentStage !== 'Final Inspection' ? prc.currentStage : 'Forging',
+      challanQty: String(prc ? Math.max(1, (prc.qty || 0) - (prc.completedQty || 0)) : 100),
+      rate: '0',
+      materialWeight: String(matchedItem?.weightKg || 0.996),
+      materialPrice: String(matchedItem?.price || 77),
+      preProcessCost: '0',
+      hsnCode: matchedItem?.hsnCode || '73261990',
+      materialGrade: matchedItem?.materialGrade || 'ASTM A 105',
+      descriptionOfGoods: 'Forged Artical',
+    };
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    setFormError(null);
+    if (editing) {
+      setChallanNo(editing.challanNo);
+      setChallanDate(editing.challanDate || todayIsoDate());
+      setDeliveryDate(editing.deliveryDate || editing.challanDate || todayIsoDate());
+      setVendorName(editing.vendorName || '');
+      setTransportName(editing.transportName || 'CHAUDHARY PARCEL');
+      setVehicleNo(editing.vehicleNo || '');
+      setRemark(editing.remark || '');
+      setLines([
+        {
+          prcNo: editing.prcNo || '',
+          productName: editing.productName || '',
+          batchNo: editing.batchNo || '',
+          processName: editing.processName || 'Forging',
+          challanQty: String(editing.challanQty ?? 0),
+          rate: String(editing.rate ?? 0),
+          materialWeight: String(editing.materialWeight ?? 0),
+          materialPrice: String(editing.materialPrice ?? 0),
+          preProcessCost: String(editing.preProcessCost ?? 0),
+          hsnCode: editing.hsnCode || '73261990',
+          materialGrade: editing.materialGrade || 'ASTM A 105',
+          descriptionOfGoods: editing.descriptionOfGoods || 'Forged Artical',
+        },
+      ]);
+    } else {
+      setChallanNo(nextOutsourceChallanNumber(outsourceChallans, financialYear));
+      setChallanDate(todayIsoDate());
+      setDeliveryDate(todayIsoDate());
+      setVendorName('');
+      setTransportName('CHAUDHARY PARCEL');
+      setVehicleNo('');
+      setRemark('');
+      setLines([makeLineFromPrc(prefillPrc || null)]);
+    }
+  }, [open, editing, prefillPrc, outsourceChallans, financialYear, items]);
+
+  const updateLine = (idx: number, patch: Partial<ChallanDraftLine>) => {
+    setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
+  };
+
+  const handleSelectPrc = (idx: number, selectedPrcNo: string) => {
+    const prc = prcOrders.find((p) => p.prcNo.toLowerCase() === selectedPrcNo.trim().toLowerCase());
+    if (!prc) {
+      updateLine(idx, { prcNo: selectedPrcNo });
+      return;
+    }
+    const matchedItem = items.find((i) => i.itemName.trim().toLowerCase() === prc.productName.trim().toLowerCase());
+    updateLine(idx, {
+      prcNo: prc.prcNo,
+      productName: prc.productName,
+      batchNo: prc.batchNo || '',
+      processName: prc.currentStage && prc.currentStage !== 'Final Inspection' ? prc.currentStage : 'Forging',
+      challanQty: String(Math.max(1, (prc.qty || 0) - (prc.completedQty || 0))),
+      materialWeight: String(matchedItem?.weightKg || 0.996),
+      materialPrice: String(matchedItem?.price || 77),
+      hsnCode: matchedItem?.hsnCode || '73261990',
+      materialGrade: matchedItem?.materialGrade || 'ASTM A 105',
+    });
+  };
+
+  const computeLineValuation = (ln: ChallanDraftLine) => {
+    const qty = Number(ln.challanQty) || 0;
+    const rate = Number(ln.rate) || 0;
+    const wt = Number(ln.materialWeight) || 0;
+    const mPrice = Number(ln.materialPrice) || 0;
+    const preCost = Number(ln.preProcessCost) || 0;
+    const approxRate = Number((qty * rate).toFixed(2));
+    const materialVal = Number((qty * wt * mPrice + approxRate + preCost).toFixed(2));
+    return { approxRate, materialVal };
+  };
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!challanNo.trim() || !vendorName.trim()) {
+      const msg = 'Challan No. and Vendor Name are required.';
+      setFormError(msg);
+      notify(msg, 'error');
+      return;
+    }
+    const validLines = lines.filter((l) => l.prcNo.trim() && (Number(l.challanQty) || 0) > 0);
+    if (validLines.length === 0) {
+      const msg = 'Select at least one PRC with a positive Challan Qty.';
+      setFormError(msg);
+      notify(msg, 'error');
+      return;
+    }
+
+    setFormError(null);
+    setSaving(true);
+    try {
+      const baseNumMatch = challanNo.trim().match(/^(.*\/)(\d+)$/);
+      for (let i = 0; i < validLines.length; i++) {
+        const ln = validLines[i];
+        const qtyNum = Number(ln.challanQty) || 0;
+        const { approxRate, materialVal } = computeLineValuation(ln);
+        const lineChallanNo =
+          i === 0 || editing
+            ? challanNo.trim()
+            : baseNumMatch
+            ? `${baseNumMatch[1]}${parseInt(baseNumMatch[2], 10) + i}`
+            : `${challanNo.trim()}-${i + 1}`;
+
+        const ok = editing ? editing.okQty || 0 : 0;
+        const rej = editing ? editing.rejQty || 0 : 0;
+        const wpRet = editing ? editing.wpReturnQty || 0 : 0;
+        const pending = Math.max(0, Number((qtyNum - ok - rej - wpRet).toFixed(3)));
+
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
+          editing && i === 0 ? editing.id : null,
+          {
+            challanNo: lineChallanNo,
+            challanDate: challanDate.trim() || todayIsoDate(),
+            deliveryDate: deliveryDate.trim() || challanDate.trim() || todayIsoDate(),
+            vendorName: vendorName.trim(),
+            prcNo: ln.prcNo.trim(),
+            productName: ln.productName.trim() || 'Valve Component',
+            processName: ln.processName || 'Forging',
+            batchNo: ln.batchNo.trim(),
+            hsnCode: ln.hsnCode.trim() || '73261990',
+            materialGrade: ln.materialGrade.trim() || 'ASTM A 105',
+            descriptionOfGoods: ln.descriptionOfGoods.trim() || 'Forged Artical',
+            challanQty: qtyNum,
+            okQty: ok,
+            rejQty: rej,
+            wpReturnQty: wpRet,
+            pendingQty: pending,
+            rate: Number(ln.rate) || 0,
+            approxRate,
+            materialWeight: Number(ln.materialWeight) || 0,
+            materialPrice: Number(ln.materialPrice) || 0,
+            preProcessCost: Number(ln.preProcessCost) || 0,
+            materialValue: materialVal,
+            nextProcess: editing?.nextProcess || '',
+            nextProcessQty: editing?.nextProcessQty || 0,
+            netWeightBefore: Number((qtyNum * (Number(ln.materialWeight) || 0)).toFixed(3)),
+            scrapWeight: editing?.scrapWeight || 0,
+            processLost: editing?.processLost || 0,
+            netWeightAfter: editing?.netWeightAfter || 0,
+            transportName: transportName.trim(),
+            vehicleNo: vehicleNo.trim(),
+            status: pending <= 0 ? 'COMPLETED' : 'PENDING',
+            remark: remark.trim(),
+          },
+          'Outsource',
+          lineChallanNo
+        );
+      }
+      onClose();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to save Outsource Challan.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title={`${editing ? 'Edit' : 'Add'} Outsource Job Work Challan (GST Sec 143)`}
+      maxWidthClass="max-w-4xl"
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label={editing ? 'Update Challan' : 'Save Challan'} onClick={handleSave} />
+        </>
+      }
+    >
+      <InlineFormError message={formError} />
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Field label="Challan No. *" value={challanNo} onChange={setChallanNo} mono />
+        <Field label="Challan Date *" value={challanDate} onChange={setChallanDate} type="date" />
+        <Field label="Delivery Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <SearchableSelect
+          label="Jobwork Vendor *"
+          value={vendorName}
+          options={vendorOptions}
+          onChange={setVendorName}
+          placeholder="Select Vendor from Account Master..."
+          searchPlaceholder="Search vendor name, GSTIN, process..."
+          allowCustom
+        />
+        <SearchableSelect
+          label="Transport"
+          value={transportName}
+          options={transportOptions}
+          onChange={setTransportName}
+          placeholder="Select Transport..."
+          allowCustom
+        />
+        <Field label="Vehicle No." value={vehicleNo} onChange={setVehicleNo} mono placeholder="GJ-03-XX-0000" />
+      </div>
+
+      {/* PRC Rows Section */}
+      <div className="space-y-2.5 pt-2 border-t border-[var(--gvpl-border)]">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text-sec)]">
+            Jobwork PRC Items ({lines.length})
+          </span>
+          {!editing && (
+            <button
+              type="button"
+              onClick={() => setLines((prev) => [...prev, makeLineFromPrc(null)])}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add PRC Row
+            </button>
+          )}
+        </div>
+
+        {lines.map((ln, idx) => {
+          const { approxRate, materialVal } = computeLineValuation(ln);
+          return (
+            <div key={idx} className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] space-y-2.5">
+              <div className="flex items-start gap-2">
+                <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <SearchableSelect
+                    label="Select PRC *"
+                    value={ln.prcNo}
+                    options={prcOptions}
+                    onChange={(v) => handleSelectPrc(idx, v)}
+                    placeholder="Search PRC No. or Product..."
+                    allowCustom
+                  />
+                  <SelectField
+                    label="Challan Process *"
+                    value={ln.processName}
+                    options={processOptions}
+                    onChange={(v) => updateLine(idx, { processName: v })}
+                  />
+                  <Field
+                    label="Challan Qty (Pcs) *"
+                    value={ln.challanQty}
+                    onChange={(v) => updateLine(idx, { challanQty: v })}
+                    type="number"
+                  />
+                </div>
+                {!editing && lines.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                    className="mt-6 p-1.5 rounded text-rose-600 hover:bg-rose-500/10"
+                    title="Remove row"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <Field label="Product / Item" value={ln.productName} onChange={(v) => updateLine(idx, { productName: v })} />
+                <Field label="HSN Code" value={ln.hsnCode} onChange={(v) => updateLine(idx, { hsnCode: v })} mono />
+                <Field label="Material Grade" value={ln.materialGrade} onChange={(v) => updateLine(idx, { materialGrade: v })} />
+                <Field label="Unit Wt (Kg)" value={ln.materialWeight} onChange={(v) => updateLine(idx, { materialWeight: v })} type="number" />
+                <Field label="Process Rate (INR)" value={ln.rate} onChange={(v) => updateLine(idx, { rate: v })} type="number" />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 items-end">
+                <Field label="Mat. Price / Kg" value={ln.materialPrice} onChange={(v) => updateLine(idx, { materialPrice: v })} type="number" />
+                <Field label="Pre-Process Cost" value={ln.preProcessCost} onChange={(v) => updateLine(idx, { preProcessCost: v })} type="number" />
+                <Field label="Goods Description" value={ln.descriptionOfGoods} onChange={(v) => updateLine(idx, { descriptionOfGoods: v })} />
+                <div className="px-2.5 py-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-right">
+                  <div className="text-[10px] text-[var(--gvpl-text-meta)]">Approx Value (INR)</div>
+                  <div className="text-xs font-mono font-bold text-[var(--gvpl-accent)]">
+                    ₹{materialVal.toFixed(2)} <span className="text-[10px] font-normal text-[var(--gvpl-text-meta)]">(Job: ₹{approxRate})</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <TextAreaField label="Challan Remark" value={remark} onChange={setRemark} rows={2} placeholder="Special jobwork instructions..." />
+    </Modal>
+  );
+};
+
+// ---------------- 3. RECEIVE / INWARD JOBWORK MODAL ----------------
+interface ReceiveJobworkModalProps {
+  challan: OutsourceChallanRecord | null;
+  onClose: () => void;
+}
+
+export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challan, onClose }) => {
+  const { configMasters, prcOrders, saveRecord, notify } = useErp();
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [inwardDate, setInwardDate] = useState(todayIsoDate());
+  const [okQty, setOkQty] = useState('0');
+  const [rejQty, setRejQty] = useState('0');
+  const [wpReturnQty, setWpReturnQty] = useState('0');
+  const [netWeightBefore, setNetWeightBefore] = useState('0');
+  const [scrapWeight, setScrapWeight] = useState('0');
+  const [processLost, setProcessLost] = useState('0');
+  const [netWeightAfter, setNetWeightAfter] = useState('0');
+  const [nextProcess, setNextProcess] = useState('Shot Blasting');
+  const [remark, setRemark] = useState('');
+
+  const processOptions = useMemo(() => {
+    const custom = configMasters
+      .filter((c) => c.masterType === 'PROCESS_STAGE' && c.status === 'ACTIVE')
+      .map((c) => c.name.trim())
+      .filter(Boolean);
+    return Array.from(new Set([...GVPL_STAGE_ORDER, ...custom]));
+  }, [configMasters]);
+
+  useEffect(() => {
+    if (!challan) return;
+    setFormError(null);
+    setInwardDate(todayIsoDate());
+    const rem = Math.max(0, challan.pendingQty || challan.challanQty - challan.okQty);
+    setOkQty(String(rem));
+    setRejQty('0');
+    setWpReturnQty('0');
+    const beforeWt = challan.netWeightBefore || Number((challan.challanQty * (challan.materialWeight || 0)).toFixed(2));
+    setNetWeightBefore(String(beforeWt));
+    setScrapWeight(String(challan.scrapWeight || 0));
+    setProcessLost(String(challan.processLost || 0));
+    setNetWeightAfter(String(beforeWt));
+    const idx = GVPL_STAGE_ORDER.findIndex((s) => s.toLowerCase() === challan.processName.toLowerCase());
+    const suggestedNext = idx >= 0 && idx < GVPL_STAGE_ORDER.length - 1 ? GVPL_STAGE_ORDER[idx + 1] : 'Final Inspection';
+    setNextProcess(challan.nextProcess || suggestedNext);
+    setRemark('');
+  }, [challan]);
+
+  if (!challan) return null;
+
+  const handleReceive = async () => {
+    if (saving) return;
+    const addOk = Math.max(0, Number(okQty) || 0);
+    const addRej = Math.max(0, Number(rejQty) || 0);
+    const addWp = Math.max(0, Number(wpReturnQty) || 0);
+    if (addOk + addRej + addWp <= 0) {
+      setFormError('Enter OK Qty, Rejection Qty, or W.P. Return Qty greater than 0.');
+      return;
+    }
+
+    const totalOk = Number(((challan.okQty || 0) + addOk).toFixed(3));
+    const totalRej = Number(((challan.rejQty || 0) + addRej).toFixed(3));
+    const totalWp = Number(((challan.wpReturnQty || 0) + addWp).toFixed(3));
+    const pendingQty = Math.max(0, Number((challan.challanQty - totalOk - totalRej - totalWp).toFixed(3)));
+    const nextStatus: OutsourceChallanRecord['status'] = pendingQty <= 0 ? 'COMPLETED' : 'PENDING';
+
+    setFormError(null);
+    setSaving(true);
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
+        challan.id,
+        {
+          ...challan,
+          okQty: totalOk,
+          rejQty: totalRej,
+          wpReturnQty: totalWp,
+          pendingQty,
+          nextProcess,
+          nextProcessQty: totalOk,
+          netWeightBefore: Number(netWeightBefore) || 0,
+          scrapWeight: Number(scrapWeight) || 0,
+          processLost: Number(processLost) || 0,
+          netWeightAfter: Number(netWeightAfter) || 0,
+          status: nextStatus,
+          remark: remark.trim() || challan.remark || '',
+        },
+        'Outsource Inward',
+        challan.challanNo
+      );
+
+      // Update linked PRC stage & log process movement automatically!
+      const linkedPrc = prcOrders.find((p) => p.prcNo.trim().toLowerCase() === challan.prcNo.trim().toLowerCase());
+      if (linkedPrc) {
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.PROCESS_LOGS,
+          null,
+          {
+            prcId: linkedPrc.id,
+            prcNo: linkedPrc.prcNo,
+            productName: linkedPrc.productName,
+            batchNo: linkedPrc.batchNo || challan.batchNo || '',
+            stageName: challan.processName,
+            processFrom: challan.vendorName,
+            nextStage: nextProcess,
+            actionType: 'MOVEMENT',
+            logDate: inwardDate,
+            acceptedQty: addOk,
+            rejectedQty: addRej,
+            pendingQty,
+            operatorName: challan.vendorName,
+            machineName: 'Outsource Jobwork',
+            shiftName: 'DAY',
+            reasonCode: '',
+            reasonText: '',
+            remark: `Inward from ${challan.challanNo}${remark ? ` — ${remark}` : ''}`,
+          },
+          'Production Log',
+          `${linkedPrc.prcNo} (${challan.challanNo})`
+        );
+
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.PRCS,
+          linkedPrc.id,
+          {
+            ...linkedPrc,
+            currentStage: nextProcess || linkedPrc.currentStage,
+            rejectedQty: Number(((linkedPrc.rejectedQty || 0) + addRej).toFixed(3)),
+            stageStockQty: Math.max(0, addOk),
+            status: linkedPrc.status === 'PLANNING' ? 'IN_PROGRESS' : linkedPrc.status,
+          },
+          'Production',
+          linkedPrc.prcNo
+        );
+      }
+
+      notify(`Received ${addOk} OK / ${addRej} Rej against ${challan.challanNo}.`, 'success');
+      onClose();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to receive jobwork challan.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={Boolean(challan)}
+      onClose={() => !saving && onClose()}
+      title={`Receive Jobwork — ${challan.challanNo}`}
+      maxWidthClass="max-w-2xl"
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label="Record Jobwork Inward" onClick={handleReceive} />
+        </>
+      }
+    >
+      <InlineFormError message={formError} />
+      <div className="p-3 rounded-lg bg-[var(--gvpl-accent-soft)] border border-[var(--gvpl-accent)]/25 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div>
+          <div className="font-bold text-[var(--gvpl-text)]">{challan.vendorName}</div>
+          <div className="text-[var(--gvpl-text-sec)]">
+            {challan.prcNo} • {challan.productName} ({challan.processName})
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 font-mono font-bold text-[var(--gvpl-accent)]">
+          <PackageCheck className="w-4 h-4" />
+          Sent: {challan.challanQty} • Pending: {challan.pendingQty}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+        <Field label="Inward Date *" value={inwardDate} onChange={setInwardDate} type="date" />
+        <Field label="Receive OK Qty *" value={okQty} onChange={setOkQty} type="number" />
+        <Field label="Rejection Qty" value={rejQty} onChange={setRejQty} type="number" />
+        <Field label="W.P. Return Qty" value={wpReturnQty} onChange={setWpReturnQty} type="number" />
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <Field label="Net Wt Before (Kg)" value={netWeightBefore} onChange={setNetWeightBefore} type="number" />
+        <Field label="Scrap Weight (Kg)" value={scrapWeight} onChange={setScrapWeight} type="number" />
+        <Field label="Process Lost (Kg)" value={processLost} onChange={setProcessLost} type="number" />
+        <Field label="Net Wt After (Kg)" value={netWeightAfter} onChange={setNetWeightAfter} type="number" />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <SelectField label="Move To Next Process" value={nextProcess} options={processOptions} onChange={setNextProcess} />
+        <Field label="Inward Remark" value={remark} onChange={setRemark} placeholder="Challan / QC remarks..." />
+      </div>
+    </Modal>
+  );
+};
+
+// ---------------- 4. PROCESS MASTER MODAL ----------------
+interface ProcessModalProps {
+  open: boolean;
+  editing: ConfigMasterRecord | null;
+  onClose: () => void;
+}
+
+export const ProcessMasterModal: React.FC<ProcessModalProps> = ({ open, editing, onClose }) => {
+  const { configMasters, saveRecord, notify } = useErp();
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [code, setCode] = useState('');
+  const [category, setCategory] = useState('Machining');
+  const [lineInspection, setLineInspection] = useState('Yes');
+  const [remark, setRemark] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setFormError(null);
+    if (editing) {
+      setName(editing.name);
+      setCode(editing.code || '');
+      setCategory(editing.category || 'Machining');
+      setLineInspection(editing.flagA ? 'Yes' : 'No');
+      setRemark(editing.subtitle || editing.details || '');
+    } else {
+      const count = configMasters.filter((c) => c.masterType === 'PROCESS_STAGE').length;
+      setName('');
+      setCode(`PRC-${String(count + 1).padStart(2, '0')}`);
+      setCategory('Machining');
+      setLineInspection('Yes');
+      setRemark('');
+    }
+  }, [open, editing, configMasters]);
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!name.trim()) {
+      setFormError('Process Name is required.');
+      notify('Process Name is required.', 'error');
+      return;
+    }
+    setSaving(true);
+    setFormError(null);
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+        editing?.id || null,
+        {
+          masterType: 'PROCESS_STAGE',
+          code: code.trim() || 'PRC',
+          name: name.trim(),
+          subtitle: remark.trim(),
+          category,
+          status: 'ACTIVE',
+          numericA: 0,
+          numericB: 0,
+          numericC: 0,
+          flagA: lineInspection === 'Yes',
+          flagB: false,
+          colorCode: '',
+          refCode: '',
+          details: remark.trim(),
+          entryType: '',
+          calcType: '',
+          calcOn: '',
+          amountEffect: '',
+          position: '',
+          ledgerName: '',
+          parentGroup: '',
+          nature: '',
+          effectIn: '',
+          taxNames: '',
+          expenseNames: '',
+          symbol: '',
+        },
+        'Process Master',
+        name.trim()
+      );
+      onClose();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to save Process.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title={`${editing ? 'Edit' : 'Add'} Production Process`}
+      maxWidthClass="max-w-lg"
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label="Save Process" onClick={handleSave} />
+        </>
+      }
+    >
+      <InlineFormError message={formError} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="Process Name *" value={name} onChange={setName} placeholder="e.g. VMC Machining" />
+        <Field label="Process Code" value={code} onChange={setCode} mono placeholder="PRC-19" />
+        <SelectField label="Process Type" value={category} options={['Machining', 'Forging', 'Other']} onChange={setCategory} />
+        <SelectField label="Line Inspection Required" value={lineInspection} options={['Yes', 'No']} onChange={setLineInspection} />
+      </div>
+      <TextAreaField label="Remark" value={remark} onChange={setRemark} rows={2} placeholder="Process notes or inspection checks..." />
+    </Modal>
+  );
+};
+
+// ---------------- 5. REASON MASTER MODAL ----------------
+export type ReasonCategoryKey = 'REJECTION_REASON' | 'IDLE_REASON' | 'REWORK_REASON' | 'NON_FEASIBILITY_REASON';
+
+interface ReasonModalProps {
+  open: boolean;
+  editing: ConfigMasterRecord | null;
+  defaultCategory: ReasonCategoryKey;
+  onClose: () => void;
+}
+
+export const ReasonMasterModal: React.FC<ReasonModalProps> = ({ open, editing, defaultCategory, onClose }) => {
+  const { configMasters, saveRecord, notify } = useErp();
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [masterType, setMasterType] = useState<ReasonCategoryKey>(defaultCategory);
+  const [code, setCode] = useState('');
+  const [name, setName] = useState('');
+
+  const prefixFor = (t: ReasonCategoryKey) =>
+    t === 'REJECTION_REASON' ? 'RJ' : t === 'IDLE_REASON' ? 'ID' : t === 'REWORK_REASON' ? 'RW' : 'NF';
+
+  useEffect(() => {
+    if (!open) return;
+    setFormError(null);
+    if (editing) {
+      setMasterType((editing.masterType as ReasonCategoryKey) || defaultCategory);
+      setCode(editing.code || '');
+      setName(editing.name || '');
+    } else {
+      setMasterType(defaultCategory);
+      const count = configMasters.filter((c) => c.masterType === defaultCategory).length;
+      setCode(`${prefixFor(defaultCategory)} - ${String(count + 1).padStart(3, '0')}`);
+      setName('');
+    }
+  }, [open, editing, defaultCategory, configMasters]);
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!name.trim()) {
+      setFormError('Reason description is required.');
+      notify('Reason description is required.', 'error');
+      return;
+    }
+    setSaving(true);
+    setFormError(null);
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+        editing?.id || null,
+        {
+          masterType,
+          code: code.trim() || `${prefixFor(masterType)} - 001`,
+          name: name.trim(),
+          subtitle: '',
+          category: masterType,
+          status: 'ACTIVE',
+          numericA: 0,
+          numericB: 0,
+          numericC: 0,
+          flagA: false,
+          flagB: false,
+          colorCode: '',
+          refCode: '',
+          details: '',
+          entryType: '',
+          calcType: '',
+          calcOn: '',
+          amountEffect: '',
+          position: '',
+          ledgerName: '',
+          parentGroup: '',
+          nature: '',
+          effectIn: '',
+          taxNames: '',
+          expenseNames: '',
+          symbol: '',
+        },
+        'Reason Master',
+        `${code.trim()} ${name.trim()}`
+      );
+      onClose();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to save Reason.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title={`${editing ? 'Edit' : 'Add'} Reason Master Entry`}
+      maxWidthClass="max-w-lg"
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label="Save Reason" onClick={handleSave} />
+        </>
+      }
+    >
+      <InlineFormError message={formError} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <SelectField
+          label="Reason Type"
+          value={masterType}
+          options={['REJECTION_REASON', 'IDLE_REASON', 'REWORK_REASON', 'NON_FEASIBILITY_REASON']}
+          onChange={(v) => setMasterType(v as ReasonCategoryKey)}
+        />
+        <Field label="Reason Code *" value={code} onChange={setCode} mono placeholder="RJ - 018" />
+      </div>
+      <Field label="Reason Description *" value={name} onChange={setName} placeholder="e.g. Porosity / Blow Hole" />
+    </Modal>
+  );
+};
