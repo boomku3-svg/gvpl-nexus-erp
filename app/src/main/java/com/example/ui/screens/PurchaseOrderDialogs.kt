@@ -45,8 +45,10 @@ import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.KeyValueLine
+import com.example.ui.components.SearchableOption
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
@@ -211,17 +213,28 @@ fun PurchaseOrderFormDialog(
             }
         }
         if (partyOptions.isNotEmpty()) {
-            ErpDropdownField(
-                label = "Select Party (Auto-fills GSTIN)",
+            ErpSearchableDropdownField(
+                label = "Search & Select Party (Auto-fills GSTIN)",
                 selectedValue = partyName,
-                options = partyOptions,
+                options = remember(parties) {
+                    parties.sortedBy { it.companyName }.map { p ->
+                        SearchableOption(
+                            value = p.companyName,
+                            label = p.companyName,
+                            sublabel = listOf(p.partyType, p.city, p.gstin).filter { it.isNotBlank() }.joinToString(" • "),
+                            badge = p.state.ifBlank { p.partyType }
+                        )
+                    }
+                },
                 onSelect = { chosen ->
                     partyName = chosen
                     val p = parties.firstOrNull { it.companyName.equals(chosen, ignoreCase = true) }
                     if (p != null && p.gstin.isNotBlank()) {
                         gstin = p.gstin
                     }
-                }
+                },
+                allowCustom = true,
+                testTag = "po_party_search_picker"
             )
         }
         ErpTextField(partyName, { partyName = it }, "Party / Supplier Name *")
@@ -509,10 +522,19 @@ fun PurchaseLineItemDialog(
     ) {
         ErpDropdownField("Item Type", itemType, GvplPurchaseCatalog.PURCHASE_ITEM_TYPES, { itemType = it })
         if (itemNames.isNotEmpty()) {
-            ErpDropdownField(
-                label = "Pick from Item Master (Auto-fill)",
+            ErpSearchableDropdownField(
+                label = "Search Item Master (Live Stock & Auto-fill)",
                 selectedValue = itemName,
-                options = itemNames,
+                options = remember(itemsList) {
+                    itemsList.sortedBy { it.itemName }.map { it ->
+                        SearchableOption(
+                            value = it.itemName,
+                            label = it.itemName,
+                            sublabel = listOf(it.itemCode, it.itemType.replace('_', ' '), it.materialGrade).filter { s -> s.isNotBlank() }.joinToString(" • "),
+                            badge = "${ErpFormatters.qty(it.stockQty)} ${it.uom}"
+                        )
+                    }
+                },
                 onSelect = { chosen ->
                     itemName = chosen
                     val rec = itemsList.firstOrNull { it.itemName.equals(chosen, ignoreCase = true) }
@@ -523,7 +545,9 @@ fun PurchaseLineItemDialog(
                         if (rec.gstPercent > 0.0) gstPct = rec.gstPercent.toString()
                         if (rec.price > 0.0 && rate.isBlank()) rate = rec.price.toString()
                     }
-                }
+                },
+                allowCustom = true,
+                testTag = "po_item_search_picker"
             )
         }
         ErpTextField(itemName, { itemName = it }, "Item Description *")

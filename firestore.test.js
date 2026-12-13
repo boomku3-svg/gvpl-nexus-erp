@@ -1062,6 +1062,153 @@ test("Purchase 3-stage workflow: Indent (PENDING->CLOSED/COMPLETED), RFQ Quotati
   );
 });
 
+test("Store 11-module workflow: GRN with chInvDate/UOM, RM/Tool Issue returnQty, Inspection OK/Rej, Multi-item Out Challan, and viewer denial", async () => {
+  await seedMembers();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // 1. Store Location
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("loc_rm_a1").set({
+      txnType: "STORE_LOCATION",
+      docNo: "LOC/RM-A1",
+      txnDate: "13-12-2026",
+      itemName: "Raw Material",
+      location: "Raw Material Area",
+      rack: "RM A-1",
+      finalStore: false,
+      status: "ACTIVE",
+      remark: "Heat-traceable bar & casting rack",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Enriched GRN linked to PO
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("grn_8").set({
+      txnType: "GRN",
+      docNo: "GI/26-27/8",
+      txnDate: "11-12-2026",
+      grnType: "Purchase",
+      partyName: "NEON TECHNOCAST PVT.LTD.",
+      poNo: "PO/26-27/7",
+      challanInvNo: "313",
+      challanInvDate: "11-12-2026",
+      itemName: "25MM GLOBE PLUG 800# CF8M",
+      itemCategory: "RAW_MATERIAL",
+      uom: "NOS",
+      location: "Raw Material Area",
+      rack: "RM A-1",
+      heatBatchNo: "CL002",
+      qty: 500,
+      price: 25,
+      status: "COMPLETED",
+      lineItemsText: JSON.stringify([{ itemName: "25MM GLOBE PLUG 800# CF8M", poNo: "PO/26-27/7", qty: 500, price: 25, heatBatchNo: "CL002", location: "RM A-1" }]),
+      remark: "MTC verified",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. RM Issue + return update
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("isu_79").set({
+      txnType: "RM_ISSUE",
+      docNo: "ISU/00079",
+      txnDate: "13-12-2026",
+      prcNo: "PRC/26-27/16",
+      itemName: "25MM GLOBE PLUG 800# CF8M",
+      uom: "NOS",
+      location: "Raw Material Area",
+      rack: "RM A-1",
+      heatBatchNo: "CL002",
+      qty: 120,
+      returnQty: 0,
+      returnable: true,
+      issuedTo: "Kishan Bhai",
+      status: "PENDING_RETURN",
+      remark: "Batch issue for PRC/26-27/16",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("isu_79").update({
+      returnQty: 20,
+      status: "COMPLETED",
+      updatedAt: now,
+    })
+  );
+
+  // 4. Store Inspection (Pending -> Completed with OK/Rejected qty)
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("insp_72").set({
+      txnType: "INSPECTION",
+      docNo: "ISU/00072",
+      txnDate: "13-12-2026",
+      itemName: "25MM GLOBE PLUG 800# CF8M",
+      heatBatchNo: "CE002",
+      location: "Raw Material Area",
+      rack: "RM A-1",
+      qty: 1560,
+      acceptedQty: 1540,
+      rejectedQty: 20,
+      status: "COMPLETED",
+      remark: "20 pcs surface porosity",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. Multi-item Out Challan
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("och_1").set({
+      txnType: "OUT_CHALLAN",
+      docNo: "OCH/26-27/1",
+      txnDate: "13-12-2026",
+      partyName: "RADHARAMAN INDUSTRIES",
+      itemName: "15/20/25MM GLOBE YOKE BUSH 800# EN1A (25 X 18MM)",
+      uom: "NOS",
+      qty: 200,
+      returnable: true,
+      lineItemsText: JSON.stringify([{ itemName: "15/20/25MM GLOBE YOKE BUSH 800# EN1A (25 X 18MM)", qty: 200, returnable: true, remark: "Jobwork turning" }]),
+      status: "ISSUED",
+      remark: "Returnable jobwork challan",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 6. Viewer cannot write store_transactions
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("grn_unauth").set({
+      txnType: "GRN",
+      docNo: "GI/26-27/999",
+      txnDate: "13-12-2026",
+      itemName: "Unauthorized Item",
+      status: "PENDING",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+
 
 
 

@@ -37,7 +37,7 @@ import { AccountMasterView } from './views/AccountMasterView';
 import { ItemMasterView } from './views/ItemMasterView';
 import { UserMasterView } from './views/UserMasterView';
 import { PurchaseView } from './views/PurchaseView';
-import { StoreView } from './views/MastersAndSupplyViews';
+import { StoreView } from './views/StoreView';
 import { DispatchView, OutsourceView, ProductionView, QualityNdtView } from './views/ManufacturingAndQualityViews';
 import { AppSettingsView, EngineeringToolsView, OperationsLogView } from './views/OperationsToolsAndSettingsViews';
 import {
@@ -48,11 +48,13 @@ import {
   skipDesktopUpdate,
   type DesktopReleaseManifest,
 } from './lib/updater';
+import { GVPL_LOGO_ICON_DATA_URI } from './lib/gvplPrintBrand';
 import {
   ERP_CONSTANTS,
   ITEM_MASTER_SECTIONS,
   NAV_ITEMS,
   PURCHASE_SECTIONS,
+  STORE_SECTIONS,
   USER_MASTER_SECTIONS,
   type ErpDestination,
 } from './types/erp';
@@ -92,6 +94,8 @@ const ErpWorkspaceShell: React.FC = () => {
     setUserSubSection,
     purchaseSubSection,
     setPurchaseSubSection,
+    storeSubSection,
+    setStoreSubSection,
     canAccessModule,
     isAdmin,
     financialYear,
@@ -117,7 +121,8 @@ const ErpWorkspaceShell: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [itemMenuExpanded, setItemMenuExpanded] = useState(false);
   const [userMenuExpanded, setUserMenuExpanded] = useState(false);
-  const [purchaseMenuExpanded, setPurchaseMenuExpanded] = useState(true);
+  const [purchaseMenuExpanded, setPurchaseMenuExpanded] = useState(false);
+  const [storeMenuExpanded, setStoreMenuExpanded] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -214,7 +219,11 @@ const ErpWorkspaceShell: React.FC = () => {
         } shrink-0 border-r border-[var(--gvpl-border)] bg-[var(--gvpl-card)] flex flex-col transition-all duration-150`}
       >
         <div className="h-14 px-3 border-b border-[var(--gvpl-border)] flex items-center gap-2.5">
-          <img src="./icon.png" alt="GVPL" className="w-8 h-8 rounded-md border border-[var(--gvpl-border)] shrink-0" />
+          <img
+            src={GVPL_LOGO_ICON_DATA_URI}
+            alt="GVPL"
+            className="w-8 h-8 rounded-md bg-white p-0.5 object-contain border border-[var(--gvpl-border)] shrink-0"
+          />
           {sidebarOpen && (
             <div className="min-w-0">
               <div className="text-xs font-bold tracking-tight text-[var(--gvpl-text)] truncate">GHANSHYAM VALVES</div>
@@ -236,6 +245,7 @@ const ErpWorkspaceShell: React.FC = () => {
                 const isItemMaster = item.id === 'ITEM_MASTER';
                 const isUserMaster = item.id === 'USER_MASTER';
                 const isPurchase = item.id === 'PURCHASE';
+                const isStore = item.id === 'STORE';
                 return (
                   <div key={item.id} className="space-y-0.5">
                     <button
@@ -263,6 +273,13 @@ const ErpWorkspaceShell: React.FC = () => {
                             setDestination('PURCHASE');
                             setPurchaseMenuExpanded(true);
                           }
+                        } else if (isStore) {
+                          if (destination === 'STORE') {
+                            setStoreMenuExpanded((prev) => !prev);
+                          } else {
+                            setDestination('STORE');
+                            setStoreMenuExpanded(true);
+                          }
                         } else {
                           setDestination(item.id);
                         }
@@ -288,6 +305,9 @@ const ErpWorkspaceShell: React.FC = () => {
                       )}
                       {sidebarOpen && isPurchase && (
                         purchaseMenuExpanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-80" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                      )}
+                      {sidebarOpen && isStore && (
+                        storeMenuExpanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-80" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-80" />
                       )}
                       {sidebarOpen && item.id === 'TEAM_CHAT' && unreadChatCount > 0 && (
                         <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-600 text-white">
@@ -378,6 +398,32 @@ const ErpWorkspaceShell: React.FC = () => {
                         })}
                       </div>
                     )}
+
+                    {sidebarOpen && isStore && storeMenuExpanded && (
+                      <div className="ml-2 pl-2 border-l border-[var(--gvpl-border)] space-y-0.5 py-0.5">
+                        {STORE_SECTIONS.map((sec) => {
+                          const subActive = destination === 'STORE' && storeSubSection === sec.id;
+                          return (
+                            <button
+                              key={sec.id}
+                              type="button"
+                              onClick={() => {
+                                setDestination('STORE');
+                                setStoreSubSection(sec.id);
+                              }}
+                              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-[11px] transition ${
+                                subActive
+                                  ? 'bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] font-bold'
+                                  : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)] hover:text-[var(--gvpl-text)] font-medium'
+                              }`}
+                            >
+                              <CircleDot className={`w-3 h-3 shrink-0 ${subActive ? 'text-[var(--gvpl-accent)]' : 'opacity-50'}`} />
+                              <span className="truncate text-left">{sec.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -419,6 +465,8 @@ const ErpWorkspaceShell: React.FC = () => {
                   ? `User Master — ${USER_MASTER_SECTIONS.find((s) => s.id === userSubSection)?.shortLabel || 'User Master'}`
                   : destination === 'PURCHASE'
                   ? PURCHASE_SECTIONS.find((s) => s.id === purchaseSubSection)?.shortLabel || 'Purchase Order'
+                  : destination === 'STORE'
+                  ? `Store — ${STORE_SECTIONS.find((s) => s.id === storeSubSection)?.label || 'Stock Register'}`
                   : currentNav?.title || 'GVPL Nexus ERP'}
               </h1>
               <div className="text-[11px] text-[var(--gvpl-text-meta)] flex items-center gap-2">

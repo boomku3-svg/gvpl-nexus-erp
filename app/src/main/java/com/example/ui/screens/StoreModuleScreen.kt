@@ -1,0 +1,570 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.GvplPurchaseCatalog
+import com.example.data.ItemRecord
+import com.example.data.PrcRecord
+import com.example.data.PurchaseDocRecord
+import com.example.data.StoreCatalog
+import com.example.data.StoreTxnRecord
+import com.example.services.PrintAndExportService
+import com.example.ui.components.BadgeTone
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErpFormatters
+import com.example.ui.components.FilterChipStrip
+import com.example.ui.components.GvplCard
+import com.example.ui.components.KeyValueLine
+import com.example.ui.components.MetricPill
+import com.example.ui.components.SectionToolbar
+import com.example.ui.components.StatusBadge
+import com.example.ui.icons.GvplIcons
+import com.example.ui.theme.ForestGreen
+import com.example.ui.theme.GvplRoyalBlue
+import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.MonoCodeStyle
+import com.example.ui.theme.MutedCrimson
+import com.example.ui.theme.WarmAmber
+import com.example.viewmodel.ErpViewModel
+
+@Composable
+fun StoreModuleScreen(
+    viewModel: ErpViewModel,
+    onOpenQrScanner: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    val context = LocalContext.current
+    val txns by viewModel.storeTxns.collectAsStateWithLifecycle()
+    val itemsList by viewModel.items.collectAsStateWithLifecycle()
+    val parties by viewModel.parties.collectAsStateWithLifecycle()
+    val purchaseDocs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
+    val prcs by viewModel.prcs.collectAsStateWithLifecycle()
+    val employees by viewModel.employees.collectAsStateWithLifecycle()
+    val company by viewModel.companyInfo.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
+
+    var section by remember { mutableStateOf("STOCK_REGISTER") }
+    var search by remember { mutableStateOf("") }
+    var grnSubTab by remember { mutableStateOf("COMPLETED") }
+    var rmSubTab by remember { mutableStateOf("ISSUED") }
+    var inspSubTab by remember { mutableStateOf("PENDING") }
+
+    // Dialog states
+    var showLocDialog by remember { mutableStateOf(false) }
+    var editingLoc by remember { mutableStateOf<StoreTxnRecord?>(null) }
+    var historyItem by remember { mutableStateOf<ItemRecord?>(null) }
+    var showGrnDialog by remember { mutableStateOf(false) }
+    var editingGrn by remember { mutableStateOf<StoreTxnRecord?>(null) }
+    var grnFromPo by remember { mutableStateOf<PurchaseDocRecord?>(null) }
+    var showIssueMode by remember { mutableStateOf<String?>(null) }
+    var issueForPrc by remember { mutableStateOf<PrcRecord?>(null) }
+    var returnTarget by remember { mutableStateOf<StoreTxnRecord?>(null) }
+    var inspectTarget by remember { mutableStateOf<StoreTxnRecord?>(null) }
+    var showPrDialog by remember { mutableStateOf(false) }
+    var verifyItem by remember { mutableStateOf<ItemRecord?>(null) }
+    var simpleEntryType by remember { mutableStateOf<String?>(null) }
+
+    val locations = remember(txns) { txns.filter { it.txnType == "STORE_LOCATION" } }
+    val grns = remember(txns) { txns.filter { it.txnType == "GRN" } }
+    val rmIssues = remember(txns) { txns.filter { it.txnType == "RM_ISSUE" } }
+    val toolIssues = remember(txns) { txns.filter { it.txnType == "TOOL_ISSUE" } }
+    val inspections = remember(txns) { txns.filter { it.txnType == "INSPECTION" } }
+    val rejections = remember(txns) { txns.filter { it.txnType == "MANUAL_REJECTION" } }
+    val openings = remember(txns) { txns.filter { it.txnType == "OPENING_STOCK" } }
+    val outChallans = remember(txns) { txns.filter { it.txnType == "OUT_CHALLAN" } }
+
+    val pendingPos = remember(purchaseDocs, search) {
+        purchaseDocs.filter { it.docType == "PO" && it.status in listOf("APPROVED", "PENDING") }
+            .filter { po ->
+                val lines = GvplPurchaseCatalog.parsePurchaseLineItems(po)
+                lines.sumOf { (it.qty - it.receiveQty).coerceAtLeast(0.0) } > 0.0
+            }
+            .filter { search.isBlank() || it.docNo.contains(search, true) || it.partyName.contains(search, true) || it.itemName.contains(search, true) }
+    }
+    val purchaseRequests = remember(purchaseDocs, search) {
+        purchaseDocs.filter { it.docType == "INDENT" }
+            .filter { search.isBlank() || it.docNo.contains(search, true) || it.itemName.contains(search, true) }
+    }
+    val activePrcs = remember(prcs, search) {
+        prcs.filter { it.status !in listOf("COMPLETED", "CLOSED") }
+            .filter { search.isBlank() || it.prcNo.contains(search, true) || it.productName.contains(search, true) }
+    }
+    val filteredItems = remember(itemsList, search) {
+        itemsList.filter {
+            search.isBlank() || it.itemName.contains(search, true) || it.itemCode.contains(search, true) || it.materialGrade.contains(search, true)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(t.pageBackground),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricPill("SKUs", "${itemsList.size}", GvplRoyalBlue, Modifier.weight(1f))
+                MetricPill("GRNs", "${grns.size}", ForestGreen, Modifier.weight(1f))
+                MetricPill("Pend PO", "${pendingPos.size}", WarmAmber, Modifier.weight(1f))
+                MetricPill("IIR", "${inspections.count { it.status != "COMPLETED" }}", MutedCrimson, Modifier.weight(1f))
+            }
+        }
+        item {
+            FilterChipStrip(
+                options = StoreCatalog.STORE_SECTIONS,
+                selectedKey = section,
+                onSelect = {
+                    section = it
+                    search = ""
+                },
+                testTagPrefix = "store_sec"
+            )
+        }
+        item {
+            SectionToolbar(
+                title = StoreCatalog.STORE_SECTIONS.firstOrNull { it.first == section }?.second ?: "Store",
+                subtitle = "Live connected with Item Master, Purchase POs & Production PRCs",
+                searchQuery = search,
+                onSearchChange = { search = it },
+                addButtonLabel = when (section) {
+                    "STORE_LOCATION" -> "Add Location"
+                    "GRN" -> "Add GRN"
+                    "RM_SF_ISSUE" -> "Issue RM/SF"
+                    "TOOL_ISSUE" -> "Issue Tool"
+                    "PURCHASE_REQUEST" -> "Add Request"
+                    "MANUAL_REJECTION" -> "Add Rejection"
+                    "OPENING_STOCK" -> "Add Opening"
+                    "OUT_CHALLAN" -> "Out Challan"
+                    else -> "Add GRN"
+                },
+                onAddClick = {
+                    when (section) {
+                        "STORE_LOCATION" -> { editingLoc = null; showLocDialog = true }
+                        "GRN" -> { editingGrn = null; grnFromPo = null; showGrnDialog = true }
+                        "RM_SF_ISSUE" -> { issueForPrc = null; showIssueMode = "RM_ISSUE" }
+                        "TOOL_ISSUE" -> { issueForPrc = null; showIssueMode = "TOOL_ISSUE" }
+                        "PURCHASE_REQUEST" -> showPrDialog = true
+                        "MANUAL_REJECTION", "OPENING_STOCK", "OUT_CHALLAN" -> simpleEntryType = section
+                        else -> { editingGrn = null; grnFromPo = null; showGrnDialog = true }
+                    }
+                },
+                extraActionLabel = "QR Scan",
+                extraActionIcon = GvplIcons.QrScan,
+                onExtraAction = onOpenQrScanner,
+                onExportCsv = {
+                    val res = PrintAndExportService.exportCsvAndShare(
+                        context = context,
+                        fileNamePrefix = "GVPL_Store_$section",
+                        headers = listOf("Doc/Code", "Name", "Type", "Batch", "Rack", "Qty", "Status"),
+                        rows = if (section == "STOCK_REGISTER") {
+                            filteredItems.map { listOf(it.itemCode, it.itemName, it.itemType, "-", "-", "${it.stockQty}", it.uom) }
+                        } else {
+                            txns.map { listOf(it.docNo, it.itemName, it.txnType, it.heatBatchNo, it.rack, "${it.qty}", it.status) }
+                        }
+                    )
+                    viewModel.showMessage(res.getOrElse { "Export failed" })
+                },
+                testTagPrefix = "store_main"
+            )
+        }
+        item {
+            OutlinedButton(
+                onClick = { viewModel.seedStoreDefaults() },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("store_load_defaults_btn"),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, t.accentPrimary)
+            ) {
+                Icon(GvplIcons.RefreshSync, contentDescription = "Load GVPL Store Defaults", tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("Load GVPL Store Defaults (Locations, Opening Stock & Sample GRNs)", color = t.accentPrimary, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        when (section) {
+            "STORE_LOCATION" -> {
+                if (locations.isEmpty()) {
+                    item { EmptyStateCard("No Store Locations", "Add racks/bins or tap Load GVPL Store Defaults.", "Add Location") { showLocDialog = true } }
+                } else {
+                    items(locations.filter { search.isBlank() || it.itemName.contains(search, true) || it.rack.contains(search, true) }, key = { it.id }) { loc ->
+                        GvplCard(contentPadding = PaddingValues(14.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(loc.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                    Text("${loc.location} • Rack: ${loc.rack}", style = MonoCodeStyle, color = GvplRoyalBlue)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (loc.finalStore) StatusBadge("Final Store", BadgeTone.SUCCESS)
+                                    IconButton(onClick = { editingLoc = loc; showLocDialog = true }) {
+                                        Icon(GvplIcons.EditPen, contentDescription = "Edit location", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            "STOCK_REGISTER", "STOCK_VERIFICATION" -> {
+                items(filteredItems, key = { it.id }) { item ->
+                    GvplCard(contentPadding = PaddingValues(14.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(item.itemCode.ifBlank { item.itemType }, style = MonoCodeStyle, color = GvplRoyalBlue)
+                                    if (item.stockQty <= item.minStockQty) StatusBadge("LOW", BadgeTone.WARNING)
+                                }
+                                Text(item.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                Text("Balance: ${ErpFormatters.qty(item.stockQty)} ${item.uom}", style = MaterialTheme.typography.labelLarge, color = ForestGreen)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = { historyItem = item },
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("History", style = MaterialTheme.typography.labelMedium) }
+                                Button(
+                                    onClick = { verifyItem = item },
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("Verify", style = MaterialTheme.typography.labelMedium) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            "GRN" -> {
+                item {
+                    FilterChipStrip(
+                        options = listOf(
+                            "PENDING_PO" to "Pending PO (${pendingPos.size})",
+                            "PENDING" to "Pending GRN (${grns.count { it.status == "PENDING" }})",
+                            "COMPLETED" to "Completed (${grns.count { it.status != "PENDING" }})"
+                        ),
+                        selectedKey = grnSubTab,
+                        onSelect = { grnSubTab = it },
+                        testTagPrefix = "grn_tab"
+                    )
+                }
+                if (grnSubTab == "PENDING_PO") {
+                    if (pendingPos.isEmpty()) {
+                        item { EmptyStateCard("No Pending POs", "Approved POs from Purchase appear here for 1-click GRN.", "Direct GRN") { showGrnDialog = true } }
+                    } else {
+                        items(pendingPos, key = { it.id }) { po ->
+                            GvplCard(contentPadding = PaddingValues(14.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${po.docNo} • ${po.docDate}", style = MonoCodeStyle, color = GvplRoyalBlue)
+                                        Text(po.partyName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                        Text(po.itemName, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                    }
+                                    Button(
+                                        onClick = { editingGrn = null; grnFromPo = po; showGrnDialog = true },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("create_grn_from_po_${po.docNo}"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                                    ) { Text("Create GRN") }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val list = grns.filter { if (grnSubTab == "PENDING") it.status == "PENDING" else it.status != "PENDING" }
+                        .filter { search.isBlank() || it.docNo.contains(search, true) || it.itemName.contains(search, true) || it.partyName.contains(search, true) || it.heatBatchNo.contains(search, true) }
+                    items(list, key = { it.id }) { g ->
+                        GvplCard(contentPadding = PaddingValues(14.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${g.docNo} • ${g.txnDate}", style = MonoCodeStyle, color = GvplRoyalBlue)
+                                    Text(g.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                    Text("${g.partyName} • Batch: ${g.heatBatchNo.ifBlank { "-" }} • Qty: ${ErpFormatters.qty(g.qty)} ${g.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                }
+                                if (session.isAdmin) {
+                                    IconButton(onClick = { viewModel.deleteRecord("store_transactions", g.id, g.docNo) }) {
+                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete GRN", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val party = parties.firstOrNull { it.companyName.equals(g.partyName, true) }
+                                        PrintAndExportService.printHtmlDocument(context, "GRN_${g.docNo}", PrintAndExportService.buildOfficialGrnHtml(company, g, party))
+                                    },
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("print_grn_${g.docNo}")
+                                ) {
+                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print GRN", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text("GRN PDF", style = MaterialTheme.typography.labelMedium)
+                                }
+                                Button(
+                                    onClick = {
+                                        PrintAndExportService.printHtmlDocument(context, "IIR_TAG_${g.docNo}", PrintAndExportService.buildOfficialIirQrTagHtml(company, g))
+                                    },
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("print_qr_tag_${g.docNo}"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                                ) {
+                                    Icon(GvplIcons.QrScan, contentDescription = "Print QC QR Tag", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text("QC QR Tag", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            "RM_SF_ISSUE" -> {
+                item {
+                    FilterChipStrip(
+                        options = listOf(
+                            "PRC_MATERIAL" to "PRC Material (${activePrcs.size})",
+                            "ISSUED" to "Issued (${rmIssues.size})",
+                            "PENDING_RETURN" to "Pend Return (${rmIssues.count { it.returnable && it.qty > it.returnQty }})"
+                        ),
+                        selectedKey = rmSubTab,
+                        onSelect = { rmSubTab = it },
+                        testTagPrefix = "rm_tab"
+                    )
+                }
+                if (rmSubTab == "PRC_MATERIAL") {
+                    items(activePrcs, key = { it.id }) { prc ->
+                        GvplCard(contentPadding = PaddingValues(14.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(prc.prcNo, style = MonoCodeStyle, color = GvplRoyalBlue)
+                                    Text(prc.productName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                    Text("Qty: ${ErpFormatters.qty(prc.qty)} • Stage: ${prc.currentStage}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                }
+                                Button(
+                                    onClick = { issueForPrc = prc; showIssueMode = "RM_ISSUE" },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Issue RM") }
+                            }
+                        }
+                    }
+                } else {
+                    val list = rmIssues.filter { if (rmSubTab == "PENDING_RETURN") it.returnable && it.qty > it.returnQty else true }
+                    items(list, key = { it.id }) { issue ->
+                        StoreTxnSummaryCard(
+                            txn = issue,
+                            actionLabel = if (issue.returnable && issue.qty > issue.returnQty) "Return" else null,
+                            onAction = { returnTarget = issue }
+                        )
+                    }
+                }
+            }
+
+            "TOOL_ISSUE" -> {
+                items(toolIssues, key = { it.id }) { issue ->
+                    StoreTxnSummaryCard(
+                        txn = issue,
+                        actionLabel = if (issue.returnable && issue.qty > issue.returnQty) "Return" else null,
+                        onAction = { returnTarget = issue }
+                    )
+                }
+            }
+
+            "INSPECTION" -> {
+                item {
+                    FilterChipStrip(
+                        options = listOf(
+                            "PENDING" to "Pending (${inspections.count { it.status != "COMPLETED" }})",
+                            "COMPLETE" to "Complete (${inspections.count { it.status == "COMPLETED" }})"
+                        ),
+                        selectedKey = inspSubTab,
+                        onSelect = { inspSubTab = it },
+                        testTagPrefix = "insp_tab"
+                    )
+                }
+                val list = inspections.filter { if (inspSubTab == "PENDING") it.status != "COMPLETED" else it.status == "COMPLETED" }
+                items(list, key = { it.id }) { ins ->
+                    StoreTxnSummaryCard(
+                        txn = ins,
+                        actionLabel = if (ins.status != "COMPLETED") "Inspect" else "QC QR Tag",
+                        onAction = {
+                            if (ins.status != "COMPLETED") inspectTarget = ins
+                            else PrintAndExportService.printHtmlDocument(context, "IIR_TAG_${ins.docNo}", PrintAndExportService.buildOfficialIirQrTagHtml(company, ins))
+                        }
+                    )
+                }
+            }
+
+            "PURCHASE_REQUEST" -> {
+                items(purchaseRequests, key = { it.id }) { pr ->
+                    GvplCard(contentPadding = PaddingValues(14.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${pr.docNo} • ${pr.docDate}", style = MonoCodeStyle, color = GvplRoyalBlue)
+                                Text(pr.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                Text("Req Qty: ${ErpFormatters.qty(pr.orderQty)} ${pr.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                            }
+                            StatusBadge(pr.status, if (pr.status == "PENDING") BadgeTone.WARNING else BadgeTone.SUCCESS)
+                        }
+                    }
+                }
+            }
+
+            "MANUAL_REJECTION" -> items(rejections, key = { it.id }) { StoreTxnSummaryCard(it, null, {}) }
+            "OPENING_STOCK" -> items(openings, key = { it.id }) { StoreTxnSummaryCard(it, null, {}) }
+            "OUT_CHALLAN" -> {
+                items(outChallans, key = { it.id }) { ch ->
+                    StoreTxnSummaryCard(
+                        txn = ch,
+                        actionLabel = "Print",
+                        onAction = {
+                            PrintAndExportService.printHtmlDocument(context, "OUT_CHALLAN_${ch.docNo}", PrintAndExportService.buildStoreOutChallanHtml(company, ch))
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    // Dialog wiring
+    if (showLocDialog) {
+        StoreLocationDialog(
+            initial = editingLoc,
+            nextDocNo = StoreCatalog.nextStoreDocNo(txns, "STORE_LOCATION"),
+            today = viewModel.todayStr(),
+            onDismiss = { showLocDialog = false },
+            onSave = { viewModel.saveStoreTxn(it); showLocDialog = false }
+        )
+    }
+    historyItem?.let { item ->
+        ItemHistoryDialog(item = item, txns = txns, onDismiss = { historyItem = null })
+    }
+    if (showGrnDialog) {
+        StoreGrnDialog(
+            editing = editingGrn,
+            fromPo = grnFromPo,
+            nextDocNo = StoreCatalog.nextStoreDocNo(txns, "GRN"),
+            today = viewModel.todayStr(),
+            parties = parties,
+            itemsList = itemsList,
+            locations = locations,
+            onDismiss = { showGrnDialog = false },
+            onSave = { viewModel.saveStoreTxn(it); showGrnDialog = false }
+        )
+    }
+    showIssueMode?.let { mode ->
+        StoreIssueDialog(
+            mode = mode,
+            forPrc = issueForPrc,
+            nextDocNo = StoreCatalog.nextStoreDocNo(txns, mode),
+            today = viewModel.todayStr(),
+            itemsList = itemsList,
+            employees = employees,
+            txns = txns,
+            onDismiss = { showIssueMode = null },
+            onSave = { viewModel.saveStoreTxn(it); showIssueMode = null }
+        )
+    }
+    returnTarget?.let { target ->
+        StoreReturnDialog(
+            target = target,
+            onDismiss = { returnTarget = null },
+            onConfirmReturn = { q, r -> viewModel.returnStoreIssue(target, q, r); returnTarget = null }
+        )
+    }
+    inspectTarget?.let { target ->
+        StoreInspectionDialog(
+            target = target,
+            onDismiss = { inspectTarget = null },
+            onComplete = { ok, rej, rk, rem -> viewModel.completeStoreInspection(target, ok, rej, rk, rem); inspectTarget = null }
+        )
+    }
+    if (showPrDialog) {
+        StorePurchaseRequestDialog(
+            nextIndentNo = GvplPurchaseCatalog.nextPurchaseDocNo(purchaseDocs, "INDENT", "26-27"),
+            today = viewModel.todayStr(),
+            itemsList = itemsList,
+            onDismiss = { showPrDialog = false },
+            onSaveIndent = { viewModel.savePurchaseDoc(it); showPrDialog = false }
+        )
+    }
+    verifyItem?.let { item ->
+        StoreVerifyDialog(
+            item = item,
+            nextDocNo = StoreCatalog.nextStoreDocNo(txns, "STOCK_VERIFICATION"),
+            today = viewModel.todayStr(),
+            onDismiss = { verifyItem = null },
+            onConfirm = { viewModel.saveStoreTxn(it); verifyItem = null }
+        )
+    }
+    simpleEntryType?.let { type ->
+        StoreSimpleEntryDialog(
+            txnType = type,
+            nextDocNo = StoreCatalog.nextStoreDocNo(txns, type),
+            today = viewModel.todayStr(),
+            itemsList = itemsList,
+            parties = parties,
+            onDismiss = { simpleEntryType = null },
+            onSave = { viewModel.saveStoreTxn(it); simpleEntryType = null }
+        )
+    }
+}
+
+@Composable
+private fun StoreTxnSummaryCard(
+    txn: StoreTxnRecord,
+    actionLabel: String?,
+    onAction: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    GvplCard(contentPadding = PaddingValues(14.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${txn.docNo} • ${txn.txnDate}", style = MonoCodeStyle, color = GvplRoyalBlue)
+                    StatusBadge(txn.status)
+                }
+                Text(txn.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+            }
+            if (actionLabel != null) {
+                Button(onClick = onAction, modifier = Modifier.heightIn(min = 44.dp)) { Text(actionLabel) }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        HorizontalDivider(color = t.border.copy(alpha = 0.5f))
+        Spacer(Modifier.height(4.dp))
+        KeyValueLine("Qty / Batch", "${ErpFormatters.qty(txn.qty)} ${txn.uom} | Batch: ${txn.heatBatchNo.ifBlank { "-" }}", isMono = true)
+        if (txn.partyName.isNotBlank() || txn.issuedTo.isNotBlank()) {
+            KeyValueLine("Party / Issued To", txn.partyName.ifBlank { txn.issuedTo })
+        }
+    }
+}

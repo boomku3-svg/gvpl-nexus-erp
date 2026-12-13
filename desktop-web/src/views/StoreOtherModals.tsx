@@ -1,0 +1,1078 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Download, Plus, Trash2 } from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import { Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
+import { exportToCsv, todayIsoDate } from '../lib/csv';
+import { formatDateDmy, nextPurchaseDocNo, PURCHASE_UOM_OPTIONS, serializePurchaseLineItems, toIsoInputDate } from '../data/purchaseCatalog';
+import {
+  computeBatchStockForItem,
+  computeItemHistoryLedger,
+  nextStoreDocNo,
+  parseStoreLineItems,
+  serializeStoreLineItems,
+  type StoreLineItem,
+} from '../data/storeCatalog';
+import { FIRESTORE_COLLECTIONS, type ItemRecord, type StoreTxnRecord } from '../types/erp';
+
+// ---------------- 1. ADD / EDIT STORE LOCATION MODAL ----------------
+export const StoreLocationModal: React.FC<{
+  open: boolean;
+  editing: StoreTxnRecord | null;
+  onClose: () => void;
+}> = ({ open, editing, onClose }) => {
+  const { storeTxns, financialYear, saveRecord, notify } = useErp();
+  const [rack, setRack] = useState('');
+  const [finalStore, setFinalStore] = useState('No');
+  const [storeName, setStoreName] = useState('Main Store');
+  const [locationArea, setLocationArea] = useState('General Store');
+  const [remark, setRemark] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const existingStoreAreas = useMemo(() => {
+    const base = new Set(['General Store', 'Raw Material Area', 'Final Store', 'Packing Area', 'Tool Crib']);
+    storeTxns.filter((t) => t.txnType === 'STORE_LOCATION').forEach((t) => {
+      if (t.location) base.add(t.location);
+    });
+    return Array.from(base).map((s) => ({ value: s, label: s }));
+  }, [storeTxns]);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    if (editing) {
+      setRack(editing.rack || '');
+      setFinalStore(editing.finalStore ? 'Yes' : 'No');
+      setStoreName(editing.itemName || 'Main Store');
+      setLocationArea(editing.location || 'General Store');
+      setRemark(editing.remark || '');
+    } else {
+      setRack('');
+      setFinalStore('No');
+      setStoreName('Main Store');
+      setLocationArea('General Store');
+      setRemark('');
+    }
+  }, [open, editing]);
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!rack.trim() || !storeName.trim()) {
+      setError('Rack and Store Name are required.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const docNo = editing?.docNo || nextStoreDocNo(storeTxns, 'STORE_LOCATION', financialYear);
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        editing?.id || null,
+        {
+          txnType: 'STORE_LOCATION',
+          docNo,
+          txnDate: editing?.txnDate || formatDateDmy(todayIsoDate()),
+          grnType: '',
+          partyName: '',
+          poNo: '',
+          prcNo: '',
+          challanInvNo: '',
+          challanInvDate: '',
+          itemName: storeName.trim(),
+          itemCategory: locationArea.trim(),
+          uom: '',
+          location: locationArea.trim() || storeName.trim(),
+          rack: rack.trim(),
+          heatBatchNo: '',
+          qty: 0,
+          returnQty: 0,
+          acceptedQty: 0,
+          rejectedQty: 0,
+          stockBefore: 0,
+          price: 0,
+          returnable: false,
+          finalStore: finalStore === 'Yes',
+          issuedTo: '',
+          lineItemsText: '',
+          status: 'ACTIVE',
+          remark: remark.trim(),
+        },
+        'Store Location',
+        rack.trim()
+      );
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save Store Location.';
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title={editing ? 'Update Store Location' : 'Add Store Location'}
+      maxWidthClass="max-w-lg"
+      footer={
+        <>
+          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            Close
+          </button>
+          <SaveActionButton saving={saving} label="Save Location" onClick={handleSave} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="Rack / Bin *" value={rack} onChange={setRack} placeholder="e.g. RM A-1" mono />
+        <SelectField label="Final Store" value={finalStore} options={['No', 'Yes']} onChange={setFinalStore} />
+        <Field label="Store Name *" value={storeName} onChange={setStoreName} placeholder="e.g. Raw Material" />
+        <SearchableSelect
+          label="Location Area *"
+          value={locationArea}
+          options={existingStoreAreas}
+          onChange={setLocationArea}
+          placeholder="Search or add area..."
+          allowCustom
+        />
+      </div>
+      <TextAreaField label="Remark" value={remark} onChange={setRemark} rows={2} />
+    </Modal>
+  );
+};
+
+// ---------------- 2. STOCK REGISTER -> ITEM HISTORY LEDGER MODAL ----------------
+export const ItemHistoryModal: React.FC<{
+  item: ItemRecord | null;
+  onClose: () => void;
+}> = ({ item, onClose }) => {
+  const { storeTxns } = useErp();
+  const [fromDate, setFromDate] = useState('2026-04-01');
+  const [toDate, setToDate] = useState('2027-03-31');
+
+  const ledger = useMemo(
+    () => (item ? computeItemHistoryLedger(item.itemName, fromDate, toDate, storeTxns) : null),
+    [item, fromDate, toDate, storeTxns]
+  );
+
+  if (!item || !ledger) return null;
+
+  return (
+    <Modal
+      open={Boolean(item)}
+      onClose={onClose}
+      title={`Item History — ${item.itemName}`}
+      subtitle={`${item.itemCode || item.itemType} • UOM: ${item.uom} • Master Balance: ${item.stockQty}`}
+      maxWidthClass="max-w-5xl"
+      footer={
+        <button type="button" onClick={onClose} className="px-4 py-2 text-xs font-semibold rounded border border-[var(--gvpl-border)]">
+          Close
+        </button>
+      }
+    >
+      <div className="flex flex-wrap items-end justify-between gap-3 p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
+        <div className="flex flex-wrap items-end gap-2">
+          <Field label="From Date" value={fromDate} onChange={setFromDate} type="date" />
+          <Field label="To Date" value={toDate} onChange={setToDate} type="date" />
+        </div>
+        <div className="flex items-center gap-3">
+          <div className="px-3 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs">
+            Op. Stock: <strong className="font-mono text-[var(--gvpl-accent)]">{ledger.openingStock}</strong>
+          </div>
+          <div className="px-3 py-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-xs">
+            Cl. Stock: <strong className="font-mono text-emerald-700 dark:text-emerald-300">{ledger.closingStock}</strong>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              exportToCsv(
+                `GVPL_ItemHistory_${item.itemCode || 'item'}.csv`,
+                ['#', 'Trans. Type', 'Trans. No.', 'Trans. Date', 'Location', 'Batch No.', 'Inward', 'Outward', 'Balance', 'Remark'],
+                ledger.rows.map((r, i) => [i + 1, r.transTypeLabel, r.docNo, r.txnDate, r.location, r.heatBatchNo, r.inward, r.outward, r.balance, r.remark])
+              )
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+          >
+            <Download className="w-3.5 h-3.5" /> CSV
+          </button>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md">
+        <table className="w-full text-xs border-collapse">
+          <thead>
+            <tr className="bg-slate-800 text-white text-[11px]">
+              <th className="px-2 py-2 text-center">#</th>
+              <th className="px-2 py-2 text-left">Trans. Type</th>
+              <th className="px-2 py-2 text-left">Trans. No.</th>
+              <th className="px-2 py-2 text-center">Trans. Date</th>
+              <th className="px-2 py-2 text-left">Location / Batch</th>
+              <th className="px-2 py-2 text-right">Inward</th>
+              <th className="px-2 py-2 text-right">Outward</th>
+              <th className="px-2 py-2 text-right">Balance</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ledger.rows.length === 0 ? (
+              <tr>
+                <td colSpan={8} className="px-3 py-6 text-center text-[var(--gvpl-text-meta)]">
+                  No store movements found for this item in the selected date range.
+                </td>
+              </tr>
+            ) : (
+              ledger.rows.map((r, i) => (
+                <tr key={r.id} className="border-t border-[var(--gvpl-border)]">
+                  <td className="px-2 py-1.5 text-center font-mono">{i + 1}</td>
+                  <td className="px-2 py-1.5 font-medium">{r.transTypeLabel}</td>
+                  <td className="px-2 py-1.5 font-mono text-[var(--gvpl-accent)]">{r.docNo}</td>
+                  <td className="px-2 py-1.5 text-center font-mono">{r.txnDate}</td>
+                  <td className="px-2 py-1.5 text-[var(--gvpl-text-sec)]">{r.location} / <span className="font-mono">{r.heatBatchNo}</span></td>
+                  <td className="px-2 py-1.5 text-right font-mono text-emerald-600">{r.inward > 0 ? `+${r.inward}` : '-'}</td>
+                  <td className="px-2 py-1.5 text-right font-mono text-rose-600">{r.outward > 0 ? `-${r.outward}` : '-'}</td>
+                  <td className="px-2 py-1.5 text-right font-mono font-bold">{r.balance}</td>
+                </tr>
+              ))
+            )}
+            <tr className="border-t-2 border-[var(--gvpl-border)] bg-[var(--gvpl-header)] font-bold">
+              <td colSpan={5} className="px-3 py-2 text-right">Cl. Stock Totals</td>
+              <td className="px-2 py-2 text-right font-mono text-emerald-600">{ledger.totalInward}</td>
+              <td className="px-2 py-2 text-right font-mono text-rose-600">{ledger.totalOutward}</td>
+              <td className="px-2 py-2 text-right font-mono">{ledger.closingStock}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </Modal>
+  );
+};
+
+// ---------------- 3. STORE PURCHASE REQUEST MODAL (WRITES DIRECTLY TO PURCHASE INDENT!) ----------------
+export const StorePurchaseRequestModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+}> = ({ open, onClose }) => {
+  const { purchaseDocs, items, financialYear, currentMember, user, saveRecord, notify } = useErp();
+  const [docNo, setDocNo] = useState('');
+  const [docDate, setDocDate] = useState(todayIsoDate());
+  const [itemName, setItemName] = useState('');
+  const [uom, setUom] = useState('NOS');
+  const [qty, setQty] = useState('10');
+  const [deliveryDate, setDeliveryDate] = useState(todayIsoDate());
+  const [remark, setRemark] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setDocNo(nextPurchaseDocNo(purchaseDocs, 'INDENT', financialYear));
+    setDocDate(todayIsoDate());
+    setItemName('');
+    setUom('NOS');
+    setQty('10');
+    setDeliveryDate(todayIsoDate());
+    setRemark('');
+    setError(null);
+  }, [open, financialYear]);
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!docNo.trim() || !itemName.trim()) {
+      setError('Indent No. and Item are required.');
+      return;
+    }
+    const q = Number(qty);
+    if (!Number.isFinite(q) || q <= 0) {
+      setError('Qty must be greater than 0.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const matched = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
+      const actor = currentMember?.displayName || user?.displayName || 'Store';
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+        null,
+        {
+          docType: 'INDENT',
+          docNo: docNo.trim(),
+          docDate: formatDateDmy(docDate || todayIsoDate()),
+          deliveryDate: deliveryDate ? formatDateDmy(deliveryDate) : '',
+          partyName: '',
+          gstin: '',
+          refNo: 'STORE_REQ',
+          refDate: '',
+          indentRefNo: '',
+          deliveryAddress: '',
+          deliveryPincode: '',
+          itemName: itemName.trim(),
+          uom: uom || matched?.uom || 'NOS',
+          orderQty: q,
+          receiveQty: 0,
+          pendingQty: q,
+          rate: matched?.price || 0,
+          discount: 0,
+          cgstPercent: 9,
+          sgstPercent: 9,
+          igstPercent: 0,
+          tcsPercent: 0,
+          tcsAmount: 0,
+          tdsPercent: 0,
+          tdsAmount: 0,
+          roundOff: 0,
+          subTotal: 0,
+          netAmount: 0,
+          leadTimeDays: 7,
+          moq: 1,
+          quotNo: '',
+          quotDate: '',
+          feasible: '',
+          quotRemark: '',
+          termsText: '',
+          status: 'PENDING',
+          lineItemsText: serializePurchaseLineItems([
+            {
+              id: 'ln_1',
+              itemType: matched?.itemType || 'Raw Material',
+              itemName: itemName.trim(),
+              hsnCode: matched?.hsnCode || '',
+              materialGrade: matched?.materialGrade || '',
+              uom: uom || matched?.uom || 'NOS',
+              qty: q,
+              receiveQty: 0,
+              rate: matched?.price || 0,
+              discountPercent: 0,
+              gstPercent: matched?.gstPercent || 18,
+              deliveryDate: deliveryDate ? formatDateDmy(deliveryDate) : '',
+              remark: remark.trim(),
+            },
+          ]),
+          remark: remark.trim(),
+          createdByName: actor,
+          updatedByName: actor,
+        },
+        'Store Purchase Request',
+        docNo.trim()
+      );
+      notify(`Purchase Request ${docNo} sent live to Purchase → Purchase Indent.`, 'success');
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create Purchase Request.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title="Add Purchase Request"
+      subtitle="Automatically appears in Purchase → Purchase Indent for RFQ / PO conversion"
+      maxWidthClass="max-w-lg"
+      footer={
+        <>
+          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            Close
+          </button>
+          <SaveActionButton saving={saving} label="Submit Request" onClick={handleSave} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="Indent No. *" value={docNo} onChange={setDocNo} mono />
+        <Field label="Indent Date *" value={docDate} onChange={setDocDate} type="date" />
+      </div>
+      <SearchableSelect
+        label="Item *"
+        value={itemName}
+        options={items.map((it) => ({
+          value: it.itemName,
+          label: it.itemName,
+          sublabel: [it.itemCode, it.materialGrade, it.category].filter(Boolean).join(' • '),
+          badge: `Stock: ${it.stockQty || 0} ${it.uom || 'NOS'}`,
+          keywords: `${it.itemCode} ${it.materialGrade} ${it.itemType}`,
+        }))}
+        onChange={(v) => {
+          setItemName(v);
+          const m = items.find((i) => i.itemName.toLowerCase() === v.trim().toLowerCase());
+          if (m?.uom) setUom(m.uom);
+        }}
+        placeholder="Search Item Master..."
+        searchPlaceholder="Search item name, code, or grade..."
+        allowCustom
+      />
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Field label="Qty *" value={qty} onChange={setQty} type="number" />
+        <SelectField label="Unit" value={uom} options={[...PURCHASE_UOM_OPTIONS]} onChange={setUom} />
+        <Field label="Delivery Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
+      </div>
+      <TextAreaField label="Remark" value={remark} onChange={setRemark} rows={2} />
+    </Modal>
+  );
+};
+
+// ---------------- 4. STOCK VERIFICATION MODAL ----------------
+export const StockVerifyModal: React.FC<{
+  item: ItemRecord | null;
+  onClose: () => void;
+}> = ({ item, onClose }) => {
+  const { storeTxns, financialYear, saveRecord, adjustItemStock, notify } = useErp();
+  const [physicalQty, setPhysicalQty] = useState('0');
+  const [rack, setRack] = useState('RM A-1');
+  const [remark, setRemark] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!item) return;
+    setPhysicalQty(String(item.stockQty || 0));
+    setRack('RM A-1');
+    setRemark('');
+  }, [item]);
+
+  if (!item) return null;
+
+  const phys = Number(physicalQty) || 0;
+  const variance = Number((phys - (item.stockQty || 0)).toFixed(3));
+
+  const handleSave = async () => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const docNo = nextStoreDocNo(storeTxns, 'STOCK_VERIFICATION', financialYear);
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        null,
+        {
+          txnType: 'STOCK_VERIFICATION',
+          docNo,
+          txnDate: formatDateDmy(todayIsoDate()),
+          grnType: '',
+          partyName: '',
+          poNo: '',
+          prcNo: '',
+          challanInvNo: '',
+          challanInvDate: '',
+          itemName: item.itemName,
+          itemCategory: item.itemType,
+          uom: item.uom || 'NOS',
+          location: 'Main Store',
+          rack: rack.trim(),
+          heatBatchNo: 'VERIFY',
+          qty: phys,
+          returnQty: 0,
+          acceptedQty: phys,
+          rejectedQty: 0,
+          stockBefore: item.stockQty || 0,
+          price: item.price || 0,
+          returnable: false,
+          finalStore: false,
+          issuedTo: '',
+          lineItemsText: '',
+          status: 'VERIFIED',
+          remark: remark.trim() || `Physical count variance: ${variance >= 0 ? '+' : ''}${variance}`,
+        },
+        'Stock Verification',
+        docNo
+      );
+      await adjustItemStock(item.itemName, 0, phys);
+      notify(`Verified ${item.itemName}: Register ${item.stockQty} → Physical ${phys}.`, 'success');
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={Boolean(item)}
+      onClose={() => !saving && onClose()}
+      title="Verify Physical Stock"
+      subtitle={item.itemName}
+      maxWidthClass="max-w-md"
+      footer={
+        <>
+          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label="Confirm Physical Qty" onClick={handleSave} />
+        </>
+      }
+    >
+      <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] text-xs">
+        <div>
+          <div className="text-[var(--gvpl-text-meta)]">Stock Register Qty</div>
+          <div className="text-lg font-mono font-bold">{item.stockQty} {item.uom}</div>
+        </div>
+        <div>
+          <div className="text-[var(--gvpl-text-meta)]">Variance</div>
+          <div className={`text-lg font-mono font-bold ${variance === 0 ? 'text-emerald-600' : variance > 0 ? 'text-blue-600' : 'text-rose-600'}`}>
+            {variance >= 0 ? `+${variance}` : variance} {item.uom}
+          </div>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Physical Qty *" value={physicalQty} onChange={setPhysicalQty} type="number" />
+        <Field label="Rack / Location" value={rack} onChange={setRack} />
+      </div>
+      <TextAreaField label="Verification Remark" value={remark} onChange={setRemark} rows={2} />
+    </Modal>
+  );
+};
+
+// ---------------- 5. MANUAL REJECTION MODAL ----------------
+export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
+  const { storeTxns, items, financialYear, saveRecord, adjustItemStock } = useErp();
+  const [itemName, setItemName] = useState('');
+  const [remark, setRemark] = useState('');
+  const [rejQtyMap, setRejQtyMap] = useState<Record<string, string>>({});
+  const [manualRej, setManualRej] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setItemName('');
+    setRemark('');
+    setRejQtyMap({});
+    setManualRej('');
+    setError(null);
+  }, [open]);
+
+  const batches = useMemo(() => computeBatchStockForItem(itemName, storeTxns, items), [itemName, storeTxns, items]);
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!itemName.trim()) {
+      setError('Select an Item.');
+      return;
+    }
+    const entries: Array<{ location: string; rack: string; heatBatchNo: string; qty: number }> = [];
+    batches.forEach((b) => {
+      const q = Number(rejQtyMap[b.key] || 0);
+      if (q > 0) entries.push({ location: b.location, rack: b.rack, heatBatchNo: b.heatBatchNo, qty: q });
+    });
+    if (entries.length === 0 && Number(manualRej) > 0) {
+      entries.push({ location: 'Raw Material Area', rack: 'RM A-1', heatBatchNo: 'GENERAL', qty: Number(manualRej) });
+    }
+    if (entries.length === 0) {
+      setError('Enter Rej. Qty > 0.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const match = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
+      let totalRej = 0;
+      for (const e of entries) {
+        totalRej += e.qty;
+        const docNo = nextStoreDocNo(storeTxns, 'MANUAL_REJECTION', financialYear);
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+          null,
+          {
+            txnType: 'MANUAL_REJECTION',
+            docNo,
+            txnDate: formatDateDmy(todayIsoDate()),
+            grnType: '',
+            partyName: '',
+            poNo: '',
+            prcNo: '',
+            challanInvNo: '',
+            challanInvDate: '',
+            itemName: itemName.trim(),
+            itemCategory: match?.itemType || 'RAW_MATERIAL',
+            uom: match?.uom || 'NOS',
+            location: e.location,
+            rack: e.rack,
+            heatBatchNo: e.heatBatchNo,
+            qty: e.qty,
+            returnQty: 0,
+            acceptedQty: 0,
+            rejectedQty: e.qty,
+            stockBefore: match?.stockQty || 0,
+            price: match?.price || 0,
+            returnable: false,
+            finalStore: false,
+            issuedTo: '',
+            lineItemsText: '',
+            status: 'REJECTED',
+            remark: remark.trim(),
+          },
+          'Manual Rejection',
+          docNo
+        );
+      }
+      await adjustItemStock(itemName.trim(), -totalRej);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to log rejection.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title="Add Manual Rejection"
+      maxWidthClass="max-w-2xl"
+      footer={
+        <>
+          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            Close
+          </button>
+          <SaveActionButton saving={saving} label="Save Rejection" onClick={handleSave} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+      <SearchableSelect
+        label="Item *"
+        value={itemName}
+        options={items.map((it) => ({
+          value: it.itemName,
+          label: it.itemName,
+          sublabel: [it.itemCode, it.materialGrade].filter(Boolean).join(' • '),
+          badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
+        }))}
+        onChange={setItemName}
+        placeholder="Search & select Item..."
+        allowCustom
+      />
+      <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md">
+        <table className="w-full text-xs border-collapse">
+          <thead>
+            <tr className="bg-slate-800 text-white text-[11px]">
+              <th className="px-3 py-2 text-left">Location</th>
+              <th className="px-3 py-2 text-left">Batch No.</th>
+              <th className="px-3 py-2 text-right">Stock Qty.</th>
+              <th className="px-3 py-2 text-right w-28">Rej. Qty.</th>
+            </tr>
+          </thead>
+          <tbody>
+            {batches.length === 0 ? (
+              <tr className="border-t border-[var(--gvpl-border)]">
+                <td className="px-3 py-2">RM A-1</td>
+                <td className="px-3 py-2 font-mono">GENERAL</td>
+                <td className="px-3 py-2 text-right font-mono">0</td>
+                <td className="px-2 py-1">
+                  <input
+                    type="number"
+                    value={manualRej}
+                    onChange={(e) => setManualRej(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-2 py-1 text-right font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                  />
+                </td>
+              </tr>
+            ) : (
+              batches.map((b) => (
+                <tr key={b.key} className="border-t border-[var(--gvpl-border)]">
+                  <td className="px-3 py-1.5">{b.rack}</td>
+                  <td className="px-3 py-1.5 font-mono">{b.heatBatchNo}</td>
+                  <td className="px-3 py-1.5 text-right font-mono">{b.stockQty}</td>
+                  <td className="px-2 py-1">
+                    <input
+                      type="number"
+                      value={rejQtyMap[b.key] || ''}
+                      placeholder="0"
+                      onChange={(e) => setRejQtyMap((p) => ({ ...p, [b.key]: e.target.value }))}
+                      className="w-full px-2 py-1 text-right font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                    />
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+      <TextAreaField label="Rejection Reason / Remark" value={remark} onChange={setRemark} rows={2} />
+    </Modal>
+  );
+};
+
+// ---------------- 6. OPENING STOCK MODAL ----------------
+export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
+  const { storeTxns, items, financialYear, saveRecord, adjustItemStock } = useErp();
+  const [itemName, setItemName] = useState('');
+  const [txnDate, setTxnDate] = useState(todayIsoDate());
+  const [rack, setRack] = useState('RM A-1');
+  const [location, setLocation] = useState('Raw Material Area');
+  const [batchNo, setBatchNo] = useState('');
+  const [qty, setQty] = useState('0');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const locationOptions = useMemo(() => {
+    const locs = storeTxns.filter((t) => t.txnType === 'STORE_LOCATION');
+    if (locs.length === 0) {
+      return [
+        { value: 'RM A-1', label: 'RM A-1 (Raw Material Area)', sublabel: 'Raw Material Area' },
+        { value: 'MS-A1', label: 'MS-A1 (General Store)', sublabel: 'General Store' },
+      ];
+    }
+    return locs.map((l) => ({ value: l.rack || l.location, label: `${l.rack || l.itemName} (${l.location})`, sublabel: l.location }));
+  }, [storeTxns]);
+
+  useEffect(() => {
+    if (!open) return;
+    setItemName('');
+    setTxnDate(todayIsoDate());
+    setRack('RM A-1');
+    setLocation('Raw Material Area');
+    setBatchNo('');
+    setQty('0');
+    setError(null);
+  }, [open]);
+
+  const handleSave = async () => {
+    if (saving) return;
+    const q = Number(qty);
+    if (!itemName.trim() || !Number.isFinite(q) || q <= 0) {
+      setError('Item Name and Qty > 0 are required.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const match = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
+      const docNo = nextStoreDocNo(storeTxns, 'OPENING_STOCK', financialYear);
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        null,
+        {
+          txnType: 'OPENING_STOCK',
+          docNo,
+          txnDate: formatDateDmy(txnDate || todayIsoDate()),
+          grnType: '',
+          partyName: '',
+          poNo: '',
+          prcNo: '',
+          challanInvNo: '',
+          challanInvDate: '',
+          itemName: itemName.trim(),
+          itemCategory: match?.itemType || 'RAW_MATERIAL',
+          uom: match?.uom || 'NOS',
+          location,
+          rack: rack.trim(),
+          heatBatchNo: batchNo.trim() || `OP-${docNo}`,
+          qty: q,
+          returnQty: 0,
+          acceptedQty: q,
+          rejectedQty: 0,
+          stockBefore: match?.stockQty || 0,
+          price: match?.price || 0,
+          returnable: false,
+          finalStore: false,
+          issuedTo: '',
+          lineItemsText: '',
+          status: 'COMPLETED',
+          remark: 'Opening Stock Entry',
+        },
+        'Opening Stock',
+        docNo
+      );
+      await adjustItemStock(itemName.trim(), q);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save opening stock.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title="Add Opening Stock"
+      maxWidthClass="max-w-lg"
+      footer={
+        <>
+          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            Close
+          </button>
+          <SaveActionButton saving={saving} label="Save Opening Stock" onClick={handleSave} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+      <SearchableSelect
+        label="Item Name *"
+        value={itemName}
+        options={items.map((it) => ({
+          value: it.itemName,
+          label: it.itemName,
+          sublabel: [it.itemCode, it.materialGrade].filter(Boolean).join(' • '),
+          badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
+        }))}
+        onChange={setItemName}
+        placeholder="Search & select Item..."
+        allowCustom
+      />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="Date *" value={txnDate} onChange={setTxnDate} type="date" />
+        <SearchableSelect
+          label="Location / Rack *"
+          value={rack}
+          options={locationOptions}
+          onChange={(v, opt) => {
+            setRack(v);
+            if (opt?.sublabel) setLocation(opt.sublabel);
+          }}
+          allowCustom
+        />
+        <Field label="Batch No. *" value={batchNo} onChange={setBatchNo} placeholder="OP-001" mono />
+        <Field label="Qty *" value={qty} onChange={setQty} type="number" />
+      </div>
+    </Modal>
+  );
+};
+
+// ---------------- 7. MULTI-ITEM OUT CHALLAN MODAL ----------------
+export const OutChallanModal: React.FC<{
+  open: boolean;
+  editing: StoreTxnRecord | null;
+  onClose: () => void;
+}> = ({ open, editing, onClose }) => {
+  const { storeTxns, parties, items, financialYear, saveRecord, adjustItemStock } = useErp();
+  const [docNo, setDocNo] = useState('');
+  const [txnDate, setTxnDate] = useState(todayIsoDate());
+  const [partyName, setPartyName] = useState('');
+  const [remark, setRemark] = useState('');
+  const [lines, setLines] = useState<StoreLineItem[]>([]);
+  const [lnItem, setLnItem] = useState('');
+  const [lnQty, setLnQty] = useState('1');
+  const [lnRet, setLnRet] = useState('Yes');
+  const [lnRemark, setLnRemark] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setLnItem('');
+    setLnQty('1');
+    setLnRet('Yes');
+    setLnRemark('');
+    if (editing) {
+      setDocNo(editing.docNo);
+      setTxnDate(toIsoInputDate(editing.txnDate) || todayIsoDate());
+      setPartyName(editing.partyName || '');
+      setRemark(editing.remark || '');
+      setLines(parseStoreLineItems(editing));
+    } else {
+      setDocNo(nextStoreDocNo(storeTxns, 'OUT_CHALLAN', financialYear));
+      setTxnDate(todayIsoDate());
+      setPartyName('');
+      setRemark('');
+      setLines([]);
+    }
+  }, [open, editing, financialYear]);
+
+  const addLine = () => {
+    if (!lnItem.trim() || Number(lnQty) <= 0) {
+      setError('Select an Item and Qty > 0.');
+      return;
+    }
+    const match = items.find((i) => i.itemName.toLowerCase() === lnItem.trim().toLowerCase());
+    setLines((prev) => [
+      ...prev,
+      {
+        id: `och_${Date.now()}_${prev.length + 1}`,
+        itemName: lnItem.trim(),
+        itemCategory: match?.itemType || 'RAW_MATERIAL',
+        uom: match?.uom || 'NOS',
+        qty: Number(lnQty) || 0,
+        price: match?.price || 0,
+        heatBatchNo: '',
+        location: 'Main Store',
+        rack: 'RM A-1',
+        returnable: lnRet === 'Yes',
+        remark: lnRemark.trim(),
+      },
+    ]);
+    setLnItem('');
+    setLnQty('1');
+    setLnRemark('');
+    setError(null);
+  };
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!docNo.trim() || !partyName.trim() || lines.length === 0) {
+      setError('Challan No., Party Name, and at least one item are required.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const first = lines[0];
+      const totalQty = Number(lines.reduce((s, l) => s + (Number(l.qty) || 0), 0).toFixed(3));
+      const anyReturnable = lines.some((l) => l.returnable);
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        editing?.id || null,
+        {
+          txnType: 'OUT_CHALLAN',
+          docNo: docNo.trim(),
+          txnDate: formatDateDmy(txnDate || todayIsoDate()),
+          grnType: '',
+          partyName: partyName.trim(),
+          poNo: '',
+          prcNo: '',
+          challanInvNo: '',
+          challanInvDate: '',
+          itemName: lines.length === 1 ? first.itemName : `${first.itemName} (+${lines.length - 1} more)`,
+          itemCategory: first.itemCategory || 'RAW_MATERIAL',
+          uom: first.uom || 'NOS',
+          location: 'Main Store',
+          rack: 'RM A-1',
+          heatBatchNo: '',
+          qty: totalQty,
+          returnQty: 0,
+          acceptedQty: 0,
+          rejectedQty: 0,
+          stockBefore: 0,
+          price: first.price || 0,
+          returnable: anyReturnable,
+          finalStore: false,
+          issuedTo: partyName.trim(),
+          lineItemsText: serializeStoreLineItems(lines),
+          status: anyReturnable ? 'PENDING_RETURN' : 'ISSUED',
+          remark: remark.trim(),
+        },
+        'Out Challan',
+        docNo.trim()
+      );
+      if (!editing) {
+        for (const ln of lines) {
+          await adjustItemStock(ln.itemName, -(Number(ln.qty) || 0));
+        }
+      }
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save Out Challan.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title={editing ? `Edit Out Challan — ${editing.docNo}` : 'Add Out Challan'}
+      maxWidthClass="max-w-4xl"
+      footer={
+        <>
+          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label="Save Out Challan" onClick={handleSave} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Field label="Challan No. *" value={docNo} onChange={setDocNo} mono />
+        <Field label="Challan Date *" value={txnDate} onChange={setTxnDate} type="date" />
+        <SearchableSelect
+          label="Party Name *"
+          value={partyName}
+          options={parties.map((p) => ({
+            value: p.companyName,
+            label: p.companyName,
+            sublabel: [p.city, p.gstin].filter(Boolean).join(' • '),
+            badge: p.partyType,
+          }))}
+          onChange={setPartyName}
+          placeholder="Search party..."
+          allowCustom
+        />
+      </div>
+
+      <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]/60 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+        <div className="sm:col-span-5">
+          <SearchableSelect
+            label="Item Name *"
+            value={lnItem}
+            options={items.map((it) => ({
+              value: it.itemName,
+              label: it.itemName,
+              sublabel: [it.itemCode, it.materialGrade].filter(Boolean).join(' • '),
+              badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
+            }))}
+            onChange={setLnItem}
+            placeholder="Search Item Master..."
+            allowCustom
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <Field label="Qty. *" value={lnQty} onChange={setLnQty} type="number" />
+        </div>
+        <div className="sm:col-span-2">
+          <SelectField label="Returnable" value={lnRet} options={['Yes', 'No']} onChange={setLnRet} />
+        </div>
+        <div className="sm:col-span-2">
+          <Field label="Remark" value={lnRemark} onChange={setLnRemark} placeholder="Jobwork" />
+        </div>
+        <div className="sm:col-span-1">
+          <button
+            type="button"
+            onClick={addLine}
+            className="w-full inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-semibold rounded-md bg-emerald-600 text-white"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add
+          </button>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md">
+        <table className="w-full text-xs border-collapse">
+          <thead>
+            <tr className="bg-slate-800 text-white text-[11px]">
+              <th className="px-2 py-2 text-center">#</th>
+              <th className="px-2 py-2 text-left">Item Name</th>
+              <th className="px-2 py-2 text-right">Qty.</th>
+              <th className="px-2 py-2 text-center">Returnable</th>
+              <th className="px-2 py-2 text-left">Remark</th>
+              <th className="px-2 py-2 text-center">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-3 py-5 text-center text-[var(--gvpl-text-meta)]">
+                  No items added yet.
+                </td>
+              </tr>
+            ) : (
+              lines.map((l, idx) => (
+                <tr key={l.id} className="border-t border-[var(--gvpl-border)]">
+                  <td className="px-2 py-1.5 text-center font-mono">{idx + 1}</td>
+                  <td className="px-2 py-1.5 font-semibold">{l.itemName}</td>
+                  <td className="px-2 py-1.5 text-right font-mono">{l.qty}</td>
+                  <td className="px-2 py-1.5 text-center">{l.returnable ? 'Yes' : 'No'}</td>
+                  <td className="px-2 py-1.5">{l.remark || '-'}</td>
+                  <td className="px-2 py-1.5 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setLines((p) => p.filter((_, i) => i !== idx))}
+                      className="p-1 rounded bg-rose-500/15 text-rose-600"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+      <Field label="Challan Remark" value={remark} onChange={setRemark} placeholder="Transport / vehicle / return notes" />
+    </Modal>
+  );
+};

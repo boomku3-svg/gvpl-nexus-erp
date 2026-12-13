@@ -9,6 +9,7 @@ import {
   SelectField,
   TextAreaField,
 } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { todayIsoDate } from '../lib/csv';
 import {
   calculatePurchaseTotals,
@@ -179,26 +180,25 @@ export const PurchaseIndentModal: React.FC<{
         <Field label="Indent No. *" value={docNo} onChange={setDocNo} mono />
         <Field label="Indent Date *" value={docDate} onChange={setDocDate} type="date" />
         <SelectField label="Item Type" value={itemType} options={[...PURCHASE_ITEM_TYPES]} onChange={setItemType} />
-        <div className="space-y-1">
-          <label className="text-[11px] font-semibold text-[var(--gvpl-text-sec)]">Item Name *</label>
-          <input
-            list="gvpl_indent_items"
-            value={itemName}
-            onChange={(e) => {
-              const v = e.target.value;
-              setItemName(v);
-              const found = items.find((i) => i.itemName.toLowerCase() === v.trim().toLowerCase());
-              if (found?.uom) setUom(found.uom);
-            }}
-            placeholder="Select or type item name"
-            className="w-full px-3 py-2 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
-          />
-          <datalist id="gvpl_indent_items">
-            {items.map((it) => (
-              <option key={it.id} value={it.itemName} />
-            ))}
-          </datalist>
-        </div>
+        <SearchableSelect
+          label="Item Name *"
+          value={itemName}
+          options={items.map((it) => ({
+            value: it.itemName,
+            label: it.itemName,
+            sublabel: [it.itemCode, it.materialGrade, it.category].filter(Boolean).join(' • '),
+            badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
+            keywords: `${it.itemCode} ${it.materialGrade} ${it.itemType}`,
+          }))}
+          onChange={(v) => {
+            setItemName(v);
+            const found = items.find((i) => i.itemName.toLowerCase() === v.trim().toLowerCase());
+            if (found?.uom) setUom(found.uom);
+          }}
+          placeholder="Search & select item..."
+          searchPlaceholder="Type item name, size, code, or grade..."
+          allowCustom
+        />
         <SelectField label="Unit *" value={uom} options={[...PURCHASE_UOM_OPTIONS]} onChange={setUom} />
         <Field label="Req. Qty *" value={reqQty} onChange={setReqQty} type="number" />
         <Field label="Required Delivery Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
@@ -458,23 +458,22 @@ export const PurchaseRfqFormModal: React.FC<{
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Field label="Enquiry No. *" value={docNo} onChange={setDocNo} mono />
           <Field label="Enquiry Date *" value={docDate} onChange={setDocDate} type="date" />
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-[var(--gvpl-text-sec)]">Supplier Name</label>
-            <input
-              list="gvpl_rfq_suppliers"
-              value={supplierName}
-              onChange={(e) => setSupplierName(e.target.value)}
-              placeholder="Select Supplier"
-              className="w-full px-3 py-2 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
-            />
-            <datalist id="gvpl_rfq_suppliers">
-              {parties
-                .filter((p) => p.partyType === 'SUPPLIER' || p.partyType === 'VENDOR')
-                .map((p) => (
-                  <option key={p.id} value={p.companyName} />
-                ))}
-            </datalist>
-          </div>
+          <SearchableSelect
+            label="Supplier Name"
+            value={supplierName}
+            options={parties
+              .filter((p) => p.partyType === 'SUPPLIER' || p.partyType === 'VENDOR')
+              .map((p) => ({
+                value: p.companyName,
+                label: p.companyName,
+                sublabel: [p.city, p.gstin].filter(Boolean).join(' • '),
+                badge: p.partyType,
+              }))}
+            onChange={setSupplierName}
+            placeholder="Search & select Supplier..."
+            searchPlaceholder="Search supplier name, city, GSTIN..."
+            allowCustom
+          />
         </div>
 
         <div className="space-y-2">
@@ -562,25 +561,25 @@ export const PurchaseRfqFormModal: React.FC<{
         <InlineFormError message={lnErr} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <SelectField label="Item Type *" value={lnType} options={[...PURCHASE_ITEM_TYPES]} onChange={setLnType} />
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-[var(--gvpl-text-sec)]">Item Name *</label>
-            <input
-              list="gvpl_rfq_items"
-              value={lnName}
-              onChange={(e) => {
-                setLnName(e.target.value);
-                const m = items.find((i) => i.itemName.toLowerCase() === e.target.value.trim().toLowerCase());
-                if (m?.uom) setLnUom(m.uom);
-              }}
-              placeholder="Select Item"
-              className="w-full px-3 py-2 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
-            />
-            <datalist id="gvpl_rfq_items">
-              {items.map((it) => (
-                <option key={it.id} value={it.itemName} />
-              ))}
-            </datalist>
-          </div>
+          <SearchableSelect
+            label="Item Name *"
+            value={lnName}
+            options={items.map((it) => ({
+              value: it.itemName,
+              label: it.itemName,
+              sublabel: [it.itemCode, it.materialGrade, it.category].filter(Boolean).join(' • '),
+              badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
+              keywords: `${it.itemCode} ${it.materialGrade} ${it.itemType}`,
+            }))}
+            onChange={(v) => {
+              setLnName(v);
+              const m = items.find((i) => i.itemName.toLowerCase() === v.trim().toLowerCase());
+              if (m?.uom) setLnUom(m.uom);
+            }}
+            placeholder="Search & select Item..."
+            searchPlaceholder="Type item name, code, or grade..."
+            allowCustom
+          />
           <SelectField label="Unit *" value={lnUom} options={[...PURCHASE_UOM_OPTIONS]} onChange={setLnUom} />
           <Field label="Quantity *" value={lnQty} onChange={setLnQty} type="number" />
         </div>

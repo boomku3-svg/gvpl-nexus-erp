@@ -1,0 +1,1645 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowRightCircle,
+  CheckCircle2,
+  ClipboardCheck,
+  Database,
+  Download,
+  Edit3,
+  History,
+  Layers,
+  MapPin,
+  PackageMinus,
+  PackagePlus,
+  Plus,
+  Printer,
+  QrCode,
+  RotateCcw,
+  Search,
+  ShoppingBag,
+  Trash2,
+  Truck,
+  Wrench,
+  XCircle,
+} from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import { KpiCard } from '../components/UiPrimitives';
+import { exportToCsv } from '../lib/csv';
+import { openOfficialGvplGrnPrint, openOfficialGvplIirTagPrint, openOfficialOutChallanPrint } from '../lib/storePrint';
+import {
+  parseStoreLineItems,
+  STORE_ITEM_TYPE_FILTERS,
+  STORE_SECTIONS,
+} from '../data/storeCatalog';
+import { parsePurchaseLineItems } from '../data/purchaseCatalog';
+import {
+  FIRESTORE_COLLECTIONS,
+  type ItemRecord,
+  type PrcRecord,
+  type PurchaseDocRecord,
+  type StoreTxnRecord,
+} from '../types/erp';
+import {
+  StoreGrnFormModal,
+  StoreInspectionModal,
+  StoreIssueFormModal,
+  StoreReturnModal,
+} from './StoreGrnAndIssueModals';
+import {
+  ItemHistoryModal,
+  ManualRejectionModal,
+  OpeningStockModal,
+  OutChallanModal,
+  StockVerifyModal,
+  StoreLocationModal,
+  StorePurchaseRequestModal,
+} from './StoreOtherModals';
+
+const Badge: React.FC<{ tone?: 'emerald' | 'amber' | 'rose' | 'blue' | 'slate'; children: React.ReactNode }> = ({
+  tone = 'slate',
+  children,
+}) => {
+  const cls =
+    tone === 'emerald'
+      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+      : tone === 'amber'
+      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+      : tone === 'rose'
+      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+      : tone === 'blue'
+      ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'
+      : 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30';
+  return (
+    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${cls}`}>
+      {children}
+    </span>
+  );
+};
+
+const EmptyState: React.FC<{ title: string; subtitle: string }> = ({ title, subtitle }) => (
+  <div className="py-10 px-4 text-center">
+    <div className="text-xs font-bold text-[var(--gvpl-text)]">{title}</div>
+    <div className="text-[11px] text-[var(--gvpl-text-meta)] mt-1">{subtitle}</div>
+  </div>
+);
+
+const Toolbar: React.FC<{
+  search: string;
+  onSearch: (v: string) => void;
+  placeholder: string;
+  actions?: React.ReactNode;
+}> = ({ search, onSearch, placeholder, actions }) => (
+  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
+    <div className="relative">
+      <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--gvpl-text-meta)]" />
+      <input
+        value={search}
+        onChange={(e) => onSearch(e.target.value)}
+        placeholder={placeholder}
+        className="pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] w-64"
+      />
+    </div>
+    {actions && <div className="flex items-center gap-2">{actions}</div>}
+  </div>
+);
+
+export const StoreView: React.FC = () => {
+  const {
+    storeSubSection,
+    setStoreSubSection,
+    storeTxns,
+    items,
+    parties,
+    purchaseDocs,
+    prcOrders,
+    companyInfo,
+    deleteRecord,
+    saveRecord,
+    seedStoreDefaults,
+    notify,
+    setDestination,
+    setPurchaseSubSection,
+  } = useErp();
+
+  const [search, setSearch] = useState('');
+  const [seeding, setSeeding] = useState(false);
+
+  // Sub-tabs matching GVPL ERP screenshots
+  const [stockTypeFilter, setStockTypeFilter] = useState('ALL');
+  const [stockBalanceFilter, setStockBalanceFilter] = useState<'ALL' | 'WITH_STOCK' | 'ZERO'>('ALL');
+  const [grnTab, setGrnTab] = useState<'PENDING_PO' | 'PENDING' | 'COMPLETED'>('COMPLETED');
+  const [rmIssueTab, setRmIssueTab] = useState<'PRC_MATERIAL' | 'ISSUED' | 'PENDING_RETURN'>('ISSUED');
+  const [toolTab, setToolTab] = useState<'ISSUED' | 'PENDING_RETURN'>('ISSUED');
+  const [inspTab, setInspTab] = useState<'PENDING' | 'COMPLETE'>('PENDING');
+  const [prTab, setPrTab] = useState<'PENDING' | 'COMPLETED' | 'CLOSED'>('PENDING');
+  const [verifyTypeFilter, setVerifyTypeFilter] = useState('ALL');
+
+  // Modal states
+  const [locModalOpen, setLocModalOpen] = useState(false);
+  const [editingLoc, setEditingLoc] = useState<StoreTxnRecord | null>(null);
+  const [historyItem, setHistoryItem] = useState<ItemRecord | null>(null);
+
+  const [grnModalOpen, setGrnModalOpen] = useState(false);
+  const [editingGrn, setEditingGrn] = useState<StoreTxnRecord | null>(null);
+  const [grnFromPo, setGrnFromPo] = useState<PurchaseDocRecord | null>(null);
+
+  const [issueModalOpen, setIssueModalOpen] = useState(false);
+  const [issueMode, setIssueMode] = useState<'RM_ISSUE' | 'TOOL_ISSUE'>('RM_ISSUE');
+  const [issueForPrc, setIssueForPrc] = useState<PrcRecord | null>(null);
+  const [returnTarget, setReturnTarget] = useState<StoreTxnRecord | null>(null);
+
+  const [inspectTarget, setInspectTarget] = useState<StoreTxnRecord | null>(null);
+  const [prModalOpen, setPrModalOpen] = useState(false);
+  const [verifyItem, setVerifyItem] = useState<ItemRecord | null>(null);
+  const [rejectionModalOpen, setRejectionModalOpen] = useState(false);
+  const [openingModalOpen, setOpeningModalOpen] = useState(false);
+
+  const [outChallanOpen, setOutChallanOpen] = useState(false);
+  const [editingOutChallan, setEditingOutChallan] = useState<StoreTxnRecord | null>(null);
+
+  const q = search.trim().toLowerCase();
+
+  // Partition store transactions by type
+  const locations = useMemo(() => storeTxns.filter((t) => t.txnType === 'STORE_LOCATION'), [storeTxns]);
+  const grns = useMemo(() => storeTxns.filter((t) => t.txnType === 'GRN'), [storeTxns]);
+  const rmIssues = useMemo(() => storeTxns.filter((t) => t.txnType === 'RM_ISSUE'), [storeTxns]);
+  const toolIssues = useMemo(() => storeTxns.filter((t) => t.txnType === 'TOOL_ISSUE'), [storeTxns]);
+  const inspections = useMemo(() => storeTxns.filter((t) => t.txnType === 'INSPECTION'), [storeTxns]);
+  const verifications = useMemo(() => storeTxns.filter((t) => t.txnType === 'STOCK_VERIFICATION'), [storeTxns]);
+  const rejections = useMemo(() => storeTxns.filter((t) => t.txnType === 'MANUAL_REJECTION'), [storeTxns]);
+  const openings = useMemo(() => storeTxns.filter((t) => t.txnType === 'OPENING_STOCK'), [storeTxns]);
+  const outChallans = useMemo(() => storeTxns.filter((t) => t.txnType === 'OUT_CHALLAN'), [storeTxns]);
+
+  // Cross-module: Purchase Orders pending GRN receipt
+  const pendingPoRows = useMemo(() => {
+    return purchaseDocs
+      .filter((p) => p.docType === 'PO' && (p.status === 'APPROVED' || p.status === 'PENDING'))
+      .map((po) => {
+        const lines = parsePurchaseLineItems(po);
+        const totalOrd = lines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
+        const totalRec = lines.reduce((s, l) => s + (Number(l.receiveQty) || 0), 0);
+        const totalPend = Math.max(0, Number((totalOrd - totalRec).toFixed(3)));
+        return { po, lines, totalOrd, totalRec, totalPend };
+      })
+      .filter((row) => row.totalPend > 0)
+      .filter(
+        (row) =>
+          !q ||
+          row.po.docNo.toLowerCase().includes(q) ||
+          row.po.partyName.toLowerCase().includes(q) ||
+          row.po.itemName.toLowerCase().includes(q)
+      );
+  }, [purchaseDocs, q]);
+
+  // Cross-module: Live Purchase Requests (Purchase Indents in purchase_orders)
+  const purchaseRequests = useMemo(
+    () => purchaseDocs.filter((p) => p.docType === 'INDENT'),
+    [purchaseDocs]
+  );
+
+  // Cross-module: Active PRCs for RM/SF Issue -> PRC Material tab
+  const activePrcs = useMemo(
+    () =>
+      prcOrders
+        .filter((p) => p.status !== 'COMPLETED' && p.status !== 'SHORT_CLOSED')
+        .filter(
+          (p) =>
+            !q ||
+            p.prcNo.toLowerCase().includes(q) ||
+            p.productName.toLowerCase().includes(q) ||
+            p.customerName.toLowerCase().includes(q)
+        ),
+    [prcOrders, q]
+  );
+
+  // Filtered Stock Register items (Live from Item Master!)
+  const filteredStockItems = useMemo(() => {
+    return items.filter((it) => {
+      if (stockTypeFilter !== 'ALL' && it.itemType !== stockTypeFilter) return false;
+      if (stockBalanceFilter === 'WITH_STOCK' && (it.stockQty || 0) <= 0) return false;
+      if (stockBalanceFilter === 'ZERO' && (it.stockQty || 0) > 0) return false;
+      if (
+        q &&
+        !`${it.itemCode} ${it.itemName} ${it.itemType} ${it.category} ${it.materialGrade}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [items, stockTypeFilter, stockBalanceFilter, q]);
+
+  const filteredVerifyItems = useMemo(() => {
+    return items.filter((it) => {
+      if (verifyTypeFilter !== 'ALL' && it.itemType !== verifyTypeFilter) return false;
+      if (q && !`${it.itemCode} ${it.itemName} ${it.itemType}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [items, verifyTypeFilter, q]);
+
+  const handleSeedDefaults = async () => {
+    if (seeding) return;
+    setSeeding(true);
+    try {
+      await seedStoreDefaults();
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleMarkGrnCompleted = async (grn: StoreTxnRecord) => {
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        grn.id,
+        { ...grn, status: 'COMPLETED' },
+        'GRN Complete',
+        grn.docNo
+      );
+      notify(`GRN ${grn.docNo} marked Completed.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update GRN status.', 'error');
+    }
+  };
+
+  const handleSendGrnToInspection = async (grn: StoreTxnRecord) => {
+    try {
+      const inspDocNo = `IIR/${grn.docNo.replace(/^GI\//, '')}`;
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        null,
+        {
+          txnType: 'INSPECTION',
+          docNo: inspDocNo,
+          txnDate: grn.txnDate,
+          grnType: grn.grnType || 'Purchase',
+          partyName: grn.partyName,
+          poNo: grn.poNo,
+          prcNo: '',
+          challanInvNo: grn.docNo,
+          challanInvDate: grn.txnDate,
+          itemName: grn.itemName,
+          itemCategory: grn.itemCategory || 'RAW_MATERIAL',
+          uom: grn.uom || 'NOS',
+          location: grn.location || 'Raw Material Area',
+          rack: grn.rack || 'RM A-1',
+          heatBatchNo: grn.heatBatchNo || '',
+          qty: grn.qty,
+          returnQty: 0,
+          acceptedQty: 0,
+          rejectedQty: 0,
+          stockBefore: 0,
+          price: grn.price || 0,
+          returnable: false,
+          finalStore: false,
+          issuedTo: '',
+          lineItemsText: grn.lineItemsText || '',
+          status: 'PENDING',
+          remark: `Queued from ${grn.docNo}`,
+        },
+        'Store Inspection',
+        inspDocNo
+      );
+      notify(`Queued ${grn.docNo} into Store Inspection.`, 'success');
+      setStoreSubSection('INSPECTION');
+      setInspTab('PENDING');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to queue inspection.', 'error');
+    }
+  };
+
+  const lowStockCount = items.filter((i) => i.minStockQty > 0 && i.stockQty <= i.minStockQty).length;
+  const pendingInspCount = inspections.filter((i) => i.status !== 'COMPLETED').length;
+  const pendingReturnCount =
+    rmIssues.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length +
+    toolIssues.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length;
+
+  const activeSecMeta = STORE_SECTIONS.find((s) => s.id === storeSubSection) || STORE_SECTIONS[1];
+
+  return (
+    <div className="space-y-4">
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <KpiCard title="Item Master SKUs" value={items.length} subtitle={`${lowStockCount} low stock`} icon={<Layers className="w-4 h-4" />} />
+        <KpiCard title="GRNs Recorded" value={grns.length} subtitle={`${pendingPoRows.length} POs pending receipt`} icon={<PackagePlus className="w-4 h-4" />} />
+        <KpiCard title="Pending Inspection" value={pendingInspCount} subtitle={`${inspections.length} total IIRs`} icon={<ClipboardCheck className="w-4 h-4" />} />
+        <KpiCard title="Pending Returns" value={pendingReturnCount} subtitle={`${rmIssues.length} RM • ${toolIssues.length} Tool`} icon={<RotateCcw className="w-4 h-4" />} />
+        <KpiCard title="Store Locations" value={locations.length} subtitle={`${outChallans.length} Out Challans`} icon={<MapPin className="w-4 h-4" />} />
+      </div>
+
+      {/* Sub-module Horizontal Strip (Mirrors Left Sidebar Store Submenu) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
+        <div className="flex flex-wrap items-center gap-1">
+          {STORE_SECTIONS.map((sec) => {
+            const active = storeSubSection === sec.id;
+            const badgeCount =
+              sec.id === 'GRN'
+                ? pendingPoRows.length
+                : sec.id === 'INSPECTION'
+                ? pendingInspCount
+                : sec.id === 'PURCHASE_REQUEST'
+                ? purchaseRequests.filter((p) => p.status === 'PENDING').length
+                : 0;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => {
+                  setStoreSubSection(sec.id);
+                  setSearch('');
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition ${
+                  active
+                    ? 'bg-[var(--gvpl-accent)] text-white shadow-sm'
+                    : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)] hover:text-[var(--gvpl-text)]'
+                }`}
+              >
+                <span>{sec.shortLabel}</span>
+                {badgeCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                      active ? 'bg-white/25 text-white' : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    {badgeCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          disabled={seeding}
+          onClick={() => void handleSeedDefaults()}
+          title="Load authentic GVPL Store Locations, Opening Stock, and Sample GRNs (GI/26-27/1..8)"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] hover:border-[var(--gvpl-accent)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)] disabled:opacity-60"
+        >
+          <Database className="w-3.5 h-3.5" />
+          {seeding ? 'Loading...' : 'Load GVPL Store Defaults'}
+        </button>
+      </div>
+
+      {/* ======================== 1. STORE LOCATION ======================== */}
+      {storeSubSection === 'STORE_LOCATION' && (
+        <div className="space-y-3">
+          <Toolbar
+            search={search}
+            onSearch={setSearch}
+            placeholder="Search store name, area, or rack code..."
+            actions={
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingLoc(null);
+                  setLocModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Store Location
+              </button>
+            }
+          />
+          <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2.5 text-center w-12">#</th>
+                  <th className="px-3 py-2.5 text-left">Store Name</th>
+                  <th className="px-3 py-2.5 text-left">Area / Section</th>
+                  <th className="px-3 py-2.5 text-left">Rack / Bin</th>
+                  <th className="px-3 py-2.5 text-center">Final Store</th>
+                  <th className="px-3 py-2.5 text-left">Remark</th>
+                  <th className="px-3 py-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {locations
+                  .filter((l) => !q || `${l.itemName} ${l.location} ${l.rack} ${l.remark}`.toLowerCase().includes(q))
+                  .map((loc, idx) => (
+                    <tr key={loc.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                      <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                      <td className="px-3 py-2 font-semibold text-[var(--gvpl-text)] flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" />
+                        {loc.itemName}
+                      </td>
+                      <td className="px-3 py-2">{loc.location}</td>
+                      <td className="px-3 py-2 font-mono font-bold text-[var(--gvpl-accent)]">{loc.rack || '-'}</td>
+                      <td className="px-3 py-2 text-center">
+                        <Badge tone={loc.finalStore ? 'emerald' : 'slate'}>{loc.finalStore ? 'Yes' : 'No'}</Badge>
+                      </td>
+                      <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{loc.remark || '-'}</td>
+                      <td className="px-3 py-2 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingLoc(loc);
+                              setLocModalOpen(true);
+                            }}
+                            className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
+                            title="Edit Location"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, loc.id, 'Store Location', loc.rack || loc.itemName)}
+                            className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                            title="Delete Location"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+            {locations.length === 0 && (
+              <EmptyState title="No Store Locations yet" subtitle="Add racks/bins or click Load GVPL Store Defaults." />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================== 2. STOCK REGISTER + ITEM HISTORY ======================== */}
+      {storeSubSection === 'STOCK_REGISTER' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--gvpl-text-meta)]" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search item code, name, or grade..."
+                  className="pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] w-64"
+                />
+              </div>
+              <select
+                value={stockTypeFilter}
+                onChange={(e) => setStockTypeFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+              >
+                {STORE_ITEM_TYPE_FILTERS.map((f) => (
+                  <option key={f.value} value={f.value}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={stockBalanceFilter}
+                onChange={(e) => setStockBalanceFilter(e.target.value as 'ALL' | 'WITH_STOCK' | 'ZERO')}
+                className="px-2.5 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+              >
+                <option value="ALL">All Stock Balances</option>
+                <option value="WITH_STOCK">Stock &gt; 0 Only</option>
+                <option value="ZERO">Zero / Out of Stock</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setOpeningModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] hover:border-[var(--gvpl-accent)]"
+              >
+                <Layers className="w-3.5 h-3.5" /> Opening Stock
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  exportToCsv(
+                    'GVPL_Stock_Register.csv',
+                    ['#', 'Item Code', 'Item Name', 'Item Type', 'UOM', 'Min Stock', 'Stock Qty', 'Rate'],
+                    filteredStockItems.map((it, i) => [
+                      i + 1,
+                      it.itemCode,
+                      it.itemName,
+                      it.itemType,
+                      it.uom,
+                      it.minStockQty,
+                      it.stockQty,
+                      it.price,
+                    ])
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+              >
+                <Download className="w-3.5 h-3.5" /> Excel CSV
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2.5 text-center w-12">#</th>
+                  <th className="px-3 py-2.5 text-left">Item Code</th>
+                  <th className="px-3 py-2.5 text-left">Item Description</th>
+                  <th className="px-3 py-2.5 text-left">Type / Grade</th>
+                  <th className="px-3 py-2.5 text-center">UOM</th>
+                  <th className="px-3 py-2.5 text-right">Stock Qty</th>
+                  <th className="px-3 py-2.5 text-center">Status</th>
+                  <th className="px-3 py-2.5 text-right">Ledger</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredStockItems.map((it, idx) => {
+                  const isLow = it.minStockQty > 0 && it.stockQty <= it.minStockQty;
+                  return (
+                    <tr key={it.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                      <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                      <td className="px-3 py-2 font-mono text-[var(--gvpl-accent)] font-semibold">{it.itemCode || '-'}</td>
+                      <td className="px-3 py-2 font-semibold text-[var(--gvpl-text)]">{it.itemName}</td>
+                      <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">
+                        {it.itemType.replace(/_/g, ' ')} {it.materialGrade ? `• ${it.materialGrade}` : ''}
+                      </td>
+                      <td className="px-3 py-2 text-center font-mono">{it.uom || 'NOS'}</td>
+                      <td className="px-3 py-2 text-right font-mono font-bold text-sm">
+                        {Number(it.stockQty || 0).toFixed(3)}
+                      </td>
+                      <td className="px-3 py-2 text-center">
+                        {it.stockQty <= 0 ? (
+                          <Badge tone="rose">Out of Stock</Badge>
+                        ) : isLow ? (
+                          <Badge tone="amber">Low (Min {it.minStockQty})</Badge>
+                        ) : (
+                          <Badge tone="emerald">Healthy</Badge>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setHistoryItem(it)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] hover:opacity-90"
+                          >
+                            <History className="w-3 h-3" /> History
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setVerifyItem(it)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]"
+                            title="Verify Physical Stock"
+                          >
+                            Verify
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {filteredStockItems.length === 0 && (
+              <EmptyState
+                title="No matching items in Stock Register"
+                subtitle="Items added in Item Master automatically appear here live."
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================== 3. GRN (GATE RECEIPT NOTE) ======================== */}
+      {storeSubSection === 'GRN' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-1 gap-1">
+              {(
+                [
+                  { id: 'PENDING_PO', label: `Pending PO (${pendingPoRows.length})` },
+                  { id: 'PENDING', label: `Pending GRN (${grns.filter((g) => g.status === 'PENDING').length})` },
+                  { id: 'COMPLETED', label: `Completed GRN (${grns.filter((g) => g.status !== 'PENDING').length})` },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setGrnTab(t.id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold ${
+                    grnTab === t.id
+                      ? 'bg-[var(--gvpl-accent)] text-white'
+                      : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--gvpl-text-meta)]" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search GI no, PO, supplier, item, batch..."
+                  className="pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] w-64"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingGrn(null);
+                  setGrnFromPo(null);
+                  setGrnModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+              >
+                <PackagePlus className="w-3.5 h-3.5" /> Add GRN
+              </button>
+            </div>
+          </div>
+
+          {grnTab === 'PENDING_PO' ? (
+            <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                    <th className="px-3 py-2.5 text-center">#</th>
+                    <th className="px-3 py-2.5 text-left">PO No. &amp; Date</th>
+                    <th className="px-3 py-2.5 text-left">Supplier Name</th>
+                    <th className="px-3 py-2.5 text-left">Items Summary</th>
+                    <th className="px-3 py-2.5 text-right">Order Qty</th>
+                    <th className="px-3 py-2.5 text-right">Received</th>
+                    <th className="px-3 py-2.5 text-right">Pending</th>
+                    <th className="px-3 py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pendingPoRows.map((row, idx) => (
+                    <tr key={row.po.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                      <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                      <td className="px-3 py-2">
+                        <div className="font-mono font-bold text-[var(--gvpl-accent)]">{row.po.docNo}</div>
+                        <div className="text-[11px] text-[var(--gvpl-text-meta)]">{row.po.docDate}</div>
+                      </td>
+                      <td className="px-3 py-2 font-semibold">{row.po.partyName}</td>
+                      <td className="px-3 py-2">
+                        <div>{row.lines[0]?.itemName || row.po.itemName}</div>
+                        {row.lines.length > 1 && (
+                          <div className="text-[10px] text-[var(--gvpl-text-meta)]">+{row.lines.length - 1} more items</div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono">{row.totalOrd.toFixed(3)}</td>
+                      <td className="px-3 py-2 text-right font-mono text-emerald-600">{row.totalRec.toFixed(3)}</td>
+                      <td className="px-3 py-2 text-right font-mono font-bold text-amber-600">{row.totalPend.toFixed(3)}</td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingGrn(null);
+                            setGrnFromPo(row.po);
+                            setGrnModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+                        >
+                          <ArrowRightCircle className="w-3.5 h-3.5" /> Create GRN
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {pendingPoRows.length === 0 && (
+                <EmptyState
+                  title="No Pending Purchase Orders for GRN"
+                  subtitle="Approved POs created in Purchase automatically appear here for 1-click Gate Inward."
+                />
+              )}
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                    <th className="px-3 py-2.5 text-center">#</th>
+                    <th className="px-3 py-2.5 text-left">GI No. &amp; Date</th>
+                    <th className="px-3 py-2.5 text-left">Supplier / Challan</th>
+                    <th className="px-3 py-2.5 text-left">Item &amp; Batch</th>
+                    <th className="px-3 py-2.5 text-left">PO No. / Rack</th>
+                    <th className="px-3 py-2.5 text-right">Qty</th>
+                    <th className="px-3 py-2.5 text-right">Actions &amp; Prints</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {grns
+                    .filter((g) => (grnTab === 'PENDING' ? g.status === 'PENDING' : g.status !== 'PENDING'))
+                    .filter(
+                      (g) =>
+                        !q ||
+                        `${g.docNo} ${g.partyName} ${g.itemName} ${g.poNo} ${g.heatBatchNo} ${g.challanInvNo}`
+                          .toLowerCase()
+                          .includes(q)
+                    )
+                    .map((g, idx) => {
+                      const lines = parseStoreLineItems(g);
+                      return (
+                        <tr key={g.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                          <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                          <td className="px-3 py-2">
+                            <div className="font-mono font-bold text-[var(--gvpl-accent)]">{g.docNo}</div>
+                            <div className="text-[11px] text-[var(--gvpl-text-meta)]">
+                              {g.txnDate} • {g.grnType || 'Purchase'}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="font-semibold">{g.partyName || '-'}</div>
+                            <div className="text-[11px] text-[var(--gvpl-text-meta)]">
+                              Challan: {g.challanInvNo || '-'} {g.challanInvDate ? `(${g.challanInvDate})` : ''}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="font-medium">{g.itemName}</div>
+                            <div className="text-[11px] font-mono text-[var(--gvpl-text-sec)]">
+                              Batch: {g.heatBatchNo || '-'} {lines.length > 1 ? `(+${lines.length - 1} items)` : ''}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="font-mono text-[11px]">{g.poNo || 'Direct'}</div>
+                            <div className="text-[11px] text-[var(--gvpl-text-meta)]">{g.rack || g.location || '-'}</div>
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-bold">
+                            {Number(g.qty || 0).toFixed(3)} <span className="text-[10px] font-normal">{g.uom || 'NOS'}</span>
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <div className="inline-flex flex-wrap justify-end items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openOfficialGvplGrnPrint(g, companyInfo, parties)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white hover:bg-blue-700"
+                                title="Official GVPL Gate Receipt Note (GRN) A4 PDF"
+                              >
+                                <Printer className="w-3 h-3" /> GRN PDF
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openOfficialGvplIirTagPrint(g, companyInfo)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+                                title="Official GVPL QC Ok QR IIR Tag Label"
+                              >
+                                <QrCode className="w-3 h-3" /> QC QR Tag
+                              </button>
+                              {g.status === 'PENDING' && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleMarkGrnCompleted(g)}
+                                  className="px-2 py-1 rounded text-[11px] font-semibold border border-emerald-500 text-emerald-600"
+                                >
+                                  Complete
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleSendGrnToInspection(g)}
+                                className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-amber-600"
+                                title="Queue into Store Inspection"
+                              >
+                                <ClipboardCheck className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingGrn(g);
+                                  setGrnFromPo(null);
+                                  setGrnModalOpen(true);
+                                }}
+                                className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
+                                title="Edit GRN"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, g.id, 'GRN', g.docNo)}
+                                className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                                title="Delete GRN"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                </tbody>
+              </table>
+              {grns.filter((g) => (grnTab === 'PENDING' ? g.status === 'PENDING' : g.status !== 'PENDING')).length === 0 && (
+                <EmptyState title="No GRN records in this tab" subtitle="Create a direct GRN or receive from Pending PO." />
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ======================== 4. RM / SF ISSUE ======================== */}
+      {storeSubSection === 'RM_ISSUE' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-1 gap-1">
+              {(
+                [
+                  { id: 'PRC_MATERIAL', label: `PRC Material (${activePrcs.length})` },
+                  { id: 'ISSUED', label: `Issued (${rmIssues.length})` },
+                  {
+                    id: 'PENDING_RETURN',
+                    label: `Pending Return (${rmIssues.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length})`,
+                  },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setRmIssueTab(t.id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold ${
+                    rmIssueTab === t.id
+                      ? 'bg-[var(--gvpl-accent)] text-white'
+                      : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search PRC, item, batch, or operator..."
+                className="px-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] w-60"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setIssueMode('RM_ISSUE');
+                  setIssueForPrc(null);
+                  setIssueModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+              >
+                <PackageMinus className="w-3.5 h-3.5" /> Issue Material
+              </button>
+            </div>
+          </div>
+
+          {rmIssueTab === 'PRC_MATERIAL' ? (
+            <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                    <th className="px-3 py-2.5 text-center">#</th>
+                    <th className="px-3 py-2.5 text-left">PRC No.</th>
+                    <th className="px-3 py-2.5 text-left">Product / Assembly</th>
+                    <th className="px-3 py-2.5 text-left">Customer</th>
+                    <th className="px-3 py-2.5 text-right">PRC Qty</th>
+                    <th className="px-3 py-2.5 text-center">Stage</th>
+                    <th className="px-3 py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activePrcs.map((prc, idx) => (
+                    <tr key={prc.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                      <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                      <td className="px-3 py-2 font-mono font-bold text-[var(--gvpl-accent)]">{prc.prcNo}</td>
+                      <td className="px-3 py-2 font-semibold">{prc.productName}</td>
+                      <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{prc.customerName || '-'}</td>
+                      <td className="px-3 py-2 text-right font-mono font-bold">{prc.qty}</td>
+                      <td className="px-3 py-2 text-center">
+                        <Badge tone="blue">{prc.currentStage}</Badge>
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIssueMode('RM_ISSUE');
+                            setIssueForPrc(prc);
+                            setIssueModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+                        >
+                          <ArrowRightCircle className="w-3.5 h-3.5" /> Issue RM/SF
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {activePrcs.length === 0 && (
+                <EmptyState title="No active PRCs waiting for material" subtitle="Active PRCs from Production appear here automatically." />
+              )}
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                    <th className="px-3 py-2.5 text-center">#</th>
+                    <th className="px-3 py-2.5 text-left">Issue No. &amp; Date</th>
+                    <th className="px-3 py-2.5 text-left">PRC / Issued To</th>
+                    <th className="px-3 py-2.5 text-left">Item &amp; Batch</th>
+                    <th className="px-3 py-2.5 text-right">Issued</th>
+                    <th className="px-3 py-2.5 text-right">Returned</th>
+                    <th className="px-3 py-2.5 text-center">Status</th>
+                    <th className="px-3 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rmIssues
+                    .filter((t) => (rmIssueTab === 'PENDING_RETURN' ? t.returnable && t.qty > (t.returnQty || 0) : true))
+                    .filter(
+                      (t) =>
+                        !q || `${t.docNo} ${t.prcNo} ${t.itemName} ${t.issuedTo} ${t.heatBatchNo}`.toLowerCase().includes(q)
+                    )
+                    .map((t, idx) => (
+                      <tr key={t.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                        <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                        <td className="px-3 py-2">
+                          <div className="font-mono font-bold text-[var(--gvpl-accent)]">{t.docNo}</div>
+                          <div className="text-[11px] text-[var(--gvpl-text-meta)]">{t.txnDate}</div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-semibold">{t.issuedTo || '-'}</div>
+                          {t.prcNo && <div className="text-[11px] font-mono text-[var(--gvpl-accent)]">{t.prcNo}</div>}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-medium">{t.itemName}</div>
+                          <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">
+                            {t.rack || t.location} • {t.heatBatchNo || '-'}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-bold">{Number(t.qty || 0).toFixed(3)}</td>
+                        <td className="px-3 py-2 text-right font-mono text-emerald-600">{Number(t.returnQty || 0).toFixed(3)}</td>
+                        <td className="px-3 py-2 text-center">
+                          <Badge tone={t.status === 'PENDING_RETURN' ? 'amber' : 'emerald'}>{t.status}</Badge>
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            {t.returnable && t.qty > (t.returnQty || 0) && (
+                              <button
+                                type="button"
+                                onClick={() => setReturnTarget(t)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white"
+                              >
+                                <RotateCcw className="w-3 h-3" /> Return
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, t.id, 'RM Issue', t.docNo)}
+                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+              {rmIssues.length === 0 && (
+                <EmptyState title="No RM/SF Issues yet" subtitle="Issue raw material directly or from a Production PRC." />
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ======================== 5. TOOL ISSUE ======================== */}
+      {storeSubSection === 'TOOL_ISSUE' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-1 gap-1">
+              {(
+                [
+                  { id: 'ISSUED', label: `Issued Tools (${toolIssues.length})` },
+                  {
+                    id: 'PENDING_RETURN',
+                    label: `Pending Return (${toolIssues.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length})`,
+                  },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setToolTab(t.id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold ${
+                    toolTab === t.id
+                      ? 'bg-[var(--gvpl-accent)] text-white'
+                      : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search tool, operator, batch..."
+                className="px-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] w-56"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setIssueMode('TOOL_ISSUE');
+                  setIssueForPrc(null);
+                  setIssueModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+              >
+                <Wrench className="w-3.5 h-3.5" /> Issue Tool
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2.5 text-center">#</th>
+                  <th className="px-3 py-2.5 text-left">Issue No. &amp; Date</th>
+                  <th className="px-3 py-2.5 text-left">Tool / Consumable</th>
+                  <th className="px-3 py-2.5 text-left">Issued To</th>
+                  <th className="px-3 py-2.5 text-right">Issued</th>
+                  <th className="px-3 py-2.5 text-right">Returned</th>
+                  <th className="px-3 py-2.5 text-center">Returnable</th>
+                  <th className="px-3 py-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {toolIssues
+                  .filter((t) => (toolTab === 'PENDING_RETURN' ? t.returnable && t.qty > (t.returnQty || 0) : true))
+                  .filter((t) => !q || `${t.docNo} ${t.itemName} ${t.issuedTo}`.toLowerCase().includes(q))
+                  .map((t, idx) => (
+                    <tr key={t.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                      <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                      <td className="px-3 py-2">
+                        <div className="font-mono font-bold text-[var(--gvpl-accent)]">{t.docNo}</div>
+                        <div className="text-[11px] text-[var(--gvpl-text-meta)]">{t.txnDate}</div>
+                      </td>
+                      <td className="px-3 py-2 font-semibold">{t.itemName}</td>
+                      <td className="px-3 py-2">{t.issuedTo || '-'}</td>
+                      <td className="px-3 py-2 text-right font-mono font-bold">{t.qty}</td>
+                      <td className="px-3 py-2 text-right font-mono text-emerald-600">{t.returnQty || 0}</td>
+                      <td className="px-3 py-2 text-center">
+                        <Badge tone={t.returnable ? 'amber' : 'slate'}>{t.returnable ? 'Yes' : 'No'}</Badge>
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {t.returnable && t.qty > (t.returnQty || 0) && (
+                            <button
+                              type="button"
+                              onClick={() => setReturnTarget(t)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Return
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, t.id, 'Tool Issue', t.docNo)}
+                            className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+            {toolIssues.length === 0 && (
+              <EmptyState title="No Tool Issues recorded" subtitle="Issue cutting tools or consumables to shop-floor operators." />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================== 6. STORE INSPECTION ======================== */}
+      {storeSubSection === 'INSPECTION' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-1 gap-1">
+              {(
+                [
+                  { id: 'PENDING', label: `Pending (${inspections.filter((i) => i.status !== 'COMPLETED').length})` },
+                  { id: 'COMPLETE', label: `Complete (${inspections.filter((i) => i.status === 'COMPLETED').length})` },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setInspTab(t.id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold ${
+                    inspTab === t.id
+                      ? 'bg-[var(--gvpl-accent)] text-white'
+                      : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search IIR, item, supplier, batch..."
+              className="px-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] w-64"
+            />
+          </div>
+
+          <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2.5 text-center">#</th>
+                  <th className="px-3 py-2.5 text-left">IIR / Ref No.</th>
+                  <th className="px-3 py-2.5 text-left">Supplier</th>
+                  <th className="px-3 py-2.5 text-left">Item &amp; Batch</th>
+                  <th className="px-3 py-2.5 text-right">Received</th>
+                  <th className="px-3 py-2.5 text-right">OK Qty</th>
+                  <th className="px-3 py-2.5 text-right">Rej Qty</th>
+                  <th className="px-3 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {inspections
+                  .filter((i) => (inspTab === 'PENDING' ? i.status !== 'COMPLETED' : i.status === 'COMPLETED'))
+                  .filter((i) => !q || `${i.docNo} ${i.itemName} ${i.partyName} ${i.heatBatchNo}`.toLowerCase().includes(q))
+                  .map((ins, idx) => (
+                    <tr key={ins.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                      <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                      <td className="px-3 py-2">
+                        <div className="font-mono font-bold text-[var(--gvpl-accent)]">{ins.docNo}</div>
+                        <div className="text-[11px] text-[var(--gvpl-text-meta)]">{ins.txnDate}</div>
+                      </td>
+                      <td className="px-3 py-2 font-medium">{ins.partyName || '-'}</td>
+                      <td className="px-3 py-2">
+                        <div className="font-semibold">{ins.itemName}</div>
+                        <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">Batch: {ins.heatBatchNo || '-'}</div>
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono font-bold">{ins.qty}</td>
+                      <td className="px-3 py-2 text-right font-mono text-emerald-600">{ins.acceptedQty || 0}</td>
+                      <td className="px-3 py-2 text-right font-mono text-rose-600">{ins.rejectedQty || 0}</td>
+                      <td className="px-3 py-2 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {ins.status !== 'COMPLETED' ? (
+                            <button
+                              type="button"
+                              onClick={() => setInspectTarget(ins)}
+                              className="inline-flex items-center gap-1 px-3 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
+                            >
+                              <CheckCircle2 className="w-3 h-3" /> Inspect
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openOfficialGvplIirTagPrint(ins, companyInfo)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white"
+                            >
+                              <QrCode className="w-3 h-3" /> QC Ok Tag
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, ins.id, 'Inspection', ins.docNo)}
+                            className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+            {inspections.filter((i) => (inspTab === 'PENDING' ? i.status !== 'COMPLETED' : i.status === 'COMPLETED')).length === 0 && (
+              <EmptyState title="No Store Inspections in this tab" subtitle="Queue any GRN into Store Inspection to record Accepted/Rejected quantities." />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================== 7. PURCHASE REQUEST (SYNCED WITH PURCHASE INDENT) ======================== */}
+      {storeSubSection === 'PURCHASE_REQUEST' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-1 gap-1">
+              {(
+                [
+                  { id: 'PENDING', label: `Pending (${purchaseRequests.filter((p) => p.status === 'PENDING').length})` },
+                  { id: 'COMPLETED', label: `Completed (${purchaseRequests.filter((p) => p.status === 'COMPLETED' || p.status === 'APPROVED').length})` },
+                  { id: 'CLOSED', label: `Closed (${purchaseRequests.filter((p) => p.status === 'CLOSED' || p.status === 'REJECTED').length})` },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setPrTab(t.id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold ${
+                    prTab === t.id
+                      ? 'bg-[var(--gvpl-accent)] text-white'
+                      : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDestination('PURCHASE');
+                  setPurchaseSubSection('PURCHASE_INDENT');
+                }}
+                className="px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:border-[var(--gvpl-accent)]"
+              >
+                Open in Purchase Module →
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+              >
+                <ShoppingBag className="w-3.5 h-3.5" /> Add Purchase Request
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2.5 text-center">#</th>
+                  <th className="px-3 py-2.5 text-left">Request No.</th>
+                  <th className="px-3 py-2.5 text-left">Date</th>
+                  <th className="px-3 py-2.5 text-left">Item Name</th>
+                  <th className="px-3 py-2.5 text-right">Req Qty</th>
+                  <th className="px-3 py-2.5 text-center">Required By</th>
+                  <th className="px-3 py-2.5 text-center">Status</th>
+                  <th className="px-3 py-2.5 text-left">Remark</th>
+                </tr>
+              </thead>
+              <tbody>
+                {purchaseRequests
+                  .filter((p) => {
+                    if (prTab === 'PENDING') return p.status === 'PENDING';
+                    if (prTab === 'COMPLETED') return p.status === 'COMPLETED' || p.status === 'APPROVED';
+                    return p.status === 'CLOSED' || p.status === 'REJECTED';
+                  })
+                  .map((pr, idx) => (
+                    <tr key={pr.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                      <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                      <td className="px-3 py-2 font-mono font-bold text-[var(--gvpl-accent)]">{pr.docNo}</td>
+                      <td className="px-3 py-2 font-mono">{pr.docDate}</td>
+                      <td className="px-3 py-2 font-semibold">{pr.itemName}</td>
+                      <td className="px-3 py-2 text-right font-mono font-bold">
+                        {pr.orderQty} {pr.uom || 'NOS'}
+                      </td>
+                      <td className="px-3 py-2 text-center font-mono">{pr.deliveryDate || '-'}</td>
+                      <td className="px-3 py-2 text-center">
+                        <Badge tone={pr.status === 'PENDING' ? 'amber' : pr.status === 'CLOSED' ? 'slate' : 'emerald'}>
+                          {pr.status}
+                        </Badge>
+                      </td>
+                      <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{pr.remark || '-'}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+            {purchaseRequests.length === 0 && (
+              <EmptyState
+                title="No Purchase Requests yet"
+                subtitle="Requests added here appear immediately inside Purchase -> Purchase Indent for RFQ/PO conversion."
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================== 8. STOCK VERIFICATION ======================== */}
+      {storeSubSection === 'STOCK_VERIFICATION' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
+            <div className="flex items-center gap-2">
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search item to physically verify..."
+                className="px-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] w-64"
+              />
+              <select
+                value={verifyTypeFilter}
+                onChange={(e) => setVerifyTypeFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+              >
+                {STORE_ITEM_TYPE_FILTERS.map((f) => (
+                  <option key={f.value} value={f.value}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="text-xs text-[var(--gvpl-text-meta)]">
+              {verifications.length} verification adjustments logged
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2.5 text-center">#</th>
+                  <th className="px-3 py-2.5 text-left">Item Code</th>
+                  <th className="px-3 py-2.5 text-left">Item Name</th>
+                  <th className="px-3 py-2.5 text-left">Item Type</th>
+                  <th className="px-3 py-2.5 text-right">System Stock</th>
+                  <th className="px-3 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredVerifyItems.map((it, idx) => (
+                  <tr key={it.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                    <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                    <td className="px-3 py-2 font-mono text-[var(--gvpl-accent)]">{it.itemCode || '-'}</td>
+                    <td className="px-3 py-2 font-semibold">{it.itemName}</td>
+                    <td className="px-3 py-2">{it.itemType.replace(/_/g, ' ')}</td>
+                    <td className="px-3 py-2 text-right font-mono font-bold">
+                      {Number(it.stockQty || 0).toFixed(3)} {it.uom}
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setVerifyItem(it)}
+                        className="px-3 py-1 rounded text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+                      >
+                        Verify Stock
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ======================== 9. MANUAL REJECTION ======================== */}
+      {storeSubSection === 'MANUAL_REJECTION' && (
+        <div className="space-y-3">
+          <Toolbar
+            search={search}
+            onSearch={setSearch}
+            placeholder="Search rejection no, item, batch, reason..."
+            actions={
+              <button
+                type="button"
+                onClick={() => setRejectionModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-rose-600 text-white"
+              >
+                <XCircle className="w-3.5 h-3.5" /> Add Manual Rejection
+              </button>
+            }
+          />
+          <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2.5 text-center">#</th>
+                  <th className="px-3 py-2.5 text-left">Rej No. &amp; Date</th>
+                  <th className="px-3 py-2.5 text-left">Item Name</th>
+                  <th className="px-3 py-2.5 text-left">Rack / Batch</th>
+                  <th className="px-3 py-2.5 text-right">Rejected Qty</th>
+                  <th className="px-3 py-2.5 text-left">Reason</th>
+                  <th className="px-3 py-2.5 text-right">Delete</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rejections
+                  .filter((r) => !q || `${r.docNo} ${r.itemName} ${r.heatBatchNo} ${r.remark}`.toLowerCase().includes(q))
+                  .map((r, idx) => (
+                    <tr key={r.id} className="border-t border-[var(--gvpl-border)]">
+                      <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                      <td className="px-3 py-2">
+                        <div className="font-mono font-bold text-rose-600">{r.docNo}</div>
+                        <div className="text-[11px] text-[var(--gvpl-text-meta)]">{r.txnDate}</div>
+                      </td>
+                      <td className="px-3 py-2 font-semibold">{r.itemName}</td>
+                      <td className="px-3 py-2 font-mono text-[11px]">
+                        {r.rack || r.location} / {r.heatBatchNo || '-'}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono font-bold text-rose-600">
+                        -{Number(r.rejectedQty || r.qty || 0).toFixed(3)}
+                      </td>
+                      <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{r.remark || '-'}</td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, r.id, 'Manual Rejection', r.docNo)}
+                          className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+            {rejections.length === 0 && (
+              <EmptyState title="No Manual Rejections" subtitle="Record scrapped or damaged stock to auto-deduct from Item Master." />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================== 10. OPENING STOCK ======================== */}
+      {storeSubSection === 'OPENING_STOCK' && (
+        <div className="space-y-3">
+          <Toolbar
+            search={search}
+            onSearch={setSearch}
+            placeholder="Search item, rack, or batch..."
+            actions={
+              <button
+                type="button"
+                onClick={() => setOpeningModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Opening Stock
+              </button>
+            }
+          />
+          <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2.5 text-center">#</th>
+                  <th className="px-3 py-2.5 text-left">Doc No. &amp; Date</th>
+                  <th className="px-3 py-2.5 text-left">Item Name</th>
+                  <th className="px-3 py-2.5 text-left">Store Location / Rack</th>
+                  <th className="px-3 py-2.5 text-left">Batch No.</th>
+                  <th className="px-3 py-2.5 text-right">Opening Qty</th>
+                  <th className="px-3 py-2.5 text-right">Delete</th>
+                </tr>
+              </thead>
+              <tbody>
+                {openings
+                  .filter((o) => !q || `${o.docNo} ${o.itemName} ${o.rack} ${o.heatBatchNo}`.toLowerCase().includes(q))
+                  .map((o, idx) => (
+                    <tr key={o.id} className="border-t border-[var(--gvpl-border)]">
+                      <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                      <td className="px-3 py-2">
+                        <div className="font-mono font-bold text-[var(--gvpl-accent)]">{o.docNo}</div>
+                        <div className="text-[11px] text-[var(--gvpl-text-meta)]">{o.txnDate}</div>
+                      </td>
+                      <td className="px-3 py-2 font-semibold">{o.itemName}</td>
+                      <td className="px-3 py-2">
+                        {o.location} • <span className="font-mono">{o.rack}</span>
+                      </td>
+                      <td className="px-3 py-2 font-mono">{o.heatBatchNo || 'OP-01'}</td>
+                      <td className="px-3 py-2 text-right font-mono font-bold text-emerald-600">
+                        +{Number(o.qty || 0).toFixed(3)}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, o.id, 'Opening Stock', o.docNo)}
+                          className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+            {openings.length === 0 && (
+              <EmptyState title="No Opening Stock entries" subtitle="Add Opening Stock balances or load GVPL defaults." />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================== 11. OUT CHALLAN ======================== */}
+      {storeSubSection === 'OUT_CHALLAN' && (
+        <div className="space-y-3">
+          <Toolbar
+            search={search}
+            onSearch={setSearch}
+            placeholder="Search challan no, party, or item..."
+            actions={
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingOutChallan(null);
+                  setOutChallanOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+              >
+                <Truck className="w-3.5 h-3.5" /> Add Out Challan
+              </button>
+            }
+          />
+          <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2.5 text-center">#</th>
+                  <th className="px-3 py-2.5 text-left">Challan No. &amp; Date</th>
+                  <th className="px-3 py-2.5 text-left">Party / Vendor</th>
+                  <th className="px-3 py-2.5 text-left">Items</th>
+                  <th className="px-3 py-2.5 text-right">Total Qty</th>
+                  <th className="px-3 py-2.5 text-center">Returnable</th>
+                  <th className="px-3 py-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {outChallans
+                  .filter((c) => !q || `${c.docNo} ${c.partyName} ${c.itemName}`.toLowerCase().includes(q))
+                  .map((c, idx) => {
+                    const lines = parseStoreLineItems(c);
+                    return (
+                      <tr key={c.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                        <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
+                        <td className="px-3 py-2">
+                          <div className="font-mono font-bold text-[var(--gvpl-accent)]">{c.docNo}</div>
+                          <div className="text-[11px] text-[var(--gvpl-text-meta)]">{c.txnDate}</div>
+                        </td>
+                        <td className="px-3 py-2 font-semibold">{c.partyName || '-'}</td>
+                        <td className="px-3 py-2">
+                          <div>{c.itemName}</div>
+                          {lines.length > 1 && (
+                            <div className="text-[10px] text-[var(--gvpl-text-meta)]">+{lines.length - 1} more items</div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-bold">{Number(c.qty || 0).toFixed(3)}</td>
+                        <td className="px-3 py-2 text-center">
+                          <Badge tone={c.returnable ? 'amber' : 'slate'}>{c.returnable ? 'Returnable' : 'Non-Ret'}</Badge>
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openOfficialOutChallanPrint(c, companyInfo, parties)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white"
+                            >
+                              <Printer className="w-3 h-3" /> Print
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingOutChallan(c);
+                                setOutChallanOpen(true);
+                              }}
+                              className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, c.id, 'Out Challan', c.docNo)}
+                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+            {outChallans.length === 0 && (
+              <EmptyState title="No Out Challans yet" subtitle="Create a multi-item Out Challan for jobwork or vendor dispatch." />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Active section footnote for quick orientation */}
+      <div className="text-[11px] text-[var(--gvpl-text-meta)] flex items-center justify-between pt-1">
+        <span>Active Store View: {activeSecMeta.label} • Live synced with Item Master, Purchase &amp; Production</span>
+        <span>Total Store Ledger Entries: {storeTxns.length}</span>
+      </div>
+
+      {/* ======================== MODALS ======================== */}
+      <StoreLocationModal open={locModalOpen} editing={editingLoc} onClose={() => setLocModalOpen(false)} />
+      <ItemHistoryModal item={historyItem} onClose={() => setHistoryItem(null)} />
+      <StoreGrnFormModal open={grnModalOpen} editing={editingGrn} fromPo={grnFromPo} onClose={() => setGrnModalOpen(false)} />
+      <StoreIssueFormModal open={issueModalOpen} mode={issueMode} forPrc={issueForPrc} onClose={() => setIssueModalOpen(false)} />
+      <StoreReturnModal target={returnTarget} onClose={() => setReturnTarget(null)} />
+      <StoreInspectionModal target={inspectTarget} onClose={() => setInspectTarget(null)} />
+      <StorePurchaseRequestModal open={prModalOpen} onClose={() => setPrModalOpen(false)} />
+      <StockVerifyModal item={verifyItem} onClose={() => setVerifyItem(null)} />
+      <ManualRejectionModal open={rejectionModalOpen} onClose={() => setRejectionModalOpen(false)} />
+      <OpeningStockModal open={openingModalOpen} onClose={() => setOpeningModalOpen(false)} />
+      <OutChallanModal open={outChallanOpen} editing={editingOutChallan} onClose={() => setOutChallanOpen(false)} />
+    </div>
+  );
+};

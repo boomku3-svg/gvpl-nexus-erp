@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.util.Base64
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -24,6 +25,37 @@ import java.text.DecimalFormat
 object PrintAndExportService {
 
     private val numFmt = DecimalFormat("#,##0.00")
+    private const val TOKEN_LETTERHEAD_URI = "__GVPL_LETTERHEAD_DATA_URI__"
+    private const val TOKEN_WATERMARK_URI = "__GVPL_WATERMARK_DATA_URI__"
+
+    @Volatile
+    private var cachedLetterheadUri: String? = null
+    @Volatile
+    private var cachedWatermarkUri: String? = null
+
+    private fun loadBrandAssetDataUri(context: Context, assetPath: String): String = try {
+        val bytes = context.assets.open(assetPath).use { it.readBytes() }
+        "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun injectOfficialBrandAssets(context: Context, rawHtml: String): String {
+        var html = rawHtml
+        if (html.contains(TOKEN_LETTERHEAD_URI)) {
+            val uri = cachedLetterheadUri ?: loadBrandAssetDataUri(context, "brand/gvpl_letterhead.png").also {
+                if (it.isNotEmpty()) cachedLetterheadUri = it
+            }
+            html = html.replace(TOKEN_LETTERHEAD_URI, uri)
+        }
+        if (html.contains(TOKEN_WATERMARK_URI)) {
+            val uri = cachedWatermarkUri ?: loadBrandAssetDataUri(context, "brand/gvpl_watermark.png").also {
+                if (it.isNotEmpty()) cachedWatermarkUri = it
+            }
+            html = html.replace(TOKEN_WATERMARK_URI, uri)
+        }
+        return html
+    }
 
     fun exportCsvAndShare(
         context: Context,
@@ -91,7 +123,8 @@ object PrintAndExportService {
                 )
             }
         }
-        webView.loadDataWithBaseURL(null, htmlContent, "text/html", "UTF-8", null)
+        val resolvedHtml = injectOfficialBrandAssets(context, htmlContent)
+        webView.loadDataWithBaseURL(null, resolvedHtml, "text/html", "UTF-8", null)
     }
 
     private fun baseHeader(company: CompanyInfo, docTitle: String, docNo: String, docDate: String): String = """
@@ -100,44 +133,49 @@ object PrintAndExportService {
         <head>
         <meta charset="utf-8" />
         <style>
-          body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #111827; font-size: 11px; margin: 18px; }
-          .header { border: 1.5px solid #005BB5; padding: 12px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-start; }
-          .brand { font-size: 16px; font-weight: 700; color: #005BB5; letter-spacing: 0.3px; }
-          .sub { font-size: 10px; color: #4B5563; margin-top: 3px; line-height: 1.4; }
-          .docbox { text-align: right; }
-          .doctitle { font-size: 13px; font-weight: 700; color: #111827; text-transform: uppercase; border-bottom: 2px solid #005BB5; padding-bottom: 3px; }
-          .meta { margin-top: 4px; font-variant-numeric: tabular-nums; font-size: 11px; }
-          table { width: 100%; border-collapse: collapse; margin-top: 10px; font-variant-numeric: tabular-nums; }
-          th, td { border: 1px solid #CBD5E1; padding: 6px 8px; text-align: left; }
-          th { background: #EBF0F5; font-weight: 600; color: #111827; }
+          @page { size: A4 portrait; margin: 10mm; }
+          * { box-sizing: border-box; }
+          body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #111827; font-size: 11px; margin: 0; padding: 10px; background: #FFFFFF; }
+          .sheet-wrap { border: 1.5px solid #1E293B; background: #FFFFFF; }
+          .gvpl-lh { width: 100%; background: #FFFFFF; padding: 4px 6px 2px 6px; border-bottom: 1.5px solid #1E293B; }
+          .gvpl-lh img { width: 100%; height: auto; display: block; object-fit: contain; }
+          .docbar { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; background: #F1F5F9; border-bottom: 1.5px solid #1E293B; }
+          .doctitle { font-size: 13px; font-weight: 800; color: #0F172A; text-transform: uppercase; letter-spacing: 0.4px; }
+          .meta { font-variant-numeric: tabular-nums; font-size: 10.5px; color: #1E293B; }
+          .sheet-body { position: relative; padding: 10px; min-height: 200mm; }
+          .gvpl-wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; overflow: hidden; }
+          .gvpl-wm img { width: 68%; max-width: 430px; height: auto; opacity: 0.085; transform: rotate(-22deg); object-fit: contain; }
+          .sheet-content { position: relative; z-index: 1; }
+          table { width: 100%; border-collapse: collapse; margin-top: 8px; font-variant-numeric: tabular-nums; }
+          th, td { border: 1px solid #475569; padding: 5.5px 7px; text-align: left; }
+          th { background: rgba(241, 245, 249, 0.92); font-weight: 700; color: #0F172A; }
           .num { text-align: right; font-variant-numeric: tabular-nums; }
           .badge-pass { color: #15803D; font-weight: 700; }
           .badge-fail { color: #991B1B; font-weight: 700; }
-          .sign-grid { display: flex; justify-content: space-between; margin-top: 28px; }
-          .sign-box { width: 30%; border-top: 1px solid #4B5563; padding-top: 6px; text-align: center; font-size: 10px; color: #4B5563; }
+          .sign-grid { display: flex; justify-content: space-between; margin-top: 32px; }
+          .sign-box { width: 30%; border-top: 1px solid #475569; padding-top: 6px; text-align: center; font-size: 10px; font-weight: 600; color: #334155; }
         </style>
         </head>
         <body>
-        <div class="header">
-          <div>
-            <div class="brand">${escapeHtml(company.companyName)}</div>
-            <div class="sub">${escapeHtml(company.address)}, ${escapeHtml(company.city)} - ${escapeHtml(company.pincode)}</div>
-            <div class="sub">GSTIN: <b>${escapeHtml(company.gstin)}</b> | PAN: ${escapeHtml(company.panNo)} | Udyam: ${escapeHtml(company.udyamRegNo)}</div>
-            <div class="sub">Email: ${escapeHtml(company.email)} | Phone: ${escapeHtml(company.phone)}</div>
-          </div>
-          <div class="docbox">
+        <div class="sheet-wrap">
+          <div class="gvpl-lh"><img src="$TOKEN_LETTERHEAD_URI" alt="Ghanshyam Valves Pvt. Ltd." /></div>
+          <div class="docbar">
             <div class="doctitle">${escapeHtml(docTitle)}</div>
-            <div class="meta">Doc No: <b>${escapeHtml(docNo)}</b></div>
-            <div class="meta">Date: ${escapeHtml(docDate)} | FY: ${escapeHtml(company.financialYear)}</div>
+            <div class="meta">Doc No: <b>${escapeHtml(docNo)}</b> &nbsp;|&nbsp; Date: ${escapeHtml(docDate)} &nbsp;|&nbsp; FY: ${escapeHtml(company.financialYear)}</div>
           </div>
-        </div>
+          <div class="sheet-body">
+            <div class="gvpl-wm"><img src="$TOKEN_WATERMARK_URI" alt="" /></div>
+            <div class="sheet-content">
     """.trimIndent()
 
     private fun baseFooter(): String = """
-        <div class="sign-grid">
-          <div class="sign-box">Prepared By</div>
-          <div class="sign-box">QA / QC Verified By</div>
-          <div class="sign-box">Authorised Signatory (GVPL)</div>
+            <div class="sign-grid">
+              <div class="sign-box">Prepared By</div>
+              <div class="sign-box">QA / QC Verified By</div>
+              <div class="sign-box">Authorised Signatory (GVPL)</div>
+            </div>
+            </div>
+          </div>
         </div>
         </body></html>
     """.trimIndent()
@@ -212,14 +250,7 @@ object PrintAndExportService {
     ): String {
         val catalog = com.example.data.GvplPurchaseCatalog
         val companyName = company.companyName.ifBlank { "Ghanshyam Valves Pvt. Ltd." }
-        val companyAddr = company.address.ifBlank {
-            "Survey. No. 707, Plot No. 01, Opp. Captain Tractors. Veraval-Padavala Road, Veraval (Shapar) - 360024. Rajkot, Gujarat, INDIA."
-        }
-        val companyPhone = company.phone.ifBlank { "+91 9327907910 / 11 / 12" }
-        val companyEmail = company.email.ifBlank { "sales@gevalves.in" }
         val companyGstin = company.gstin.ifBlank { "24AAKCG2599R1ZP" }
-        val companyPan = company.panNo.ifBlank { "AAKCG2599R" }
-        val companyUdyam = company.udyamRegNo.ifBlank { "UDYAM-GJ-20-0107365" }
 
         val delAddr = po.deliveryAddress.trim().ifBlank {
             company.deliveryAddress.ifBlank { catalog.DEFAULT_DELIVERY_ADDRESS }
@@ -246,15 +277,6 @@ object PrintAndExportService {
         val partyContact = party?.contactPerson.orEmpty()
         val partyPhone = party?.mobile.orEmpty().ifBlank { party?.whatsapp.orEmpty() }
         val partyEmail = party?.email.orEmpty()
-
-        val gvplLogoSvg = """
-            <svg width="52" height="46" viewBox="0 0 64 56" xmlns="http://www.w3.org/2000/svg">
-              <polygon points="32,3 61,52 3,52" fill="none" stroke="#0B57A4" stroke-width="6.5" stroke-linejoin="round"/>
-              <polygon points="32,16 48,44 16,44" fill="#0B57A4"/>
-              <rect x="26" y="32" width="16" height="6" fill="#FFFFFF"/>
-              <rect x="33" y="25" width="9" height="10" fill="#FFFFFF"/>
-            </svg>
-        """.trimIndent()
 
         val itemRowsHtml = buildString {
             lines.forEachIndexed { idx, line ->
@@ -330,16 +352,8 @@ object PrintAndExportService {
               * { box-sizing: border-box; }
               body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #111827; font-size: 10.5px; line-height: 1.35; margin: 0; padding: 10px; background: #FFFFFF; }
               .sheet { width: 100%; position: relative; }
-              .letterhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 6px; }
-              .lh-left { display: flex; align-items: center; gap: 10px; }
-              .lh-divider { width: 1.5px; height: 50px; background: #334155; }
-              .brand-name { font-size: 19px; font-weight: 800; color: #1A3A70; line-height: 1.1; }
-              .brand-sub { font-size: 8.8px; color: #334155; margin-top: 2px; }
-              .badges { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
-              .badge-ibr { background: #7F1D1D; color: #FFFFFF; padding: 4px 6px; border-radius: 3px; text-align: center; font-weight: 800; font-size: 12px; line-height: 1.05; }
-              .badge-ibr span { display: block; font-size: 7px; font-weight: 600; color: #FEE2E2; }
-              .badge-iso { border: 1.2px solid #0B57A4; border-radius: 3px; padding: 3px 5px; text-align: center; font-size: 7px; font-weight: 700; color: #0B57A4; line-height: 1.2; }
-              .reg-strip { display: flex; justify-content: space-between; font-size: 9.2px; font-weight: 700; padding: 4px 2px 5px 2px; border-bottom: 1.5px solid #1F2937; }
+              .gvpl-lh { width: 100%; background: #FFFFFF; padding: 2px 0 4px 0; border-bottom: 1.5px solid #1F2937; }
+              .gvpl-lh img { width: 100%; height: auto; display: block; object-fit: contain; }
               .title-bar { display: flex; align-items: center; justify-content: space-between; padding: 5px 4px; border-bottom: 1.5px solid #1F2937; }
               .title-gst { font-size: 10px; font-weight: 700; width: 32%; }
               .title-main { font-size: 12.5px; font-weight: 800; letter-spacing: 0.5px; text-align: center; flex: 1; }
@@ -351,11 +365,12 @@ object PrintAndExportService {
               .meta-val { width: 23%; font-variant-numeric: tabular-nums; }
               .deliv-bar { border: 1px solid #374151; border-top: none; padding: 4px 6px; font-size: 9.8px; }
               .greeting-bar { border: 1px solid #374151; border-top: none; padding: 5px 6px; font-size: 9.8px; margin-bottom: 8px; }
-              .items-wrap { position: relative; }
-              .watermark { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; opacity: 0.055; font-size: 26px; font-weight: 900; color: #0B57A4; letter-spacing: 2px; z-index: 0; }
+              .items-wrap { position: relative; overflow: hidden; }
+              .watermark { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }
+              .watermark img { width: 68%; max-width: 440px; height: auto; opacity: 0.085; transform: rotate(-22deg); object-fit: contain; }
               .items-table { position: relative; z-index: 1; }
               .items-table th, .items-table td { border: 1px solid #374151; padding: 4.5px 4px; vertical-align: middle; }
-              .items-table th { background: #F1F5F9; font-weight: 700; text-align: center; font-size: 9.5px; }
+              .items-table th { background: rgba(241, 245, 249, 0.92); font-weight: 700; text-align: center; font-size: 9.5px; }
               .desc { font-weight: 600; text-align: left; }
               .note-row { font-size: 9.2px; color: #1F2937; padding: 3px 6px; text-align: left; }
               .note-cell { vertical-align: top; text-align: left; font-size: 9.8px; }
@@ -364,7 +379,7 @@ object PrintAndExportService {
               .bold { font-weight: 700; }
               .mono { font-variant-numeric: tabular-nums; }
               .uom { font-size: 8.5px; color: #475569; }
-              .grand-row td { background: #F8FAFC; font-weight: 800; font-size: 10.8px; }
+              .grand-row td { background: rgba(248, 250, 252, 0.92); font-weight: 800; font-size: 10.8px; }
               .terms-section { margin-top: 8px; min-height: 80px; }
               .terms-title { font-weight: 700; font-size: 10.2px; margin-bottom: 4px; }
               .terms-list { font-size: 9.2px; color: #1F2937; line-height: 1.42; }
@@ -379,26 +394,7 @@ object PrintAndExportService {
             </head>
             <body>
             <div class="sheet">
-              <div class="letterhead">
-                <div class="lh-left">
-                  $gvplLogoSvg
-                  <div class="lh-divider"></div>
-                  <div>
-                    <div class="brand-name">${escapeHtml(companyName)}</div>
-                    <div class="brand-sub">${escapeHtml(companyAddr)}</div>
-                    <div class="brand-sub">Tel: ${escapeHtml(companyPhone)} &nbsp;|&nbsp; Email: ${escapeHtml(companyEmail)} &nbsp;|&nbsp; www.gevalves.in</div>
-                  </div>
-                </div>
-                <div class="badges">
-                  <div class="badge-ibr">IBR<span>Approved</span></div>
-                  <div class="badge-iso">TUV SUD<br/>ISO 9001:2015<br/>NABCB QM011</div>
-                </div>
-              </div>
-              <div class="reg-strip">
-                <span>GST No.: ${escapeHtml(companyGstin)}</span>
-                <span>PAN No.: ${escapeHtml(companyPan)}</span>
-                <span>UDYAM REG.: ${escapeHtml(companyUdyam)}</span>
-              </div>
+              <div class="gvpl-lh"><img src="$TOKEN_LETTERHEAD_URI" alt="Ghanshyam Valves Pvt. Ltd." /></div>
               <div class="title-bar">
                 <div class="title-gst">GSTIN: ${escapeHtml(companyGstin)}</div>
                 <div class="title-main">${escapeHtml(docLabel)}</div>
@@ -425,7 +421,7 @@ object PrintAndExportService {
               <div class="deliv-bar"><b>Delivery Address:</b> ${escapeHtml(fullDeliveryAddr)}</div>
               <div class="greeting-bar">Dear sir,<br/>We are pleased to place an order for the following materials on the below terms and conditions of supply.</div>
               <div class="items-wrap">
-                <div class="watermark">GHANSHYAM VALVES PVT. LTD.</div>
+                <div class="watermark"><img src="$TOKEN_WATERMARK_URI" alt="" /></div>
                 <table class="items-table">
                   <thead>
                     <tr>
@@ -538,5 +534,149 @@ object PrintAndExportService {
             </table>
         """.trimIndent())
         append(baseFooter())
+    }
+
+    fun buildOfficialGrnHtml(
+        @Suppress("UNUSED_PARAMETER") company: CompanyInfo,
+        grn: com.example.data.StoreTxnRecord,
+        party: com.example.data.PartyRecord? = null
+    ): String {
+        val lines = com.example.data.StoreCatalog.parseStoreLineItems(grn)
+        val totalQty = lines.sumOf { it.qty }
+        val rowsHtml = lines.mapIndexed { idx, ln ->
+            """
+            <tr>
+              <td class="c">${idx + 1}</td>
+              <td class="b">${escapeHtml(ln.itemName)}</td>
+              <td class="c">${escapeHtml(ln.itemCategory.replace('_', ' '))}</td>
+              <td class="c mono">${escapeHtml(ln.poNo.ifBlank { grn.poNo.ifBlank { "-" } })}</td>
+              <td class="c">${escapeHtml(ln.rack.ifBlank { ln.location.ifBlank { "-" } })}</td>
+              <td class="c mono">${escapeHtml(ln.heatBatchNo.ifBlank { "-" })}</td>
+              <td class="c mono">${escapeHtml(ln.heatBatchNo.ifBlank { "-" })}</td>
+              <td class="r mono">${numFmt.format(ln.price)}</td>
+              <td class="r b mono">${String.format(java.util.Locale.US, "%.3f", ln.qty)}</td>
+            </tr>
+            """.trimIndent()
+        }.joinToString("")
+
+        return """
+            <!DOCTYPE html><html><head><meta charset="utf-8"/>
+            <style>
+              @page { size: A4 portrait; margin: 10mm; }
+              * { box-sizing: border-box; }
+              body { font-family: Arial, Helvetica, sans-serif; color: #111827; font-size: 10.5px; margin: 0; background: #FFFFFF; }
+              .sheet { border: 1.5px solid #1e293b; padding: 0; background: #FFFFFF; }
+              .gvpl-lh { width: 100%; background: #FFFFFF; padding: 4px 6px 2px 6px; border-bottom: 1.5px solid #1e293b; }
+              .gvpl-lh img { width: 100%; height: auto; display: block; object-fit: contain; }
+              .title { text-align: center; font-size: 13px; font-weight: 800; letter-spacing: 0.6px; padding: 5px; background: #F1F5F9; border-bottom: 1.5px solid #1e293b; }
+              .items-wrap { position: relative; overflow: hidden; min-height: 120mm; }
+              .gvpl-wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }
+              .gvpl-wm img { width: 68%; max-width: 440px; height: auto; opacity: 0.085; transform: rotate(-22deg); object-fit: contain; }
+              .items-table { position: relative; z-index: 1; margin-top: 6px; }
+              table { width: 100%; border-collapse: collapse; }
+              th, td { border: 1px solid #334155; padding: 4.5px 5px; vertical-align: top; }
+              th { background: rgba(241, 245, 249, 0.92); font-weight: 700; font-size: 9.5px; text-align: center; }
+              .c { text-align: center; } .r { text-align: right; } .b { font-weight: 700; } .mono { font-family: monospace; }
+              .sig { display: flex; justify-content: space-between; padding: 28px 18px 10px 18px; border-top: 1px solid #334155; font-size: 10px; font-weight: 700; }
+            </style></head><body>
+            <div class="sheet">
+              <div class="gvpl-lh"><img src="$TOKEN_LETTERHEAD_URI" alt="Ghanshyam Valves Pvt. Ltd." /></div>
+              <div class="title">GATE RECEIPT NOTE</div>
+              <table>
+                <tr>
+                  <td style="width:58%;" rowspan="4">
+                    <div class="b">M/S. ${escapeHtml(grn.partyName.ifBlank { "-" })}</div>
+                    ${if (!party?.address.isNullOrBlank()) "<div>${escapeHtml(party!!.address)}</div>" else ""}
+                    <div><b>City:</b> ${escapeHtml(party?.city.orEmpty().ifBlank { "-" })} &nbsp; <b>State:</b> ${escapeHtml(party?.state.orEmpty().ifBlank { "Gujarat" })}</div>
+                    <div><b>GSTIN:</b> <span class="mono">${escapeHtml(party?.gstin.orEmpty().ifBlank { "-" })}</span></div>
+                  </td>
+                  <td class="b" style="width:18%;background:#F8FAFC;">GRN No.</td>
+                  <td class="b mono">${escapeHtml(grn.docNo)}</td>
+                </tr>
+                <tr><td class="b" style="background:#F8FAFC;">GRN Date</td><td class="mono">${escapeHtml(grn.txnDate)}</td></tr>
+                <tr><td class="b" style="background:#F8FAFC;">Challan / Inv</td><td class="mono">${escapeHtml(grn.challanInvNo.ifBlank { "-" })}</td></tr>
+                <tr><td class="b" style="background:#F8FAFC;">Challan Date</td><td class="mono">${escapeHtml(grn.challanInvDate.ifBlank { grn.txnDate })}</td></tr>
+              </table>
+              <div class="items-wrap">
+                <div class="gvpl-wm"><img src="$TOKEN_WATERMARK_URI" alt="" /></div>
+                <table class="items-table">
+                  <thead>
+                    <tr>
+                      <th>Sr.</th><th>Item Description</th><th>Type</th><th>PO No.</th>
+                      <th>Location</th><th>Batch No.</th><th>Heat No.</th><th>Rate</th><th>Qty</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    $rowsHtml
+                    <tr style="background:rgba(248, 250, 252, 0.92);">
+                      <td colspan="8" class="r b">Total Received Quantity</td>
+                      <td class="r b mono">${String.format(java.util.Locale.US, "%.3f", totalQty)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div style="padding:8px 10px;min-height:48px;"><b>Remark:</b> ${escapeHtml(grn.remark.ifBlank { "-" })}</div>
+              <div class="sig">
+                <span>Prepared By</span>
+                <span>Checked By (Store)</span>
+                <span>Authorised Signatory</span>
+              </div>
+            </div></body></html>
+        """.trimIndent()
+    }
+
+    fun buildOfficialIirQrTagHtml(@Suppress("UNUSED_PARAMETER") company: CompanyInfo, grn: com.example.data.StoreTxnRecord): String {
+        val payload = com.example.data.StoreCatalog.encodeStoreQrPayload(grn)
+        val qrSvg = com.example.data.StoreCatalog.generateQrSvg(payload, 210)
+        return """
+            <!DOCTYPE html><html><head><meta charset="utf-8"/>
+            <style>
+              @page { size: A6 portrait; margin: 6mm; }
+              * { box-sizing: border-box; }
+              body { font-family: Arial, Helvetica, sans-serif; margin: 0; color: #000; display: flex; justify-content: center; background: #fff; }
+              .tag { width: 94mm; border: 1.5px solid #000; background: #fff; }
+              .top { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border-bottom: 1.5px solid #000; gap: 8px; }
+              .brand-img { height: 36px; width: auto; max-width: 195px; object-fit: contain; display: block; }
+              .qc { font-size: 22px; font-weight: 900; color: #0369A1; white-space: nowrap; }
+              .qr { display: flex; justify-content: center; padding: 12px 8px; border-bottom: 1.5px solid #000; }
+              .item { text-align: center; font-size: 14px; font-weight: 800; padding: 10px 8px; border-bottom: 1.5px solid #000; }
+              .sup { padding: 8px 10px; border-bottom: 1.5px solid #000; font-size: 12px; }
+              .grid { display: grid; grid-template-columns: 1fr 1fr; }
+              .cell { text-align: center; padding: 7px 6px; border-right: 1.5px solid #000; border-bottom: 1.5px solid #000; }
+              .cell:nth-child(2n) { border-right: none; }
+              .cell:nth-child(n+3) { border-bottom: none; }
+              .lbl { font-size: 10.5px; color: #1f2937; }
+              .val { font-size: 13px; font-weight: 800; font-family: monospace; margin-top: 2px; }
+            </style></head><body>
+            <div class="tag">
+              <div class="top">
+                <img class="brand-img" src="$TOKEN_WATERMARK_URI" alt="Ghanshyam Valves Pvt. Ltd." />
+                <div class="qc">QC Ok</div>
+              </div>
+              <div class="qr">$qrSvg</div>
+              <div class="item">${escapeHtml(grn.itemName)}</div>
+              <div class="sup">Supplier <b>${escapeHtml(grn.partyName.ifBlank { "-" })}</b></div>
+              <div class="grid">
+                <div class="cell"><div class="lbl">GI No</div><div class="val">${escapeHtml(grn.docNo)}</div></div>
+                <div class="cell"><div class="lbl">GI Date</div><div class="val">${escapeHtml(grn.txnDate)}</div></div>
+                <div class="cell"><div class="lbl">Batch No</div><div class="val">${escapeHtml(grn.heatBatchNo.ifBlank { "-" })}</div></div>
+                <div class="cell"><div class="lbl">Batch Qty</div><div class="val">${String.format(java.util.Locale.US, "%.3f", grn.qty)}</div></div>
+              </div>
+            </div></body></html>
+        """.trimIndent()
+    }
+
+    fun buildStoreOutChallanHtml(company: CompanyInfo, challan: com.example.data.StoreTxnRecord): String {
+        val lines = com.example.data.StoreCatalog.parseStoreLineItems(challan)
+        val totalQty = lines.sumOf { it.qty }
+        val rows = lines.mapIndexed { idx, ln ->
+            """<tr><td>${idx + 1}</td><td><b>${escapeHtml(ln.itemName)}</b></td><td class="num">${String.format(java.util.Locale.US, "%.3f", ln.qty)} ${escapeHtml(ln.uom)}</td><td>${if (ln.returnable) "Returnable" else "Non-Returnable"}</td><td>${escapeHtml(ln.remark.ifBlank { "-" })}</td></tr>"""
+        }.joinToString("")
+        return buildString {
+            append(baseHeader(company, "STORE OUT CHALLAN", challan.docNo, challan.txnDate))
+            append("""<table><tr><th>Party / Vendor</th><td><b>${escapeHtml(challan.partyName.ifBlank { "-" })}</b></td><th>Total Qty</th><td class="num"><b>${String.format(java.util.Locale.US, "%.3f", totalQty)}</b></td></tr></table>""")
+            append("""<table><tr><th>#</th><th>Item Description</th><th class="num">Qty</th><th>Type</th><th>Remark</th></tr>$rows</table>""")
+            append(baseFooter())
+        }
     }
 }

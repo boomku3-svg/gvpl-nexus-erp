@@ -1042,45 +1042,141 @@ class ErpViewModel(
                 "txnType" to txn.txnType,
                 "docNo" to txn.docNo,
                 "txnDate" to txn.txnDate,
+                "grnType" to txn.grnType,
                 "partyName" to txn.partyName,
                 "poNo" to txn.poNo,
                 "prcNo" to txn.prcNo,
                 "challanInvNo" to txn.challanInvNo,
+                "challanInvDate" to txn.challanInvDate,
                 "itemName" to txn.itemName,
                 "itemCategory" to txn.itemCategory,
+                "uom" to txn.uom,
                 "location" to txn.location,
                 "rack" to txn.rack,
                 "heatBatchNo" to txn.heatBatchNo,
                 "qty" to txn.qty,
+                "returnQty" to txn.returnQty,
+                "acceptedQty" to txn.acceptedQty,
+                "rejectedQty" to txn.rejectedQty,
                 "stockBefore" to txn.stockBefore,
                 "price" to txn.price,
                 "returnable" to txn.returnable,
                 "finalStore" to txn.finalStore,
                 "issuedTo" to txn.issuedTo,
+                "lineItemsText" to txn.lineItemsText,
                 "status" to txn.status,
                 "remark" to txn.remark
             )
             repository.saveDocument("store_transactions", txn.id.ifBlank { null }, { u, m -> txn.toCreateMap(u, m) }, updates)
                 .fold(
                     onSuccess = {
-                        // Also adjust matching ItemRegister stock automatically for new GRN / Issue / Rejection / Opening Stock
+                        // Cross-module sync for new transactions: update Item Master stock & linked PO receipt status
                         if (txn.id.isBlank()) {
-                            val matchingItem = items.value.firstOrNull { it.itemName.equals(txn.itemName, ignoreCase = true) }
-                            if (matchingItem != null) {
-                                val delta = when (txn.txnType) {
-                                    "GRN", "OPENING_STOCK" -> txn.qty
-                                    "RM_ISSUE", "MANUAL_REJECTION" -> -txn.qty
-                                    else -> 0.0
+                            val lines = com.example.data.StoreCatalog.parseStoreLineItems(txn)
+                            lines.forEach { ln ->
+                                val matchingItem = items.value.firstOrNull {
+                                    it.itemName.equals(ln.itemName, ignoreCase = true)
                                 }
-                                if (delta != 0.0) {
-                                    saveItem(matchingItem.copy(stockQty = (matchingItem.stockQty + delta).coerceAtLeast(0.0)))
+                                if (matchingItem != null) {
+                                    val newStock = when (txn.txnType) {
+                                        "GRN", "OPENING_STOCK" -> (matchingItem.stockQty + ln.qty).coerceAtLeast(0.0)
+                                        "RM_ISSUE", "TOOL_ISSUE", "MANUAL_REJECTION", "OUT_CHALLAN" ->
+                                            (matchingItem.stockQty - ln.qty).coerceAtLeast(0.0)
+                                        "STOCK_VERIFICATION" -> ln.qty.coerceAtLeast(0.0)
+                                        else -> matchingItem.stockQty
+                                    }
+                                    if (newStock != matchingItem.stockQty) {
+                                        saveItem(matchingItem.copy(stockQty = com.example.data.StoreCatalog.round3(newStock)))
+                                    }
                                 }
                             }
+                            if (txn.txnType == "GRN" && txn.poNo.isNotBlank()) {
+                                applyGrnToPurchaseOrder(txn.poNo, lines)
+                            }
                         }
-                        showMessage("Recorded ${txn.txnType} ${txn.docNo}")
+                        showMessage("Recorded ${txn.txnType.replace('_', ' ')} ${txn.docNo}")
                     },
                     onFailure = { showMessage("Store entry failed: ${it.localizedMessage}") }
                 )
+        }
+    }
+
+    private fun applyGrnToPurchaseOrder(poNo: String, receivedLines: List<com.example.data.StoreLineItem>) {
+        val po = purchaseDocs.value.firstOrNull {
+            it.docType == "PO" && it.docNo.equals(poNo.trim(), ignoreCase = true)
+        } ?: return
+        val existingLines = com.example.data.GvplPurchaseCatalog.parsePurchaseLineItems(po)
+        val updatedLines = existingLines.map { pl ->
+            val addQty = receivedLines
+                .filter { it.itemName.equals(pl.itemName, ignoreCase = true) }
+                .sumOf { it.qty }
+            if (addQty > 0.0) {
+                pl.copy(receiveQty = com.example.data.StoreCatalog.round3(pl.receiveQty + addQty))
+            } else pl
+        }
+        val totalOrd = updatedLines.sumOf { it.qty }
+        val totalRec = updatedLines.sumOf { it.receiveQty }
+        val totalPend = (totalOrd - totalRec).coerceAtLeast(0.0)
+        val nextStatus = if (totalPend <= 0.001 && totalOrd > 0.0) "COMPLETED" else po.status
+        savePurchaseDoc(
+            po.copy(
+                receiveQty = com.example.data.StoreCatalog.round3(totalRec),
+                pendingQty = com.example.data.StoreCatalog.round3(totalPend),
+                status = nextStatus,
+                lineItemsText = com.example.data.GvplPurchaseCatalog.serializePurchaseLineItems(updatedLines)
+            )
+        )
+    }
+
+    fun returnStoreIssue(txn: StoreTxnRecord, returnQtyNow: Double, remark: String) {
+        if (returnQtyNow <= 0.0) return
+        val nextReturned = com.example.data.StoreCatalog.round3(txn.returnQty + returnQtyNow)
+        val nextStatus = if (nextReturned >= txn.qty - 0.001) "COMPLETED" else "PENDING_RETURN"
+        saveStoreTxn(txn.copy(returnQty = nextReturned, status = nextStatus, remark = remark.trim()))
+        val matchingItem = items.value.firstOrNull { it.itemName.equals(txn.itemName, ignoreCase = true) }
+        if (matchingItem != null) {
+            saveItem(matchingItem.copy(stockQty = com.example.data.StoreCatalog.round3(matchingItem.stockQty + returnQtyNow)))
+        }
+    }
+
+    fun completeStoreInspection(txn: StoreTxnRecord, acceptedQty: Double, rejectedQty: Double, rack: String, remark: String) {
+        saveStoreTxn(
+            txn.copy(
+                acceptedQty = acceptedQty,
+                rejectedQty = rejectedQty,
+                rack = rack.trim().ifBlank { txn.rack },
+                status = "COMPLETED",
+                remark = remark.trim()
+            )
+        )
+        if (rejectedQty > 0.0) {
+            val matchingItem = items.value.firstOrNull { it.itemName.equals(txn.itemName, ignoreCase = true) }
+            if (matchingItem != null) {
+                saveItem(
+                    matchingItem.copy(
+                        stockQty = com.example.data.StoreCatalog.round3((matchingItem.stockQty - rejectedQty).coerceAtLeast(0.0))
+                    )
+                )
+            }
+        }
+    }
+
+    fun seedStoreDefaults() {
+        viewModelScope.launch {
+            _isSeeding.value = true
+            val res = repository.seedStoreDefaults()
+            _isSeeding.value = false
+            res.fold(
+                onSuccess = { count ->
+                    if (count > 0) {
+                        showMessage("Loaded $count authentic GVPL Store records (Locations, Opening Stock & GRNs).")
+                        repository.recordAuditLog("Store", "SETTINGS", "Store Defaults", "Loaded $count GVPL Store defaults")
+                    } else {
+                        showMessage("GVPL Store defaults are already loaded.")
+                    }
+                },
+                onFailure = { showMessage("Store defaults failed: ${it.localizedMessage}") }
+            )
         }
     }
 

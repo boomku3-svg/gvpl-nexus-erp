@@ -6,6 +6,7 @@ import {
   parsePurchaseLineItems,
 } from '../data/purchaseCatalog';
 import type { CompanyInfo, PartyRecord, PurchaseDocRecord } from '../types/erp';
+import { GVPL_BRAND_PRINT_CSS, gvplLetterheadHtml, gvplWatermarkHtml } from './gvplPrintBrand';
 
 function esc(raw?: string | number | null): string {
   return String(raw ?? '')
@@ -18,15 +19,6 @@ function esc(raw?: string | number | null): string {
 function fmt2(n: number): string {
   return Number.isFinite(n) ? n.toFixed(2) : '0.00';
 }
-
-const GVPL_LOGO_SVG = `
-<svg width="52" height="46" viewBox="0 0 64 56" xmlns="http://www.w3.org/2000/svg">
-  <polygon points="32,3 61,52 3,52" fill="none" stroke="#0B57A4" stroke-width="6.5" stroke-linejoin="round"/>
-  <polygon points="32,16 48,44 16,44" fill="#0B57A4"/>
-  <rect x="26" y="32" width="16" height="6" fill="#FFFFFF"/>
-  <rect x="33" y="25" width="9" height="10" fill="#FFFFFF"/>
-</svg>
-`;
 
 /**
  * Generates the exact official Ghanshyam Valves Pvt. Ltd. A4 Purchase Order HTML
@@ -382,6 +374,7 @@ export function buildOfficialGvplPoHtml(
     body { padding: 0; }
     .no-print { display: none !important; }
   }
+  ${GVPL_BRAND_PRINT_CSS}
 </style>
 </head>
 <body>
@@ -390,27 +383,7 @@ export function buildOfficialGvplPoHtml(
     <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
   </div>
 
-  <div class="letterhead">
-    <div class="lh-left">
-      ${GVPL_LOGO_SVG}
-      <div class="lh-divider"></div>
-      <div>
-        <div class="brand-name">${esc(companyName)}</div>
-        <div class="brand-sub">${esc(companyAddr)}</div>
-        <div class="brand-sub">Tel: ${esc(companyPhone)} &nbsp;|&nbsp; Email: ${esc(companyEmail)} &nbsp;|&nbsp; www.gevalves.in</div>
-      </div>
-    </div>
-    <div class="badges">
-      <div class="badge-ibr">IBR<span>Approved</span></div>
-      <div class="badge-iso">TUV SUD<br/>ISO 9001:2015<br/>NABCB QM011</div>
-    </div>
-  </div>
-
-  <div class="reg-strip">
-    <span>GST No.: ${esc(companyGstin)}</span>
-    <span>PAN No.: ${esc(companyPan)}</span>
-    <span>UDYAM REG.: ${esc(companyUdyam)}</span>
-  </div>
+  ${gvplLetterheadHtml()}
 
   <div class="title-bar">
     <div class="title-gst">GSTIN: ${esc(companyGstin)}</div>
@@ -453,7 +426,7 @@ export function buildOfficialGvplPoHtml(
   </div>
 
   <div class="items-wrap">
-    <div class="watermark">GHANSHYAM VALVES PVT. LTD.</div>
+    ${gvplWatermarkHtml()}
     <table class="items-table">
       <thead>
         <tr>

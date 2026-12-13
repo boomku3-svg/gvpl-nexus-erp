@@ -1,0 +1,990 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, QrCode, RotateCcw, Trash2 } from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import { Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
+import { todayIsoDate } from '../lib/csv';
+import { formatDateDmy, parsePurchaseLineItems, toIsoInputDate } from '../data/purchaseCatalog';
+import {
+  computeBatchStockForItem,
+  GRN_TYPES,
+  nextStoreDocNo,
+  parseStoreLineItems,
+  parseStoreQrPayload,
+  serializeStoreLineItems,
+  type StoreLineItem,
+} from '../data/storeCatalog';
+import { FIRESTORE_COLLECTIONS, type PrcRecord, type PurchaseDocRecord, type StoreTxnRecord } from '../types/erp';
+
+// ---------------- 1. GRN (GATE INWARD) MODAL — DIRECT OR FROM PENDING PO ----------------
+export const StoreGrnFormModal: React.FC<{
+  open: boolean;
+  editing: StoreTxnRecord | null;
+  fromPo: PurchaseDocRecord | null;
+  onClose: () => void;
+}> = ({ open, editing, fromPo, onClose }) => {
+  const {
+    storeTxns,
+    purchaseDocs,
+    parties,
+    items,
+    financialYear,
+    saveRecord,
+    adjustItemStock,
+    applyGrnToPurchaseOrder,
+    notify,
+  } = useErp();
+
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [docNo, setDocNo] = useState('');
+  const [txnDate, setTxnDate] = useState(todayIsoDate());
+  const [grnType, setGrnType] = useState('Purchase');
+  const [partyName, setPartyName] = useState('');
+  const [challanInvNo, setChallanInvNo] = useState('');
+  const [challanInvDate, setChallanInvDate] = useState(todayIsoDate());
+  const [selectedPoNo, setSelectedPoNo] = useState('');
+  const [defaultLocation, setDefaultLocation] = useState('Raw Material Area');
+  const [defaultRack, setDefaultRack] = useState('RM A-1');
+  const [remark, setRemark] = useState('');
+  const [lines, setLines] = useState<StoreLineItem[]>([]);
+
+  // Quick add line inputs (for direct GRN)
+  const [lnItem, setLnItem] = useState('');
+  const [lnHeat, setLnHeat] = useState('');
+  const [lnQty, setLnQty] = useState('1');
+  const [lnPrice, setLnPrice] = useState('0');
+  const [lnRemark, setLnRemark] = useState('');
+
+  const storeLocations = useMemo(() => {
+    const locs = storeTxns.filter((t) => t.txnType === 'STORE_LOCATION');
+    const out = locs.map((l) => ({
+      value: l.rack || l.location || l.itemName,
+      label: `${l.itemName} — ${l.rack || l.location}`,
+      sublabel: l.location,
+      badge: l.finalStore ? 'Final' : 'Store',
+    }));
+    if (out.length === 0) {
+      out.push(
+        { value: 'RM A-1', label: 'Raw Material — RM A-1', sublabel: 'Raw Material Area', badge: 'Store' },
+        { value: 'MS-A1', label: 'Main Store — MS-A1', sublabel: 'General Store', badge: 'Final' }
+      );
+    }
+    return out;
+  }, [storeTxns]);
+
+  const approvedPos = useMemo(
+    () => purchaseDocs.filter((p) => p.docType === 'PO' && (p.status === 'APPROVED' || p.status === 'PENDING')),
+    [purchaseDocs]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setLnItem('');
+    setLnHeat('');
+    setLnQty('1');
+    setLnPrice('0');
+    setLnRemark('');
+
+    if (editing) {
+      setDocNo(editing.docNo);
+      setTxnDate(toIsoInputDate(editing.txnDate) || todayIsoDate());
+      setGrnType(editing.grnType || 'Purchase');
+      setPartyName(editing.partyName || '');
+      setChallanInvNo(editing.challanInvNo || '');
+      setChallanInvDate(toIsoInputDate(editing.challanInvDate || editing.txnDate) || todayIsoDate());
+      setSelectedPoNo(editing.poNo || '');
+      setDefaultLocation(editing.location || 'Raw Material Area');
+      setDefaultRack(editing.rack || 'RM A-1');
+      setRemark(editing.remark || '');
+      setLines(parseStoreLineItems(editing));
+    } else if (fromPo) {
+      setDocNo(nextStoreDocNo(storeTxns, 'GRN', financialYear));
+      setTxnDate(todayIsoDate());
+      setGrnType('Purchase');
+      setPartyName(fromPo.partyName || '');
+      setChallanInvNo('');
+      setChallanInvDate(todayIsoDate());
+      setSelectedPoNo(fromPo.docNo);
+      setDefaultLocation('Raw Material Area');
+      setDefaultRack('RM A-1');
+      setRemark(fromPo.remark || '');
+      const poLines = parsePurchaseLineItems(fromPo);
+      const draft: StoreLineItem[] = poLines
+        .map((pl, idx) => {
+          const pend = Math.max(0, Number(((pl.qty || 0) - (pl.receiveQty || 0)).toFixed(3)));
+          const matched = items.find((i) => i.itemName.toLowerCase() === pl.itemName.trim().toLowerCase());
+          return {
+            id: `grn_ln_${idx + 1}`,
+            poNo: fromPo.docNo,
+            itemName: pl.itemName,
+            itemCategory: matched?.itemType || pl.itemType || 'RAW_MATERIAL',
+            uom: pl.uom || matched?.uom || 'NOS',
+            poQty: pl.qty || 0,
+            receiveQty: pl.receiveQty || 0,
+            pendingQty: pend,
+            qty: pend > 0 ? pend : pl.qty || 0,
+            price: pl.rate || matched?.price || 0,
+            heatBatchNo: '',
+            location: 'Raw Material Area',
+            rack: 'RM A-1',
+            remark: pl.remark || '',
+          };
+        })
+        .filter((l) => l.qty > 0);
+      setLines(draft);
+    } else {
+      setDocNo(nextStoreDocNo(storeTxns, 'GRN', financialYear));
+      setTxnDate(todayIsoDate());
+      setGrnType('Purchase');
+      setPartyName('');
+      setChallanInvNo('');
+      setChallanInvDate(todayIsoDate());
+      setSelectedPoNo('');
+      setDefaultLocation('Raw Material Area');
+      setDefaultRack('RM A-1');
+      setRemark('');
+      setLines([]);
+    }
+  }, [open, editing, fromPo, financialYear]);
+
+  const addDirectLine = () => {
+    if (!lnItem.trim()) {
+      setError('Select or enter an Item Name to add.');
+      return;
+    }
+    const q = Number(lnQty);
+    if (!Number.isFinite(q) || q <= 0) {
+      setError('Quantity must be greater than 0.');
+      return;
+    }
+    const match = items.find((i) => i.itemName.toLowerCase() === lnItem.trim().toLowerCase());
+    setLines((prev) => [
+      ...prev,
+      {
+        id: `grn_ln_${Date.now()}_${prev.length + 1}`,
+        poNo: selectedPoNo.trim(),
+        itemName: lnItem.trim(),
+        itemCategory: match?.itemType || 'RAW_MATERIAL',
+        uom: match?.uom || 'NOS',
+        qty: q,
+        price: Number(lnPrice) || match?.price || 0,
+        heatBatchNo: lnHeat.trim() || `B${String(storeTxns.length + prev.length + 1).padStart(4, '0')}`,
+        location: defaultLocation,
+        rack: defaultRack,
+        remark: lnRemark.trim(),
+      },
+    ]);
+    setLnItem('');
+    setLnHeat('');
+    setLnQty('1');
+    setLnPrice('0');
+    setLnRemark('');
+    setError(null);
+  };
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!docNo.trim()) {
+      setError('GRN No. is required.');
+      return;
+    }
+    if (!challanInvNo.trim()) {
+      setError('CH / Inv. No. is required.');
+      return;
+    }
+    const activeLines = lines.filter((l) => Number(l.qty) > 0);
+    if (activeLines.length === 0) {
+      setError('Add at least one item line with GRN Qty > 0.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const first = activeLines[0];
+      const totalQty = Number(activeLines.reduce((s, l) => s + (Number(l.qty) || 0), 0).toFixed(3));
+      const summaryItem = activeLines.length === 1 ? first.itemName : `${first.itemName} (+${activeLines.length - 1} more)`;
+      const payload = {
+        txnType: 'GRN' as const,
+        docNo: docNo.trim(),
+        txnDate: formatDateDmy(txnDate || todayIsoDate()),
+        grnType: grnType || 'Purchase',
+        partyName: partyName.trim(),
+        poNo: selectedPoNo.trim() || first.poNo || '',
+        prcNo: '',
+        challanInvNo: challanInvNo.trim(),
+        challanInvDate: formatDateDmy(challanInvDate || txnDate || todayIsoDate()),
+        itemName: summaryItem,
+        itemCategory: first.itemCategory || 'RAW_MATERIAL',
+        uom: first.uom || 'NOS',
+        location: first.location || defaultLocation,
+        rack: first.rack || defaultRack,
+        heatBatchNo: first.heatBatchNo || '',
+        qty: totalQty,
+        returnQty: 0,
+        acceptedQty: totalQty,
+        rejectedQty: 0,
+        stockBefore: 0,
+        price: Number(first.price) || 0,
+        returnable: false,
+        finalStore: false,
+        issuedTo: '',
+        lineItemsText: serializeStoreLineItems(activeLines),
+        status: editing?.status || 'COMPLETED',
+        remark: remark.trim(),
+      };
+
+      await saveRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, editing?.id || null, payload, 'Store GRN', docNo.trim());
+
+      // Cross-module automatic sync for new GRN: update Item Master stock + linked PO receiveQty/status
+      if (!editing) {
+        for (const ln of activeLines) {
+          await adjustItemStock(ln.itemName, Number(ln.qty) || 0);
+        }
+        const poTarget = selectedPoNo.trim() || first.poNo || '';
+        if (poTarget) {
+          await applyGrnToPurchaseOrder(
+            poTarget,
+            activeLines.map((l) => ({ itemName: l.itemName, qty: Number(l.qty) || 0 }))
+          );
+        }
+      }
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save GRN.';
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title={fromPo ? `Gate Inward (GRN) — Against ${fromPo.docNo}` : editing ? `Edit GRN — ${editing.docNo}` : 'Add Gate Inward (GRN)'}
+      subtitle="Auto-syncs Item Master stock & updates linked Purchase Order received/pending qty"
+      maxWidthClass="max-w-5xl"
+      footer={
+        <>
+          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label="Save GRN & Update Stock" onClick={handleSave} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <Field label="GRN No. *" value={docNo} onChange={setDocNo} mono />
+        <Field label="GRN Date *" value={txnDate} onChange={setTxnDate} type="date" />
+        <SelectField label="GRN Type" value={grnType} options={[...GRN_TYPES]} onChange={setGrnType} />
+        <SearchableSelect
+          label="Party / Supplier Name"
+          value={partyName}
+          options={parties.map((p) => ({
+            value: p.companyName,
+            label: p.companyName,
+            sublabel: [p.city, p.gstin].filter(Boolean).join(' • '),
+            badge: p.partyType,
+          }))}
+          onChange={setPartyName}
+          placeholder="Search supplier..."
+          searchPlaceholder="Search supplier / vendor..."
+          allowCustom
+        />
+        <Field label="CH / Inv. No. *" value={challanInvNo} onChange={setChallanInvNo} placeholder="e.g. 313 / INV-442" mono />
+        <Field label="CH / Inv. Date *" value={challanInvDate} onChange={setChallanInvDate} type="date" />
+        <SearchableSelect
+          label="Link Purchase Order"
+          value={selectedPoNo}
+          options={approvedPos.map((po) => ({
+            value: po.docNo,
+            label: po.docNo,
+            sublabel: `${po.partyName} • ${po.itemName}`,
+            badge: `Pend: ${po.pendingQty}`,
+          }))}
+          onChange={(v) => {
+            setSelectedPoNo(v);
+            const po = approvedPos.find((p) => p.docNo === v);
+            if (po && !partyName) setPartyName(po.partyName);
+          }}
+          placeholder="Optional PO link..."
+          searchPlaceholder="Search PO No or supplier..."
+          allowCustom
+        />
+        <SearchableSelect
+          label="Default Rack / Location"
+          value={defaultRack}
+          options={storeLocations}
+          onChange={(v, opt) => {
+            setDefaultRack(v);
+            if (opt?.sublabel) setDefaultLocation(opt.sublabel);
+          }}
+          placeholder="Select rack..."
+          allowCustom
+        />
+      </div>
+
+      {!fromPo && (
+        <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]/60 space-y-2">
+          <div className="text-xs font-bold text-[var(--gvpl-text)]">Add Item Line</div>
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+            <div className="sm:col-span-5">
+              <SearchableSelect
+                label="Item Name *"
+                value={lnItem}
+                options={items.map((it) => ({
+                  value: it.itemName,
+                  label: it.itemName,
+                  sublabel: [it.itemCode, it.materialGrade, it.category].filter(Boolean).join(' • '),
+                  badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
+                  keywords: `${it.itemCode} ${it.materialGrade} ${it.itemType}`,
+                }))}
+                onChange={(v) => {
+                  setLnItem(v);
+                  const m = items.find((i) => i.itemName.toLowerCase() === v.trim().toLowerCase());
+                  if (m && m.price > 0) setLnPrice(String(m.price));
+                }}
+                placeholder="Search Item Master..."
+                searchPlaceholder="Type item name, size, grade, code..."
+                allowCustom
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="Ref./Heat/Batch No." value={lnHeat} onChange={setLnHeat} placeholder="CL002" mono />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="Qty *" value={lnQty} onChange={setLnQty} type="number" />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="Price (INR)" value={lnPrice} onChange={setLnPrice} type="number" />
+            </div>
+            <div className="sm:col-span-1">
+              <button
+                type="button"
+                onClick={addDirectLine}
+                className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs font-semibold rounded-md bg-emerald-600 text-white hover:bg-emerald-700"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md">
+        <table className="w-full text-xs border-collapse">
+          <thead>
+            <tr className="bg-slate-800 text-white text-[11px]">
+              <th className="px-2 py-2 text-center">#</th>
+              <th className="px-2 py-2 text-left">Item Name</th>
+              {fromPo && <th className="px-2 py-2 text-right">PO Qty</th>}
+              {fromPo && <th className="px-2 py-2 text-right">Pend Qty</th>}
+              <th className="px-2 py-2 text-right w-24">GRN Qty *</th>
+              <th className="px-2 py-2 text-right w-24">Price</th>
+              <th className="px-2 py-2 text-left w-32">Ref./Heat/Batch</th>
+              <th className="px-2 py-2 text-left w-28">Rack</th>
+              <th className="px-2 py-2 text-left">Remark</th>
+              <th className="px-2 py-2 text-center">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.length === 0 ? (
+              <tr>
+                <td colSpan={fromPo ? 10 : 8} className="px-3 py-5 text-center text-[var(--gvpl-text-meta)]">
+                  No GRN items added yet. Use the searchable Item picker above to add items.
+                </td>
+              </tr>
+            ) : (
+              lines.map((ln, idx) => (
+                <tr key={ln.id} className="border-t border-[var(--gvpl-border)]">
+                  <td className="px-2 py-1.5 text-center font-mono">{idx + 1}</td>
+                  <td className="px-2 py-1.5">
+                    <div className="font-semibold text-[var(--gvpl-text)]">{ln.itemName}</div>
+                    {ln.poNo && <div className="text-[10px] font-mono text-[var(--gvpl-text-meta)]">PO: {ln.poNo}</div>}
+                  </td>
+                  {fromPo && <td className="px-2 py-1.5 text-right font-mono">{ln.poQty ?? 0}</td>}
+                  {fromPo && <td className="px-2 py-1.5 text-right font-mono text-amber-600">{ln.pendingQty ?? 0}</td>}
+                  <td className="px-2 py-1">
+                    <input
+                      type="number"
+                      value={ln.qty}
+                      onChange={(e) =>
+                        setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: Number(e.target.value) || 0 } : x)))
+                      }
+                      className="w-full px-2 py-1 text-right font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                    />
+                  </td>
+                  <td className="px-2 py-1">
+                    <input
+                      type="number"
+                      value={ln.price}
+                      onChange={(e) =>
+                        setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, price: Number(e.target.value) || 0 } : x)))
+                      }
+                      className="w-full px-2 py-1 text-right font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                    />
+                  </td>
+                  <td className="px-2 py-1">
+                    <input
+                      type="text"
+                      value={ln.heatBatchNo}
+                      placeholder="CL002"
+                      onChange={(e) =>
+                        setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, heatBatchNo: e.target.value } : x)))
+                      }
+                      className="w-full px-2 py-1 font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                    />
+                  </td>
+                  <td className="px-2 py-1">
+                    <input
+                      type="text"
+                      value={ln.rack}
+                      onChange={(e) =>
+                        setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, rack: e.target.value } : x)))
+                      }
+                      className="w-full px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                    />
+                  </td>
+                  <td className="px-2 py-1">
+                    <input
+                      type="text"
+                      value={ln.remark}
+                      onChange={(e) =>
+                        setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, remark: e.target.value } : x)))
+                      }
+                      className="w-full px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                    />
+                  </td>
+                  <td className="px-2 py-1 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                      className="p-1 rounded bg-rose-500/15 text-rose-600"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+      <Field label="GRN Remark" value={remark} onChange={setRemark} placeholder="Inspection / vehicle / MTC notes" />
+    </Modal>
+  );
+};
+
+// ---------------- 2. RM/SF ISSUE & TOOL ISSUE MODAL (WITH QR SCAN & BATCH STOCK) ----------------
+export const StoreIssueFormModal: React.FC<{
+  open: boolean;
+  mode: 'RM_ISSUE' | 'TOOL_ISSUE';
+  forPrc: PrcRecord | null;
+  onClose: () => void;
+}> = ({ open, mode, forPrc, onClose }) => {
+  const { storeTxns, items, employees, members, financialYear, saveRecord, adjustItemStock, notify } = useErp();
+
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [qrInput, setQrInput] = useState('');
+  const [docNo, setDocNo] = useState('');
+  const [txnDate, setTxnDate] = useState(todayIsoDate());
+  const [itemName, setItemName] = useState('');
+  const [issuedTo, setIssuedTo] = useState('');
+  const [returnable, setReturnable] = useState(mode === 'TOOL_ISSUE');
+  const [remark, setRemark] = useState('');
+  const [batchQtyMap, setBatchQtyMap] = useState<Record<string, string>>({});
+  const [manualBatch, setManualBatch] = useState('');
+  const [manualQty, setManualQty] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setQrInput('');
+    setDocNo(nextStoreDocNo(storeTxns, mode, financialYear));
+    setTxnDate(todayIsoDate());
+    setItemName(forPrc?.productName || '');
+    setIssuedTo('');
+    setReturnable(mode === 'TOOL_ISSUE');
+    setRemark(forPrc ? `Issued for ${forPrc.prcNo}` : '');
+    setBatchQtyMap({});
+    setManualBatch('');
+    setManualQty('');
+  }, [open, mode, forPrc, financialYear]);
+
+  const employeeOptions = useMemo(() => {
+    const names = new Map<string, { value: string; label: string; sublabel?: string; badge?: string }>();
+    employees
+      .filter((e) => e.active !== false)
+      .forEach((e) => {
+        names.set(e.name.toLowerCase(), {
+          value: e.name,
+          label: e.name,
+          sublabel: [e.empCode, e.department, e.designation].filter(Boolean).join(' • '),
+          badge: e.category || 'Staff',
+        });
+      });
+    members
+      .filter((m) => m.active)
+      .forEach((m) => {
+        if (!names.has(m.displayName.toLowerCase())) {
+          names.set(m.displayName.toLowerCase(), {
+            value: m.displayName,
+            label: m.displayName,
+            sublabel: m.email,
+            badge: m.role.toUpperCase(),
+          });
+        }
+      });
+    return Array.from(names.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [employees, members]);
+
+  const batches = useMemo(
+    () => computeBatchStockForItem(itemName, storeTxns, items),
+    [itemName, storeTxns, items]
+  );
+
+  const handleQrApply = (raw: string) => {
+    setQrInput(raw);
+    const parsed = parseStoreQrPayload(raw);
+    if (!parsed) return;
+    const matchedGrn = storeTxns.find(
+      (t) =>
+        t.txnType === 'GRN' &&
+        (t.docNo.toLowerCase() === parsed.docNo.toLowerCase() ||
+          (parsed.heatBatchNo && t.heatBatchNo.toLowerCase() === parsed.heatBatchNo.toLowerCase()))
+    );
+    const resolvedItem = matchedGrn?.itemName || parsed.itemName;
+    if (resolvedItem) {
+      setItemName(resolvedItem);
+      const batchCode = matchedGrn?.heatBatchNo || parsed.heatBatchNo;
+      if (batchCode) {
+        const bList = computeBatchStockForItem(resolvedItem, storeTxns, items);
+        const matchB = bList.find((b) => b.heatBatchNo.toLowerCase() === batchCode.toLowerCase());
+        if (matchB) {
+          setBatchQtyMap({ [matchB.key]: String(parsed.qty > 0 ? Math.min(parsed.qty, matchB.stockQty) : 1) });
+        }
+      }
+      notify(`QR matched: ${resolvedItem}${matchedGrn ? ` (${matchedGrn.heatBatchNo})` : ''}`, 'success');
+    }
+  };
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!itemName.trim() || !issuedTo.trim()) {
+      setError('Item Name and Issued To (Employee) are required.');
+      return;
+    }
+    const entries: Array<{ location: string; rack: string; heatBatchNo: string; qty: number }> = [];
+    batches.forEach((b) => {
+      const q = Number(batchQtyMap[b.key] || 0);
+      if (q > 0) entries.push({ location: b.location, rack: b.rack, heatBatchNo: b.heatBatchNo, qty: q });
+    });
+    if (entries.length === 0 && Number(manualQty) > 0) {
+      entries.push({
+        location: 'Main Store',
+        rack: 'RM A-1',
+        heatBatchNo: manualBatch.trim() || 'GENERAL',
+        qty: Number(manualQty),
+      });
+    }
+    if (entries.length === 0) {
+      setError('Enter Issue Qty > 0 for at least one batch row.');
+      return;
+    }
+
+    setSaving(true);
+    setError(null);
+    try {
+      const matchItem = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
+      let totalIssued = 0;
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        totalIssued += e.qty;
+        const entryDocNo = entries.length === 1 ? docNo.trim() : `${docNo.trim()}-${i + 1}`;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+          null,
+          {
+            txnType: mode,
+            docNo: entryDocNo,
+            txnDate: formatDateDmy(txnDate || todayIsoDate()),
+            grnType: '',
+            partyName: '',
+            poNo: '',
+            prcNo: forPrc?.prcNo || '',
+            challanInvNo: '',
+            challanInvDate: '',
+            itemName: itemName.trim(),
+            itemCategory: matchItem?.itemType || (mode === 'TOOL_ISSUE' ? 'CONSUMABLE' : 'RAW_MATERIAL'),
+            uom: matchItem?.uom || 'NOS',
+            location: e.location,
+            rack: e.rack,
+            heatBatchNo: e.heatBatchNo,
+            qty: e.qty,
+            returnQty: 0,
+            acceptedQty: 0,
+            rejectedQty: 0,
+            stockBefore: matchItem?.stockQty || 0,
+            price: matchItem?.price || 0,
+            returnable,
+            finalStore: false,
+            issuedTo: issuedTo.trim(),
+            lineItemsText: '',
+            status: returnable ? 'PENDING_RETURN' : 'ISSUED',
+            remark: remark.trim(),
+          },
+          mode === 'TOOL_ISSUE' ? 'Tool Issue' : 'RM/SF Issue',
+          entryDocNo
+        );
+      }
+      await adjustItemStock(itemName.trim(), -totalIssued);
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to issue material.';
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title={
+        forPrc
+          ? `PRC Material Issue — ${forPrc.prcNo}`
+          : mode === 'TOOL_ISSUE'
+            ? 'Tool Issue'
+            : 'RM / SF Material Issue'
+      }
+      subtitle="Scan GVPL QC Ok QR tag or search Item Master, pick Employee, and issue by Batch/Rack"
+      maxWidthClass="max-w-4xl"
+      footer={
+        <>
+          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label="Issue Material" onClick={handleSave} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+
+      <div className="p-2.5 rounded-lg border border-dashed border-[var(--gvpl-accent)]/50 bg-[var(--gvpl-accent-soft)]/30 flex items-center gap-2">
+        <QrCode className="w-4 h-4 text-[var(--gvpl-accent)] shrink-0" />
+        <input
+          type="text"
+          value={qrInput}
+          onChange={(e) => setQrInput(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && handleQrApply(qrInput)}
+          placeholder="SCAN QR CODE (or paste GVPL|GI/26-27/8|CL002|... and press Enter)"
+          className="flex-1 bg-transparent text-xs font-mono text-[var(--gvpl-text)] placeholder:text-[var(--gvpl-text-meta)] focus:outline-none"
+        />
+        <button
+          type="button"
+          onClick={() => handleQrApply(qrInput)}
+          className="px-2.5 py-1 text-[11px] font-semibold rounded bg-[var(--gvpl-accent)] text-white"
+        >
+          Lookup QR
+        </button>
+      </div>
+
+      {forPrc && (
+        <div className="p-3 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-xs flex flex-wrap gap-4">
+          <div>
+            <span className="text-[var(--gvpl-text-meta)]">PRC:</span> <strong className="font-mono">{forPrc.prcNo}</strong>
+          </div>
+          <div>
+            <span className="text-[var(--gvpl-text-meta)]">Finish Good:</span> <strong>{forPrc.productName}</strong>
+          </div>
+          <div>
+            <span className="text-[var(--gvpl-text-meta)]">Required Qty:</span> <strong className="font-mono">{forPrc.qty}</strong>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <Field label="Issue No. *" value={docNo} onChange={setDocNo} mono />
+        <Field label="Issue Date *" value={txnDate} onChange={setTxnDate} type="date" />
+        <div className="sm:col-span-2">
+          <SearchableSelect
+            label="Issued To (Employee) *"
+            value={issuedTo}
+            options={employeeOptions}
+            onChange={setIssuedTo}
+            placeholder="Search employee..."
+            searchPlaceholder="Search employee name, code, dept..."
+            allowCustom
+          />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        <div className="sm:col-span-2">
+          <SearchableSelect
+            label="Item *"
+            value={itemName}
+            options={items.map((it) => ({
+              value: it.itemName,
+              label: it.itemName,
+              sublabel: [it.itemCode, it.materialGrade, it.category].filter(Boolean).join(' • '),
+              badge: `Stock: ${it.stockQty || 0} ${it.uom || 'NOS'}`,
+              keywords: `${it.itemCode} ${it.materialGrade} ${it.itemType}`,
+            }))}
+            onChange={setItemName}
+            placeholder="Search & select item..."
+            searchPlaceholder="Type item name, code, or grade..."
+            allowCustom
+          />
+        </div>
+        <label className="flex items-center gap-2 px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs font-semibold cursor-pointer">
+          <input
+            type="checkbox"
+            checked={returnable}
+            onChange={(e) => setReturnable(e.target.checked)}
+            className="rounded accent-[var(--gvpl-accent)]"
+          />
+          Track in Pending Return
+        </label>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="text-xs font-bold text-[var(--gvpl-text)]">Batch &amp; Rack Stock Selection</div>
+        <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md">
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="bg-slate-800 text-white text-[11px]">
+                <th className="px-3 py-2 text-left">Location / Rack</th>
+                <th className="px-3 py-2 text-left">Batch / Heat No.</th>
+                <th className="px-3 py-2 text-right">Stock Qty.</th>
+                <th className="px-3 py-2 text-right w-32">Issue Qty.</th>
+              </tr>
+            </thead>
+            <tbody>
+              {batches.length === 0 ? (
+                <tr className="border-t border-[var(--gvpl-border)]">
+                  <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">Main Store (RM A-1)</td>
+                  <td className="px-2 py-1.5">
+                    <input
+                      type="text"
+                      value={manualBatch}
+                      onChange={(e) => setManualBatch(e.target.value)}
+                      placeholder="Batch / Heat No."
+                      className="w-full px-2 py-1 font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                    />
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono text-[var(--gvpl-text-meta)]">0 (Manual)</td>
+                  <td className="px-2 py-1.5">
+                    <input
+                      type="number"
+                      value={manualQty}
+                      onChange={(e) => setManualQty(e.target.value)}
+                      placeholder="0"
+                      className="w-full px-2 py-1 text-right font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                    />
+                  </td>
+                </tr>
+              ) : (
+                batches.map((b) => (
+                  <tr key={b.key} className="border-t border-[var(--gvpl-border)]">
+                    <td className="px-3 py-1.5 font-medium">{b.rack} ({b.location})</td>
+                    <td className="px-3 py-1.5 font-mono">{b.heatBatchNo}</td>
+                    <td className="px-3 py-1.5 text-right font-mono font-semibold text-emerald-600">{b.stockQty}</td>
+                    <td className="px-2 py-1">
+                      <input
+                        type="number"
+                        value={batchQtyMap[b.key] || ''}
+                        placeholder="0"
+                        onChange={(e) => setBatchQtyMap((prev) => ({ ...prev, [b.key]: e.target.value }))}
+                        className="w-full px-2 py-1 text-right font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                      />
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <Field label="Remark" value={remark} onChange={setRemark} placeholder="Machine / shift / job note" />
+    </Modal>
+  );
+};
+
+// ---------------- 3. RETURN MATERIAL / TOOL MODAL ----------------
+export const StoreReturnModal: React.FC<{
+  target: StoreTxnRecord | null;
+  onClose: () => void;
+}> = ({ target, onClose }) => {
+  const { saveRecord, adjustItemStock, notify } = useErp();
+  const [returnNow, setReturnNow] = useState('');
+  const [remark, setRemark] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const pendingQty = target ? Math.max(0, Number(((target.qty || 0) - (target.returnQty || 0)).toFixed(3))) : 0;
+
+  useEffect(() => {
+    if (!target) return;
+    setReturnNow(String(pendingQty));
+    setRemark(target.remark || '');
+    setError(null);
+  }, [target, pendingQty]);
+
+  if (!target) return null;
+
+  const handleReturn = async () => {
+    if (saving) return;
+    const q = Number(returnNow);
+    if (!Number.isFinite(q) || q <= 0 || q > pendingQty + 0.001) {
+      setError(`Enter a valid Return Qty between 0 and ${pendingQty}.`);
+      return;
+    }
+    setSaving(true);
+    try {
+      const nextReturn = Number(((target.returnQty || 0) + q).toFixed(3));
+      const fullyReturned = nextReturn >= (target.qty || 0) - 0.001;
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        target.id,
+        {
+          ...target,
+          returnQty: nextReturn,
+          status: fullyReturned ? 'COMPLETED' : 'PENDING_RETURN',
+          remark: remark.trim(),
+        },
+        'Store Return',
+        target.docNo
+      );
+      await adjustItemStock(target.itemName, q);
+      notify(`Returned ${q} of ${target.itemName} to store stock.`, 'success');
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Return failed.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={Boolean(target)}
+      onClose={() => !saving && onClose()}
+      title={`Return Material — ${target.docNo}`}
+      subtitle={`${target.itemName} • Issued: ${target.qty} • Pending Return: ${pendingQty}`}
+      maxWidthClass="max-w-md"
+      footer={
+        <>
+          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label="Record Return" onClick={handleReturn} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+      <div className="flex items-center gap-2 text-xs p-2.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300">
+        <RotateCcw className="w-4 h-4 shrink-0" />
+        Returning material automatically restores Item Master &amp; batch stock.
+      </div>
+      <Field label={`Return Qty (Max ${pendingQty}) *`} value={returnNow} onChange={setReturnNow} type="number" />
+      <TextAreaField label="Return Remark" value={remark} onChange={setRemark} rows={2} />
+    </Modal>
+  );
+};
+
+// ---------------- 4. STORE INSPECTION MODAL ----------------
+export const StoreInspectionModal: React.FC<{
+  target: StoreTxnRecord | null;
+  onClose: () => void;
+}> = ({ target, onClose }) => {
+  const { saveRecord, adjustItemStock, notify } = useErp();
+  const [okQty, setOkQty] = useState('0');
+  const [rejQty, setRejQty] = useState('0');
+  const [rack, setRack] = useState('RM A-1');
+  const [remark, setRemark] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!target) return;
+    setOkQty(String(target.acceptedQty || target.qty || 0));
+    setRejQty(String(target.rejectedQty || 0));
+    setRack(target.rack || 'RM A-1');
+    setRemark(target.remark || '');
+    setError(null);
+  }, [target]);
+
+  if (!target) return null;
+
+  const handleInspect = async () => {
+    if (saving) return;
+    const ok = Number(okQty) || 0;
+    const rej = Number(rejQty) || 0;
+    if (ok < 0 || rej < 0 || ok + rej <= 0) {
+      setError('Enter valid Accepted / Rejected quantities.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        target.id,
+        {
+          ...target,
+          acceptedQty: ok,
+          rejectedQty: rej,
+          rack: rack.trim(),
+          status: 'COMPLETED',
+          remark: remark.trim(),
+        },
+        'Store Inspection',
+        target.docNo
+      );
+      if (rej > 0) {
+        await adjustItemStock(target.itemName, -rej);
+      }
+      notify(`Inspection completed for ${target.docNo} (OK: ${ok}, Rej: ${rej}).`, 'success');
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Inspection update failed.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={Boolean(target)}
+      onClose={() => !saving && onClose()}
+      title={`Material Inspection — ${target.docNo}`}
+      subtitle={`${target.itemName} • Batch: ${target.heatBatchNo || '-'} • Total Qty: ${target.qty}`}
+      maxWidthClass="max-w-lg"
+      footer={
+        <>
+          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label="Complete Inspection" onClick={handleInspect} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Field label="Accepted (QC OK) Qty *" value={okQty} onChange={setOkQty} type="number" />
+        <Field label="Rejected Qty" value={rejQty} onChange={setRejQty} type="number" />
+        <Field label="Target Rack" value={rack} onChange={setRack} />
+      </div>
+      <TextAreaField label="Inspection Remark" value={remark} onChange={setRemark} rows={2} />
+    </Modal>
+  );
+};

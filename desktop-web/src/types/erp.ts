@@ -159,6 +159,39 @@ export const PURCHASE_SECTIONS: PurchaseSectionDef[] = [
   { id: 'PURCHASE_ORDER', label: 'Purchase Order', shortLabel: 'Purchase Order' },
 ];
 
+export type StoreSection =
+  | 'STORE_LOCATION'
+  | 'STOCK_REGISTER'
+  | 'GRN'
+  | 'RM_ISSUE'
+  | 'TOOL_ISSUE'
+  | 'INSPECTION'
+  | 'PURCHASE_REQUEST'
+  | 'STOCK_VERIFICATION'
+  | 'MANUAL_REJECTION'
+  | 'OPENING_STOCK'
+  | 'OUT_CHALLAN';
+
+export interface StoreSectionDef {
+  id: StoreSection;
+  label: string;
+  shortLabel: string;
+}
+
+export const STORE_SECTIONS: StoreSectionDef[] = [
+  { id: 'STORE_LOCATION', label: 'Store Location', shortLabel: 'Store Location' },
+  { id: 'STOCK_REGISTER', label: 'Stock Register', shortLabel: 'Stock Register' },
+  { id: 'GRN', label: 'GRN', shortLabel: 'GRN' },
+  { id: 'RM_ISSUE', label: 'RM/SF Issue', shortLabel: 'RM/SF Issue' },
+  { id: 'TOOL_ISSUE', label: 'Tool Issue', shortLabel: 'Tool Issue' },
+  { id: 'INSPECTION', label: 'Inspection', shortLabel: 'Inspection' },
+  { id: 'PURCHASE_REQUEST', label: 'Purchase Request', shortLabel: 'Purchase Request' },
+  { id: 'STOCK_VERIFICATION', label: 'Stock Verification', shortLabel: 'Stock Verification' },
+  { id: 'MANUAL_REJECTION', label: 'Manual Rejection', shortLabel: 'Manual Rejection' },
+  { id: 'OPENING_STOCK', label: 'Opening Stock', shortLabel: 'Opening Stock' },
+  { id: 'OUT_CHALLAN', label: 'Out Challan', shortLabel: 'Out Challan' },
+];
+
 export const NAV_ITEMS: NavItemDef[] = [
   { id: 'DASHBOARD', title: 'Dashboard', group: 'Core' },
   { id: 'TEAM_CHAT', title: 'Team Chat', group: 'Core' },
@@ -407,24 +440,40 @@ export interface PurchaseDocRecord {
 
 export interface StoreTxnRecord {
   id: string;
-  txnType: 'STORE_LOCATION' | 'GRN' | 'RM_ISSUE' | 'TOOL_ISSUE' | 'OUT_CHALLAN' | 'MANUAL_REJECTION' | 'OPENING_STOCK' | 'STOCK_VERIFICATION';
+  txnType:
+    | 'STORE_LOCATION'
+    | 'GRN'
+    | 'RM_ISSUE'
+    | 'TOOL_ISSUE'
+    | 'INSPECTION'
+    | 'OUT_CHALLAN'
+    | 'MANUAL_REJECTION'
+    | 'OPENING_STOCK'
+    | 'STOCK_VERIFICATION';
   docNo: string;
   txnDate: string;
+  grnType?: string;
   partyName: string;
   poNo: string;
   prcNo: string;
   challanInvNo: string;
+  challanInvDate?: string;
   itemName: string;
   itemCategory: string;
+  uom?: string;
   location: string;
   rack: string;
   heatBatchNo: string;
   qty: number;
+  returnQty?: number;
+  acceptedQty?: number;
+  rejectedQty?: number;
   stockBefore: number;
   price: number;
   returnable: boolean;
   finalStore: boolean;
   issuedTo: string;
+  lineItemsText?: string;
   status: string;
   remark: string;
   memberUids: string[];

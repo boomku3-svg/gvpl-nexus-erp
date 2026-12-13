@@ -34,6 +34,7 @@ import {
   type PurchaseSection,
   type QcRecord,
   type ShiftAttendanceRecord,
+  type StoreSection,
   type StoreTxnRecord,
   type TeamMessageRecord,
   type ThemeMode,
@@ -58,7 +59,8 @@ import {
   summarizeModulePermissions,
   type PermissionAction,
 } from '../data/userMasterCatalog';
-import { authenticGvplSamplePurchaseOrders } from '../data/purchaseCatalog';
+import { authenticGvplSamplePurchaseOrders, parsePurchaseLineItems, serializePurchaseLineItems } from '../data/purchaseCatalog';
+import { authenticGvplStoreDefaults } from '../data/storeCatalog';
 import { nowDisplayTime, slugId } from '../lib/csv';
 
 export type AccessStatus = 'CONFIG_REQUIRED' | 'SIGNED_OUT' | 'LOADING' | 'PENDING_APPROVAL' | 'ACTIVE';
@@ -94,6 +96,8 @@ interface ErpContextValue {
   setUserSubSection: (s: UserMasterSection) => void;
   purchaseSubSection: PurchaseSection;
   setPurchaseSubSection: (s: PurchaseSection) => void;
+  storeSubSection: StoreSection;
+  setStoreSubSection: (s: StoreSection) => void;
   permissionTargetKey: string;
   setPermissionTargetKey: (key: string) => void;
   financialYear: string;
@@ -157,6 +161,12 @@ interface ErpContextValue {
   seedItemMasterDefaults: () => Promise<number>;
   seedUserMasterDefaults: () => Promise<number>;
   seedSamplePurchaseOrders: () => Promise<number>;
+  seedStoreDefaults: () => Promise<number>;
+  adjustItemStock: (itemName: string, delta: number, absoluteValue?: number) => Promise<void>;
+  applyGrnToPurchaseOrder: (
+    poNo: string,
+    receivedLines: Array<{ itemName: string; qty: number }>
+  ) => Promise<void>;
 }
 
 const ErpContext = createContext<ErpContextValue | null>(null);
@@ -202,9 +212,9 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'termsText', 'status', 'lineItemsText', 'remark', 'createdByName', 'updatedByName',
   ]),
   [FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS]: new Set([
-    'txnType', 'docNo', 'txnDate', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'itemName',
-    'itemCategory', 'location', 'rack', 'heatBatchNo', 'qty', 'stockBefore', 'price', 'returnable',
-    'finalStore', 'issuedTo', 'status', 'remark',
+    'txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate',
+    'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty',
+    'rejectedQty', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.PRCS]: new Set([
     'prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'custPoNo', 'productName',
@@ -323,6 +333,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [itemSubSection, setItemSubSection] = useState<ItemMasterSection>('FINISH_GOODS');
   const [userSubSection, setUserSubSection] = useState<UserMasterSection>('USER_MASTER');
   const [purchaseSubSection, setPurchaseSubSection] = useState<PurchaseSection>('PURCHASE_ORDER');
+  const [storeSubSection, setStoreSubSection] = useState<StoreSection>('GRN');
   const [permissionTargetKey, setPermissionTargetKey] = useState<string>('');
   const [financialYear, setFinancialYear] = useState<string>(initialPrefs.financialYear);
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialPrefs.themeMode);
@@ -1301,6 +1312,99 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const seedStoreDefaults = async (): Promise<number> => {
+    if (!handles || !user || !canWrite) return 0;
+    try {
+      const defaults = authenticGvplStoreDefaults();
+      const existingKeys = new Set(storeTxns.map((s) => `${s.txnType}::${s.docNo.trim().toUpperCase()}`));
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      let added = 0;
+      for (const entry of defaults) {
+        const key = `${entry.txnType}::${entry.docNo.trim().toUpperCase()}`;
+        if (!existingKeys.has(key)) {
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), slugId('stx')), {
+            ...entry,
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added++;
+        }
+      }
+      if (added > 0) {
+        await writeAudit(handles.db, user, 'Store', 'CREATE', 'GVPL Store Defaults', `Loaded ${added} GVPL Store Locations, Opening Stock & Sample GRNs`);
+        notify(`Loaded ${added} GVPL Store defaults (Locations, Opening Stock & GRNs) to cloud.`, 'success');
+      } else {
+        notify('All GVPL Store defaults are already loaded.', 'info');
+      }
+      return added;
+    } catch (err) {
+      const msg = formatCloudError(err, 'Failed to load Store defaults.');
+      notify(msg, 'error');
+      return 0;
+    }
+  };
+
+  const adjustItemStock = async (itemName: string, delta: number, absoluteValue?: number): Promise<void> => {
+    if (!handles || !user || !canWrite) return;
+    const match = items.find((i) => i.itemName.trim().toLowerCase() === itemName.trim().toLowerCase());
+    if (!match) return;
+    const nextQty =
+      absoluteValue !== undefined
+        ? Math.max(0, Number(absoluteValue.toFixed(3)))
+        : Math.max(0, Number(((match.stockQty || 0) + delta).toFixed(3)));
+    if (nextQty === match.stockQty) return;
+    try {
+      await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS), match.id), {
+        stockQty: nextQty,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // non-fatal sync helper
+    }
+  };
+
+  const applyGrnToPurchaseOrder = async (
+    poNo: string,
+    receivedLines: Array<{ itemName: string; qty: number }>
+  ): Promise<void> => {
+    if (!handles || !user || !canWrite || !poNo.trim()) return;
+    const po = purchaseDocs.find(
+      (d) => d.docType === 'PO' && d.docNo.trim().toLowerCase() === poNo.trim().toLowerCase()
+    );
+    if (!po) return;
+    const poLines = parsePurchaseLineItems(po);
+    const updatedLines = poLines.map((ln) => {
+      const inc = receivedLines
+        .filter((r) => r.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase())
+        .reduce((s, r) => s + (Number(r.qty) || 0), 0);
+      if (inc <= 0) return ln;
+      return { ...ln, receiveQty: Number(((ln.receiveQty || 0) + inc).toFixed(3)) };
+    });
+    const totalAdded = receivedLines.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    const totalOrder = updatedLines.length
+      ? updatedLines.reduce((s, l) => s + (Number(l.qty) || 0), 0)
+      : po.orderQty || 0;
+    const totalRecv = updatedLines.length
+      ? updatedLines.reduce((s, l) => s + (Number(l.receiveQty) || 0), 0)
+      : (po.receiveQty || 0) + totalAdded;
+    const pendingQty = Math.max(0, Number((totalOrder - totalRecv).toFixed(3)));
+    const nextStatus = pendingQty <= 0.0001 && totalOrder > 0 ? 'COMPLETED' : po.status;
+    try {
+      await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.PURCHASE_ORDERS), po.id), {
+        receiveQty: Number(totalRecv.toFixed(3)),
+        pendingQty,
+        status: nextStatus,
+        lineItemsText: serializePurchaseLineItems(updatedLines),
+        updatedByName: currentMember?.displayName || user.displayName || 'GVPL',
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // non-fatal sync helper
+    }
+  };
+
   const smartAlerts = useMemo<ErpSmartAlert[]>(() => {
     const alerts: ErpSmartAlert[] = [];
     const pendingApprovals = members.filter((m) => !m.active || m.role === 'pending');
@@ -1382,6 +1486,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setUserSubSection,
     purchaseSubSection,
     setPurchaseSubSection,
+    storeSubSection,
+    setStoreSubSection,
     permissionTargetKey,
     setPermissionTargetKey,
     financialYear,
@@ -1430,6 +1536,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     seedItemMasterDefaults,
     seedUserMasterDefaults,
     seedSamplePurchaseOrders,
+    seedStoreDefaults,
+    adjustItemStock,
+    applyGrnToPurchaseOrder,
   };
 
   return <ErpContext.Provider value={value}>{children}</ErpContext.Provider>;

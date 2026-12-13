@@ -9,6 +9,7 @@ import {
   SelectField,
   TextAreaField,
 } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { todayIsoDate } from '../lib/csv';
 import {
   calculateLineAmounts,
@@ -524,23 +525,24 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
                 )}
               </div>
             </div>
-            <input
-              list="gvpl_po_parties"
+            <SearchableSelect
               value={partyName}
-              onChange={(e) => {
-                const v = e.target.value;
+              options={partyOptions.map((p) => ({
+                value: p.companyName,
+                label: p.companyName,
+                sublabel: [p.city, p.state, p.gstin].filter(Boolean).join(' • '),
+                badge: p.partyType,
+                keywords: `${p.partyCode} ${p.gstin} ${p.city} ${p.state}`,
+              }))}
+              onChange={(v) => {
                 setPartyName(v);
                 const found = parties.find((p) => p.companyName.toLowerCase() === v.trim().toLowerCase());
                 if (found) setGstin(found.gstin || '');
               }}
-              placeholder="Select Party"
-              className="w-full px-3 py-2 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
+              placeholder="Search & select Party..."
+              searchPlaceholder="Search supplier / party name, city, GSTIN..."
+              allowCustom
             />
-            <datalist id="gvpl_po_parties">
-              {partyOptions.map((p) => (
-                <option key={p.id} value={p.companyName} />
-              ))}
-            </datalist>
           </div>
 
           <div className="space-y-1">
@@ -812,21 +814,21 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
             options={[...PURCHASE_ITEM_TYPES]}
             onChange={setLnType}
           />
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-[var(--gvpl-text-sec)]">Item Name *</label>
-            <input
-              list="gvpl_po_items_list"
-              value={lnName}
-              onChange={(e) => applyCatalogItem(e.target.value)}
-              placeholder="Select or type item description"
-              className="w-full px-3 py-2 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
-            />
-            <datalist id="gvpl_po_items_list">
-              {items.map((it) => (
-                <option key={it.id} value={it.itemName} />
-              ))}
-            </datalist>
-          </div>
+          <SearchableSelect
+            label="Item Name *"
+            value={lnName}
+            options={items.map((it) => ({
+              value: it.itemName,
+              label: it.itemName,
+              sublabel: [it.itemCode, it.materialGrade, it.category].filter(Boolean).join(' • '),
+              badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
+              keywords: `${it.itemCode} ${it.materialGrade} ${it.itemType} ${it.hsnCode}`,
+            }))}
+            onChange={(v) => applyCatalogItem(v)}
+            placeholder="Search & select Item from Item Master..."
+            searchPlaceholder="Type item name, code, size, or grade..."
+            allowCustom
+          />
           <Field label="HSN Code" value={lnHsn} onChange={setLnHsn} placeholder="73259910" mono />
           <Field label="Material Grade" value={lnGrade} onChange={setLnGrade} placeholder="ASTM A 217 GR. CA-15" />
           <SelectField label="Unit *" value={lnUom} options={[...PURCHASE_UOM_OPTIONS]} onChange={setLnUom} />

@@ -698,6 +698,37 @@ class ErpRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun seedStoreDefaults(): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/store_transactions"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            val existingSnap = workspaceRef.collection("store_transactions").get().await()
+            val existingDocNos = existingSnap.documents.mapNotNull { doc ->
+                doc.getString("docNo")?.trim()?.uppercase()
+            }.toSet()
+
+            val toWrite = StoreCatalog.authenticGvplStoreDefaults().filter { rec ->
+                rec.docNo.trim().uppercase() !in existingDocNos
+            }
+
+            toWrite.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { rec ->
+                    val ref = workspaceRef.collection("store_transactions").document()
+                    batch.set(ref, rec.toCreateMap(uid, members))
+                }
+                batch.commit().await()
+            }
+            Result.success(toWrite.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveUserPermissions(
         employeeId: String?,
         memberUid: String?,

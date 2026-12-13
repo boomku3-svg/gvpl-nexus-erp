@@ -321,28 +321,35 @@ service cloud.firestore {
     }
 
     function isValidStoreTxn(data) {
-      return data.txnType in ['STORE_LOCATION', 'GRN', 'RM_ISSUE', 'TOOL_ISSUE', 'OUT_CHALLAN', 'MANUAL_REJECTION', 'OPENING_STOCK', 'STOCK_VERIFICATION'] &&
-        reqString(data, 'docNo', 1, 60) &&
-        reqString(data, 'txnDate', 4, 32) &&
-        optString(data, 'partyName', 180) &&
-        optString(data, 'poNo', 60) &&
-        optString(data, 'prcNo', 60) &&
-        optString(data, 'challanInvNo', 60) &&
-        reqString(data, 'itemName', 1, 220) &&
-        optString(data, 'itemCategory', 80) &&
-        optString(data, 'location', 100) &&
-        optString(data, 'rack', 60) &&
-        optString(data, 'heatBatchNo', 60) &&
-        optNumber(data, 'qty') &&
-        optNumber(data, 'stockBefore') &&
-        optNumber(data, 'price') &&
-        optBool(data, 'returnable') &&
-        optBool(data, 'finalStore') &&
-        optString(data, 'issuedTo', 120) &&
-        data.status in ['PENDING', 'ISSUED', 'COMPLETED', 'PENDING_RETURN', 'VERIFIED', 'REJECTED'] &&
-        optString(data, 'remark', 400) &&
+      return data.txnType in ['STORE_LOCATION', 'GRN', 'RM_ISSUE', 'TOOL_ISSUE', 'INSPECTION', 'OUT_CHALLAN', 'MANUAL_REJECTION', 'OPENING_STOCK', 'STOCK_VERIFICATION'] &&
+        data.status in ['PENDING', 'ISSUED', 'COMPLETED', 'PENDING_RETURN', 'VERIFIED', 'REJECTED', 'ACTIVE'] &&
+        data.docNo is string && data.docNo.size() >= 1 && data.docNo.size() <= 60 &&
+        data.txnDate is string && data.txnDate.size() >= 4 && data.txnDate.size() <= 32 &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 220 &&
+        data.get('grnType', '') is string && data.get('grnType', '').size() <= 40 &&
+        data.get('partyName', '') is string && data.get('partyName', '').size() <= 180 &&
+        data.get('poNo', '') is string && data.get('poNo', '').size() <= 60 &&
+        data.get('prcNo', '') is string && data.get('prcNo', '').size() <= 60 &&
+        data.get('challanInvNo', '') is string && data.get('challanInvNo', '').size() <= 60 &&
+        data.get('challanInvDate', '') is string && data.get('challanInvDate', '').size() <= 32 &&
+        data.get('itemCategory', '') is string && data.get('itemCategory', '').size() <= 80 &&
+        data.get('uom', '') is string && data.get('uom', '').size() <= 24 &&
+        data.get('location', '') is string && data.get('location', '').size() <= 100 &&
+        data.get('rack', '') is string && data.get('rack', '').size() <= 60 &&
+        data.get('heatBatchNo', '') is string && data.get('heatBatchNo', '').size() <= 60 &&
+        data.get('issuedTo', '') is string && data.get('issuedTo', '').size() <= 120 &&
+        data.get('lineItemsText', '') is string && data.get('lineItemsText', '').size() <= 16000 &&
+        data.get('remark', '') is string && data.get('remark', '').size() <= 500 &&
+        data.get('qty', 0) is number &&
+        data.get('returnQty', 0) is number &&
+        data.get('acceptedQty', 0) is number &&
+        data.get('rejectedQty', 0) is number &&
+        data.get('stockBefore', 0) is number &&
+        data.get('price', 0) is number &&
+        data.get('returnable', false) is bool &&
+        data.get('finalStore', false) is bool &&
         isValidMemberUids(data.memberUids) &&
-        reqString(data, 'createdBy', 2, 128) &&
+        data.createdBy is string && data.createdBy.size() >= 2 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -721,7 +728,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['txnType', 'docNo', 'txnDate', 'itemName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['txnType', 'docNo', 'txnDate', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'itemName', 'itemCategory', 'location', 'rack', 'heatBatchNo', 'qty', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidStoreTxn(incoming()) &&
           canWriteWorkspace(workspaceId);
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -729,7 +736,7 @@ service cloud.firestore {
           canWriteWorkspace(workspaceId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['txnType', 'docNo', 'txnDate', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'itemName', 'itemCategory', 'location', 'rack', 'heatBatchNo', 'qty', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'status', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 

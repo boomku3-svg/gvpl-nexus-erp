@@ -18,6 +18,7 @@ import { useErp } from '../context/ErpContext';
 import { ERP_CONSTANTS } from '../types/erp';
 import { isElectronApp, openExternalUrl } from '../lib/updater';
 import { clearStoredFirebaseConfig, getEnvFirebaseConfig, type FirebaseWebConfig } from '../lib/firebase';
+import { GVPL_LOGO_ICON_DATA_URI } from '../lib/gvplPrintBrand';
 
 export const FirebaseConfigSetup: React.FC<{ onDone?: () => void }> = ({ onDone }) => {
   const { firebaseConfig, configureFirebase } = useErp();
@@ -97,7 +98,11 @@ export const FirebaseConfigSetup: React.FC<{ onDone?: () => void }> = ({ onDone 
         className="w-full max-w-2xl rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-xl overflow-hidden"
       >
         <div className="px-6 py-4 bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] flex items-center gap-3">
-          <img src="./icon.png" alt="GVPL" className="w-10 h-10 rounded-lg border border-[var(--gvpl-border)]" />
+          <img
+            src={GVPL_LOGO_ICON_DATA_URI}
+            alt="GVPL"
+            className="w-10 h-10 rounded-lg bg-white p-1 object-contain border border-[var(--gvpl-border)]"
+          />
           <div>
             <h1 className="text-base font-bold text-[var(--gvpl-text)]">GVPL Nexus ERP Cloud Configuration</h1>
             <p className="text-xs text-[var(--gvpl-text-sec)]">
@@ -383,7 +388,11 @@ export const AuthGate: React.FC = () => {
       <div className="w-full max-w-md rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl overflow-hidden">
         <div className="p-6 bg-gradient-to-br from-[#0052CC] to-[#003380] text-white space-y-3">
           <div className="flex items-center gap-3">
-            <img src="./icon.png" alt="GVPL Nexus ERP" className="w-12 h-12 rounded-xl bg-white p-1 shadow" />
+            <img
+              src={GVPL_LOGO_ICON_DATA_URI}
+              alt="GVPL Nexus ERP"
+              className="w-12 h-12 rounded-xl bg-white p-1 object-contain shadow"
+            />
             <div>
               <h1 className="text-lg font-bold tracking-tight">GVPL Nexus ERP</h1>
               <p className="text-xs text-blue-100">Ghanshyam Valves Private Limited</p>

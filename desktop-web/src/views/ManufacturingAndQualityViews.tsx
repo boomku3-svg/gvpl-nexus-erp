@@ -1,8 +1,14 @@
 import React, { useState } from 'react';
-import { Edit2, Trash2 } from 'lucide-react';
+import { Edit2, Printer, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
+import {
+  openOfficialDispatchPrint,
+  openOfficialOutsourceChallanPrint,
+  openOfficialPrcPrint,
+  openOfficialQcCertPrint,
+} from '../lib/gvplPrintBrand';
 import {
   ERP_CONSTANTS,
   FIRESTORE_COLLECTIONS,
@@ -14,7 +20,7 @@ import {
 
 // ---------------- PRODUCTION (PRC) ----------------
 export const ProductionView: React.FC = () => {
-  const { prcOrders, processLogs, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
+  const { prcOrders, processLogs, companyInfo, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
   const [tab, setTab] = useState<'PRC' | 'LOGS'>('PRC');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<PrcRecord | null>(null);
@@ -97,6 +103,14 @@ export const ProductionView: React.FC = () => {
           onExport={(f) => exportToCsv('GVPL_Production_PRC.csv', prcCols.map((c) => c.label), f.map((r) => prcCols.map((c) => c.accessor(r))))}
           renderActions={(row) => (
             <div className="flex gap-1">
+              <button
+                type="button"
+                title={`Print ${row.prcNo}`}
+                onClick={() => openOfficialPrcPrint(row, companyInfo)}
+                className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
+              >
+                <Printer className="w-3.5 h-3.5" />
+              </button>
               {canWrite && (
                 <button type="button" onClick={() => openModal(row)} className="p-1.5 rounded-full bg-amber-500/15 text-amber-600">
                   <Edit2 className="w-3.5 h-3.5" />
@@ -208,7 +222,7 @@ export const ProductionView: React.FC = () => {
 
 // ---------------- OUTSOURCE CHALLANS ----------------
 export const OutsourceView: React.FC = () => {
-  const { outsourceChallans, parties, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
+  const { outsourceChallans, parties, companyInfo, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<OutsourceChallanRecord | null>(null);
   const [saving, setSaving] = useState(false);
@@ -258,6 +272,14 @@ export const OutsourceView: React.FC = () => {
         onExport={(f) => exportToCsv('GVPL_Outsource_Challans.csv', cols.map((c) => c.label), f.map((r) => cols.map((c) => c.accessor(r))))}
         renderActions={(row) => (
           <div className="flex gap-1">
+            <button
+              type="button"
+              title={`Print ${row.challanNo}`}
+              onClick={() => openOfficialOutsourceChallanPrint(row, companyInfo)}
+              className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
+            >
+              <Printer className="w-3.5 h-3.5" />
+            </button>
             {canWrite && (
               <button type="button" onClick={() => openModal(row)} className="p-1.5 rounded-full bg-amber-500/15 text-amber-600">
                 <Edit2 className="w-3.5 h-3.5" />
@@ -356,7 +378,7 @@ export const OutsourceView: React.FC = () => {
 
 // ---------------- QUALITY & NDT ----------------
 export const QualityNdtView: React.FC = () => {
-  const { qcRecords, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
+  const { qcRecords, companyInfo, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<QcRecord | null>(null);
   const [saving, setSaving] = useState(false);
@@ -411,6 +433,14 @@ export const QualityNdtView: React.FC = () => {
         onExport={(f) => exportToCsv('GVPL_QC_NDT_Reports.csv', cols.map((c) => c.label), f.map((r) => cols.map((c) => c.accessor(r))))}
         renderActions={(row) => (
           <div className="flex gap-1">
+            <button
+              type="button"
+              title={`Print ${row.reportNo}`}
+              onClick={() => openOfficialQcCertPrint(row, companyInfo)}
+              className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
+            >
+              <Printer className="w-3.5 h-3.5" />
+            </button>
             {canWrite && (
               <button type="button" onClick={() => openModal(row)} className="p-1.5 rounded-full bg-amber-500/15 text-amber-600">
                 <Edit2 className="w-3.5 h-3.5" />
@@ -508,7 +538,7 @@ export const QualityNdtView: React.FC = () => {
 
 // ---------------- PACKING & DISPATCH ----------------
 export const DispatchView: React.FC = () => {
-  const { dispatchRecords, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
+  const { dispatchRecords, companyInfo, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<DispatchRecord | null>(null);
   const [saving, setSaving] = useState(false);
@@ -561,6 +591,14 @@ export const DispatchView: React.FC = () => {
         onExport={(f) => exportToCsv('GVPL_Dispatch.csv', cols.map((c) => c.label), f.map((r) => cols.map((c) => c.accessor(r))))}
         renderActions={(row) => (
           <div className="flex gap-1">
+            <button
+              type="button"
+              title={`Print ${row.dispatchNo}`}
+              onClick={() => openOfficialDispatchPrint(row, companyInfo)}
+              className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
+            >
+              <Printer className="w-3.5 h-3.5" />
+            </button>
             {canWrite && (
               <button type="button" onClick={() => openModal(row)} className="p-1.5 rounded-full bg-amber-500/15 text-amber-600">
                 <Edit2 className="w-3.5 h-3.5" />

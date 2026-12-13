@@ -41,7 +41,9 @@ import com.example.data.PurchaseLineItem
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
+import com.example.ui.components.SearchableOption
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 
@@ -107,15 +109,26 @@ fun PurchaseIndentDialog(
             ErpTextField(docDate, { docDate = it }, "Indent Date *", modifier = Modifier.weight(1f))
         }
         if (itemNames.isNotEmpty()) {
-            ErpDropdownField(
-                label = "Select Item from Master",
+            ErpSearchableDropdownField(
+                label = "Search Item Master (Live Stock)",
                 selectedValue = itemName,
-                options = itemNames,
+                options = remember(itemsList) {
+                    itemsList.sortedBy { it.itemName }.map { it ->
+                        SearchableOption(
+                            value = it.itemName,
+                            label = it.itemName,
+                            sublabel = listOf(it.itemCode, it.itemType.replace('_', ' '), it.materialGrade).filter { s -> s.isNotBlank() }.joinToString(" • "),
+                            badge = "${ErpFormatters.qty(it.stockQty)} ${it.uom}"
+                        )
+                    }
+                },
                 onSelect = { chosen ->
                     itemName = chosen
                     val rec = itemsList.firstOrNull { it.itemName.equals(chosen, ignoreCase = true) }
                     if (rec != null && rec.uom.isNotBlank()) uom = rec.uom
-                }
+                },
+                allowCustom = true,
+                testTag = "indent_item_search_picker"
             )
         }
         ErpTextField(itemName, { itemName = it }, "Item Description *")
@@ -198,15 +211,26 @@ fun PurchaseRfqFormDialog(
             ErpTextField(docDate, { docDate = it }, "Enquiry Date *", modifier = Modifier.weight(1f))
         }
         if (suppliers.isNotEmpty()) {
-            ErpDropdownField(
-                label = "Select Supplier",
+            ErpSearchableDropdownField(
+                label = "Search & Select Supplier",
                 selectedValue = partyName,
-                options = suppliers,
+                options = remember(parties) {
+                    parties.filter { it.partyType != "CUSTOMER" }.sortedBy { it.companyName }.map { p ->
+                        SearchableOption(
+                            value = p.companyName,
+                            label = p.companyName,
+                            sublabel = listOf(p.city, p.gstin).filter { it.isNotBlank() }.joinToString(" • "),
+                            badge = p.partyType
+                        )
+                    }
+                },
                 onSelect = { chosen ->
                     partyName = chosen
                     val p = parties.firstOrNull { it.companyName.equals(chosen, ignoreCase = true) }
                     if (p != null && p.gstin.isNotBlank()) gstin = p.gstin
-                }
+                },
+                allowCustom = true,
+                testTag = "rfq_supplier_search_picker"
             )
         }
         ErpTextField(partyName, { partyName = it }, "Supplier Name *")
