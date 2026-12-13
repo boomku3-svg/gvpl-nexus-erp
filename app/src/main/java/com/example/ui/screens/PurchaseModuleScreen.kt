@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ErpDestination
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
@@ -74,6 +76,10 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
     val context = LocalContext.current
     val t = LocalGvplTheme.current
     val docs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
+    val allDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
+    val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
@@ -94,6 +100,16 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
     var editingPo by remember { mutableStateOf<PurchaseDocRecord?>(null) }
     var receivePo by remember { mutableStateOf<PurchaseDocRecord?>(null) }
     var conversionSourceDocs by remember { mutableStateOf<List<PurchaseDocRecord>>(emptyList()) }
+
+    LaunchedEffect(pendingSubSection) {
+        val sub = pendingSubSection ?: return@LaunchedEffect
+        viewModel.consumePendingSubSection()
+        val norm = sub.uppercase()
+        if (norm in listOf("INDENT", "RFQ", "PO")) {
+            section = norm
+            selectedIndentIds = emptySet()
+        }
+    }
 
     val indents = remember(docs) { docs.filter { it.docType == "INDENT" } }
     val rfqs = remember(docs) { docs.filter { it.docType == "RFQ" } }
@@ -161,8 +177,31 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         out
     }
 
-    val fy = company.financialYear.ifBlank { "26-27" }
+    val fy = selectedFy
     val today = viewModel.todayStr()
+
+    LaunchedEffect(agentDraftAction, fy) {
+        val act = agentDraftAction ?: return@LaunchedEffect
+        if (act.type.equals("OPEN_PR", ignoreCase = true)) {
+            viewModel.consumeAgentDraftAction()
+            section = "INDENT"
+            val itemName = act.payload["itemName"].orEmpty()
+            val qtyVal = act.payload["qty"]?.toDoubleOrNull() ?: 10.0
+            val matchedItem = itemsList.firstOrNull { it.itemName.equals(itemName, ignoreCase = true) }
+            editingIndent = PurchaseDocRecord(
+                docType = "INDENT",
+                docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allDocs, "INDENT", fy),
+                docDate = today,
+                deliveryDate = today,
+                itemName = itemName,
+                uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
+                orderQty = qtyVal,
+                pendingQty = qtyVal,
+                status = "PENDING",
+                remark = act.payload["remark"].orEmpty()
+            )
+        }
+    }
 
     fun startConvertIndentsTo(targetType: String) {
         val chosen = filteredIndents.filter { it.id in selectedIndentIds }
@@ -188,7 +227,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         if (targetType == "RFQ") {
             editingRfq = PurchaseDocRecord(
                 docType = "RFQ",
-                docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "RFQ", fy),
+                docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allDocs, "RFQ", fy),
                 docDate = today,
                 indentRefNo = refs,
                 itemName = GvplPurchaseCatalog.summarizeLineItemName(convertedLines),
@@ -200,7 +239,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         } else {
             editingPo = PurchaseDocRecord(
                 docType = "PO",
-                docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "PO", fy),
+                docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allDocs, "PO", fy),
                 docDate = today,
                 indentRefNo = refs,
                 refNo = refs,
@@ -221,7 +260,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         conversionSourceDocs = listOf(rfq)
         editingPo = PurchaseDocRecord(
             docType = "PO",
-            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "PO", fy),
+            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allDocs, "PO", fy),
             docDate = today,
             deliveryDate = rfq.deliveryDate,
             partyName = rfq.partyName,
@@ -294,20 +333,20 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                     when (section) {
                         "INDENT" -> editingIndent = PurchaseDocRecord(
                             docType = "INDENT",
-                            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "INDENT", fy),
+                            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allDocs, "INDENT", fy),
                             docDate = today,
                             deliveryDate = today,
                             status = "PENDING"
                         )
                         "RFQ" -> editingRfq = PurchaseDocRecord(
                             docType = "RFQ",
-                            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "RFQ", fy),
+                            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allDocs, "RFQ", fy),
                             docDate = today,
                             status = "PENDING"
                         )
                         else -> editingPo = PurchaseDocRecord(
                             docType = "PO",
-                            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "PO", fy),
+                            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allDocs, "PO", fy),
                             docDate = today,
                             status = "PENDING"
                         )
@@ -446,7 +485,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                             onAction = {
                                 editingIndent = PurchaseDocRecord(
                                     docType = "INDENT",
-                                    docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "INDENT", fy),
+                                    docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allDocs, "INDENT", fy),
                                     docDate = today,
                                     deliveryDate = today,
                                     status = "PENDING"
@@ -534,7 +573,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                             onAction = {
                                 editingRfq = PurchaseDocRecord(
                                     docType = "RFQ",
-                                    docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "RFQ", fy),
+                                    docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allDocs, "RFQ", fy),
                                     docDate = today,
                                     status = "PENDING"
                                 )
@@ -649,7 +688,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                             onAction = {
                                 editingPo = PurchaseDocRecord(
                                     docType = "PO",
-                                    docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "PO", fy),
+                                    docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allDocs, "PO", fy),
                                     docDate = today,
                                     status = "PENDING"
                                 )
@@ -807,6 +846,10 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         PurchaseIndentDialog(
             initial = ind,
             itemsList = itemsList,
+            onNavigateToCreator = { label, dest, sub ->
+                editingIndent = null
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
+            },
             onDismiss = { editingIndent = null },
             onSave = {
                 viewModel.savePurchaseDoc(it)
@@ -821,6 +864,10 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
             parties = parties,
             itemsList = itemsList,
             configMasters = configMasters,
+            onNavigateToCreator = { label, dest, sub ->
+                editingRfq = null
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
+            },
             onDismiss = {
                 editingRfq = null
                 conversionSourceDocs = emptyList()
@@ -858,6 +905,10 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
             itemsList = itemsList,
             configMasters = configMasters,
             onQuickAddParty = { viewModel.saveParty(it) },
+            onNavigateToCreator = { label, dest, sub ->
+                editingPo = null
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
+            },
             onDismiss = {
                 editingPo = null
                 conversionSourceDocs = emptyList()

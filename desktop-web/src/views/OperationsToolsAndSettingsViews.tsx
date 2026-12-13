@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Calculator, Download, ExternalLink, RefreshCw, Shield, Wrench } from 'lucide-react';
+import { Bot, Calculator, Download, ExternalLink, KeyRound, RefreshCw, Shield, Wrench } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
+import { nextFyScopedDocNo } from '../lib/financialYear';
 import {
   APP_BUILD_CODE,
   APP_VERSION,
@@ -17,7 +19,19 @@ import { FIRESTORE_COLLECTIONS, type AccentPalette, type AuditLogRecord, type Ma
 
 // ---------------- SHIFT, DOWNTIME & AUDIT ----------------
 export const OperationsLogView: React.FC = () => {
-  const { shiftAttendance, machineDowntime, auditLogs, canWrite, saveRecord, notify } = useErp();
+  const {
+    shiftAttendance,
+    machineDowntime,
+    allMachineDowntime,
+    auditLogs,
+    employees,
+    configMasters,
+    financialYear,
+    canWrite,
+    saveRecord,
+    navigateToMasterCreator,
+    notify,
+  } = useErp();
   const [tab, setTab] = useState<'ATTENDANCE' | 'DOWNTIME' | 'AUDIT'>('ATTENDANCE');
   const [openAtt, setOpenAtt] = useState(false);
   const [savingAtt, setSavingAtt] = useState(false);
@@ -185,10 +199,46 @@ export const OperationsLogView: React.FC = () => {
       >
         <InlineFormError message={attError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <SearchableSelect
+            label="Employee *"
+            value={empName}
+            options={employees.map((e) => ({
+              value: e.name,
+              label: `${e.name} (${e.empCode})`,
+              meta: `${e.department} • ${e.shift || 'Day Shift'}`,
+            }))}
+            onChange={(val) => {
+              setEmpName(val);
+              const found = employees.find((e) => e.name === val);
+              if (found) {
+                setEmpCode(found.empCode);
+                setDept(found.department);
+                if (found.shift) setShift(found.shift);
+              }
+            }}
+            allowCustom
+            addNewLabel="+ Add Employee in User Master"
+            onAddNew={() => navigateToMasterCreator('Shift Attendance', 'USER_MASTER', 'USER_MASTER')}
+          />
           <Field label="Employee Code" value={empCode} onChange={setEmpCode} mono />
-          <Field label="Employee Name *" value={empName} onChange={setEmpName} />
-          <Field label="Department" value={dept} onChange={setDept} />
-          <SelectField label="Shift" value={shift} options={['Day Shift', 'Night Shift', 'General']} onChange={setShift} />
+          <SearchableSelect
+            label="Department"
+            value={dept}
+            options={configMasters.filter((c) => c.masterType === 'DEPARTMENT').map((d) => ({ value: d.name, label: d.name }))}
+            onChange={setDept}
+            allowCustom
+            addNewLabel="+ Add Department"
+            onAddNew={() => navigateToMasterCreator('Shift Attendance', 'USER_MASTER', 'DEPARTMENT')}
+          />
+          <SearchableSelect
+            label="Shift"
+            value={shift}
+            options={['Day Shift', 'Night Shift', 'General', ...configMasters.filter((c) => c.masterType === 'SHIFT').map((s) => s.name)].filter((v, i, a) => a.indexOf(v) === i).map((s) => ({ value: s, label: s }))}
+            onChange={setShift}
+            allowCustom
+            addNewLabel="+ Add Shift"
+            onAddNew={() => navigateToMasterCreator('Shift Attendance', 'USER_MASTER', 'SHIFT')}
+          />
           <SelectField label="Status" value={attStatus} options={['PRESENT', 'LATE', 'HALF_DAY', 'ABSENT', 'OVERTIME']} onChange={(v) => setAttStatus(v as ShiftAttendanceRecord['status'])} />
         </div>
       </Modal>
@@ -211,7 +261,12 @@ export const OperationsLogView: React.FC = () => {
                   notify(msg, 'error');
                   return;
                 }
-                const logNo = `DT-${String(machineDowntime.length + 1).padStart(3, '0')}`;
+                const logNo = nextFyScopedDocNo(
+                  'DT',
+                  financialYear,
+                  allMachineDowntime.map((d) => d.logNo),
+                  3
+                );
                 setDtError(null);
                 setSavingDt(true);
                 try {
@@ -250,7 +305,19 @@ export const OperationsLogView: React.FC = () => {
       >
         <InlineFormError message={dtError} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Machine Name *" value={machineName} onChange={setMachineName} placeholder="CNC Turning #2" />
+          <SearchableSelect
+            label="Machine Name *"
+            value={machineName}
+            options={configMasters.filter((c) => c.masterType === 'MACHINE').map((m) => ({
+              value: m.name,
+              label: m.code ? `${m.name} (${m.code})` : m.name,
+              meta: m.subtitle,
+            }))}
+            onChange={setMachineName}
+            allowCustom
+            addNewLabel="+ Add Machine in Item Master"
+            onAddNew={() => navigateToMasterCreator('Machine Downtime', 'ITEM_MASTER', 'MACHINE')}
+          />
           <SelectField label="Category" value={dtCat} options={['MECHANICAL', 'ELECTRICAL', 'TOOLING', 'POWER', 'PREVENTIVE']} onChange={(v) => setDtCat(v as MachineDowntimeRecord['category'])} />
           <Field label="Downtime Minutes" value={dtMins} onChange={setDtMins} type="number" />
           <Field label="Root Cause" value={rootCause} onChange={setRootCause} />
@@ -362,6 +429,9 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
     storeTxns,
     teamMessages,
     members,
+    resolvedAiKey,
+    setDestination,
+    setAutoFixOpen,
   } = useErp();
 
   const liveWebUrl = `https://${GITHUB_OWNER}.github.io/${GITHUB_REPO}/`;
@@ -499,6 +569,42 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
             <ExternalLink className="w-3.5 h-3.5" />
             Open Live Web ERP
           </button>
+        </div>
+
+        <div className="pt-3 border-t border-[var(--gvpl-border)] space-y-2 text-xs">
+          <div className="font-semibold text-[var(--gvpl-text)] flex items-center gap-1.5">
+            <KeyRound className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" />
+            AI Agent, Shared Key &amp; Auto-Fix Controls
+          </div>
+          <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+            Active AI Key Source: <strong>{resolvedAiKey.source}</strong> • Model: <span className="font-mono">{resolvedAiKey.model}</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setDestination('AI_SETTINGS')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Open AI Settings &amp; Legacy Flags
+            </button>
+            <button
+              type="button"
+              onClick={() => setDestination('AI_ASSISTANT')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text)]"
+            >
+              <Bot className="w-3.5 h-3.5" />
+              Open AI Agent
+            </button>
+            <button
+              type="button"
+              onClick={() => setAutoFixOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 text-xs font-semibold"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              Run Auto-Fix Scan
+            </button>
+          </div>
         </div>
 
         <div className="pt-3 border-t border-[var(--gvpl-border)] space-y-1.5 text-xs">

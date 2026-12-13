@@ -146,7 +146,11 @@ object StoreCatalog {
         return arr.toString()
     }
 
-    fun nextStoreDocNo(existing: List<StoreTxnRecord>, txnType: String, fy: String = "26-27"): String {
+    fun nextStoreDocNo(
+        existing: List<StoreTxnRecord>,
+        txnType: String,
+        fy: String = FinancialYearHelper.computeIndianFy()
+    ): String {
         val prefix = when (txnType) {
             "GRN" -> "GI"
             "RM_ISSUE" -> "ISU"
@@ -159,14 +163,11 @@ object StoreCatalog {
             "STORE_LOCATION" -> "LOC"
             else -> "STX"
         }
-        var maxSeq = 0
-        val regex = Regex("^${Regex.escape(prefix)}/[^/]+/(\\d+)$", RegexOption.IGNORE_CASE)
-        existing.filter { it.txnType == txnType }.forEach { t ->
-            val m = regex.find(t.docNo.trim())
-            val num = m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-            if (num > maxSeq) maxSeq = num
-        }
-        return "$prefix/$fy/${maxSeq + 1}"
+        return FinancialYearHelper.nextFyScopedDocNo(
+            prefix = prefix,
+            fy = fy,
+            existingDocNos = existing.filter { it.txnType == txnType }.map { it.docNo }
+        )
     }
 
     fun encodeStoreQrPayload(grn: StoreTxnRecord): String {

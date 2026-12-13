@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
 import {
   COUNTRIES,
   INDIAN_STATES,
@@ -47,6 +48,7 @@ export const AccountMasterView: React.FC = () => {
     saveRecord,
     deleteRecord,
     seedAccountDefaults,
+    navigateToMasterCreator,
     notify,
   } = useErp();
 
@@ -109,11 +111,19 @@ export const AccountMasterView: React.FC = () => {
 
   const salesExecOptions = useMemo(() => {
     const names = [
-      ...employees.filter((e) => e.active).map((e) => e.name),
+      ...employees.filter((e) => e.active !== false).map((e) => e.name),
       ...members.filter((m) => m.active).map((m) => m.displayName),
     ].filter(Boolean);
     return ['None', ...Array.from(new Set(names))];
   }, [employees, members]);
+
+  const processStageOptions = useMemo(() => {
+    const custom = configMasters
+      .filter((c) => c.masterType === 'PROCESS_STAGE' && c.status === 'ACTIVE')
+      .map((c) => c.name.trim())
+      .filter(Boolean);
+    return Array.from(new Set([...ERP_CONSTANTS.PROCESS_STAGES, ...custom]));
+  }, [configMasters]);
 
   const filteredRows = useMemo(
     () => parties.filter((p) => p.partyType === activePartyType),
@@ -424,7 +434,19 @@ export const AccountMasterView: React.FC = () => {
             <Field label="Company Name *" value={companyName} onChange={setCompanyName} placeholder="Company Name" />
           </div>
           <Field label="Party Code" value={partyCode} onChange={(v) => setPartyCode(v.toUpperCase())} placeholder="e.g. NBTL" mono />
-          <SelectField label="Sales Executive" value={salesExecutive} options={salesExecOptions} onChange={setSalesExecutive} />
+          <SearchableSelect
+            label="Sales Executive"
+            value={salesExecutive}
+            options={salesExecOptions.map((s) => ({ value: s, label: s }))}
+            onChange={setSalesExecutive}
+            placeholder="Select executive..."
+            allowCustom
+            addNewLabel="+ Add Employee in User Master"
+            onAddNew={() => {
+              setFormOpen(false);
+              navigateToMasterCreator('Account Master', 'USER_MASTER', 'USER_MASTER');
+            }}
+          />
           <Field label="Contact Person" value={contactPerson} onChange={setContactPerson} />
           {isCustomerOrLead && <Field label="Designation" value={designation} onChange={setDesignation} />}
           <Field label="Mobile No." value={mobile} onChange={setMobile} mono />
@@ -432,7 +454,19 @@ export const AccountMasterView: React.FC = () => {
           <Field label="Party Email" value={email} onChange={setEmail} type="email" />
           <Field label="Credit Days" value={creditDays} onChange={setCreditDays} type="number" />
           <SelectField label="Registration Type" value={registrationType} options={REGISTRATION_TYPES} onChange={setRegistrationType} />
-          <SelectField label="Currency" value={currency} options={currencyOptions} onChange={setCurrency} />
+          <SearchableSelect
+            label="Currency"
+            value={currency}
+            options={currencyOptions.map((c) => ({ value: c, label: c }))}
+            onChange={setCurrency}
+            placeholder="Select currency..."
+            allowCustom
+            addNewLabel="+ Add Currency in Configuration"
+            onAddNew={() => {
+              setFormOpen(false);
+              navigateToMasterCreator('Account Master', 'CONFIGURATION');
+            }}
+          />
         </div>
 
         {/* Party GSTIN + Verify Row */}
@@ -487,8 +521,22 @@ export const AccountMasterView: React.FC = () => {
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-[var(--gvpl-border)]">
-          <SelectField label="Country *" value={country} options={COUNTRIES} onChange={setCountry} />
-          <SelectField label="State *" value={state} options={INDIAN_STATES} onChange={setState} />
+          <SearchableSelect
+            label="Country *"
+            value={country}
+            options={COUNTRIES.map((c) => ({ value: c, label: c }))}
+            onChange={setCountry}
+            placeholder="Search country..."
+            allowCustom
+          />
+          <SearchableSelect
+            label="State *"
+            value={state}
+            options={INDIAN_STATES.map((s) => ({ value: s, label: s }))}
+            onChange={setState}
+            placeholder="Search state..."
+            allowCustom
+          />
           <Field label="City *" value={city} onChange={setCity} />
           <Field label="Pincode *" value={pincode} onChange={setPincode} mono />
         </div>
@@ -735,7 +783,19 @@ export const AccountMasterView: React.FC = () => {
           {canWrite && (
             <div className="pt-2 border-t border-[var(--gvpl-border)] space-y-2">
               <div className="grid grid-cols-3 gap-2">
-                <SelectField label="Process Stage" value={newProc.processName} options={[...ERP_CONSTANTS.PROCESS_STAGES]} onChange={(v) => setNewProc({ ...newProc, processName: v })} />
+                <SearchableSelect
+                  label="Process Stage"
+                  value={newProc.processName}
+                  options={processStageOptions.map((s) => ({ value: s, label: s }))}
+                  onChange={(v) => setNewProc({ ...newProc, processName: v })}
+                  placeholder="Search stage..."
+                  allowCustom
+                  addNewLabel="+ Add Process Stage"
+                  onAddNew={() => {
+                    setProcParty(null);
+                    navigateToMasterCreator('Account Master Vendor Process', 'PRODUCTION', 'PROCESS_MASTER');
+                  }}
+                />
                 <Field label="Rate (INR)" value={newProc.ratePerUnit} onChange={(v) => setNewProc({ ...newProc, ratePerUnit: v })} type="number" />
                 <SelectField label="Unit" value={newProc.unit} options={['NOS', 'KG', 'SET', 'LOT', 'HR']} onChange={(v) => setNewProc({ ...newProc, unit: v })} />
               </div>

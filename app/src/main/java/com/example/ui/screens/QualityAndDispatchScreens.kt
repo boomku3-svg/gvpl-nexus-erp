@@ -18,6 +18,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,7 +29,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ConfigMasterRecord
 import com.example.data.DispatchRecord
+import com.example.data.EmployeeRecord
+import com.example.data.ErpDestination
+import com.example.data.FinancialYearHelper
+import com.example.data.ItemRecord
+import com.example.data.PartyRecord
+import com.example.data.PrcRecord
 import com.example.data.QcRecord
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
@@ -36,11 +44,13 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
+import com.example.ui.components.SearchableOption
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
@@ -59,7 +69,13 @@ import com.example.viewmodel.ErpViewModel
 fun QualityNdtScreen(viewModel: ErpViewModel) {
     val context = LocalContext.current
     val qcList by viewModel.qcRecords.collectAsStateWithLifecycle()
+    val allQcRecords by viewModel.allQcRecords.collectAsStateWithLifecycle()
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
+    val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
+    val employees by viewModel.employees.collectAsStateWithLifecycle()
+    val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
+    val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
 
@@ -67,6 +83,31 @@ fun QualityNdtScreen(viewModel: ErpViewModel) {
     var searchQuery by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
     var editingQc by remember { mutableStateOf<QcRecord?>(null) }
+
+    LaunchedEffect(agentDraftAction, selectedFy, allPrcs, allQcRecords) {
+        val act = agentDraftAction ?: return@LaunchedEffect
+        if (act.type.equals("OPEN_QC", ignoreCase = true)) {
+            viewModel.consumeAgentDraftAction()
+            val reqPrc = act.payload["prcNo"].orEmpty().trim()
+            val matchedPrc = if (reqPrc.isNotBlank()) {
+                allPrcs.firstOrNull { it.prcNo.equals(reqPrc, ignoreCase = true) }
+                    ?: prcs.firstOrNull { it.prcNo.equals(reqPrc, ignoreCase = true) }
+            } else {
+                prcs.firstOrNull() ?: allPrcs.firstOrNull()
+            }
+            editingQc = QcRecord(
+                reportNo = FinancialYearHelper.nextFyScopedDocNo("QC", selectedFy, allQcRecords.map { it.reportNo }, 3),
+                inspectionDate = viewModel.todayStr(),
+                prcNo = matchedPrc?.prcNo ?: reqPrc,
+                batchNo = matchedPrc?.batchNo ?: "",
+                heatNo = matchedPrc?.heatNo ?: "",
+                productName = matchedPrc?.productName ?: "",
+                customerName = matchedPrc?.customerName ?: "",
+                inspectorName = session.member?.displayName ?: "QA Engineer"
+            )
+            showAdd = false
+        }
+    }
 
     val filtered = remember(qcList, categoryTab, searchQuery) {
         qcList.filter {
@@ -198,9 +239,10 @@ fun QualityNdtScreen(viewModel: ErpViewModel) {
     }
 
     if (showAdd || editingQc != null) {
-        val defaultPrc = prcs.firstOrNull()
+        val prcPool = if (prcs.isNotEmpty()) prcs else allPrcs
+        val defaultPrc = prcPool.firstOrNull()
         val base = editingQc ?: QcRecord(
-            reportNo = "QC/26-27/${101 + qcList.size}",
+            reportNo = FinancialYearHelper.nextFyScopedDocNo("QC", selectedFy, allQcRecords.map { it.reportNo }, 3),
             inspectionDate = viewModel.todayStr(),
             prcNo = defaultPrc?.prcNo ?: "",
             batchNo = defaultPrc?.batchNo ?: "",
@@ -211,7 +253,14 @@ fun QualityNdtScreen(viewModel: ErpViewModel) {
         )
         QcFormDialog(
             initial = base,
-            prcNos = prcs.map { it.prcNo },
+            prcs = prcPool,
+            employees = employees,
+            configMasters = configMasters,
+            onNavigateToCreator = { label, dest, sub ->
+                showAdd = false
+                editingQc = null
+                viewModel.navigateToMasterCreator(label, dest, sub)
+            },
             onDismiss = {
                 showAdd = false
                 editingQc = null
@@ -228,7 +277,10 @@ fun QualityNdtScreen(viewModel: ErpViewModel) {
 @Composable
 private fun QcFormDialog(
     initial: QcRecord,
-    prcNos: List<String>,
+    prcs: List<PrcRecord>,
+    employees: List<EmployeeRecord>,
+    configMasters: List<ConfigMasterRecord>,
+    onNavigateToCreator: (String, ErpDestination, String?) -> Unit,
     onDismiss: () -> Unit,
     onSave: (QcRecord) -> Unit
 ) {
@@ -252,6 +304,36 @@ private fun QcFormDialog(
     var inspector by remember { mutableStateOf(initial.inspectorName) }
     var result by remember { mutableStateOf(initial.result) }
     var remarks by remember { mutableStateOf(initial.remarks) }
+
+    val prcOptions = remember(prcs) {
+        prcs.filter { it.prcNo.isNotBlank() }.map { p ->
+            SearchableOption(
+                value = p.prcNo,
+                label = "${p.prcNo} — ${p.productName}",
+                sublabel = "Customer: ${p.customerName.ifBlank { "-" }} | Heat: ${p.heatNo.ifBlank { "-" }} | Batch: ${p.batchNo.ifBlank { "-" }}"
+            )
+        }
+    }
+    val inspectorOptions = remember(employees) {
+        employees.filter { it.active }.map { emp ->
+            SearchableOption(
+                value = emp.name,
+                label = emp.name,
+                sublabel = "${emp.empCode} | ${emp.department.ifBlank { emp.designation }}"
+            )
+        }.distinctBy { it.value.lowercase() }
+    }
+    val methodOptions = remember(configMasters) {
+        val defaults = listOf(
+            "HYDROSTATIC_SHELL", "HYDROSTATIC_SEAT", "PNEUMATIC_SEAT",
+            "RADIOGRAPHY", "MPI", "UT", "DP", "PMI",
+            "LINE_INSPECTION", "FINAL_INSPECTION"
+        )
+        val fromConfig = configMasters
+            .filter { it.status.equals("ACTIVE", ignoreCase = true) && it.masterType.equals("TEST_TYPE", ignoreCase = true) && it.name.isNotBlank() }
+            .map { it.name.trim() }
+        (fromConfig + defaults).distinct().map { SearchableOption(value = it, label = it) }
+    }
 
     ErpFormDialog(
         title = if (initial.id.isBlank()) "Log QC / NDT / Hydro Test" else "Edit QC Report ${initial.reportNo}",
@@ -289,11 +371,26 @@ private fun QcFormDialog(
             ErpTextField(date, { date = it }, "Test Date", modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (prcNos.isNotEmpty()) {
-                ErpDropdownField("PRC No.", prcNo, prcNos, { prcNo = it }, modifier = Modifier.weight(1f))
-            } else {
-                ErpTextField(prcNo, { prcNo = it }, "PRC No.", modifier = Modifier.weight(1f))
-            }
+            ErpSearchableDropdownField(
+                label = "PRC No.",
+                selectedValue = prcNo,
+                options = prcOptions,
+                onSelect = { chosen ->
+                    prcNo = chosen
+                    prcs.firstOrNull { it.prcNo.equals(chosen, ignoreCase = true) }?.let { matched ->
+                        if (matched.productName.isNotBlank()) productName = matched.productName
+                        if (matched.batchNo.isNotBlank()) batchNo = matched.batchNo
+                        if (matched.heatNo.isNotBlank()) heatNo = matched.heatNo
+                        if (matched.customerName.isNotBlank()) customerName = matched.customerName
+                    }
+                },
+                placeholder = "Search PRC...",
+                allowCustom = true,
+                addNewLabel = "Create PRC in Production",
+                onAddNew = { onNavigateToCreator("Production SOP Desk", ErpDestination.PRODUCTION, "SOP_DESK") },
+                modifier = Modifier.weight(1f),
+                testTag = "qc_prc_picker"
+            )
             ErpTextField(batchNo, { batchNo = it }, "Batch No.", modifier = Modifier.weight(1f))
         }
         ErpTextField(productName, { productName = it }, "Valve / Component *")
@@ -303,12 +400,17 @@ private fun QcFormDialog(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpDropdownField("Category", category, listOf("HYDRO_PNEUMATIC", "NDT", "FINAL_INSPECTION"), { category = it }, modifier = Modifier.weight(1f))
-            ErpDropdownField(
-                "Method",
-                method,
-                listOf("HYDROSTATIC_SHELL", "HYDROSTATIC_SEAT", "PNEUMATIC_SEAT", "RADIOGRAPHY", "MPI", "UT", "DP", "PMI", "LINE_INSPECTION", "FINAL_INSPECTION"),
-                { method = it },
-                modifier = Modifier.weight(1f)
+            ErpSearchableDropdownField(
+                label = "Method",
+                selectedValue = method,
+                options = methodOptions,
+                onSelect = { method = it },
+                placeholder = "Search test method...",
+                allowCustom = true,
+                addNewLabel = "Add Test Type",
+                onAddNew = { onNavigateToCreator("Test Types", ErpDestination.CONFIGURATION, "TEST_TYPE") },
+                modifier = Modifier.weight(1f),
+                testTag = "qc_method_picker"
             )
         }
         ErpTextField(standardSpec, { standardSpec = it }, "Standard Spec (API 598 / ASME B16.34)")
@@ -324,7 +426,18 @@ private fun QcFormDialog(
             ErpTextField(rejected, { rejected = it }, "Rej Qty", modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(inspector, { inspector = it }, "QA Inspector", modifier = Modifier.weight(1f))
+            ErpSearchableDropdownField(
+                label = "QA Inspector",
+                selectedValue = inspector,
+                options = inspectorOptions,
+                onSelect = { inspector = it },
+                placeholder = "Search employee...",
+                allowCustom = true,
+                addNewLabel = "Add Employee",
+                onAddNew = { onNavigateToCreator("User Master", ErpDestination.USER_MASTER, "USER_MASTER") },
+                modifier = Modifier.weight(1f),
+                testTag = "qc_inspector_picker"
+            )
             ErpDropdownField("Result", result, listOf("PASS", "HOLD", "FAIL"), { result = it }, modifier = Modifier.weight(0.8f))
         }
         ErpTextField(remarks, { remarks = it }, "Observations / Zero-Leakage Notes", singleLine = false, minLines = 2)
@@ -335,8 +448,13 @@ private fun QcFormDialog(
 fun PackingDispatchScreen(viewModel: ErpViewModel) {
     val context = LocalContext.current
     val dispatches by viewModel.dispatches.collectAsStateWithLifecycle()
+    val allDispatches by viewModel.allDispatches.collectAsStateWithLifecycle()
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
+    val parties by viewModel.parties.collectAsStateWithLifecycle()
+    val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
+    val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
+    val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
 
@@ -489,9 +607,10 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
     }
 
     if (showAdd || editingDsp != null) {
-        val defaultPrc = prcs.firstOrNull()
+        val prcPool = if (prcs.isNotEmpty()) prcs else allPrcs
+        val defaultPrc = prcPool.firstOrNull()
         val base = editingDsp ?: DispatchRecord(
-            dispatchNo = "DSP/26-27/${101 + dispatches.size}",
+            dispatchNo = FinancialYearHelper.nextFyScopedDocNo("DSP", selectedFy, allDispatches.map { it.dispatchNo }, 3),
             dispatchDate = viewModel.todayStr(),
             targetDate = viewModel.todayStr(),
             prcNo = defaultPrc?.prcNo ?: "",
@@ -500,7 +619,15 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
         )
         DispatchFormDialog(
             initial = base,
-            prcNos = prcs.map { it.prcNo },
+            prcs = prcPool,
+            parties = parties,
+            itemsList = itemsList,
+            configMasters = configMasters,
+            onNavigateToCreator = { label, dest, sub ->
+                showAdd = false
+                editingDsp = null
+                viewModel.navigateToMasterCreator(label, dest, sub)
+            },
             onDismiss = {
                 showAdd = false
                 editingDsp = null
@@ -517,7 +644,11 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
 @Composable
 private fun DispatchFormDialog(
     initial: DispatchRecord,
-    prcNos: List<String>,
+    prcs: List<PrcRecord>,
+    parties: List<PartyRecord>,
+    itemsList: List<ItemRecord>,
+    configMasters: List<ConfigMasterRecord>,
+    onNavigateToCreator: (String, ErpDestination, String?) -> Unit,
     onDismiss: () -> Unit,
     onSave: (DispatchRecord) -> Unit
 ) {
@@ -537,6 +668,48 @@ private fun DispatchFormDialog(
     var lrNo by remember { mutableStateOf(initial.lrNo) }
     var boxDetails by remember { mutableStateOf(initial.boxDetailsText) }
     var status by remember { mutableStateOf(initial.status) }
+
+    val customerOptions = remember(parties) {
+        parties.filter { it.partyType == "CUSTOMER" || it.partyType == "BOTH" || it.partyType.isBlank() }
+            .ifEmpty { parties }
+            .map { p ->
+                SearchableOption(
+                    value = p.companyName,
+                    label = p.companyName,
+                    sublabel = listOfNotNull(
+                        p.gstin.takeIf { it.isNotBlank() },
+                        p.city.takeIf { it.isNotBlank() }
+                    ).joinToString(" | ")
+                )
+            }
+            .distinctBy { it.value.lowercase() }
+    }
+    val prcOptions = remember(prcs) {
+        prcs.filter { it.prcNo.isNotBlank() }.map { p ->
+            SearchableOption(
+                value = p.prcNo,
+                label = "${p.prcNo} — ${p.productName}",
+                sublabel = "Customer: ${p.customerName.ifBlank { "-" }} | Qty: ${ErpFormatters.qty(p.qty)}"
+            )
+        }
+    }
+    val packingOptions = remember(itemsList) {
+        val preferred = itemsList.filter { it.itemType == "PACKING_MATERIAL" }
+        val others = itemsList.filter { it.itemType != "PACKING_MATERIAL" }
+        (preferred + others).map { item ->
+            SearchableOption(
+                value = item.itemName,
+                label = item.itemName,
+                sublabel = "${item.itemType} | Stock: ${ErpFormatters.qty(item.stockQty)} ${item.uom}"
+            )
+        }.distinctBy { it.value.lowercase() }
+    }
+    val transportOptions = remember(configMasters) {
+        configMasters
+            .filter { it.status.equals("ACTIVE", ignoreCase = true) && it.masterType.equals("TRANSPORT", ignoreCase = true) && it.name.isNotBlank() }
+            .map { SearchableOption(value = it.name, label = it.name, sublabel = it.code.ifBlank { it.subtitle }) }
+            .distinctBy { it.value.lowercase() }
+    }
 
     ErpFormDialog(
         title = if (initial.id.isBlank()) "Create Packing & Dispatch" else "Edit Dispatch ${initial.dispatchNo}",
@@ -573,16 +746,48 @@ private fun DispatchFormDialog(
             ErpTextField(date, { date = it }, "Dispatch Date", modifier = Modifier.weight(1f))
             ErpTextField(targetDate, { targetDate = it }, "Target Date", modifier = Modifier.weight(1f))
         }
-        ErpTextField(customer, { customer = it }, "Customer Name *")
+        ErpSearchableDropdownField(
+            label = "Customer Name *",
+            selectedValue = customer,
+            options = customerOptions,
+            onSelect = { customer = it },
+            placeholder = "Search customer...",
+            allowCustom = true,
+            addNewLabel = "Add Customer",
+            onAddNew = { onNavigateToCreator("Account Master (Customers)", ErpDestination.ACCOUNT_MASTER, "CUSTOMER") },
+            testTag = "dispatch_customer_picker"
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (prcNos.isNotEmpty()) {
-                ErpDropdownField("PRC No.", prcNo, prcNos, { prcNo = it }, modifier = Modifier.weight(1f))
-            } else {
-                ErpTextField(prcNo, { prcNo = it }, "PRC No.", modifier = Modifier.weight(1f))
-            }
+            ErpSearchableDropdownField(
+                label = "PRC No.",
+                selectedValue = prcNo,
+                options = prcOptions,
+                onSelect = { chosen ->
+                    prcNo = chosen
+                    prcs.firstOrNull { it.prcNo.equals(chosen, ignoreCase = true) }?.let { matched ->
+                        if (customer.isBlank() && matched.customerName.isNotBlank()) customer = matched.customerName
+                    }
+                },
+                placeholder = "Search PRC...",
+                allowCustom = true,
+                addNewLabel = "Create PRC",
+                onAddNew = { onNavigateToCreator("Production SOP Desk", ErpDestination.PRODUCTION, "SOP_DESK") },
+                modifier = Modifier.weight(1f),
+                testTag = "dispatch_prc_picker"
+            )
             ErpTextField(invoiceNo, { invoiceNo = it }, "Tax Invoice No.", modifier = Modifier.weight(1f))
         }
-        ErpTextField(packingMaterial, { packingMaterial = it }, "Packing Material (Crate / Box / End Caps)")
+        ErpSearchableDropdownField(
+            label = "Packing Material (Crate / Box / End Caps)",
+            selectedValue = packingMaterial,
+            options = packingOptions,
+            onSelect = { packingMaterial = it },
+            placeholder = "Search packing item...",
+            allowCustom = true,
+            addNewLabel = "Add Packing Material",
+            onAddNew = { onNavigateToCreator("Item Master (Packing Material)", ErpDestination.ITEM_MASTER, "PACKING_MATERIAL") },
+            testTag = "dispatch_packing_picker"
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(boxCount, { boxCount = it }, "Boxes", modifier = Modifier.weight(0.7f))
             ErpTextField(totalQty, { totalQty = it }, "Valve Qty", modifier = Modifier.weight(0.9f))
@@ -590,7 +795,18 @@ private fun DispatchFormDialog(
             ErpTextField(grossWt, { grossWt = it }, "Gross kg", modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(transport, { transport = it }, "Transporter", modifier = Modifier.weight(1f))
+            ErpSearchableDropdownField(
+                label = "Transporter",
+                selectedValue = transport,
+                options = transportOptions,
+                onSelect = { transport = it },
+                placeholder = "Search transporter...",
+                allowCustom = true,
+                addNewLabel = "Add Transport",
+                onAddNew = { onNavigateToCreator("Transport Master", ErpDestination.CONFIGURATION, "TRANSPORT") },
+                modifier = Modifier.weight(1f),
+                testTag = "dispatch_transport_picker"
+            )
             ErpTextField(vehicleNo, { vehicleNo = it }, "Vehicle No.", modifier = Modifier.weight(1f))
         }
         ErpTextField(lrNo, { lrNo = it }, "LR / Consignment No.")

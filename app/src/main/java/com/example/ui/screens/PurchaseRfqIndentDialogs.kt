@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ConfigMasterRecord
+import com.example.data.ErpDestination
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
@@ -51,6 +52,7 @@ import com.example.ui.theme.LocalGvplTheme
 fun PurchaseIndentDialog(
     initial: PurchaseDocRecord,
     itemsList: List<ItemRecord>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PurchaseDocRecord) -> Unit
 ) {
@@ -108,29 +110,29 @@ fun PurchaseIndentDialog(
             ErpTextField(docNo, { docNo = it }, "Indent No. *", modifier = Modifier.weight(1f))
             ErpTextField(docDate, { docDate = it }, "Indent Date *", modifier = Modifier.weight(1f))
         }
-        if (itemNames.isNotEmpty()) {
-            ErpSearchableDropdownField(
-                label = "Search Item Master (Live Stock)",
-                selectedValue = itemName,
-                options = remember(itemsList) {
-                    itemsList.sortedBy { it.itemName }.map { it ->
-                        SearchableOption(
-                            value = it.itemName,
-                            label = it.itemName,
-                            sublabel = listOf(it.itemCode, it.itemType.replace('_', ' '), it.materialGrade).filter { s -> s.isNotBlank() }.joinToString(" • "),
-                            badge = "${ErpFormatters.qty(it.stockQty)} ${it.uom}"
-                        )
-                    }
-                },
-                onSelect = { chosen ->
-                    itemName = chosen
-                    val rec = itemsList.firstOrNull { it.itemName.equals(chosen, ignoreCase = true) }
-                    if (rec != null && rec.uom.isNotBlank()) uom = rec.uom
-                },
-                allowCustom = true,
-                testTag = "indent_item_search_picker"
-            )
-        }
+        ErpSearchableDropdownField(
+            label = "Search Item Master (Live Stock)",
+            selectedValue = itemName,
+            options = remember(itemsList) {
+                itemsList.sortedBy { it.itemName }.map { it ->
+                    SearchableOption(
+                        value = it.itemName,
+                        label = it.itemName,
+                        sublabel = listOf(it.itemCode, it.itemType.replace('_', ' '), it.materialGrade).filter { s -> s.isNotBlank() }.joinToString(" • "),
+                        badge = "${ErpFormatters.qty(it.stockQty)} ${it.uom}"
+                    )
+                }
+            },
+            onSelect = { chosen ->
+                itemName = chosen
+                val rec = itemsList.firstOrNull { it.itemName.equals(chosen, ignoreCase = true) }
+                if (rec != null && rec.uom.isNotBlank()) uom = rec.uom
+            },
+            allowCustom = true,
+            addNewLabel = "+ Add Item in Item Master",
+            onAddNew = { onNavigateToCreator("Purchase Indent", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
+            testTag = "indent_item_search_picker"
+        )
         ErpTextField(itemName, { itemName = it }, "Item Description *")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(qty, { qty = it }, "Required Qty *", modifier = Modifier.weight(1f))
@@ -150,6 +152,7 @@ fun PurchaseRfqFormDialog(
     parties: List<PartyRecord>,
     itemsList: List<ItemRecord>,
     configMasters: List<ConfigMasterRecord>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PurchaseDocRecord) -> Unit
 ) {
@@ -210,29 +213,29 @@ fun PurchaseRfqFormDialog(
             ErpTextField(docNo, { docNo = it }, "Enquiry No. *", modifier = Modifier.weight(1f))
             ErpTextField(docDate, { docDate = it }, "Enquiry Date *", modifier = Modifier.weight(1f))
         }
-        if (suppliers.isNotEmpty()) {
-            ErpSearchableDropdownField(
-                label = "Search & Select Supplier",
-                selectedValue = partyName,
-                options = remember(parties) {
-                    parties.filter { it.partyType != "CUSTOMER" }.sortedBy { it.companyName }.map { p ->
-                        SearchableOption(
-                            value = p.companyName,
-                            label = p.companyName,
-                            sublabel = listOf(p.city, p.gstin).filter { it.isNotBlank() }.joinToString(" • "),
-                            badge = p.partyType
-                        )
-                    }
-                },
-                onSelect = { chosen ->
-                    partyName = chosen
-                    val p = parties.firstOrNull { it.companyName.equals(chosen, ignoreCase = true) }
-                    if (p != null && p.gstin.isNotBlank()) gstin = p.gstin
-                },
-                allowCustom = true,
-                testTag = "rfq_supplier_search_picker"
-            )
-        }
+        ErpSearchableDropdownField(
+            label = "Search & Select Supplier",
+            selectedValue = partyName,
+            options = remember(parties) {
+                parties.filter { it.partyType != "CUSTOMER" }.sortedBy { it.companyName }.map { p ->
+                    SearchableOption(
+                        value = p.companyName,
+                        label = p.companyName,
+                        sublabel = listOf(p.city, p.gstin).filter { it.isNotBlank() }.joinToString(" • "),
+                        badge = p.partyType
+                    )
+                }
+            },
+            onSelect = { chosen ->
+                partyName = chosen
+                val p = parties.firstOrNull { it.companyName.equals(chosen, ignoreCase = true) }
+                if (p != null && p.gstin.isNotBlank()) gstin = p.gstin
+            },
+            allowCustom = true,
+            addNewLabel = "+ Add Supplier in Account Master",
+            onAddNew = { onNavigateToCreator("Purchase Enquiry", ErpDestination.ACCOUNT_MASTER, "SUPPLIER") },
+            testTag = "rfq_supplier_search_picker"
+        )
         ErpTextField(partyName, { partyName = it }, "Supplier Name *")
         ErpTextField(indentRefNo, { indentRefNo = it }, "Linked Indent Ref No.")
 
@@ -317,6 +320,11 @@ fun PurchaseRfqFormDialog(
             initial = existing ?: PurchaseLineItem(id = "ln_${lines.size + 1}"),
             itemsList = itemsList,
             isRfqMode = true,
+            configMasters = configMasters,
+            onNavigateToCreator = { label, dest, sub ->
+                showLineEditor = false
+                onNavigateToCreator(label, dest, sub)
+            },
             onDismiss = { showLineEditor = false },
             onSave = { savedLine ->
                 val idx = editingLineIndex
@@ -334,6 +342,10 @@ fun PurchaseRfqFormDialog(
         PurchaseTermsDialog(
             initialTerms = termsText,
             configMasters = configMasters,
+            onNavigateToCreator = { label, dest, sub ->
+                showTermsEditor = false
+                onNavigateToCreator(label, dest, sub)
+            },
             onDismiss = { showTermsEditor = false },
             onApply = {
                 termsText = it

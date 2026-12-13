@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.EmployeeRecord
+import com.example.data.ErpDestination
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
@@ -111,6 +112,7 @@ fun StoreGrnDialog(
     parties: List<PartyRecord>,
     itemsList: List<ItemRecord>,
     locations: List<StoreTxnRecord>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (StoreTxnRecord) -> Unit
 ) {
@@ -155,9 +157,18 @@ fun StoreGrnDialog(
             SearchableOption(value = it.companyName, label = it.companyName, sublabel = "${it.partyType} • ${it.city}")
         }
     }
-    val rackOptions = remember(locations) {
+    val rackSearchOptions = remember(locations) {
         val base = locations.mapNotNull { it.rack.takeIf(String::isNotBlank) }.distinct()
-        if (base.isEmpty()) listOf("RM A-1", "MS-A1", "TC-01") else base
+        val list = if (base.isEmpty()) listOf("RM A-1", "MS-A1", "TC-01") else base
+        list.map { r ->
+            val loc = locations.firstOrNull { it.rack.equals(r, true) }
+            SearchableOption(
+                value = r,
+                label = r,
+                sublabel = loc?.let { "${it.itemName} • ${it.location}" } ?: "Default Store Rack",
+                badge = if (loc?.finalStore == true) "FINAL" else "STORE"
+            )
+        }
     }
 
     ErpFormDialog(
@@ -225,6 +236,8 @@ fun StoreGrnDialog(
             options = partyOptions,
             onSelect = { partyName = it },
             allowCustom = true,
+            addNewLabel = "+ Add Supplier / Party",
+            onAddNew = { onNavigateToCreator("GRN", ErpDestination.ACCOUNT_MASTER, "SUPPLIER") },
             testTag = "grn_party_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -243,6 +256,8 @@ fun StoreGrnDialog(
                 }
             },
             allowCustom = true,
+            addNewLabel = "+ Add Item in Item Master",
+            onAddNew = { onNavigateToCreator("GRN", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
             testTag = "grn_item_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -251,7 +266,17 @@ fun StoreGrnDialog(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(heatBatchNo, { heatBatchNo = it }, "Batch / Heat No.", modifier = Modifier.weight(1f))
-            ErpDropdownField("Rack / Location", rack, rackOptions, { rack = it }, modifier = Modifier.weight(1f))
+            ErpSearchableDropdownField(
+                label = "Rack / Location",
+                selectedValue = rack,
+                options = rackSearchOptions,
+                onSelect = { rack = it },
+                allowCustom = true,
+                addNewLabel = "+ Add Store Location",
+                onAddNew = { onNavigateToCreator("GRN", ErpDestination.STORE, "STORE_LOCATION") },
+                modifier = Modifier.weight(1f),
+                testTag = "grn_rack_picker"
+            )
         }
         ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
     }
@@ -266,6 +291,8 @@ fun StoreIssueDialog(
     itemsList: List<ItemRecord>,
     employees: List<EmployeeRecord>,
     txns: List<StoreTxnRecord>,
+    prcs: List<PrcRecord> = emptyList(),
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (StoreTxnRecord) -> Unit
 ) {
@@ -294,6 +321,16 @@ fun StoreIssueDialog(
     val empOptions = remember(employees) {
         employees.sortedBy { it.name }.map {
             SearchableOption(value = it.name, label = it.name, sublabel = "${it.department} • ${it.designation}")
+        }
+    }
+    val prcOptions = remember(prcs) {
+        prcs.sortedByDescending { it.prcNo }.map { p ->
+            SearchableOption(
+                value = p.prcNo,
+                label = "${p.prcNo} • ${p.productName}",
+                sublabel = "${p.customerName} • ${p.currentStage}",
+                badge = "${ErpFormatters.qty(p.qty)} NOS"
+            )
         }
     }
     val batchRows = remember(itemName, txns) { StoreCatalog.computeBatchStockForItem(itemName, txns) }
@@ -332,7 +369,22 @@ fun StoreIssueDialog(
             ErpTextField(txnDate, { txnDate = it }, "Date *", modifier = Modifier.weight(1f))
         }
         if (mode == "RM_ISSUE") {
-            ErpTextField(prcNo, { prcNo = it }, "PRC No. (Production Link)")
+            ErpSearchableDropdownField(
+                label = "PRC No. (Production Link)",
+                selectedValue = prcNo,
+                options = prcOptions,
+                onSelect = { chosen ->
+                    prcNo = chosen
+                    prcs.firstOrNull { it.prcNo.equals(chosen, true) }?.let { rec ->
+                        if (itemName.isBlank() && rec.productName.isNotBlank()) itemName = rec.productName
+                        if (qty.isBlank() && rec.qty > 0.0) qty = rec.qty.toString()
+                    }
+                },
+                allowCustom = true,
+                addNewLabel = "+ Create PRC in Production",
+                onAddNew = { onNavigateToCreator("Material Issue", ErpDestination.PRODUCTION, "SOP_DESK") },
+                testTag = "issue_prc_picker"
+            )
         }
         ErpSearchableDropdownField(
             label = "Search Item to Issue *",
@@ -340,6 +392,8 @@ fun StoreIssueDialog(
             options = itemOptions,
             onSelect = { itemName = it },
             allowCustom = true,
+            addNewLabel = "+ Add Item in Item Master",
+            onAddNew = { onNavigateToCreator("Material Issue", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
             testTag = "issue_item_picker"
         )
         if (batchRows.isNotEmpty()) {
@@ -383,6 +437,8 @@ fun StoreIssueDialog(
             options = empOptions,
             onSelect = { issuedTo = it },
             allowCustom = true,
+            addNewLabel = "+ Add Employee / Operator",
+            onAddNew = { onNavigateToCreator("Material Issue", ErpDestination.USER_MASTER, "USER_MASTER") },
             testTag = "issue_emp_picker"
         )
         Row(
@@ -455,6 +511,7 @@ fun StorePurchaseRequestDialog(
     nextIndentNo: String,
     today: String,
     itemsList: List<ItemRecord>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSaveIndent: (PurchaseDocRecord) -> Unit
 ) {
@@ -525,6 +582,8 @@ fun StorePurchaseRequestDialog(
                 itemsList.firstOrNull { it.itemName.equals(chosen, true) }?.uom?.takeIf(String::isNotBlank)?.let { uom = it }
             },
             allowCustom = true,
+            addNewLabel = "+ Add Item in Item Master",
+            onAddNew = { onNavigateToCreator("Purchase Request", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
             testTag = "pr_item_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -588,6 +647,7 @@ fun StoreSimpleEntryDialog(
     today: String,
     itemsList: List<ItemRecord>,
     parties: List<PartyRecord>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (StoreTxnRecord) -> Unit
 ) {
@@ -653,9 +713,27 @@ fun StoreSimpleEntryDialog(
             ErpTextField(txnDate, { txnDate = it }, "Date *", modifier = Modifier.weight(1f))
         }
         if (txnType == "OUT_CHALLAN") {
-            ErpSearchableDropdownField("Search Party / Vendor", partyName, partyOptions, { partyName = it }, allowCustom = true, testTag = "oc_party_picker")
+            ErpSearchableDropdownField(
+                label = "Search Party / Vendor",
+                selectedValue = partyName,
+                options = partyOptions,
+                onSelect = { partyName = it },
+                allowCustom = true,
+                addNewLabel = "+ Add Party / Vendor",
+                onAddNew = { onNavigateToCreator("Out Challan", ErpDestination.ACCOUNT_MASTER, "VENDOR") },
+                testTag = "oc_party_picker"
+            )
         }
-        ErpSearchableDropdownField("Search Item from Master *", itemName, itemOptions, { itemName = it }, allowCustom = true, testTag = "simple_item_picker")
+        ErpSearchableDropdownField(
+            label = "Search Item from Master *",
+            selectedValue = itemName,
+            options = itemOptions,
+            onSelect = { itemName = it },
+            allowCustom = true,
+            addNewLabel = "+ Add Item in Item Master",
+            onAddNew = { onNavigateToCreator("Store Entry", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
+            testTag = "simple_item_picker"
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(qty, { qty = it }, "Quantity *", modifier = Modifier.weight(1f))
             ErpTextField(heatBatchNo, { heatBatchNo = it }, "Batch / Heat No.", modifier = Modifier.weight(1f))

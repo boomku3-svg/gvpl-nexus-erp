@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,6 +55,8 @@ fun ErpSearchableDropdownField(
     modifier: Modifier = Modifier,
     placeholder: String = "Tap to search & select...",
     allowCustom: Boolean = false,
+    addNewLabel: String? = null,
+    onAddNew: (() -> Unit)? = null,
     testTag: String = "searchable_picker"
 ) {
     val t = LocalGvplTheme.current
@@ -131,7 +133,7 @@ fun ErpSearchableDropdownField(
                 border = BorderStroke(1.dp, t.border),
                 modifier = Modifier
                     .fillMaxWidth(0.94f)
-                    .heightIn(max = 560.dp)
+                    .heightIn(max = 580.dp)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
@@ -169,13 +171,64 @@ fun ErpSearchableDropdownField(
                         )
                     )
 
+                    if (!addNewLabel.isNullOrBlank() && onAddNew != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            onClick = {
+                                pickerOpen = false
+                                onAddNew()
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = t.accentContainer,
+                            border = BorderStroke(1.dp, t.accentBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("${testTag}_add_new_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = GvplIcons.Plus,
+                                        contentDescription = addNewLabel,
+                                        tint = t.accentPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = addNewLabel,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = t.accentPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = GvplIcons.ChevronRight,
+                                    contentDescription = "Open creator",
+                                    tint = t.accentPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(8.dp))
 
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(max = 380.dp),
+                            .heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         if (allowCustom && query.isNotBlank() && filtered.none { it.value.equals(query.trim(), true) }) {
@@ -203,7 +256,7 @@ fun ErpSearchableDropdownField(
                             }
                         }
 
-                        items(filtered.take(120), key = { "${it.value}_${it.sublabel}" }) { opt ->
+                        itemsIndexed(filtered.take(120), key = { idx, it -> "${idx}_${it.value}_${it.sublabel}" }) { _, opt ->
                             val isSelected = opt.value.equals(selectedValue, ignoreCase = true)
                             Column(
                                 modifier = Modifier
@@ -249,12 +302,26 @@ fun ErpSearchableDropdownField(
 
                         if (filtered.isEmpty() && !allowCustom) {
                             item {
-                                Text(
-                                    text = "No matching records found.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = t.textMeta,
-                                    modifier = Modifier.padding(16.dp)
-                                )
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "No matching records found.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = t.textMeta
+                                    )
+                                    if (!addNewLabel.isNullOrBlank() && onAddNew != null) {
+                                        TextButton(
+                                            onClick = {
+                                                pickerOpen = false
+                                                onAddNew()
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(GvplIcons.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.size(6.dp))
+                                            Text(addNewLabel)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

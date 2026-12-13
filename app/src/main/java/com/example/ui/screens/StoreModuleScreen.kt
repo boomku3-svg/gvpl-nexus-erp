@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ErpDestination
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.ItemRecord
 import com.example.data.PrcRecord
@@ -67,19 +69,38 @@ fun StoreModuleScreen(
     val t = LocalGvplTheme.current
     val context = LocalContext.current
     val txns by viewModel.storeTxns.collectAsStateWithLifecycle()
+    val allTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
     val purchaseDocs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
+    val allPurchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
+    val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
 
     var section by remember { mutableStateOf("STOCK_REGISTER") }
     var search by remember { mutableStateOf("") }
     var grnSubTab by remember { mutableStateOf("COMPLETED") }
     var rmSubTab by remember { mutableStateOf("ISSUED") }
     var inspSubTab by remember { mutableStateOf("PENDING") }
+
+    LaunchedEffect(pendingSubSection) {
+        val sub = pendingSubSection ?: return@LaunchedEffect
+        viewModel.consumePendingSubSection()
+        val norm = sub.uppercase()
+        if (norm == "PENDING_PO") {
+            section = "GRN"
+            grnSubTab = "PENDING_PO"
+            search = ""
+        } else if (StoreCatalog.STORE_SECTIONS.any { it.first.equals(norm, true) }) {
+            section = norm
+            search = ""
+        }
+    }
 
     // Dialog states
     var showLocDialog by remember { mutableStateOf(false) }
@@ -313,8 +334,8 @@ fun StoreModuleScreen(
                                     Text("${g.partyName} • Batch: ${g.heatBatchNo.ifBlank { "-" }} • Qty: ${ErpFormatters.qty(g.qty)} ${g.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                 }
                                 if (session.isAdmin) {
-                                    IconButton(onClick = { viewModel.deleteRecord("store_transactions", g.id, g.docNo) }) {
-                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete GRN", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                                    IconButton(onClick = { viewModel.deleteStoreTxnWithReversal(g) }) {
+                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete GRN & Reverse Stock", tint = MutedCrimson, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -459,24 +480,28 @@ fun StoreModuleScreen(
     if (showLocDialog) {
         StoreLocationDialog(
             initial = editingLoc,
-            nextDocNo = StoreCatalog.nextStoreDocNo(txns, "STORE_LOCATION"),
+            nextDocNo = StoreCatalog.nextStoreDocNo(allTxns, "STORE_LOCATION"),
             today = viewModel.todayStr(),
             onDismiss = { showLocDialog = false },
             onSave = { viewModel.saveStoreTxn(it); showLocDialog = false }
         )
     }
     historyItem?.let { item ->
-        ItemHistoryDialog(item = item, txns = txns, onDismiss = { historyItem = null })
+        ItemHistoryDialog(item = item, txns = allTxns, onDismiss = { historyItem = null })
     }
     if (showGrnDialog) {
         StoreGrnDialog(
             editing = editingGrn,
             fromPo = grnFromPo,
-            nextDocNo = StoreCatalog.nextStoreDocNo(txns, "GRN"),
+            nextDocNo = StoreCatalog.nextStoreDocNo(allTxns, "GRN"),
             today = viewModel.todayStr(),
             parties = parties,
             itemsList = itemsList,
             locations = locations,
+            onNavigateToCreator = { label, dest, sub ->
+                showGrnDialog = false
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
+            },
             onDismiss = { showGrnDialog = false },
             onSave = { viewModel.saveStoreTxn(it); showGrnDialog = false }
         )
@@ -485,11 +510,16 @@ fun StoreModuleScreen(
         StoreIssueDialog(
             mode = mode,
             forPrc = issueForPrc,
-            nextDocNo = StoreCatalog.nextStoreDocNo(txns, mode),
+            nextDocNo = StoreCatalog.nextStoreDocNo(allTxns, mode),
             today = viewModel.todayStr(),
             itemsList = itemsList,
             employees = employees,
-            txns = txns,
+            txns = allTxns,
+            prcs = allPrcs,
+            onNavigateToCreator = { label, dest, sub ->
+                showIssueMode = null
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
+            },
             onDismiss = { showIssueMode = null },
             onSave = { viewModel.saveStoreTxn(it); showIssueMode = null }
         )
@@ -510,9 +540,13 @@ fun StoreModuleScreen(
     }
     if (showPrDialog) {
         StorePurchaseRequestDialog(
-            nextIndentNo = GvplPurchaseCatalog.nextPurchaseDocNo(purchaseDocs, "INDENT", "26-27"),
+            nextIndentNo = GvplPurchaseCatalog.nextPurchaseDocNo(allPurchaseDocs, "INDENT", selectedFy),
             today = viewModel.todayStr(),
             itemsList = itemsList,
+            onNavigateToCreator = { label, dest, sub ->
+                showPrDialog = false
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
+            },
             onDismiss = { showPrDialog = false },
             onSaveIndent = { viewModel.savePurchaseDoc(it); showPrDialog = false }
         )
@@ -520,7 +554,7 @@ fun StoreModuleScreen(
     verifyItem?.let { item ->
         StoreVerifyDialog(
             item = item,
-            nextDocNo = StoreCatalog.nextStoreDocNo(txns, "STOCK_VERIFICATION"),
+            nextDocNo = StoreCatalog.nextStoreDocNo(allTxns, "STOCK_VERIFICATION"),
             today = viewModel.todayStr(),
             onDismiss = { verifyItem = null },
             onConfirm = { viewModel.saveStoreTxn(it); verifyItem = null }
@@ -529,10 +563,14 @@ fun StoreModuleScreen(
     simpleEntryType?.let { type ->
         StoreSimpleEntryDialog(
             txnType = type,
-            nextDocNo = StoreCatalog.nextStoreDocNo(txns, type),
+            nextDocNo = StoreCatalog.nextStoreDocNo(allTxns, type),
             today = viewModel.todayStr(),
             itemsList = itemsList,
             parties = parties,
+            onNavigateToCreator = { label, dest, sub ->
+                simpleEntryType = null
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
+            },
             onDismiss = { simpleEntryType = null },
             onSave = { viewModel.saveStoreTxn(it); simpleEntryType = null }
         )

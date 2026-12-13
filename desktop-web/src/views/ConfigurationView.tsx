@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Edit2, Save, Sparkles, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { COUNTRIES, DEFAULT_COMPANY_INFO, INDIAN_STATES } from '../data/gvplCatalogs';
 import { exportToCsv } from '../lib/csv';
 import { FIRESTORE_COLLECTIONS, type ConfigMasterRecord } from '../types/erp';
@@ -146,8 +147,23 @@ export const ConfigurationView: React.FC = () => {
 
   const handleSaveConfig = async () => {
     if (savingConfig) return;
-    if (!name.trim()) {
+    const trimmedCode = code.trim();
+    const trimmedName = name.trim();
+    if (!trimmedName) {
       const msg = 'Name / Title is required.';
+      setConfigError(msg);
+      notify(msg, 'error');
+      return;
+    }
+    const existingInTab = configMasters.filter((c) => c.masterType === tab && c.id !== editing?.id);
+    if (trimmedCode && existingInTab.some((c) => c.code.trim().toLowerCase() === trimmedCode.toLowerCase())) {
+      const msg = `Duplicate code "${trimmedCode}" already exists in ${activeTabLabel}.`;
+      setConfigError(msg);
+      notify(msg, 'error');
+      return;
+    }
+    if (existingInTab.some((c) => c.name.trim().toLowerCase() === trimmedName.toLowerCase())) {
+      const msg = `Duplicate entry "${trimmedName}" already exists in ${activeTabLabel}.`;
       setConfigError(msg);
       notify(msg, 'error');
       return;
@@ -157,8 +173,8 @@ export const ConfigurationView: React.FC = () => {
     try {
       const payload = {
         masterType: tab,
-        code: code.trim(),
-        name: name.trim(),
+        code: trimmedCode,
+        name: trimmedName,
         subtitle: subtitle.trim(),
         category: category.trim(),
         status,
@@ -429,8 +445,20 @@ export const ConfigurationView: React.FC = () => {
             <div className="space-y-3 p-4 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
               <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-accent)]">Registered / Billing Address</h3>
               <div className="grid grid-cols-2 gap-2.5">
-                <SelectField label="Country" value={ci.country} options={COUNTRIES} onChange={(v) => setCi({ ...ci, country: v })} />
-                <SelectField label="State" value={ci.state} options={INDIAN_STATES} onChange={(v) => setCi({ ...ci, state: v })} />
+                <SearchableSelect
+                  label="Country"
+                  value={ci.country}
+                  options={COUNTRIES.map((c) => ({ value: c, label: c }))}
+                  onChange={(v) => setCi({ ...ci, country: v })}
+                  allowCustom
+                />
+                <SearchableSelect
+                  label="State"
+                  value={ci.state}
+                  options={INDIAN_STATES.map((s) => ({ value: s, label: s }))}
+                  onChange={(v) => setCi({ ...ci, state: v })}
+                  allowCustom
+                />
                 <Field label="City" value={ci.city} onChange={(v) => setCi({ ...ci, city: v })} />
                 <Field label="Pincode" value={ci.pincode} onChange={(v) => setCi({ ...ci, pincode: v })} mono />
               </div>
@@ -458,8 +486,20 @@ export const ConfigurationView: React.FC = () => {
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
-                <SelectField label="Delivery Country" value={ci.deliveryCountry} options={COUNTRIES} onChange={(v) => setCi({ ...ci, deliveryCountry: v })} />
-                <SelectField label="Delivery State" value={ci.deliveryState} options={INDIAN_STATES} onChange={(v) => setCi({ ...ci, deliveryState: v })} />
+                <SearchableSelect
+                  label="Delivery Country"
+                  value={ci.deliveryCountry}
+                  options={COUNTRIES.map((c) => ({ value: c, label: c }))}
+                  onChange={(v) => setCi({ ...ci, deliveryCountry: v })}
+                  allowCustom
+                />
+                <SearchableSelect
+                  label="Delivery State"
+                  value={ci.deliveryState}
+                  options={INDIAN_STATES.map((s) => ({ value: s, label: s }))}
+                  onChange={(v) => setCi({ ...ci, deliveryState: v })}
+                  allowCustom
+                />
                 <Field label="Delivery City" value={ci.deliveryCity} onChange={(v) => setCi({ ...ci, deliveryCity: v })} />
                 <Field label="Delivery Pincode" value={ci.deliveryPincode} onChange={(v) => setCi({ ...ci, deliveryPincode: v })} mono />
               </div>
@@ -594,7 +634,16 @@ export const ConfigurationView: React.FC = () => {
           )}
           {tab === 'GROUP' && (
             <>
-              <Field label="Parent Group" value={parentGroup} onChange={setParentGroup} />
+              <SearchableSelect
+                label="Parent Group"
+                value={parentGroup}
+                options={configMasters
+                  .filter((c) => c.masterType === 'GROUP' && c.id !== editing?.id)
+                  .map((g) => ({ value: g.name, label: g.name, sublabel: g.nature || undefined }))}
+                onChange={setParentGroup}
+                allowCustom
+                placeholder="Search or enter parent group..."
+              />
               <SelectField label="Nature" value={nature} options={['Assets', 'Liabilities', 'Income', 'Expenses']} onChange={setNature} />
               <SelectField label="Effect In" value={effectIn} options={['Balance Sheet', 'Trading Account', 'Profit & Loss']} onChange={setEffectIn} />
             </>

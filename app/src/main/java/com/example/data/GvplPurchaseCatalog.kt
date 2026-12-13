@@ -310,15 +310,12 @@ object GvplPurchaseCatalog {
             "RFQ" -> "ENQ"
             else -> "IND"
         }
-        val fy = financialYear.trim().ifBlank { "26-27" }
-        val numRegex = Regex("(\\d+)\\s*$")
-        var maxNum = 0
-        docs.filter { it.docType == docType }.forEach { d ->
-            val m = numRegex.find(d.docNo)
-            val v = m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-            if (v > maxNum) maxNum = v
-        }
-        return "$prefix/$fy/${maxNum + 1}"
+        val fy = financialYear.trim().ifBlank { FinancialYearHelper.computeIndianFy() }
+        return FinancialYearHelper.nextFyScopedDocNo(
+            prefix = prefix,
+            fy = fy,
+            existingDocNos = docs.filter { it.docType == docType }.map { it.docNo }
+        )
     }
 
     fun formatDateDmy(raw: String?): String {

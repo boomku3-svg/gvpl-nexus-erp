@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +67,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
+    val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
 
     var selectedSection by remember { mutableStateOf(UserMasterSection.USER_MASTER) }
     var searchQuery by remember { mutableStateOf("") }
@@ -78,6 +80,15 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
     var editingMember by remember { mutableStateOf<WorkspaceMember?>(null) }
     var showAddHrConfig by remember { mutableStateOf(false) }
     var editingHrConfig by remember { mutableStateOf<ConfigMasterRecord?>(null) }
+
+    LaunchedEffect(pendingSubSection) {
+        val sub = pendingSubSection ?: return@LaunchedEffect
+        viewModel.consumePendingSubSection()
+        UserMasterSection.entries.firstOrNull { it.name.equals(sub, ignoreCase = true) }?.let {
+            selectedSection = it
+            searchQuery = ""
+        }
+    }
 
     val categories = remember(configMasters) { configMasters.filter { it.masterType == "USER_CATEGORY" } }
     val departments = remember(configMasters) { configMasters.filter { it.masterType == "DEPARTMENT" } }
@@ -601,6 +612,11 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
             initial = base,
             configMasters = configMasters,
             members = members,
+            onNavigateToCreator = { label, dest, sub ->
+                showAddEmp = false
+                editingEmp = null
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = selectedSection.name)
+            },
             onDismiss = {
                 showAddEmp = false
                 editingEmp = null

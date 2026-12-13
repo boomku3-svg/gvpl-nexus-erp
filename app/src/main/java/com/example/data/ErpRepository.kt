@@ -86,7 +86,7 @@ class ErpRepository(private val db: FirebaseFirestore) {
                         mapOf(
                             "name" to "Ghanshyam Valves Private Limited",
                             "companyCode" to "GVPL",
-                            "financialYear" to "26-27",
+                            "financialYear" to FinancialYearHelper.computeIndianFy(),
                             "ownerUid" to uid,
                             "memberUids" to currentMembers,
                             "seeded" to false,
@@ -310,6 +310,69 @@ class ErpRepository(private val db: FirebaseFirestore) {
     fun observeMachineDowntime(): Flow<List<MachineDowntimeRecord>> = observeScopedCollection("machine_downtime", MachineDowntimeRecord::class.java)
     fun observeAuditLogs(): Flow<List<AuditLogRecord>> = observeScopedCollection("audit_logs", AuditLogRecord::class.java)
     fun observeTeamMessages(): Flow<List<TeamMessageRecord>> = observeScopedCollection("team_messages", TeamMessageRecord::class.java)
+
+    fun observeSharedAiConfig(): Flow<SharedAiConfig?> = flow {
+        val uid = requireUserId()
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/main"
+        emitAll(
+            workspaceRef.collection("ai_config").document("main").snapshots()
+                .map { snap -> snap.toObject(SharedAiConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    val toLog = fsError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    emit(null)
+                }
+        )
+    }
+
+    suspend fun saveSharedAiConfig(config: SharedAiConfig, updatedByName: String): Result<String> {
+        val merged = config.copy(updatedByName = updatedByName.take(120))
+        val updates = mapOf(
+            "sharedApiKey" to merged.sharedApiKey.take(256),
+            "defaultModel" to merged.defaultModel.ifBlank { ErpConstants.AI_MODELS.first() },
+            "workspaceKeyEnabled" to merged.workspaceKeyEnabled,
+            "aiAgentEnabled" to merged.aiAgentEnabled,
+            "legacyFeatureFlags" to merged.legacyFeatureFlags.toMap(),
+            "updatedByName" to merged.updatedByName
+        )
+        return saveDocument("ai_config", "main", { u, m -> merged.toCreateMap(u, m) }, updates)
+    }
+
+    suspend fun applyDiagnosticPatchesBatch(patches: List<DiagnosticPatch>): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/autofix"
+        return try {
+            requireUserId()
+            val members = getActiveMemberUids()
+            if (patches.isEmpty()) return Result.success(0)
+            patches.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { patch ->
+                    val ref = workspaceRef.collection(patch.collectionName).document(patch.docId)
+                    val safeFields = patch.fields.toMutableMap().apply {
+                        remove("id")
+                        remove("createdAt")
+                        remove("createdBy")
+                        put("memberUids", members)
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
+                    batch.update(ref, safeFields)
+                }
+                batch.commit().await()
+            }
+            Result.success(patches.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
 
     suspend fun updateMyOnlinePresence(isOnline: Boolean) {
         try {

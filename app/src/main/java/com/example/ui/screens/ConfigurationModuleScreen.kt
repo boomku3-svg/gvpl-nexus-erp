@@ -75,10 +75,28 @@ fun ConfigurationModuleScreen(viewModel: ErpViewModel) {
     val masters by viewModel.configMasters.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
+    val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
 
     var sectionGroup by remember { mutableStateOf("CONFIG") }
     var activePrimaryKey by remember { mutableStateOf("COMPANY_INFO") }
     var activePlantKey by remember { mutableStateOf("ITEM_CATEGORY") }
+
+    LaunchedEffect(pendingSubSection) {
+        val sub = pendingSubSection ?: return@LaunchedEffect
+        viewModel.consumePendingSubSection()
+        val plantKeys = GvplConfigCatalog.PLANT_MASTER_SECTIONS.map { it.first }
+        val primaryKeys = GvplConfigCatalog.PRIMARY_CONFIG_SECTIONS.map { it.first }
+        when {
+            sub in plantKeys -> {
+                sectionGroup = "PLANT"
+                activePlantKey = sub
+            }
+            sub in primaryKeys -> {
+                sectionGroup = "CONFIG"
+                activePrimaryKey = sub
+            }
+        }
+    }
 
     val activeKey = if (sectionGroup == "CONFIG") activePrimaryKey else activePlantKey
 

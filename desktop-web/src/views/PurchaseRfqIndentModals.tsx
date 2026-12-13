@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Edit2, FileText, Plus, Trash2 } from 'lucide-react';
+import { Check, Edit2, FileText, Plus, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
   Field,
@@ -28,12 +28,21 @@ import {
 import { FIRESTORE_COLLECTIONS, type PurchaseDocRecord } from '../types/erp';
 
 // ---------------- 1. PURCHASE INDENT MODAL ----------------
+export interface IndentPrefillDraft {
+  itemType?: string;
+  itemName?: string;
+  qty?: number;
+  uom?: string;
+  remark?: string;
+}
+
 export const PurchaseIndentModal: React.FC<{
   open: boolean;
   editing: PurchaseDocRecord | null;
+  prefill?: IndentPrefillDraft | null;
   onClose: () => void;
-}> = ({ open, editing, onClose }) => {
-  const { purchaseDocs, items, financialYear, currentMember, user, saveRecord, notify } = useErp();
+}> = ({ open, editing, prefill, onClose }) => {
+  const { allPurchaseDocs, items, financialYear, currentMember, user, saveRecord, navigateToMasterCreator, notify } = useErp();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,16 +69,16 @@ export const PurchaseIndentModal: React.FC<{
       setDeliveryDate(toIsoInputDate(editing.deliveryDate) || '');
       setRemark(editing.remark || '');
     } else {
-      setDocNo(nextPurchaseDocNo(purchaseDocs, 'INDENT', financialYear));
+      setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear));
       setDocDate(todayIsoDate());
-      setItemType('Raw Material');
-      setItemName('');
-      setUom('NOS');
-      setReqQty('10');
+      setItemType(prefill?.itemType || 'Raw Material');
+      setItemName(prefill?.itemName || '');
+      setUom(prefill?.uom || 'NOS');
+      setReqQty(String(prefill?.qty && prefill.qty > 0 ? prefill.qty : 10));
       setDeliveryDate(todayIsoDate());
-      setRemark('');
+      setRemark(prefill?.remark || '');
     }
-  }, [open, editing, financialYear]);
+  }, [open, editing, prefill, financialYear]);
 
   const handleSave = async () => {
     if (saving) return;
@@ -198,6 +207,11 @@ export const PurchaseIndentModal: React.FC<{
           placeholder="Search & select item..."
           searchPlaceholder="Type item name, size, code, or grade..."
           allowCustom
+          addNewLabel="+ Add Item to Master"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Purchase Indent Form', 'ITEM_MASTER', 'RAW_MATERIAL');
+          }}
         />
         <SelectField label="Unit *" value={uom} options={[...PURCHASE_UOM_OPTIONS]} onChange={setUom} />
         <Field label="Req. Qty *" value={reqQty} onChange={setReqQty} type="number" />
@@ -221,7 +235,19 @@ export const PurchaseRfqFormModal: React.FC<{
   prefill?: RfqPrefillDraft | null;
   onClose: () => void;
 }> = ({ open, editing, prefill, onClose }) => {
-  const { purchaseDocs, parties, items, configMasters, financialYear, currentMember, user, saveRecord, notify } = useErp();
+  const {
+    purchaseDocs,
+    allPurchaseDocs,
+    parties,
+    items,
+    configMasters,
+    financialYear,
+    currentMember,
+    user,
+    saveRecord,
+    navigateToMasterCreator,
+    notify,
+  } = useErp();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -259,7 +285,7 @@ export const PurchaseRfqFormModal: React.FC<{
       setTermsText(editing.termsText || '');
       setLines(parsePurchaseLineItems(editing));
     } else if (prefill) {
-      setDocNo(nextPurchaseDocNo(purchaseDocs, 'RFQ', financialYear));
+      setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'RFQ', financialYear));
       setDocDate(todayIsoDate());
       setSupplierName('');
       setIndentRefNo(prefill.indentRefNo || '');
@@ -267,7 +293,7 @@ export const PurchaseRfqFormModal: React.FC<{
       setTermsText(getDefaultPurchaseTerms(configMasters));
       setLines(prefill.lines);
     } else {
-      setDocNo(nextPurchaseDocNo(purchaseDocs, 'RFQ', financialYear));
+      setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'RFQ', financialYear));
       setDocDate(todayIsoDate());
       setSupplierName('');
       setIndentRefNo('');
@@ -443,7 +469,9 @@ export const PurchaseRfqFormModal: React.FC<{
               }}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-cyan-600 text-white hover:bg-cyan-700"
             >
-              <FileText className="w-3.5 h-3.5" /> Terms &amp; Conditions {termsText.trim() ? '✓' : ''}
+              <FileText className="w-3.5 h-3.5" />
+              <span>Terms &amp; Conditions</span>
+              {termsText.trim() ? <Check className="w-3.5 h-3.5 text-emerald-200" /> : null}
             </button>
             <div className="flex gap-2">
               <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
@@ -473,6 +501,11 @@ export const PurchaseRfqFormModal: React.FC<{
             placeholder="Search & select Supplier..."
             searchPlaceholder="Search supplier name, city, GSTIN..."
             allowCustom
+            addNewLabel="+ Add Supplier"
+            onAddNew={() => {
+              onClose();
+              navigateToMasterCreator('Purchase RFQ Form', 'ACCOUNT_MASTER');
+            }}
           />
         </div>
 
@@ -579,6 +612,12 @@ export const PurchaseRfqFormModal: React.FC<{
             placeholder="Search & select Item..."
             searchPlaceholder="Type item name, code, or grade..."
             allowCustom
+            addNewLabel="+ Add Item to Master"
+            onAddNew={() => {
+              setItemOpen(false);
+              onClose();
+              navigateToMasterCreator('Purchase RFQ Item', 'ITEM_MASTER', 'RAW_MATERIAL');
+            }}
           />
           <SelectField label="Unit *" value={lnUom} options={[...PURCHASE_UOM_OPTIONS]} onChange={setLnUom} />
           <Field label="Quantity *" value={lnQty} onChange={setLnQty} type="number" />

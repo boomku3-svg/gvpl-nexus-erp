@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,18 +31,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppSettingsState
+import com.example.data.ErpDestination
+import com.example.data.FinancialYearHelper
 import com.example.data.MachineDowntimeRecord
 import com.example.data.ShiftAttendanceRecord
 import com.example.services.PrintAndExportService
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
+import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.KpiTile
 import com.example.ui.components.PcResponsiveTable
+import com.example.ui.components.SearchableOption
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
@@ -62,15 +67,60 @@ fun OperationsLogScreen(
     val context = LocalContext.current
     val attendance by viewModel.shiftAttendance.collectAsStateWithLifecycle()
     val downtime by viewModel.machineDowntime.collectAsStateWithLifecycle()
+    val allMachineDowntime by viewModel.allMachineDowntime.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
+    val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
+    val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf("ATTENDANCE") }
     var search by remember { mutableStateOf("") }
     var showAddAttendance by remember { mutableStateOf(false) }
     var showAddDowntime by remember { mutableStateOf(false) }
 
+    LaunchedEffect(pendingSubSection) {
+        val sub = pendingSubSection ?: return@LaunchedEffect
+        viewModel.consumePendingSubSection()
+        val norm = sub.uppercase()
+        if (norm in listOf("ATTENDANCE", "DOWNTIME", "AUDIT")) {
+            activeTab = norm
+            search = ""
+        }
+    }
+
     val todayStr = remember { SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date()) }
+
+    val employeeOptions = remember(employees) {
+        employees.filter { it.active }.map { emp ->
+            SearchableOption(
+                value = emp.name,
+                label = emp.name,
+                sublabel = "${emp.empCode} | ${emp.department.ifBlank { emp.designation }} | ${emp.shift.ifBlank { "Day Shift" }}"
+            )
+        }.distinctBy { it.value.lowercase() }
+    }
+    val departmentOptions = remember(configMasters) {
+        val defaults = listOf("Production", "Machining", "Forging", "Quality & NDT", "Store", "Dispatch", "Maintenance")
+        val fromConfig = configMasters
+            .filter { it.status.equals("ACTIVE", ignoreCase = true) && it.masterType.equals("DEPARTMENT", ignoreCase = true) && it.name.isNotBlank() }
+            .map { it.name.trim() }
+        (fromConfig + defaults).distinct().map { SearchableOption(value = it, label = it) }
+    }
+    val shiftOptions = remember(configMasters) {
+        val defaults = listOf("Day Shift", "Night Shift", "General Shift", "Shift A", "Shift B", "Shift C")
+        val fromConfig = configMasters
+            .filter { it.status.equals("ACTIVE", ignoreCase = true) && it.masterType.equals("SHIFT", ignoreCase = true) && it.name.isNotBlank() }
+            .map { it.name.trim() }
+        (fromConfig + defaults).distinct().map { SearchableOption(value = it, label = it) }
+    }
+    val machineOptions = remember(configMasters) {
+        val defaults = listOf("CNC Turning #1", "VMC-02 (Forged Body)", "Forging Press #1", "Hydro-Test Rig #1")
+        val fromConfig = configMasters
+            .filter { it.status.equals("ACTIVE", ignoreCase = true) && it.masterType.equals("MACHINE", ignoreCase = true) && it.name.isNotBlank() }
+            .map { it.name.trim() }
+        (fromConfig + defaults).distinct().map { SearchableOption(value = it, label = it) }
+    }
 
     val filteredAttendance = remember(attendance, search) {
         val q = search.trim()
@@ -432,12 +482,12 @@ fun OperationsLogScreen(
         val defaultEmp = employees.firstOrNull()
         var empCode by remember { mutableStateOf(defaultEmp?.empCode ?: "GVPL-101") }
         var empName by remember { mutableStateOf(defaultEmp?.name ?: "") }
-        var dept by remember { mutableStateOf(appSettings.defaultDepartment) }
-        var shift by remember { mutableStateOf(appSettings.defaultShift) }
+        var dept by remember { mutableStateOf(defaultEmp?.department?.ifBlank { null } ?: appSettings.defaultDepartment) }
+        var shift by remember { mutableStateOf(defaultEmp?.shift?.ifBlank { null } ?: appSettings.defaultShift) }
         var checkIn by remember { mutableStateOf("08:00") }
         var checkOut by remember { mutableStateOf("17:00") }
         var otHours by remember { mutableStateOf("0") }
-        var machine by remember { mutableStateOf("CNC Turning #1") }
+        var machine by remember { mutableStateOf(machineOptions.firstOrNull()?.value ?: "CNC Turning #1") }
         var status by remember { mutableStateOf("PRESENT") }
         var remark by remember { mutableStateOf("") }
 
@@ -465,23 +515,60 @@ fun OperationsLogScreen(
             }
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(value = empCode, onValueChange = { empCode = it }, label = "Emp Code", modifier = Modifier.weight(0.8f))
-                ErpTextField(value = empName, onValueChange = { empName = it }, label = "Employee Name *", modifier = Modifier.weight(1.2f))
+                ErpTextField(value = empCode, onValueChange = { empCode = it }, label = "Emp Code", modifier = Modifier.weight(0.75f))
+                ErpSearchableDropdownField(
+                    label = "Employee Name *",
+                    selectedValue = empName,
+                    options = employeeOptions,
+                    onSelect = { chosen ->
+                        empName = chosen
+                        employees.firstOrNull { it.name.equals(chosen, ignoreCase = true) }?.let { emp ->
+                            if (emp.empCode.isNotBlank()) empCode = emp.empCode
+                            if (emp.department.isNotBlank()) dept = emp.department
+                            if (emp.shift.isNotBlank()) shift = emp.shift
+                        }
+                    },
+                    placeholder = "Search employee...",
+                    allowCustom = true,
+                    addNewLabel = "Add Employee",
+                    onAddNew = {
+                        showAddAttendance = false
+                        viewModel.navigateToMasterCreator("User Master", ErpDestination.USER_MASTER, "USER_MASTER", fromSubSection = activeTab)
+                    },
+                    modifier = Modifier.weight(1.25f),
+                    testTag = "attendance_emp_picker"
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpDropdownField(
+                ErpSearchableDropdownField(
                     label = "Department",
                     selectedValue = dept,
-                    options = listOf("Production", "Machining", "Forging", "Quality & NDT", "Store", "Dispatch", "Maintenance"),
+                    options = departmentOptions,
                     onSelect = { dept = it },
-                    modifier = Modifier.weight(1f)
+                    placeholder = "Search dept...",
+                    allowCustom = true,
+                    addNewLabel = "Add Department",
+                    onAddNew = {
+                        showAddAttendance = false
+                        viewModel.navigateToMasterCreator("Department Master", ErpDestination.CONFIGURATION, "DEPARTMENT", fromSubSection = activeTab)
+                    },
+                    modifier = Modifier.weight(1f),
+                    testTag = "attendance_dept_picker"
                 )
-                ErpDropdownField(
+                ErpSearchableDropdownField(
                     label = "Shift",
                     selectedValue = shift,
-                    options = listOf("Day Shift", "Night Shift", "General Shift", "Shift A", "Shift B", "Shift C"),
+                    options = shiftOptions,
                     onSelect = { shift = it },
-                    modifier = Modifier.weight(1f)
+                    placeholder = "Search shift...",
+                    allowCustom = true,
+                    addNewLabel = "Add Shift",
+                    onAddNew = {
+                        showAddAttendance = false
+                        viewModel.navigateToMasterCreator("Shift Master", ErpDestination.CONFIGURATION, "SHIFT", fromSubSection = activeTab)
+                    },
+                    modifier = Modifier.weight(1f),
+                    testTag = "attendance_shift_picker"
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -490,7 +577,21 @@ fun OperationsLogScreen(
                 ErpTextField(value = otHours, onValueChange = { otHours = it }, label = "OT Hrs", modifier = Modifier.weight(0.8f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(value = machine, onValueChange = { machine = it }, label = "Assigned Machine", modifier = Modifier.weight(1f))
+                ErpSearchableDropdownField(
+                    label = "Assigned Machine",
+                    selectedValue = machine,
+                    options = machineOptions,
+                    onSelect = { machine = it },
+                    placeholder = "Search machine...",
+                    allowCustom = true,
+                    addNewLabel = "Add Machine",
+                    onAddNew = {
+                        showAddAttendance = false
+                        viewModel.navigateToMasterCreator("Machine Master", ErpDestination.CONFIGURATION, "MACHINE", fromSubSection = activeTab)
+                    },
+                    modifier = Modifier.weight(1f),
+                    testTag = "attendance_machine_picker"
+                )
                 ErpDropdownField(
                     label = "Status",
                     selectedValue = status,
@@ -504,10 +605,12 @@ fun OperationsLogScreen(
     }
 
     if (showAddDowntime) {
-        val nextLogNo = "DT/26-27/${(downtime.size + 101)}"
-        var logNo by remember { mutableStateOf(nextLogNo) }
-        var machine by remember { mutableStateOf("VMC-02 (Forged Body)") }
-        var dept by remember { mutableStateOf("Machining") }
+        val nextLogNo = remember(selectedFy, allMachineDowntime) {
+            FinancialYearHelper.nextFyScopedDocNo("DT", selectedFy, allMachineDowntime.map { it.logNo }, 3)
+        }
+        var logNo by remember(nextLogNo) { mutableStateOf(nextLogNo) }
+        var machine by remember { mutableStateOf(machineOptions.firstOrNull()?.value ?: "VMC-02 (Forged Body)") }
+        var dept by remember { mutableStateOf(departmentOptions.firstOrNull()?.value ?: "Machining") }
         var category by remember { mutableStateOf("MECHANICAL") }
         var startTime by remember { mutableStateOf("10:15") }
         var endTime by remember { mutableStateOf("11:00") }
@@ -542,8 +645,36 @@ fun OperationsLogScreen(
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ErpTextField(value = logNo, onValueChange = { logNo = it }, label = "Log No.", modifier = Modifier.weight(0.9f))
-                ErpTextField(value = machine, onValueChange = { machine = it }, label = "Machine Name *", modifier = Modifier.weight(1.1f))
+                ErpSearchableDropdownField(
+                    label = "Machine Name *",
+                    selectedValue = machine,
+                    options = machineOptions,
+                    onSelect = { machine = it },
+                    placeholder = "Search machine...",
+                    allowCustom = true,
+                    addNewLabel = "Add Machine",
+                    onAddNew = {
+                        showAddDowntime = false
+                        viewModel.navigateToMasterCreator("Machine Master", ErpDestination.CONFIGURATION, "MACHINE", fromSubSection = activeTab)
+                    },
+                    modifier = Modifier.weight(1.1f),
+                    testTag = "downtime_machine_picker"
+                )
             }
+            ErpSearchableDropdownField(
+                label = "Department",
+                selectedValue = dept,
+                options = departmentOptions,
+                onSelect = { dept = it },
+                placeholder = "Search dept...",
+                allowCustom = true,
+                addNewLabel = "Add Department",
+                onAddNew = {
+                    showAddDowntime = false
+                    viewModel.navigateToMasterCreator("Department Master", ErpDestination.CONFIGURATION, "DEPARTMENT", fromSubSection = activeTab)
+                },
+                testTag = "downtime_dept_picker"
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ErpDropdownField(
                     label = "Category",

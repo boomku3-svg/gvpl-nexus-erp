@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Bell,
+  Bot,
   Boxes,
   CheckCircle2,
   Factory,
@@ -14,6 +15,7 @@ import {
   Trash2,
   Truck,
   Users,
+  Wrench,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { KpiCard, StatusBadge } from '../components/UiPrimitives';
@@ -22,6 +24,7 @@ import type { TeamMessageRecord } from '../types/erp';
 export const DashboardView: React.FC = () => {
   const {
     companyInfo,
+    financialYear,
     parties,
     items,
     prcOrders,
@@ -32,6 +35,7 @@ export const DashboardView: React.FC = () => {
     auditLogs,
     smartAlerts,
     setDestination,
+    setAutoFixOpen,
   } = useErp();
 
   const activePrcs = prcOrders.filter((p) => p.status === 'IN_PROGRESS' || p.status === 'PLANNING').length;
@@ -51,7 +55,7 @@ export const DashboardView: React.FC = () => {
       <div className="rounded-xl border border-[var(--gvpl-border)] bg-gradient-to-r from-[#0052CC] to-[#003A94] text-white p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
         <div className="space-y-1">
           <div className="text-[11px] font-semibold uppercase tracking-widest text-blue-200">
-            Live Cloud Workspace • Synced with Android
+            Live Cloud Workspace • FY {financialYear} • Synced with Android
           </div>
           <h2 className="text-xl font-bold tracking-tight">
             {companyInfo?.companyName || 'Ghanshyam Valves Private Limited'}
@@ -62,6 +66,22 @@ export const DashboardView: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setDestination('AI_ASSISTANT')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-white/15 hover:bg-white/25 text-xs font-semibold border border-white/20"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            AI Agent
+          </button>
+          <button
+            type="button"
+            onClick={() => setAutoFixOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-white/15 hover:bg-white/25 text-xs font-semibold border border-white/20"
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            Auto-Fix Scan
+          </button>
           <button
             type="button"
             onClick={() => setDestination('ACCOUNT_MASTER')}

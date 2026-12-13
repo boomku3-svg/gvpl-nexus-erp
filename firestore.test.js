@@ -1378,6 +1378,54 @@ test("Production 8-module workflow: Reason Master, Process Master, SOP Desk PRC,
   );
 });
 
+test("AI Config: Admin can write shared workspace key & legacy flags; Active member can read; Staff & Outsider denied writes", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("main").set({
+      sharedApiKey: "AIzaSyExampleWorkspaceSharedKeyValue001",
+      defaultModel: "gemini-2.5-flash",
+      workspaceKeyEnabled: true,
+      aiAgentEnabled: true,
+      legacyFeatureFlags: {
+        legacyAllYearsUnfiltered: false,
+        legacySubstringMrpMatch: false,
+        legacyAdminDeleteBypass: false,
+        legacyStaticAiMode: false,
+      },
+      updatedByName: "System Admin",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Active staff can read ai_config/main to use shared workspace AI
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("main").get()
+  );
+
+  // Non-admin staff cannot overwrite ai_config/main
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("main").update({
+      sharedApiKey: "AIzaSyTamperedKey",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Outsider cannot read ai_config/main
+  await assertFails(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("main").get()
+  );
+});
+
+
 
 
 

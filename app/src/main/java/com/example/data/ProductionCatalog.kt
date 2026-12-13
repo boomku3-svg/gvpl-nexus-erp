@@ -159,22 +159,55 @@ object ProductionCatalog {
         items: List<ItemRecord>,
         prcs: List<PrcRecord>,
         purchaseDocs: List<PurchaseDocRecord>,
-        storeTxns: List<StoreTxnRecord>
+        storeTxns: List<StoreTxnRecord>,
+        legacySubstringMatch: Boolean = false
     ): List<MrpForecastRow> {
+        fun matchItem(candidate: String, targetKey: String): Boolean {
+            val c = candidate.trim().lowercase()
+            if (c.isBlank() || targetKey.isBlank()) return false
+            return if (legacySubstringMatch) c.contains(targetKey) else c == targetKey
+        }
+
         return items.filter { it.itemType != "PRODUCT_GROUP" }.map { it ->
             val key = it.itemName.trim().lowercase()
             val wipStock = prcs
                 .filter { p -> p.productName.trim().lowercase() == key && p.status in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD") }
                 .sumOf { p -> (p.qty - p.completedQty).coerceAtLeast(0.0) }
+
             val prGen = purchaseDocs
-                .filter { d -> d.docType == "INDENT" && d.status == "PENDING" && d.itemName.trim().lowercase().contains(key) }
-                .sumOf { d -> d.orderQty }
+                .filter { d -> d.docType == "INDENT" && d.status == "PENDING" }
+                .sumOf { d ->
+                    val lines = GvplPurchaseCatalog.parsePurchaseLineItems(d)
+                    if (lines.isNotEmpty()) {
+                        lines.filter { ln -> matchItem(ln.itemName, key) }.sumOf { ln -> ln.qty }
+                    } else if (matchItem(d.itemName, key)) {
+                        d.orderQty
+                    } else 0.0
+                }
+
             val pendingPo = purchaseDocs
-                .filter { d -> d.docType == "PO" && d.status in listOf("PENDING", "APPROVED") && d.itemName.trim().lowercase().contains(key) }
-                .sumOf { d -> (if (d.pendingQty > 0.0) d.pendingQty else (d.orderQty - d.receiveQty)).coerceAtLeast(0.0) }
+                .filter { d -> d.docType == "PO" && d.status in listOf("PENDING", "APPROVED") }
+                .sumOf { d ->
+                    val lines = GvplPurchaseCatalog.parsePurchaseLineItems(d)
+                    if (lines.isNotEmpty()) {
+                        lines.filter { ln -> matchItem(ln.itemName, key) && !ln.shortClosed }
+                            .sumOf { ln -> (ln.qty - ln.receiveQty).coerceAtLeast(0.0) }
+                    } else if (matchItem(d.itemName, key)) {
+                        (if (d.pendingQty > 0.0) d.pendingQty else (d.orderQty - d.receiveQty)).coerceAtLeast(0.0)
+                    } else 0.0
+                }
+
             val grnBonus = storeTxns
-                .filter { t -> t.txnType in listOf("GRN", "OPENING_STOCK") && t.status == "COMPLETED" && t.itemName.trim().lowercase() == key }
-                .sumOf { t -> t.qty }
+                .filter { t -> t.txnType in listOf("GRN", "OPENING_STOCK") && t.status == "COMPLETED" }
+                .sumOf { t ->
+                    val lines = StoreCatalog.parseStoreLineItems(t)
+                    if (lines.isNotEmpty()) {
+                        lines.filter { ln -> ln.itemName.trim().lowercase() == key }.sumOf { ln -> ln.qty }
+                    } else if (t.itemName.trim().lowercase() == key) {
+                        t.qty
+                    } else 0.0
+                }
+
             val avail = if (it.stockQty > 0.0) it.stockQty else grnBonus
             val demand = maxOf(it.demandQty, it.minStockQty)
             val netShortage = (demand - (avail + wipStock + prGen + pendingPo)).coerceAtLeast(0.0)
@@ -234,13 +267,14 @@ object ProductionCatalog {
         }
     }
 
-    fun nextPrcNumber(prcs: List<PrcRecord>, fy: String = "26-27"): String {
-        val maxN = prcs.mapNotNull { Regex("(\\d+)$").find(it.prcNo)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0
-        return "PRC/$fy/${maxN + 1}"
+    fun nextPrcNumber(prcs: List<PrcRecord>, fy: String = FinancialYearHelper.computeIndianFy()): String {
+        return FinancialYearHelper.nextFyScopedDocNo("PRC", fy, prcs.map { it.prcNo })
     }
 
-    fun nextOutsourceChallanNumber(challans: List<OutsourceChallanRecord>, fy: String = "26-27"): String {
-        val maxN = challans.mapNotNull { Regex("(\\d+)$").find(it.challanNo)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0
-        return "VC/$fy/${maxN + 1}"
+    fun nextOutsourceChallanNumber(
+        challans: List<OutsourceChallanRecord>,
+        fy: String = FinancialYearHelper.computeIndianFy()
+    ): String {
+        return FinancialYearHelper.nextFyScopedDocNo("VC", fy, challans.map { it.challanNo })
     }
 }

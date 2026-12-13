@@ -11,12 +11,13 @@ object ErpConstants {
     const val WORKSPACE_ID = "gvpl-main"
     const val BOOTSTRAPPED_ADMIN_EMAIL = "boomku3@gmail.com"
 
-    val FINANCIAL_YEARS = listOf("26-27", "25-26")
+    val FINANCIAL_YEARS: List<String> get() = FinancialYearHelper.buildAvailableFys(emptyList(), null)
 
     val AI_MODELS = listOf(
-        "gemini-3.1-flash-lite",
-        "gemini-3.5-flash-lite",
         "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3-flash-preview",
         "gemini-2.0-flash",
         "gemini-flash-latest"
     )
@@ -151,7 +152,7 @@ data class WorkspaceMeta(
     @DocumentId val id: String = "",
     val name: String = "Ghanshyam Valves Private Limited",
     val companyCode: String = "GVPL",
-    val financialYear: String = "26-27",
+    val financialYear: String = FinancialYearHelper.computeIndianFy(),
     val ownerUid: String = "",
     val memberUids: List<String> = emptyList(),
     val seeded: Boolean = false,
@@ -210,7 +211,7 @@ data class CompanyInfo(
     val accountNo: String = "50200048921044",
     val ifscCode: String = "HDFC0004821",
     val swiftCode: String = "HDFCINBBXXX",
-    val financialYear: String = "26-27",
+    val financialYear: String = FinancialYearHelper.computeIndianFy(),
     val memberUids: List<String> = emptyList(),
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -1141,6 +1142,125 @@ fun TeamMessageRecord.toCreateMap(uid: String, members: List<String>): Map<Strin
     "createdBy" to uid,
     "createdAt" to FieldValue.serverTimestamp(),
     "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LegacyFeatureFlags(
+    val legacyAllYearsUnfiltered: Boolean = false,
+    val legacySubstringMrpMatch: Boolean = false,
+    val legacyAdminDeleteBypass: Boolean = false,
+    val legacyStaticAiMode: Boolean = false
+)
+
+fun LegacyFeatureFlags.toMap(): Map<String, Any> = mapOf(
+    "legacyAllYearsUnfiltered" to legacyAllYearsUnfiltered,
+    "legacySubstringMrpMatch" to legacySubstringMrpMatch,
+    "legacyAdminDeleteBypass" to legacyAdminDeleteBypass,
+    "legacyStaticAiMode" to legacyStaticAiMode
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SharedAiConfig(
+    @DocumentId val id: String = "main",
+    val sharedApiKey: String = "",
+    val defaultModel: String = ErpConstants.AI_MODELS.first(),
+    val workspaceKeyEnabled: Boolean = false,
+    val aiAgentEnabled: Boolean = true,
+    val legacyFeatureFlags: LegacyFeatureFlags = LegacyFeatureFlags(),
+    val updatedByName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun SharedAiConfig.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "sharedApiKey" to sharedApiKey,
+    "defaultModel" to defaultModel.ifBlank { ErpConstants.AI_MODELS.first() },
+    "workspaceKeyEnabled" to workspaceKeyEnabled,
+    "aiAgentEnabled" to aiAgentEnabled,
+    "legacyFeatureFlags" to legacyFeatureFlags.toMap(),
+    "updatedByName" to updatedByName,
+    "memberUids" to members,
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+enum class AiKeyPreference(val label: String) {
+    AUTO("Auto (Personal first)"),
+    PERSONAL("Personal Key Only"),
+    WORKSPACE("Workspace Key Only")
+}
+
+data class AgentAction(
+    val type: String, // NAVIGATE | OPEN_PR | OPEN_PRC | OPEN_OUTSOURCE | OPEN_QC | OPEN_AUTOFIX
+    val label: String,
+    val destination: ErpDestination? = null,
+    val subSection: String? = null,
+    val payload: Map<String, String> = emptyMap()
+)
+
+data class ReturnJumpContext(
+    val fromLabel: String,
+    val fromDestination: ErpDestination,
+    val subSection: String? = null
+)
+
+data class LinkedRecordRef(
+    val module: String,
+    val collectionName: String,
+    val recordId: String,
+    val docRef: String,
+    val summary: String,
+    val targetDestination: ErpDestination,
+    val targetSubSection: String? = null
+)
+
+data class DeleteBlockerState(
+    val collectionName: String,
+    val recordId: String,
+    val targetLabel: String,
+    val links: List<LinkedRecordRef>
+)
+
+enum class DiagnosticSeverity { CRITICAL, WARNING, INFO }
+
+enum class DiagnosticCategory {
+    PURCHASE_SYNC,
+    STOCK_LEDGER,
+    PRC_MATH,
+    BROKEN_LINK,
+    DOC_NUMBERING,
+    DUPLICATE_MASTER
+}
+
+data class DiagnosticPatch(
+    val collectionName: String,
+    val docId: String,
+    val docRef: String,
+    val fields: Map<String, Any>,
+    val previousFields: Map<String, Any>
+)
+
+data class DiagnosticIssue(
+    val id: String,
+    val severity: DiagnosticSeverity,
+    val category: DiagnosticCategory,
+    val title: String,
+    val description: String,
+    val beforeSummary: String,
+    val afterSummary: String,
+    val autoFixable: Boolean,
+    val patches: List<DiagnosticPatch>
+)
+
+data class AutoFixUndoEntry(
+    val appliedAt: String,
+    val patches: List<DiagnosticPatch>,
+    val summary: String
 )
 
 

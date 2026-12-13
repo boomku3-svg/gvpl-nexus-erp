@@ -51,6 +51,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.auth.getInstalledApkSha1
 import com.example.data.AccentPalette
@@ -58,6 +59,7 @@ import com.example.data.AppSettingsRepository
 import com.example.data.AppSettingsState
 import com.example.data.DensityMode
 import com.example.data.DisplayMode
+import com.example.data.ErpDestination
 import com.example.data.OrientationLock
 import com.example.data.ThemeMode
 import com.example.ui.components.BadgeTone
@@ -109,6 +111,9 @@ fun AppSettingsScreen(
     }
 
     val installedSha1 = remember(context) { getInstalledApkSha1(context) ?: "Unavailable" }
+    val legacyFlags by viewModel.legacyFlags.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val diagnosticIssues by viewModel.diagnosticIssues.collectAsStateWithLifecycle()
 
     LazyColumn(
         modifier = Modifier
@@ -880,6 +885,91 @@ fun AppSettingsScreen(
                             ) {
                                 Text("Reset Settings", color = t.dangerInk)
                             }
+                        }
+                    }
+                }
+
+                item {
+                    SettingsSectionCard(
+                        title = "AI Copilot & ERP Health Tools",
+                        subtitle = "Configure Personal / Shared Workspace Gemini keys and run 1-click ERP Auto-Fix diagnostics."
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.navigateTo(ErpDestination.AI_SETTINGS) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_open_ai_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.accentPrimary)
+                            ) {
+                                Icon(GvplIcons.AiAssistant, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("AI Settings", color = t.accentPrimary)
+                            }
+                            Button(
+                                onClick = { viewModel.openAutoFixDialog() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_open_autofix_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                            ) {
+                                Icon(GvplIcons.WrenchMaintenance, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Auto-Fix (${diagnosticIssues.size})")
+                            }
+                        }
+                    }
+                }
+
+                if (session.isAdmin) {
+                    item {
+                        SettingsSectionCard(
+                            title = "Legacy Features (Preserved)",
+                            subtitle = "Previous behaviors preserved off by default so Admins can temporarily re-enable any rule without losing functionality."
+                        ) {
+                            SettingsSwitchRow(
+                                title = "All-Years Unfiltered View",
+                                subtitle = "Show transactions from all Financial Years together instead of scoping by FY",
+                                checked = legacyFlags.legacyAllYearsUnfiltered,
+                                onCheckedChange = { v ->
+                                    viewModel.saveLegacyFlags(legacyFlags.copy(legacyAllYearsUnfiltered = v))
+                                },
+                                testTag = "sw_legacy_all_years"
+                            )
+                            SettingsSwitchRow(
+                                title = "Legacy Substring MRP Matching",
+                                subtitle = "Use loose substring matching between POs and Items instead of exact item matching",
+                                checked = legacyFlags.legacySubstringMrpMatch,
+                                onCheckedChange = { v ->
+                                    viewModel.saveLegacyFlags(legacyFlags.copy(legacySubstringMrpMatch = v))
+                                },
+                                testTag = "sw_legacy_mrp_substr"
+                            )
+                            SettingsSwitchRow(
+                                title = "Allow Admin Delete Without Blocker",
+                                subtitle = "Permit Admins to delete masters even when linked in Items, PRCs, POs, or QC",
+                                checked = legacyFlags.legacyAdminDeleteBypass,
+                                onCheckedChange = { v ->
+                                    viewModel.saveLegacyFlags(legacyFlags.copy(legacyAdminDeleteBypass = v))
+                                },
+                                testTag = "sw_legacy_delete_bypass"
+                            )
+                            SettingsSwitchRow(
+                                title = "Static AI Brief Mode (No Actions)",
+                                subtitle = "Disable AI Agent 1-tap action proposals and return text-only responses",
+                                checked = legacyFlags.legacyStaticAiMode,
+                                onCheckedChange = { v ->
+                                    viewModel.saveLegacyFlags(legacyFlags.copy(legacyStaticAiMode = v))
+                                },
+                                testTag = "sw_legacy_static_ai"
+                            )
                         }
                     }
                 }

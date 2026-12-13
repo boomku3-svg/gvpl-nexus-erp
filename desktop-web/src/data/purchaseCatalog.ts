@@ -1,4 +1,5 @@
 import type { ConfigMasterRecord, PurchaseDocRecord } from '../types/erp';
+import { nextFyScopedDocNo } from '../lib/financialYear';
 
 export interface PurchaseLineItem {
   id: string;
@@ -289,17 +290,11 @@ export function nextPurchaseDocNo(
 ): string {
   const prefix = docType === 'PO' ? 'PO' : docType === 'RFQ' ? 'ENQ' : 'IND';
   const fy = (financialYear || '26-27').trim();
-  let maxNum = 0;
-  docs
-    .filter((d) => d.docType === docType)
-    .forEach((d) => {
-      const m = d.docNo.match(/(\d+)\s*$/);
-      if (m) {
-        const val = parseInt(m[1], 10);
-        if (Number.isFinite(val) && val > maxNum) maxNum = val;
-      }
-    });
-  return `${prefix}/${fy}/${maxNum + 1}`;
+  return nextFyScopedDocNo(
+    prefix,
+    fy,
+    docs.filter((d) => d.docType === docType).map((d) => d.docNo)
+  );
 }
 
 export function formatDateDmy(raw?: string): string {

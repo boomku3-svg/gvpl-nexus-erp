@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
 import com.example.data.ErpConstants
+import com.example.data.ErpDestination
 import com.example.data.GstinVerifyResult
 import com.example.data.GvplAccountCatalog
 import com.example.data.GvplConfigCatalog
@@ -58,8 +59,10 @@ import com.example.data.WorkspaceMember
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
+import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.KeyValueLine
+import com.example.ui.components.SearchableOption
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
@@ -77,6 +80,7 @@ fun PartySmartFormDialog(
     employees: List<EmployeeRecord>,
     members: List<WorkspaceMember>,
     configMasters: List<ConfigMasterRecord>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PartyRecord) -> Unit
 ) {
@@ -119,7 +123,7 @@ fun PartySmartFormDialog(
             members.filter { it.active && it.role != "pending" }.map { it.displayName.trim() }.filter { it.isNotBlank() }.forEach { add(it) }
             if (initial.salesExecutive.isNotBlank()) add(initial.salesExecutive.trim())
         }.distinct()
-        names
+        names.map { SearchableOption(it, it, if (it == "None") "Unassigned" else "Staff / Member") }
     }
 
     // Dynamic Currency list formatted "INR [ - India Rupee ]" synced with Currency Master
@@ -208,12 +212,15 @@ fun PartySmartFormDialog(
 
         // Row 2: Sales Executive | Contact Person
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpDropdownField(
+            ErpSearchableDropdownField(
                 label = "Sales Executive",
                 selectedValue = salesExecutive.ifBlank { "None" },
                 options = salesExecOptions,
                 onSelect = { salesExecutive = if (it == "None") "" else it },
-                modifier = Modifier.weight(1f)
+                addNewLabel = "+ Add Employee in User Master",
+                onAddNew = { onNavigateToCreator("Account Form", ErpDestination.USER_MASTER, "USER_MASTER") },
+                modifier = Modifier.weight(1f),
+                testTag = "party_sales_exec_picker"
             )
             ErpTextField(
                 value = contactPerson,
@@ -393,30 +400,47 @@ fun PartySmartFormDialog(
             }
         }
 
-        ErpDropdownField(
+        val currencySearchOptions = remember(currencyOptions) {
+            currencyOptions.map { SearchableOption(it, it) }
+        }
+        val countrySearchOptions = remember {
+            GvplConfigCatalog.COUNTRIES.map { SearchableOption(it, it) }
+        }
+        val stateSearchOptions = remember {
+            GvplConfigCatalog.INDIAN_STATES.map { SearchableOption(it, it) }
+        }
+
+        ErpSearchableDropdownField(
             label = "Currency",
             selectedValue = selectedCurrencyDisplay,
-            options = currencyOptions,
-            onSelect = { selectedCurrencyDisplay = it }
+            options = currencySearchOptions,
+            onSelect = { selectedCurrencyDisplay = it },
+            addNewLabel = "+ Add / Edit Currency in Config",
+            onAddNew = { onNavigateToCreator("Account Form", ErpDestination.CONFIGURATION, "CURRENCY") },
+            testTag = "party_currency_picker"
         )
 
         HorizontalDivider(color = t.border)
 
         // Row 5: Country * | State *
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpDropdownField(
+            ErpSearchableDropdownField(
                 label = "Country *",
                 selectedValue = country,
-                options = GvplConfigCatalog.COUNTRIES,
+                options = countrySearchOptions,
                 onSelect = { country = it },
-                modifier = Modifier.weight(1f)
+                allowCustom = true,
+                modifier = Modifier.weight(1f),
+                testTag = "party_country_picker"
             )
-            ErpDropdownField(
+            ErpSearchableDropdownField(
                 label = "State *",
                 selectedValue = state,
-                options = GvplConfigCatalog.INDIAN_STATES,
+                options = stateSearchOptions,
                 onSelect = { state = it },
-                modifier = Modifier.weight(1f)
+                allowCustom = true,
+                modifier = Modifier.weight(1f),
+                testTag = "party_state_picker"
             )
         }
 
@@ -765,6 +789,8 @@ fun PartyGstDetailsDialog(
 @Composable
 fun VendorProcessesDialog(
     vendor: PartyRecord,
+    stageOptions: List<String> = ErpConstants.PROCESS_STAGES,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PartyRecord) -> Unit
 ) {
@@ -774,7 +800,7 @@ fun VendorProcessesDialog(
             addAll(GvplAccountCatalog.parseVendorProcesses(vendor.vendorProcesses))
         }
     }
-    var selectedProcess by remember { mutableStateOf(ErpConstants.PROCESS_STAGES.first()) }
+    var selectedProcess by remember(stageOptions) { mutableStateOf(stageOptions.firstOrNull() ?: ErpConstants.PROCESS_STAGES.first()) }
     var rateStr by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("NOS") }
     var remark by remember { mutableStateOf("") }
@@ -823,7 +849,16 @@ fun VendorProcessesDialog(
 
         HorizontalDivider(color = t.border)
         Text("Assign Jobwork Process", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.accentPrimary)
-        ErpDropdownField("Process Stage", selectedProcess, ErpConstants.PROCESS_STAGES, { selectedProcess = it })
+        ErpSearchableDropdownField(
+            label = "Process Stage",
+            selectedValue = selectedProcess,
+            options = remember(stageOptions) { stageOptions.distinct().map { SearchableOption(it, it) } },
+            onSelect = { selectedProcess = it },
+            allowCustom = true,
+            addNewLabel = "+ Add Process Stage in Production",
+            onAddNew = { onNavigateToCreator("Vendor Processes", ErpDestination.PRODUCTION, "PROCESS") },
+            testTag = "vendor_process_picker"
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(
                 value = rateStr,

@@ -5,6 +5,7 @@ import { Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaF
 import { SearchableSelect } from '../components/SearchableSelect';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { formatDateDmy, nextPurchaseDocNo, PURCHASE_UOM_OPTIONS, serializePurchaseLineItems, toIsoInputDate } from '../data/purchaseCatalog';
+import { getFyDateBounds } from '../lib/financialYear';
 import {
   computeBatchStockForItem,
   computeItemHistoryLedger,
@@ -21,7 +22,7 @@ export const StoreLocationModal: React.FC<{
   editing: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ open, editing, onClose }) => {
-  const { storeTxns, financialYear, saveRecord, notify } = useErp();
+  const { allStoreTxns, financialYear, saveRecord, notify } = useErp();
   const [rack, setRack] = useState('');
   const [finalStore, setFinalStore] = useState('No');
   const [storeName, setStoreName] = useState('Main Store');
@@ -32,11 +33,11 @@ export const StoreLocationModal: React.FC<{
 
   const existingStoreAreas = useMemo(() => {
     const base = new Set(['General Store', 'Raw Material Area', 'Final Store', 'Packing Area', 'Tool Crib']);
-    storeTxns.filter((t) => t.txnType === 'STORE_LOCATION').forEach((t) => {
+    allStoreTxns.filter((t) => t.txnType === 'STORE_LOCATION').forEach((t) => {
       if (t.location) base.add(t.location);
     });
     return Array.from(base).map((s) => ({ value: s, label: s }));
-  }, [storeTxns]);
+  }, [allStoreTxns]);
 
   useEffect(() => {
     if (!open) return;
@@ -64,7 +65,7 @@ export const StoreLocationModal: React.FC<{
     }
     setSaving(true);
     try {
-      const docNo = editing?.docNo || nextStoreDocNo(storeTxns, 'STORE_LOCATION', financialYear);
+      const docNo = editing?.docNo || nextStoreDocNo(allStoreTxns, 'STORE_LOCATION', financialYear);
       await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         editing?.id || null,
@@ -149,13 +150,19 @@ export const ItemHistoryModal: React.FC<{
   item: ItemRecord | null;
   onClose: () => void;
 }> = ({ item, onClose }) => {
-  const { storeTxns } = useErp();
-  const [fromDate, setFromDate] = useState('2026-04-01');
-  const [toDate, setToDate] = useState('2027-03-31');
+  const { allStoreTxns, financialYear } = useErp();
+  const bounds = useMemo(() => getFyDateBounds(financialYear), [financialYear]);
+  const [fromDate, setFromDate] = useState(bounds.startIso);
+  const [toDate, setToDate] = useState(bounds.endIso);
+
+  useEffect(() => {
+    setFromDate(bounds.startIso);
+    setToDate(bounds.endIso);
+  }, [bounds.startIso, bounds.endIso, item?.id]);
 
   const ledger = useMemo(
-    () => (item ? computeItemHistoryLedger(item.itemName, fromDate, toDate, storeTxns) : null),
-    [item, fromDate, toDate, storeTxns]
+    () => (item ? computeItemHistoryLedger(item.itemName, fromDate, toDate, allStoreTxns) : null),
+    [item, fromDate, toDate, allStoreTxns]
   );
 
   if (!item || !ledger) return null;
@@ -254,7 +261,7 @@ export const StorePurchaseRequestModal: React.FC<{
   open: boolean;
   onClose: () => void;
 }> = ({ open, onClose }) => {
-  const { purchaseDocs, items, financialYear, currentMember, user, saveRecord, notify } = useErp();
+  const { allPurchaseDocs, items, financialYear, currentMember, user, saveRecord, navigateToMasterCreator, notify } = useErp();
   const [docNo, setDocNo] = useState('');
   const [docDate, setDocDate] = useState(todayIsoDate());
   const [itemName, setItemName] = useState('');
@@ -267,7 +274,7 @@ export const StorePurchaseRequestModal: React.FC<{
 
   useEffect(() => {
     if (!open) return;
-    setDocNo(nextPurchaseDocNo(purchaseDocs, 'INDENT', financialYear));
+    setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear));
     setDocDate(todayIsoDate());
     setItemName('');
     setUom('NOS');
@@ -275,7 +282,7 @@ export const StorePurchaseRequestModal: React.FC<{
     setDeliveryDate(todayIsoDate());
     setRemark('');
     setError(null);
-  }, [open, financialYear]);
+  }, [open, financialYear, allPurchaseDocs]);
 
   const handleSave = async () => {
     if (saving) return;
@@ -404,6 +411,11 @@ export const StorePurchaseRequestModal: React.FC<{
         placeholder="Search Item Master..."
         searchPlaceholder="Search item name, code, or grade..."
         allowCustom
+        addNewLabel="+ Add Item in Item Master"
+        onAddNew={() => {
+          onClose();
+          navigateToMasterCreator('Store Purchase Request', 'ITEM_MASTER', 'RAW_MATERIAL');
+        }}
       />
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Field label="Qty *" value={qty} onChange={setQty} type="number" />
@@ -420,7 +432,7 @@ export const StockVerifyModal: React.FC<{
   item: ItemRecord | null;
   onClose: () => void;
 }> = ({ item, onClose }) => {
-  const { storeTxns, financialYear, saveRecord, adjustItemStock, notify } = useErp();
+  const { allStoreTxns, financialYear, saveRecord, adjustItemStock, notify } = useErp();
   const [physicalQty, setPhysicalQty] = useState('0');
   const [rack, setRack] = useState('RM A-1');
   const [remark, setRemark] = useState('');
@@ -442,7 +454,7 @@ export const StockVerifyModal: React.FC<{
     if (saving) return;
     setSaving(true);
     try {
-      const docNo = nextStoreDocNo(storeTxns, 'STOCK_VERIFICATION', financialYear);
+      const docNo = nextStoreDocNo(allStoreTxns, 'STOCK_VERIFICATION', financialYear);
       await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         null,
@@ -525,7 +537,7 @@ export const StockVerifyModal: React.FC<{
 
 // ---------------- 5. MANUAL REJECTION MODAL ----------------
 export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const { storeTxns, items, financialYear, saveRecord, adjustItemStock } = useErp();
+  const { allStoreTxns, items, financialYear, saveRecord, adjustItemStock, navigateToMasterCreator } = useErp();
   const [itemName, setItemName] = useState('');
   const [remark, setRemark] = useState('');
   const [rejQtyMap, setRejQtyMap] = useState<Record<string, string>>({});
@@ -542,7 +554,7 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
     setError(null);
   }, [open]);
 
-  const batches = useMemo(() => computeBatchStockForItem(itemName, storeTxns, items), [itemName, storeTxns, items]);
+  const batches = useMemo(() => computeBatchStockForItem(itemName, allStoreTxns, items), [itemName, allStoreTxns, items]);
 
   const handleSave = async () => {
     if (saving) return;
@@ -565,10 +577,12 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
     setSaving(true);
     try {
       const match = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
+      const baseDocNo = nextStoreDocNo(allStoreTxns, 'MANUAL_REJECTION', financialYear);
       let totalRej = 0;
-      for (const e of entries) {
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
         totalRej += e.qty;
-        const docNo = nextStoreDocNo(storeTxns, 'MANUAL_REJECTION', financialYear);
+        const docNo = entries.length === 1 ? baseDocNo : `${baseDocNo}-${i + 1}`;
         await saveRecord(
           FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
           null,
@@ -642,6 +656,11 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
         onChange={setItemName}
         placeholder="Search & select Item..."
         allowCustom
+        addNewLabel="+ Add Item in Item Master"
+        onAddNew={() => {
+          onClose();
+          navigateToMasterCreator('Manual Rejection', 'ITEM_MASTER', 'RAW_MATERIAL');
+        }}
       />
       <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md">
         <table className="w-full text-xs border-collapse">
@@ -697,7 +716,7 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
 
 // ---------------- 6. OPENING STOCK MODAL ----------------
 export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const { storeTxns, items, financialYear, saveRecord, adjustItemStock } = useErp();
+  const { allStoreTxns, items, financialYear, saveRecord, adjustItemStock, navigateToMasterCreator } = useErp();
   const [itemName, setItemName] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [rack, setRack] = useState('RM A-1');
@@ -708,7 +727,7 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
   const [error, setError] = useState<string | null>(null);
 
   const locationOptions = useMemo(() => {
-    const locs = storeTxns.filter((t) => t.txnType === 'STORE_LOCATION');
+    const locs = allStoreTxns.filter((t) => t.txnType === 'STORE_LOCATION');
     if (locs.length === 0) {
       return [
         { value: 'RM A-1', label: 'RM A-1 (Raw Material Area)', sublabel: 'Raw Material Area' },
@@ -716,7 +735,7 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
       ];
     }
     return locs.map((l) => ({ value: l.rack || l.location, label: `${l.rack || l.itemName} (${l.location})`, sublabel: l.location }));
-  }, [storeTxns]);
+  }, [allStoreTxns]);
 
   useEffect(() => {
     if (!open) return;
@@ -739,7 +758,7 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
     setSaving(true);
     try {
       const match = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
-      const docNo = nextStoreDocNo(storeTxns, 'OPENING_STOCK', financialYear);
+      const docNo = nextStoreDocNo(allStoreTxns, 'OPENING_STOCK', financialYear);
       await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         null,
@@ -812,6 +831,11 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
         onChange={setItemName}
         placeholder="Search & select Item..."
         allowCustom
+        addNewLabel="+ Add Item in Item Master"
+        onAddNew={() => {
+          onClose();
+          navigateToMasterCreator('Opening Stock', 'ITEM_MASTER', 'RAW_MATERIAL');
+        }}
       />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Date *" value={txnDate} onChange={setTxnDate} type="date" />
@@ -824,6 +848,11 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
             if (opt?.sublabel) setLocation(opt.sublabel);
           }}
           allowCustom
+          addNewLabel="+ Add Store Location"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Opening Stock', 'STORE', 'STORE_LOCATION');
+          }}
         />
         <Field label="Batch No. *" value={batchNo} onChange={setBatchNo} placeholder="OP-001" mono />
         <Field label="Qty *" value={qty} onChange={setQty} type="number" />
@@ -838,7 +867,7 @@ export const OutChallanModal: React.FC<{
   editing: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ open, editing, onClose }) => {
-  const { storeTxns, parties, items, financialYear, saveRecord, adjustItemStock } = useErp();
+  const { allStoreTxns, parties, items, financialYear, saveRecord, adjustItemStock, navigateToMasterCreator } = useErp();
   const [docNo, setDocNo] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [partyName, setPartyName] = useState('');
@@ -865,13 +894,13 @@ export const OutChallanModal: React.FC<{
       setRemark(editing.remark || '');
       setLines(parseStoreLineItems(editing));
     } else {
-      setDocNo(nextStoreDocNo(storeTxns, 'OUT_CHALLAN', financialYear));
+      setDocNo(nextStoreDocNo(allStoreTxns, 'OUT_CHALLAN', financialYear));
       setTxnDate(todayIsoDate());
       setPartyName('');
       setRemark('');
       setLines([]);
     }
-  }, [open, editing, financialYear]);
+  }, [open, editing, financialYear, allStoreTxns]);
 
   const addLine = () => {
     if (!lnItem.trim() || Number(lnQty) <= 0) {
@@ -991,6 +1020,11 @@ export const OutChallanModal: React.FC<{
           onChange={setPartyName}
           placeholder="Search party..."
           allowCustom
+          addNewLabel="+ Add Party in Account Master"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Out Challan', 'ACCOUNT_MASTER');
+          }}
         />
       </div>
 
@@ -1008,6 +1042,11 @@ export const OutChallanModal: React.FC<{
             onChange={setLnItem}
             placeholder="Search Item Master..."
             allowCustom
+            addNewLabel="+ Add Item in Item Master"
+            onAddNew={() => {
+              onClose();
+              navigateToMasterCreator('Out Challan', 'ITEM_MASTER', 'RAW_MATERIAL');
+            }}
           />
         </div>
         <div className="sm:col-span-2">

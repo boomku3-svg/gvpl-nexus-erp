@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Bell,
+  Bot,
   Boxes,
   Calculator,
   ChevronDown,
@@ -10,6 +12,7 @@ import {
   ClipboardList,
   Download,
   Factory,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -27,11 +30,14 @@ import {
   Users,
   Warehouse,
   Wrench,
+  X,
 } from 'lucide-react';
 import { ErpProvider, useErp } from './context/ErpContext';
 import { AuthGate } from './components/AuthGate';
 import { Modal, UpdateModal } from './components/UiPrimitives';
+import { LinkedRecordsBlockerModal } from './components/LinkedRecordsBlockerModal';
 import { DashboardView, SmartAlertsView, TeamChatView } from './views/DashboardAndChatViews';
+import { AiCopilotView, AiSettingsPanel, AutoFixDiagnosticsModal } from './views/AiWorkspaceViews';
 import { ConfigurationView } from './views/ConfigurationView';
 import { AccountMasterView } from './views/AccountMasterView';
 import { ItemMasterView } from './views/ItemMasterView';
@@ -67,6 +73,7 @@ function navIcon(id: ErpDestination) {
     case 'DASHBOARD': return <LayoutDashboard className={cls} />;
     case 'TEAM_CHAT': return <MessageSquare className={cls} />;
     case 'ALERTS_CENTER': return <Bell className={cls} />;
+    case 'AI_ASSISTANT': return <Bot className={cls} />;
     case 'CONFIGURATION': return <Settings className={cls} />;
     case 'ACCOUNT_MASTER': return <Users className={cls} />;
     case 'ITEM_MASTER': return <Boxes className={cls} />;
@@ -79,6 +86,7 @@ function navIcon(id: ErpDestination) {
     case 'PACKING_DISPATCH': return <Truck className={cls} />;
     case 'OPERATIONS_LOG': return <Package className={cls} />;
     case 'ENGINEERING_TOOLS': return <Calculator className={cls} />;
+    case 'AI_SETTINGS': return <KeyRound className={cls} />;
     case 'APP_SETTINGS': return <SlidersHorizontal className={cls} />;
   }
 }
@@ -104,6 +112,15 @@ const ErpWorkspaceShell: React.FC = () => {
     isAdmin,
     financialYear,
     setFinancialYear,
+    availableFinancialYears,
+    legacyFlags,
+    pendingReturnContext,
+    returnToCaller,
+    clearReturnContext,
+    autoFixOpen,
+    setAutoFixOpen,
+    deleteBlocker,
+    closeDeleteBlocker,
     themeMode,
     setThemeMode,
     signOutUser,
@@ -561,15 +578,30 @@ const ErpWorkspaceShell: React.FC = () => {
               <RefreshCw className="w-4 h-4" />
             </button>
 
+            <button
+              type="button"
+              onClick={() => setDestination('AI_ASSISTANT')}
+              title="Open AI ERP Agent & Auto-Fix"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold ${
+                destination === 'AI_ASSISTANT'
+                  ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                  : 'border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">AI Agent</span>
+            </button>
+
             <select
               value={financialYear}
               onChange={(e) => setFinancialYear(e.target.value)}
               aria-label="Financial Year"
+              title="Switch Active Financial Year (transactions filter by selected year; masters remain persistent)"
               className="px-2.5 py-1.5 text-xs font-mono font-bold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
             >
-              {ERP_CONSTANTS.FINANCIAL_YEARS.map((fy) => (
+              {availableFinancialYears.map((fy) => (
                 <option key={fy} value={fy}>
-                  FY {fy}
+                  {legacyFlags.legacyAllYearsUnfiltered ? `FY ${fy} (All)` : `FY ${fy}`}
                 </option>
               ))}
             </select>
@@ -626,11 +658,41 @@ const ErpWorkspaceShell: React.FC = () => {
           </div>
         )}
 
+        {pendingReturnContext && (
+          <div className="px-4 py-2 bg-indigo-50 dark:bg-indigo-950/60 border-b border-indigo-200 dark:border-indigo-800 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-800 dark:text-indigo-200">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold">
+                Adding master record for <strong className="underline">{pendingReturnContext.fromLabel}</strong>
+              </span>
+              <span className="text-[11px] opacity-80">Save your new item/master here, then click Return to continue.</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={returnToCaller}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-500"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Return to {pendingReturnContext.fromLabel}
+              </button>
+              <button
+                type="button"
+                onClick={clearReturnContext}
+                aria-label="Dismiss return banner"
+                className="p-1 rounded hover:bg-indigo-200/60 dark:hover:bg-indigo-900/60"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Active Module Viewport */}
         <main className="flex-1 overflow-y-auto p-4 lg:p-5">
           {destination === 'DASHBOARD' && <DashboardView />}
           {destination === 'TEAM_CHAT' && <TeamChatView />}
           {destination === 'ALERTS_CENTER' && <SmartAlertsView />}
+          {destination === 'AI_ASSISTANT' && <AiCopilotView />}
           {destination === 'CONFIGURATION' && <ConfigurationView />}
           {destination === 'ACCOUNT_MASTER' && <AccountMasterView />}
           {destination === 'ITEM_MASTER' && <ItemMasterView />}
@@ -643,6 +705,7 @@ const ErpWorkspaceShell: React.FC = () => {
           {destination === 'PACKING_DISPATCH' && <DispatchView />}
           {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
           {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
+          {destination === 'AI_SETTINGS' && <AiSettingsPanel />}
           {destination === 'APP_SETTINGS' && <AppSettingsView onCheckUpdate={() => void runUpdateCheck(false)} />}
         </main>
       </div>
@@ -704,6 +767,23 @@ const ErpWorkspaceShell: React.FC = () => {
           }
         }}
       />
+
+      {/* Referential Integrity Delete Blocker & AI Auto-Fix Modals */}
+      <LinkedRecordsBlockerModal
+        open={deleteBlocker.open}
+        targetLabel={deleteBlocker.targetLabel}
+        links={deleteBlocker.links}
+        onClose={closeDeleteBlocker}
+        onJumpToLink={(dest, sub) => {
+          setDestination(dest);
+          if (dest === 'ITEM_MASTER' && sub) setItemSubSection(sub as never);
+          if (dest === 'PRODUCTION' && sub) setProductionSubSection(sub as never);
+          if (dest === 'STORE' && sub) setStoreSubSection(sub as never);
+          if (dest === 'PURCHASE' && sub) setPurchaseSubSection(sub as never);
+        }}
+      />
+
+      <AutoFixDiagnosticsModal open={autoFixOpen} onClose={() => setAutoFixOpen(false)} />
 
       {/* Toasts */}
       <div className="fixed bottom-4 right-4 z-[70] space-y-2 max-w-sm">

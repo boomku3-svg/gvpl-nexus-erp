@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, Edit2, FileText, Plus, Trash2, UserPlus } from 'lucide-react';
+import { Check, ChevronDown, Edit2, FileText, Plus, Trash2, UserPlus } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
   Field,
@@ -51,6 +51,7 @@ interface Props {
 export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill, onClose, onSaved }) => {
   const {
     purchaseDocs,
+    allPurchaseDocs,
     parties,
     items,
     configMasters,
@@ -59,6 +60,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
     currentMember,
     user,
     saveRecord,
+    navigateToMasterCreator,
     notify,
   } = useErp();
 
@@ -136,7 +138,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
       setTermsText(editing.termsText || '');
       setLines(parsePurchaseLineItems(editing));
     } else if (prefill) {
-      setDocNo(nextPurchaseDocNo(purchaseDocs, 'PO', financialYear));
+      setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'PO', financialYear));
       setDocDate(todayIsoDate());
       setPartyName(prefill.partyName || '');
       const matched = parties.find((p) => p.companyName.toLowerCase() === (prefill.partyName || '').toLowerCase());
@@ -152,7 +154,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
       setTermsText(prefill.termsText || getDefaultPurchaseTerms(configMasters));
       setLines(prefill.lines);
     } else {
-      setDocNo(nextPurchaseDocNo(purchaseDocs, 'PO', financialYear));
+      setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'PO', financialYear));
       setDocDate(todayIsoDate());
       setPartyName('');
       setGstin('');
@@ -460,7 +462,8 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-cyan-600 text-white hover:bg-cyan-700"
             >
               <FileText className="w-3.5 h-3.5" />
-              Terms &amp; Conditions {termsText.trim() ? '✓' : ''}
+              <span>Terms &amp; Conditions</span>
+              {termsText.trim() ? <Check className="w-3.5 h-3.5 text-emerald-200" /> : null}
             </button>
             <div className="flex items-center gap-2">
               <button
@@ -542,6 +545,11 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
               placeholder="Search & select Party..."
               searchPlaceholder="Search supplier / party name, city, GSTIN..."
               allowCustom
+              addNewLabel="+ Open Account Master"
+              onAddNew={() => {
+                onClose();
+                navigateToMasterCreator('Purchase Order Form', 'ACCOUNT_MASTER');
+              }}
             />
           </div>
 
@@ -828,9 +836,51 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
             placeholder="Search & select Item from Item Master..."
             searchPlaceholder="Type item name, code, size, or grade..."
             allowCustom
+            addNewLabel="+ Add Item to Master"
+            onAddNew={() => {
+              setItemModalOpen(false);
+              onClose();
+              navigateToMasterCreator('Purchase Order Line Item', 'ITEM_MASTER', 'RAW_MATERIAL');
+            }}
           />
-          <Field label="HSN Code" value={lnHsn} onChange={setLnHsn} placeholder="73259910" mono />
-          <Field label="Material Grade" value={lnGrade} onChange={setLnGrade} placeholder="ASTM A 217 GR. CA-15" />
+          <SearchableSelect
+            label="HSN Code"
+            value={lnHsn}
+            options={configMasters
+              .filter((c) => c.masterType === 'HSN')
+              .map((h) => ({ value: h.code, label: h.code, sublabel: h.name, badge: `${h.numericA}% GST` }))}
+            onChange={(code) => {
+              setLnHsn(code);
+              const found = configMasters.find(
+                (h) => h.masterType === 'HSN' && h.code.trim().toLowerCase() === code.trim().toLowerCase()
+              );
+              if (found && Number.isFinite(found.numericA)) setLnGst(String(found.numericA));
+            }}
+            placeholder="Search HSN..."
+            allowCustom
+            addNewLabel="+ Add HSN"
+            onAddNew={() => {
+              setItemModalOpen(false);
+              onClose();
+              navigateToMasterCreator('Purchase Order Line Item', 'CONFIGURATION', 'HSN');
+            }}
+          />
+          <SearchableSelect
+            label="Material Grade"
+            value={lnGrade}
+            options={configMasters
+              .filter((c) => c.masterType === 'MATERIAL_GRADE')
+              .map((g) => ({ value: g.name, label: g.name, sublabel: g.parentGroup || 'Grade' }))}
+            onChange={setLnGrade}
+            placeholder="Search Material Grade..."
+            allowCustom
+            addNewLabel="+ Add Material Grade"
+            onAddNew={() => {
+              setItemModalOpen(false);
+              onClose();
+              navigateToMasterCreator('Purchase Order Line Item', 'ITEM_MASTER', 'MATERIAL_GRADE');
+            }}
+          />
           <SelectField label="Unit *" value={lnUom} options={[...PURCHASE_UOM_OPTIONS]} onChange={setLnUom} />
           <Field label="Quantity *" value={lnQty} onChange={setLnQty} type="number" />
           <Field label="Price / Rate (INR) *" value={lnRate} onChange={setLnRate} type="number" />

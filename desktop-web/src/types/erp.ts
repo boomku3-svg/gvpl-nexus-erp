@@ -38,6 +38,14 @@ export const ERP_CONSTANTS = {
     'Quality & NDT',
     'Packing & Dispatch',
   ],
+  AI_MODELS: [
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-3-flash-preview',
+    'gemini-2.0-flash',
+    'gemini-flash-latest',
+  ] as const,
 } as const;
 
 export const FIRESTORE_COLLECTIONS = {
@@ -59,12 +67,15 @@ export const FIRESTORE_COLLECTIONS = {
   MACHINE_DOWNTIME: 'machine_downtime',
   AUDIT_LOGS: 'audit_logs',
   TEAM_MESSAGES: 'team_messages',
+  AI_CONFIG: 'ai_config',
 } as const;
 
 export type ErpDestination =
   | 'DASHBOARD'
   | 'TEAM_CHAT'
   | 'ALERTS_CENTER'
+  | 'AI_ASSISTANT'
+  | 'AI_SETTINGS'
   | 'CONFIGURATION'
   | 'ACCOUNT_MASTER'
   | 'ITEM_MASTER'
@@ -223,6 +234,7 @@ export const NAV_ITEMS: NavItemDef[] = [
   { id: 'DASHBOARD', title: 'Dashboard', group: 'Core' },
   { id: 'TEAM_CHAT', title: 'Team Chat', group: 'Core' },
   { id: 'ALERTS_CENTER', title: 'Smart Alerts', group: 'Core' },
+  { id: 'AI_ASSISTANT', title: 'AI ERP Agent & Auto-Fix', group: 'Core' },
   { id: 'CONFIGURATION', title: 'Configuration', group: 'Masters' },
   { id: 'ACCOUNT_MASTER', title: 'Account Master', group: 'Masters' },
   { id: 'ITEM_MASTER', title: 'Item Master', group: 'Masters' },
@@ -235,6 +247,7 @@ export const NAV_ITEMS: NavItemDef[] = [
   { id: 'PACKING_DISPATCH', title: 'Packing & Dispatch', group: 'Logistics' },
   { id: 'OPERATIONS_LOG', title: 'Shift, Downtime & Audit', group: 'Operations' },
   { id: 'ENGINEERING_TOOLS', title: 'Valve Engineering Tools', group: 'Tools' },
+  { id: 'AI_SETTINGS', title: 'AI Settings & Keys', group: 'System' },
   { id: 'APP_SETTINGS', title: 'App Settings & Updates', group: 'System' },
 ];
 
@@ -723,3 +736,72 @@ export interface ErpSmartAlert {
   targetDestination: ErpDestination;
   badgeCode: string;
 }
+
+export interface LegacyFeatureFlags {
+  legacyAllYearsUnfiltered: boolean;
+  legacySubstringMrpMatch: boolean;
+  legacyAdminDeleteBypass: boolean;
+  legacyStaticAiMode: boolean;
+}
+
+export interface SharedAiConfig {
+  id: string;
+  sharedApiKey: string;
+  defaultModel: string;
+  workspaceKeyEnabled: boolean;
+  aiAgentEnabled: boolean;
+  legacyFeatureFlags: LegacyFeatureFlags;
+  updatedByName?: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export type AiKeyPreference = 'AUTO' | 'PERSONAL' | 'WORKSPACE';
+
+export interface ReturnJumpContext {
+  fromLabel: string;
+  destination: ErpDestination;
+  itemSubSection?: ItemMasterSection;
+  userSubSection?: UserMasterSection;
+  purchaseSubSection?: PurchaseSection;
+  storeSubSection?: StoreSection;
+  productionSubSection?: ProductionSection;
+}
+
+export interface LinkedRecordRef {
+  module: string;
+  collectionName: string;
+  recordId: string;
+  docRef: string;
+  summary: string;
+  targetDestination: ErpDestination;
+  targetSubSection?: string;
+}
+
+export interface DiagnosticPatch {
+  collectionName: string;
+  docId: string;
+  docRef: string;
+  fields: Record<string, unknown>;
+  previousFields: Record<string, unknown>;
+}
+
+export interface DiagnosticIssue {
+  id: string;
+  severity: 'CRITICAL' | 'WARNING' | 'INFO';
+  category: 'STOCK_LEDGER' | 'PURCHASE_SYNC' | 'PRC_MATH' | 'DOC_NUMBERING' | 'DUPLICATE_MASTER' | 'BROKEN_LINK';
+  title: string;
+  description: string;
+  beforeSummary: string;
+  afterSummary: string;
+  autoFixable: boolean;
+  patches: DiagnosticPatch[];
+}
+
+export interface AutoFixUndoEntry {
+  appliedAt: string;
+  issueCount: number;
+  summary: string;
+  patches: DiagnosticPatch[];
+}
+

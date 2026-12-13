@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ImagePlus, Plus, Trash2, X } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { compressImageToThumbnail, parseBomLines, serializeBomLines, type BomLineItem } from '../lib/imageThumb';
 import {
   ERP_CONSTANTS,
@@ -54,7 +55,7 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
   editing,
   onClose,
 }) => {
-  const { items, configMasters, parties, saveRecord, notify } = useErp();
+  const { items, configMasters, parties, saveRecord, navigateToMasterCreator, notify } = useErp();
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -145,7 +146,10 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
 
   const handleHsnSelect = (code: string) => {
     setHsnCode(code);
-    const match = hsnList.find((h) => h.code === code);
+    const norm = code.trim().toLowerCase();
+    const match = hsnList.find(
+      (h) => h.code.trim().toLowerCase() === norm || h.name.trim().toLowerCase() === norm
+    );
     if (match && Number.isFinite(match.numericA)) {
       setGstPercent(String(match.numericA));
     }
@@ -248,7 +252,9 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
 
   const handleSave = async () => {
     if (saving) return;
-    if (!itemName.trim()) {
+    const cleanName = itemName.trim();
+    const cleanCode = itemCode.trim().toUpperCase();
+    if (!cleanName) {
       const msg = section === 'PRODUCT_GROUP' ? 'Group Name is required.' : 'Item Name is required.';
       setFormError(msg);
       notify(msg, 'error');
@@ -259,6 +265,26 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
       setFormError(msg);
       notify(msg, 'error');
       return;
+    }
+    const dupName = items.find(
+      (i) => i.id !== editing?.id && i.itemName.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (dupName) {
+      const msg = `An item named "${dupName.itemName}" already exists (${dupName.itemType}).`;
+      setFormError(msg);
+      notify(msg, 'error');
+      return;
+    }
+    if (cleanCode) {
+      const dupCode = items.find(
+        (i) => i.id !== editing?.id && i.itemCode.trim().toUpperCase() === cleanCode
+      );
+      if (dupCode) {
+        const msg = `Item Code "${cleanCode}" is already used by "${dupCode.itemName}".`;
+        setFormError(msg);
+        notify(msg, 'error');
+        return;
+      }
     }
     setFormError(null);
     setSaving(true);
@@ -337,21 +363,28 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
             <div className="sm:col-span-7">
-              <label className="block space-y-1">
-                <span className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)]">Item Name *</span>
-                <input
-                  list="gvpl-bom-item-list"
-                  value={bomPickItem}
-                  onChange={(e) => setBomPickItem(e.target.value)}
-                  placeholder="Select or type item name..."
-                  className="w-full px-3 py-2 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
-                />
-                <datalist id="gvpl-bom-item-list">
-                  {bomSelectableItems.map((name) => (
-                    <option key={name} value={name} />
-                  ))}
-                </datalist>
-              </label>
+              <SearchableSelect
+                label="Item Name *"
+                value={bomPickItem}
+                options={bomSelectableItems.map((name) => {
+                  const found = items.find((i) => i.itemName === name);
+                  return {
+                    value: name,
+                    label: name,
+                    sublabel: [found?.itemCode, found?.materialGrade, found?.itemType].filter(Boolean).join(' • '),
+                    badge: found?.uom || 'NOS',
+                  };
+                })}
+                onChange={setBomPickItem}
+                placeholder="Search & select BOM component..."
+                searchPlaceholder="Search component name, code, grade..."
+                allowCustom
+                addNewLabel="+ Add Component Item"
+                onAddNew={() => {
+                  onClose();
+                  navigateToMasterCreator('Product Group BOM Form', 'ITEM_MASTER', 'RAW_MATERIAL');
+                }}
+              />
             </div>
             <div className="sm:col-span-3">
               <Field label="Qty *" value={bomPickQty} onChange={setBomPickQty} type="number" placeholder="Qty" />
@@ -417,15 +450,15 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
           {section === 'FINISH_GOODS' && (
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
               <div className="sm:col-span-7">
-                <SelectField
+                <SearchableSelect
                   label="Group Name (Product Group BOM)"
                   value={groupName}
+                  options={productGroups.map((g) => ({ value: g, label: g }))}
                   onChange={setGroupName}
-                  options={[
-                    { value: '', label: 'Select Product Group' },
-                    ...productGroups.map((g) => ({ value: g, label: g })),
-                    ...(groupName && !productGroups.includes(groupName) ? [{ value: groupName, label: groupName }] : []),
-                  ]}
+                  placeholder="Search & select Product Group..."
+                  allowCustom
+                  addNewLabel="+ Add Product Group"
+                  onAddNew={() => setQuickGroupOpen(true)}
                 />
               </div>
               <div className="sm:col-span-2">
@@ -474,50 +507,64 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {(section === 'FINISH_GOODS' || section === 'SEMI_FINISH') && (
-              <SelectField
+              <SearchableSelect
                 label="Customer Name"
                 value={customerName}
+                options={customerList.map((p) => ({
+                  value: p.companyName,
+                  label: p.companyName,
+                  sublabel: [p.city, p.gstin].filter(Boolean).join(' • '),
+                  badge: p.partyType,
+                }))}
                 onChange={setCustomerName}
-                options={[
-                  { value: '', label: 'Select Party' },
-                  ...customerList.map((p) => ({ value: p.companyName, label: p.companyName })),
-                  ...(customerName && !customerList.some((p) => p.companyName === customerName)
-                    ? [{ value: customerName, label: customerName }]
-                    : []),
-                ]}
+                placeholder="Search customer..."
+                allowCustom
+                addNewLabel="+ Add Customer"
+                onAddNew={() => {
+                  onClose();
+                  navigateToMasterCreator('Item Master Form', 'ACCOUNT_MASTER');
+                }}
               />
             )}
 
             {section !== 'PACKING_MATERIAL' && (
-              <SelectField
+              <SearchableSelect
                 label="Material Grade"
                 value={materialGrade}
+                options={gradeList.map((g) => ({
+                  value: g.name,
+                  label: g.colorCode ? `${g.name} (${g.colorCode})` : g.name,
+                  sublabel: g.parentGroup || 'Material Grade',
+                }))}
                 onChange={setMaterialGrade}
-                options={[
-                  { value: '', label: 'Select Material Grade' },
-                  ...gradeList.map((g) => ({ value: g.name, label: g.colorCode ? `${g.name} (${g.colorCode})` : g.name })),
-                  ...(materialGrade && !gradeList.some((g) => g.name === materialGrade)
-                    ? [{ value: materialGrade, label: materialGrade }]
-                    : []),
-                ]}
+                placeholder="Search grade..."
+                allowCustom
+                addNewLabel="+ Add Material Grade"
+                onAddNew={() => {
+                  onClose();
+                  navigateToMasterCreator('Item Master Form', 'ITEM_MASTER', 'MATERIAL_GRADE');
+                }}
               />
             )}
 
-            <label className="block space-y-1">
-              <span className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)]">Category *</span>
-              <input
-                list={`gvpl-cat-${section}`}
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                placeholder="Select or type Category"
-                className="w-full px-3 py-2 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
-              />
-              <datalist id={`gvpl-cat-${section}`}>
-                {categoryList.map((c) => (
-                  <option key={c.id} value={c.name} />
-                ))}
-              </datalist>
-            </label>
+            <SearchableSelect
+              label="Category *"
+              value={category}
+              options={categoryList.map((c) => ({
+                value: c.name,
+                label: c.name,
+                sublabel: c.parentGroup || 'Root Category',
+                badge: c.code,
+              }))}
+              onChange={setCategory}
+              placeholder="Search & select Category..."
+              allowCustom
+              addNewLabel="+ Add Item Category"
+              onAddNew={() => {
+                onClose();
+                navigateToMasterCreator('Item Master Form', 'ITEM_MASTER', 'ITEM_CATEGORY');
+              }}
+            />
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -530,23 +577,24 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
                 ...(uom && !UOM_OPTIONS.includes(uom) ? [{ value: uom, label: uom }] : []),
               ]}
             />
-            <label className="block space-y-1">
-              <span className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)]">HSN Code</span>
-              <input
-                list="gvpl-hsn-list"
-                value={hsnCode}
-                onChange={(e) => handleHsnSelect(e.target.value)}
-                placeholder="Select HSN Code"
-                className="w-full px-3 py-2 text-xs font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
-              />
-              <datalist id="gvpl-hsn-list">
-                {hsnList.map((h) => (
-                  <option key={h.id} value={h.code}>
-                    {h.code} — {h.name} ({h.numericA}%)
-                  </option>
-                ))}
-              </datalist>
-            </label>
+            <SearchableSelect
+              label="HSN Code"
+              value={hsnCode}
+              options={hsnList.map((h) => ({
+                value: h.code,
+                label: h.code,
+                sublabel: h.name,
+                badge: `${h.numericA}% GST`,
+              }))}
+              onChange={handleHsnSelect}
+              placeholder="Search HSN..."
+              allowCustom
+              addNewLabel="+ Add HSN Code"
+              onAddNew={() => {
+                onClose();
+                navigateToMasterCreator('Item Master Form', 'CONFIGURATION', 'HSN');
+              }}
+            />
             <SelectField
               label="GST (%)"
               value={gstPercent}
@@ -648,7 +696,7 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
   editing,
   onClose,
 }) => {
-  const { configMasters, saveRecord, notify } = useErp();
+  const { configMasters, saveRecord, navigateToMasterCreator, notify } = useErp();
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -706,7 +754,8 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
 
   const handleHsnChange = (hsn: string) => {
     setLedgerName(hsn);
-    const found = hsnList.find((h) => h.code === hsn);
+    const norm = hsn.trim().toLowerCase();
+    const found = hsnList.find((h) => h.code.trim().toLowerCase() === norm);
     if (found && Number.isFinite(found.numericA)) {
       setNumericA(String(found.numericA));
     }
@@ -890,21 +939,19 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <Field label="Serial Number" value={refCode} onChange={setRefCode} mono placeholder="Serial No." />
             <Field label="Installed On" value={entryType} onChange={setEntryType} placeholder="DD-MM-YYYY" />
-            <label className="block space-y-1">
-              <span className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)]">Category *</span>
-              <input
-                list="gvpl-mach-cat"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                placeholder="Select Category"
-                className="w-full px-3 py-2 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-              />
-              <datalist id="gvpl-mach-cat">
-                {categories.map((c) => (
-                  <option key={c.id} value={c.name} />
-                ))}
-              </datalist>
-            </label>
+            <SearchableSelect
+              label="Category *"
+              value={category}
+              options={categories.map((c) => ({ value: c.name, label: c.name, badge: c.code }))}
+              onChange={setCategory}
+              placeholder="Search Category..."
+              allowCustom
+              addNewLabel="+ Add Category"
+              onAddNew={() => {
+                onClose();
+                navigateToMasterCreator('Machine Form', 'ITEM_MASTER', 'ITEM_CATEGORY');
+              }}
+            />
             <SelectField
               label="UOM"
               value={symbol}
@@ -913,21 +960,19 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
             />
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <label className="block space-y-1">
-              <span className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)]">HSN Code</span>
-              <input
-                list="gvpl-mach-hsn"
-                value={ledgerName}
-                onChange={(e) => handleHsnChange(e.target.value)}
-                placeholder="Select HSN Code"
-                className="w-full px-3 py-2 text-xs font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-              />
-              <datalist id="gvpl-mach-hsn">
-                {hsnList.map((h) => (
-                  <option key={h.id} value={h.code}>{h.code} ({h.numericA}%)</option>
-                ))}
-              </datalist>
-            </label>
+            <SearchableSelect
+              label="HSN Code"
+              value={ledgerName}
+              options={hsnList.map((h) => ({ value: h.code, label: h.code, sublabel: h.name, badge: `${h.numericA}%` }))}
+              onChange={handleHsnChange}
+              placeholder="Search HSN..."
+              allowCustom
+              addNewLabel="+ Add HSN"
+              onAddNew={() => {
+                onClose();
+                navigateToMasterCreator('Machine Form', 'CONFIGURATION', 'HSN');
+              }}
+            />
             <SelectField
               label="GST (%)"
               value={numericA}
@@ -980,21 +1025,19 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
         <div className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Item Name *" value={name} onChange={setName} placeholder="e.g. Digital Vernier Caliper 300mm" />
-            <label className="block space-y-1">
-              <span className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)]">Category *</span>
-              <input
-                list="gvpl-gauge-cat"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                placeholder="Select Category"
-                className="w-full px-3 py-2 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-              />
-              <datalist id="gvpl-gauge-cat">
-                {categories.map((c) => (
-                  <option key={c.id} value={c.name} />
-                ))}
-              </datalist>
-            </label>
+            <SearchableSelect
+              label="Category *"
+              value={category}
+              options={categories.map((c) => ({ value: c.name, label: c.name, badge: c.code }))}
+              onChange={setCategory}
+              placeholder="Search Category..."
+              allowCustom
+              addNewLabel="+ Add Category"
+              onAddNew={() => {
+                onClose();
+                navigateToMasterCreator('Gauge Form', 'ITEM_MASTER', 'ITEM_CATEGORY');
+              }}
+            />
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <SelectField
@@ -1003,21 +1046,19 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
               onChange={setSymbol}
               options={UOM_OPTIONS.map((u) => ({ value: u, label: u }))}
             />
-            <label className="block space-y-1">
-              <span className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)]">HSN Code</span>
-              <input
-                list="gvpl-gauge-hsn"
-                value={ledgerName}
-                onChange={(e) => handleHsnChange(e.target.value)}
-                placeholder="Select HSN Code"
-                className="w-full px-3 py-2 text-xs font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-              />
-              <datalist id="gvpl-gauge-hsn">
-                {hsnList.map((h) => (
-                  <option key={h.id} value={h.code}>{h.code} ({h.numericA}%)</option>
-                ))}
-              </datalist>
-            </label>
+            <SearchableSelect
+              label="HSN Code"
+              value={ledgerName}
+              options={hsnList.map((h) => ({ value: h.code, label: h.code, sublabel: h.name, badge: `${h.numericA}%` }))}
+              onChange={handleHsnChange}
+              placeholder="Search HSN..."
+              allowCustom
+              addNewLabel="+ Add HSN"
+              onAddNew={() => {
+                onClose();
+                navigateToMasterCreator('Gauge Form', 'CONFIGURATION', 'HSN');
+              }}
+            />
             <SelectField label="GST (%)" value={numericA} onChange={setNumericA} options={GST_OPTIONS} />
             <Field label="Price (INR)" value={numericB} onChange={setNumericB} type="number" />
           </div>
@@ -1029,17 +1070,22 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
         <div className="space-y-3">
           <Field label="Material Grade *" value={name} onChange={setName} placeholder="e.g. ASTM A 182 Gr. F-316/L" />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <SelectField
+            <SearchableSelect
               label="Scrap Group *"
               value={parentGroup}
+              options={scrapGroups.map((s) => ({
+                value: s.name,
+                label: `${s.name} (${s.symbol || 'NOS'})`,
+                sublabel: s.details || 'Scrap Group',
+              }))}
               onChange={setParentGroup}
-              options={[
-                { value: '', label: 'Select Scrap Group' },
-                ...scrapGroups.map((s) => ({ value: s.name, label: `${s.name} (${s.symbol || 'NOS'})` })),
-                ...(parentGroup && !scrapGroups.some((s) => s.name === parentGroup)
-                  ? [{ value: parentGroup, label: parentGroup }]
-                  : []),
-              ]}
+              placeholder="Search Scrap Group..."
+              allowCustom
+              addNewLabel="+ Add Scrap Group"
+              onAddNew={() => {
+                onClose();
+                navigateToMasterCreator('Material Grade Form', 'ITEM_MASTER', 'SCRAP_GROUP');
+              }}
             />
             <Field label="Colour Code" value={colorCode} onChange={setColorCode} placeholder="e.g. GREEN, RED, YELLOW" />
           </div>

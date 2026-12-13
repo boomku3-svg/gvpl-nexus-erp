@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,6 +49,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -55,6 +57,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
@@ -101,8 +104,10 @@ import com.example.data.DisplayMode
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
 import com.example.data.ErpRepository
+import com.example.ui.components.AutoFixDiagnosticsDialog
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.GvplCard
+import com.example.ui.components.LinkedRecordsBlockerDialog
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.screens.AccountMasterScreen
@@ -560,6 +565,14 @@ private fun AdaptiveErpShell(
     val streamError by viewModel.streamError.collectAsStateWithLifecycle()
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
+    val availableFinancialYears by viewModel.availableFinancialYears.collectAsStateWithLifecycle()
+    val selectedFinancialYear by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val diagnosticIssues by viewModel.diagnosticIssues.collectAsStateWithLifecycle()
+    val deleteBlockerState by viewModel.deleteBlockerState.collectAsStateWithLifecycle()
+    val showAutoFixDialog by viewModel.showAutoFixDialog.collectAsStateWithLifecycle()
+    val isApplyingAutoFix by viewModel.isApplyingAutoFix.collectAsStateWithLifecycle()
+    val lastAutoFixUndo by viewModel.lastAutoFixUndo.collectAsStateWithLifecycle()
+    val pendingReturnContext by viewModel.pendingReturnContext.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val onlineStaffCount = remember(members) {
@@ -805,6 +818,38 @@ private fun AdaptiveErpShell(
                                         }
                                     }
 
+                                    // ERP Auto-Fix Diagnostics shortcut with issue count badge
+                                    IconButton(
+                                        onClick = { viewModel.openAutoFixDialog() },
+                                        modifier = Modifier.testTag("topbar_autofix_btn")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = GvplIcons.WrenchMaintenance,
+                                                contentDescription = "ERP Health & Auto-Fix",
+                                                tint = if (diagnosticIssues.isNotEmpty()) t.warningInk else t.textPrimary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            if (diagnosticIssues.isNotEmpty()) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(15.dp)
+                                                        .clip(CircleShape)
+                                                        .background(t.warningInk),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = if (diagnosticIssues.size > 9) "9+" else diagnosticIssues.size.toString(),
+                                                        color = Color.White,
+                                                        fontSize = 8.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     // Financial Year Switcher (compact on phones)
                                     if (isWideViewport || !appSettings.showTopBarQuickModeToggle) {
                                         Box {
@@ -817,7 +862,7 @@ private fun AdaptiveErpShell(
                                                 border = BorderStroke(1.dp, t.border)
                                             ) {
                                                 Text(
-                                                    text = "FY ${company.financialYear}",
+                                                    text = "FY $selectedFinancialYear",
                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                                     color = t.textPrimary,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
@@ -828,9 +873,15 @@ private fun AdaptiveErpShell(
                                                 onDismissRequest = { showFyDropdown = false },
                                                 containerColor = t.cardSurface
                                             ) {
-                                                ErpConstants.FINANCIAL_YEARS.forEach { fy ->
+                                                availableFinancialYears.forEach { fy ->
                                                     DropdownMenuItem(
-                                                        text = { Text("FY $fy", color = t.textPrimary) },
+                                                        text = {
+                                                            Text(
+                                                                text = if (fy == selectedFinancialYear) "FY $fy (Active)" else "FY $fy",
+                                                                color = if (fy == selectedFinancialYear) t.accentPrimary else t.textPrimary,
+                                                                fontWeight = if (fy == selectedFinancialYear) FontWeight.Bold else FontWeight.Normal
+                                                            )
+                                                        },
                                                         onClick = {
                                                             showFyDropdown = false
                                                             viewModel.updateFinancialYear(fy)
@@ -933,58 +984,112 @@ private fun AdaptiveErpShell(
                     }
                 }
             ) { innerPadding ->
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    when (activeDestination) {
-                        ErpDestination.DASHBOARD -> DashboardScreen(
-                            viewModel = viewModel,
-                            onOpenAiAssistant = { showAiAssistant = true },
-                            onOpenQrScanner = { showQrScanner = true },
-                            onOpenGlobalSearch = { showGlobalSearch = true },
-                            onCheckUpdatesNow = onCheckUpdatesNow
-                        )
-                        ErpDestination.TEAM_CHAT -> TeamChatScreen(viewModel)
-                        ErpDestination.ALERTS_CENTER -> SmartAlertsScreen(
-                            viewModel = viewModel,
-                            appSettings = appSettings
-                        )
-                        ErpDestination.CONFIGURATION -> ConfigurationScreen(viewModel)
-                        ErpDestination.ACCOUNT_MASTER -> AccountMasterScreen(viewModel)
-                        ErpDestination.ITEM_MASTER -> ItemMasterScreen(viewModel)
-                        ErpDestination.USER_MASTER -> UserMasterScreen(viewModel)
-                        ErpDestination.PURCHASE -> PurchaseScreen(viewModel)
-                        ErpDestination.STORE -> StoreScreen(viewModel, onOpenQrScanner = { showQrScanner = true })
-                        ErpDestination.PRODUCTION -> ProductionScreen(
-                            viewModel = viewModel,
-                            initialQrQuery = qrLookupQuery,
-                            onClearQrQuery = { qrLookupQuery = "" },
-                            onOpenQrScanner = { showQrScanner = true }
-                        )
-                        ErpDestination.OUTSOURCE -> OutsourceScreen(viewModel)
-                        ErpDestination.QUALITY_NDT -> QualityNdtScreen(viewModel)
-                        ErpDestination.PACKING_DISPATCH -> PackingDispatchScreen(viewModel)
-                        ErpDestination.OPERATIONS_LOG -> OperationsLogScreen(
-                            viewModel = viewModel,
-                            appSettings = appSettings,
-                            isPcLayout = isPcLayout
-                        )
-                        ErpDestination.ENGINEERING_TOOLS -> EngineeringToolsScreen()
-                        ErpDestination.AI_SETTINGS -> AiSettingsScreen(
-                            viewModel = viewModel,
-                            onOpenAiAssistant = { showAiAssistant = true }
-                        )
-                        ErpDestination.APP_SETTINGS -> AppSettingsScreen(
-                            viewModel = viewModel,
-                            settings = appSettings,
-                            onUpdateSettings = onUpdateSettings,
-                            onResetSettings = onResetSettings,
-                            onCheckUpdatesNow = onCheckUpdatesNow,
-                            onLockNow = onLockNow,
-                            onSignOut = onSignOut
-                        )
+                    val returnCtx = pendingReturnContext
+                    if (returnCtx != null) {
+                        Surface(
+                            color = t.accentContainer,
+                            border = BorderStroke(1.dp, t.accentBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Creating master for ${returnCtx.fromLabel}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = t.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Button(
+                                        onClick = { viewModel.returnFromMasterCreator() },
+                                        modifier = Modifier
+                                            .heightIn(min = 40.dp)
+                                            .testTag("return_to_caller_btn"),
+                                        shape = RoundedCornerShape(6.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Return to ${returnCtx.fromLabel}", maxLines = 1)
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.clearPendingReturnContext() },
+                                        modifier = Modifier.testTag("dismiss_return_banner_btn")
+                                    ) {
+                                        Icon(GvplIcons.CloseX, contentDescription = "Dismiss return banner", tint = t.textSecondary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    ) {
+                        when (activeDestination) {
+                            ErpDestination.DASHBOARD -> DashboardScreen(
+                                viewModel = viewModel,
+                                onOpenAiAssistant = { showAiAssistant = true },
+                                onOpenQrScanner = { showQrScanner = true },
+                                onOpenGlobalSearch = { showGlobalSearch = true },
+                                onCheckUpdatesNow = onCheckUpdatesNow
+                            )
+                            ErpDestination.TEAM_CHAT -> TeamChatScreen(viewModel)
+                            ErpDestination.ALERTS_CENTER -> SmartAlertsScreen(
+                                viewModel = viewModel,
+                                appSettings = appSettings
+                            )
+                            ErpDestination.CONFIGURATION -> ConfigurationScreen(viewModel)
+                            ErpDestination.ACCOUNT_MASTER -> AccountMasterScreen(viewModel)
+                            ErpDestination.ITEM_MASTER -> ItemMasterScreen(viewModel)
+                            ErpDestination.USER_MASTER -> UserMasterScreen(viewModel)
+                            ErpDestination.PURCHASE -> PurchaseScreen(viewModel)
+                            ErpDestination.STORE -> StoreScreen(viewModel, onOpenQrScanner = { showQrScanner = true })
+                            ErpDestination.PRODUCTION -> ProductionScreen(
+                                viewModel = viewModel,
+                                initialQrQuery = qrLookupQuery,
+                                onClearQrQuery = { qrLookupQuery = "" },
+                                onOpenQrScanner = { showQrScanner = true }
+                            )
+                            ErpDestination.OUTSOURCE -> OutsourceScreen(viewModel)
+                            ErpDestination.QUALITY_NDT -> QualityNdtScreen(viewModel)
+                            ErpDestination.PACKING_DISPATCH -> PackingDispatchScreen(viewModel)
+                            ErpDestination.OPERATIONS_LOG -> OperationsLogScreen(
+                                viewModel = viewModel,
+                                appSettings = appSettings,
+                                isPcLayout = isPcLayout
+                            )
+                            ErpDestination.ENGINEERING_TOOLS -> EngineeringToolsScreen()
+                            ErpDestination.AI_SETTINGS -> AiSettingsScreen(
+                                viewModel = viewModel,
+                                onOpenAiAssistant = { showAiAssistant = true }
+                            )
+                            ErpDestination.APP_SETTINGS -> AppSettingsScreen(
+                                viewModel = viewModel,
+                                settings = appSettings,
+                                onUpdateSettings = onUpdateSettings,
+                                onResetSettings = onResetSettings,
+                                onCheckUpdatesNow = onCheckUpdatesNow,
+                                onLockNow = onLockNow,
+                                onSignOut = onSignOut
+                            )
+                        }
                     }
                 }
             }
@@ -997,7 +1102,8 @@ private fun AdaptiveErpShell(
                         activeDestination = activeDestination,
                         userName = session.member?.displayName ?: "GVPL Staff",
                         userRole = session.member?.role ?: "staff",
-                        financialYear = company.financialYear,
+                        financialYear = selectedFinancialYear,
+                        availableFinancialYears = availableFinancialYears,
                         alertCount = activeAlertCount,
                         onlineCount = onlineStaffCount,
                         pendingApprovalCount = if (session.isAdmin) pendingApprovalCount else 0,
@@ -1027,7 +1133,8 @@ private fun AdaptiveErpShell(
                             activeDestination = activeDestination,
                             userName = session.member?.displayName ?: "GVPL Staff",
                             userRole = session.member?.role ?: "staff",
-                            financialYear = company.financialYear,
+                            financialYear = selectedFinancialYear,
+                            availableFinancialYears = availableFinancialYears,
                             alertCount = activeAlertCount,
                             onlineCount = onlineStaffCount,
                             pendingApprovalCount = if (session.isAdmin) pendingApprovalCount else 0,
@@ -1077,6 +1184,29 @@ private fun AdaptiveErpShell(
             onDismiss = { showGlobalSearch = false }
         )
     }
+
+    val activeBlocker = deleteBlockerState
+    if (activeBlocker != null) {
+        LinkedRecordsBlockerDialog(
+            state = activeBlocker,
+            onJumpToRecord = { link ->
+                viewModel.dismissDeleteBlocker()
+                viewModel.navigateTo(link.targetDestination, link.targetSubSection)
+            },
+            onDismiss = { viewModel.dismissDeleteBlocker() }
+        )
+    }
+
+    if (showAutoFixDialog) {
+        AutoFixDiagnosticsDialog(
+            issues = diagnosticIssues,
+            isApplying = isApplyingAutoFix,
+            lastUndo = lastAutoFixUndo,
+            onApplyFixes = { ids -> viewModel.applyAutoFixIssues(ids) },
+            onUndoLast = { viewModel.undoLastAutoFix() },
+            onClose = { viewModel.closeAutoFixDialog() }
+        )
+    }
 }
 
 @Composable
@@ -1085,6 +1215,7 @@ private fun ErpSidebarContent(
     userName: String,
     userRole: String,
     financialYear: String,
+    availableFinancialYears: List<String>,
     alertCount: Int,
     onlineCount: Int,
     pendingApprovalCount: Int,
@@ -1134,27 +1265,35 @@ private fun ErpSidebarContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            ErpConstants.FINANCIAL_YEARS.forEach { fy ->
-                val selected = fy == financialYear
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onSwitchFy(fy) },
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (selected) t.accentContainer else t.headerSurface,
-                    border = BorderStroke(1.dp, if (selected) t.accentBorder else t.border)
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                availableFinancialYears.forEach { fy ->
+                    val selected = fy == financialYear
+                    Surface(
+                        modifier = Modifier
+                            .clickable { onSwitchFy(fy) },
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (selected) t.accentContainer else t.headerSurface,
+                        border = BorderStroke(1.dp, if (selected) t.accentBorder else t.border)
                     ) {
-                        Text(
-                            text = "FY $fy",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (selected) t.accentPrimary else t.textSecondary
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "FY $fy",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (selected) t.accentPrimary else t.textSecondary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }

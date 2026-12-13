@@ -320,12 +320,25 @@ fun AiSettingsScreen(
     onOpenAiAssistant: () -> Unit
 ) {
     val settings by viewModel.aiSettings.collectAsStateWithLifecycle()
+    val sharedConfig by viewModel.sharedAiConfig.collectAsStateWithLifecycle()
+    val resolvedCreds by viewModel.effectiveAiCredentials.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
     val testResult by viewModel.aiTestResult.collectAsStateWithLifecycle()
     val isTesting by viewModel.aiTesting.collectAsStateWithLifecycle()
 
     var apiKeyInput by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
     var selectedModel by remember(settings.selectedModel) { mutableStateOf(settings.selectedModel) }
+    var keyPref by remember(settings.keyPreference) { mutableStateOf(settings.keyPreference) }
+    var agentEnabledInput by remember(settings.agentEnabled) { mutableStateOf(settings.agentEnabled) }
     var showKey by remember { mutableStateOf(false) }
+
+    var sharedKeyInput by remember(sharedConfig?.sharedApiKey) { mutableStateOf(sharedConfig?.sharedApiKey.orEmpty()) }
+    var sharedModelInput by remember(sharedConfig?.defaultModel) {
+        mutableStateOf(sharedConfig?.defaultModel?.ifBlank { ErpConstants.AI_MODELS.first() } ?: ErpConstants.AI_MODELS.first())
+    }
+    var workspaceKeyEnabled by remember(sharedConfig?.workspaceKeyEnabled) { mutableStateOf(sharedConfig?.workspaceKeyEnabled == true) }
+    var sharedAgentEnabled by remember(sharedConfig?.aiAgentEnabled) { mutableStateOf(sharedConfig?.aiAgentEnabled ?: true) }
+    var showSharedKey by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -342,24 +355,82 @@ fun AiSettingsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Gemini AI Settings", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
+                    Text("Gemini AI Settings & Copilot", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
                     Text(
-                        "Store your personal Gemini API key locally on this device to power the GVPL Operational Assistant.",
+                        "Use your personal device key or the Admin-shared workspace key to run the GVPL AI Agent.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MutedSlateInk
                     )
                 }
                 StatusBadge(
-                    label = if (settings.apiKey.isNotBlank()) "KEY SAVED" else "NO KEY",
-                    tone = if (settings.apiKey.isNotBlank()) BadgeTone.SUCCESS else BadgeTone.WARNING
+                    label = if (resolvedCreds.apiKey.isNotBlank()) "READY" else "NO KEY",
+                    tone = if (resolvedCreds.apiKey.isNotBlank()) BadgeTone.SUCCESS else BadgeTone.WARNING
                 )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = GvplBlueContainer,
+                border = BorderStroke(1.dp, GvplBlueBorder)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Active Key Source: ${resolvedCreds.sourceLabel}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = GvplRoyalBlue
+                    )
+                    Text(
+                        text = "Active Model: ${resolvedCreds.model}",
+                        style = MonoCodeStyle,
+                        color = DeepCharcoalInk
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text("Key Resolution Priority", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                com.example.data.AiKeyPreference.entries.forEach { pref ->
+                    val isSelected = keyPref == pref
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { keyPref = pref }
+                            .testTag("ai_key_pref_${pref.name.lowercase()}"),
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (isSelected) GvplBlueContainer else CrispCardSurface,
+                        border = BorderStroke(1.dp, if (isSelected) GvplRoyalBlue else StructuralBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = { keyPref = pref },
+                                colors = RadioButtonDefaults.colors(selectedColor = GvplRoyalBlue)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = pref.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (isSelected) GvplRoyalBlue else DeepCharcoalInk
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(
                 value = apiKeyInput,
                 onValueChange = { apiKeyInput = it },
-                label = { Text("Gemini API Key (AIza...)") },
+                label = { Text("Personal Gemini API Key (AIza...)") },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("ai_api_key_input"),
@@ -384,6 +455,26 @@ fun AiSettingsScreen(
                     unfocusedBorderColor = StructuralBorder
                 )
             )
+
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { agentEnabledInput = !agentEnabledInput }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Live Agent Action Proposals", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = DeepCharcoalInk)
+                    Text("Allow Copilot to propose 1-tap PRs, PRCs, Challans & Auto-Fix jumps", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
+                }
+                androidx.compose.material3.Switch(
+                    checked = agentEnabledInput,
+                    onCheckedChange = { agentEnabledInput = it },
+                    modifier = Modifier.testTag("ai_agent_enabled_switch")
+                )
+            }
 
             Spacer(Modifier.height(14.dp))
             Text("Select Gemini Model", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
@@ -426,7 +517,7 @@ fun AiSettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = { viewModel.saveAiSettings(apiKeyInput, selectedModel) },
+                    onClick = { viewModel.saveAiSettings(apiKeyInput, selectedModel, keyPref, agentEnabledInput) },
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -438,10 +529,10 @@ fun AiSettingsScreen(
                 }
                 OutlinedButton(
                     onClick = {
-                        viewModel.saveAiSettings(apiKeyInput, selectedModel)
+                        viewModel.saveAiSettings(apiKeyInput, selectedModel, keyPref, agentEnabledInput)
                         viewModel.testAiConnection(apiKeyInput, selectedModel)
                     },
-                    enabled = !isTesting && apiKeyInput.isNotBlank(),
+                    enabled = !isTesting && (apiKeyInput.isNotBlank() || resolvedCreds.apiKey.isNotBlank()),
                     modifier = Modifier
                         .weight(1.2f)
                         .heightIn(min = 48.dp)
@@ -497,27 +588,161 @@ fun AiSettingsScreen(
             }
         }
 
+        if (session.isAdmin) {
+            GvplCard(contentPadding = PaddingValues(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Workspace Shared AI Key (Team-Wide)", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
+                        Text(
+                            "Managed by Admins in Cloud Firestore so staff on PC, Web, or Mobile can use Copilot without entering a personal key.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedSlateInk
+                        )
+                    }
+                    StatusBadge(
+                        label = if (workspaceKeyEnabled && sharedKeyInput.isNotBlank()) "ACTIVE" else "OFF",
+                        tone = if (workspaceKeyEnabled && sharedKeyInput.isNotBlank()) BadgeTone.SUCCESS else BadgeTone.NEUTRAL
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = sharedKeyInput,
+                    onValueChange = { sharedKeyInput = it },
+                    label = { Text("Shared Workspace Gemini Key") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_shared_key_input"),
+                    singleLine = true,
+                    visualTransformation = if (showSharedKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        OutlinedButton(
+                            onClick = { showSharedKey = !showSharedKey },
+                            modifier = Modifier.padding(end = 6.dp),
+                            shape = RoundedCornerShape(4.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            border = BorderStroke(1.dp, StructuralBorder)
+                        ) {
+                            Text(if (showSharedKey) "Hide" else "Show", style = MaterialTheme.typography.labelSmall, color = DeepCharcoalInk)
+                        }
+                    },
+                    shape = RoundedCornerShape(6.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = GvplRoyalBlue,
+                        unfocusedBorderColor = StructuralBorder
+                    )
+                )
+
+                Spacer(Modifier.height(10.dp))
+                com.example.ui.components.ErpDropdownField(
+                    label = "Workspace Default Model",
+                    selectedValue = sharedModelInput,
+                    options = ErpConstants.AI_MODELS,
+                    onSelect = { sharedModelInput = it }
+                )
+
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { workspaceKeyEnabled = !workspaceKeyEnabled },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Enable Shared Key for All Staff", style = MaterialTheme.typography.bodyMedium, color = DeepCharcoalInk)
+                        Text("Allows team devices in Auto or Workspace mode to call Gemini", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = workspaceKeyEnabled,
+                        onCheckedChange = { workspaceKeyEnabled = it },
+                        modifier = Modifier.testTag("ai_shared_enable_switch")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { sharedAgentEnabled = !sharedAgentEnabled },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Workspace Agent Tooling", style = MaterialTheme.typography.bodyMedium, color = DeepCharcoalInk)
+                        Text("Enable 1-click AI form prefill & navigation across workspace", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = sharedAgentEnabled,
+                        onCheckedChange = { sharedAgentEnabled = it },
+                        modifier = Modifier.testTag("ai_shared_agent_switch")
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = {
+                        viewModel.saveSharedAiConfig(
+                            sharedApiKey = sharedKeyInput,
+                            defaultModel = sharedModelInput,
+                            workspaceKeyEnabled = workspaceKeyEnabled,
+                            aiAgentEnabled = sharedAgentEnabled
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("ai_save_shared_btn"),
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                ) {
+                    Text("Save Shared Workspace AI Config")
+                }
+            }
+        }
+
         GvplCard(contentPadding = PaddingValues(16.dp)) {
             Text("GVPL Operational Assistant", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
             Spacer(Modifier.height(4.dp))
             Text(
-                "Analyze live Firestore PRCs, MRP shortages, pending jobwork challans, QC/NDT rejection rates, and draft shift handover or dispatch notes.",
+                "Analyze live Firestore PRCs, MRP shortages, pending jobwork challans, QC/NDT rejection rates, propose 1-tap actions, and run ERP Auto-Fix.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MutedSlateInk
             )
             Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = onOpenAiAssistant,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("open_ai_assistant_from_settings_btn"),
-                shape = RoundedCornerShape(6.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(GvplIcons.AiAssistant, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Open Operational Assistant")
+                Button(
+                    onClick = onOpenAiAssistant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("open_ai_assistant_from_settings_btn"),
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                ) {
+                    Icon(GvplIcons.AiAssistant, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Open Assistant")
+                }
+                OutlinedButton(
+                    onClick = { viewModel.openAutoFixDialog() },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("open_autofix_from_ai_settings_btn"),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, GvplRoyalBlue)
+                ) {
+                    Icon(GvplIcons.WrenchMaintenance, contentDescription = null, tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Run Auto-Fix", color = GvplRoyalBlue)
+                }
             }
         }
     }
@@ -530,7 +755,8 @@ fun AiAssistantDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val settings by viewModel.aiSettings.collectAsStateWithLifecycle()
+    val resolvedCreds by viewModel.effectiveAiCredentials.collectAsStateWithLifecycle()
+    val diagnosticIssues by viewModel.diagnosticIssues.collectAsStateWithLifecycle()
     val messages by viewModel.aiMessages.collectAsStateWithLifecycle()
     val isGenerating by viewModel.aiGenerating.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
@@ -562,7 +788,11 @@ fun AiAssistantDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("GVPL Operational Assistant", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
-                        Text("Model: ${settings.selectedModel} | Grounded in live Firestore ERP data", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
+                        Text(
+                            "${resolvedCreds.model} | ${resolvedCreds.sourceLabel}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedSlateInk
+                        )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(
@@ -583,7 +813,7 @@ fun AiAssistantDialog(
                 }
                 HorizontalDivider(color = StructuralBorder)
 
-                // Quick Brief Chips
+                // Quick Brief Chips + 1-Tap Auto-Fix Diagnostic Chip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -591,6 +821,36 @@ fun AiAssistantDialog(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Surface(
+                        modifier = Modifier
+                            .clickable {
+                                onDismiss()
+                                viewModel.openAutoFixDialog()
+                            }
+                            .testTag("ai_quick_autofix_chip"),
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (diagnosticIssues.isNotEmpty()) MutedCrimsonBg else ForestGreenBg,
+                        border = BorderStroke(1.dp, if (diagnosticIssues.isNotEmpty()) MutedCrimson else ForestGreen)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                GvplIcons.WrenchMaintenance,
+                                contentDescription = null,
+                                tint = if (diagnosticIssues.isNotEmpty()) MutedCrimson else ForestGreen,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Scan & Auto-Fix ERP (${diagnosticIssues.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (diagnosticIssues.isNotEmpty()) MutedCrimson else ForestGreen
+                            )
+                        }
+                    }
+
                     listOf(
                         "Summarize Active PRCs & Shop-Floor Bottlenecks",
                         "MRP Shortage & Procurement Action Plan",
@@ -628,11 +888,11 @@ fun AiAssistantDialog(
                     if (messages.isEmpty()) {
                         item {
                             GvplCard(contentPadding = PaddingValues(14.dp)) {
-                                Text("Ready for Industrial Operations Analysis", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
+                                Text("Ready for Industrial Operations & Agent Actions", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    if (settings.apiKey.isBlank()) "Enter your Gemini API key in AI Settings first, then select a quick operational brief above or ask a question about PRCs, shortages, outsource challans, or QC results."
-                                    else "Select a quick brief above or ask any operational question. Responses automatically use live KPIs, PRCs, MRP shortages, Outsource Challans, QC/NDT logs, and Dispatch status.",
+                                    if (resolvedCreds.apiKey.isBlank()) "Enter your Personal Gemini Key or enable the Workspace Shared Key in AI Settings first, then select a quick brief or ask a question about PRCs, shortages, challans, or QC."
+                                    else "Ask any operational question or tap a quick brief above. Copilot can analyze live KPIs, PRCs, MRP shortages, and propose 1-tap actions.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedSlateInk
                                 )
@@ -653,7 +913,7 @@ fun AiAssistantDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = if (msg.isUser) "Supervisor Query" else "GVPL AI Brief (${settings.selectedModel})",
+                                            text = if (msg.isUser) "Supervisor Query" else "GVPL AI Brief (${msg.modelUsed.ifBlank { resolvedCreds.model }})",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = if (msg.isUser) GvplRoyalBlue else ForestGreen
                                         )
@@ -674,6 +934,40 @@ fun AiAssistantDialog(
                                     }
                                     Spacer(Modifier.height(6.dp))
                                     Text(msg.content, style = MaterialTheme.typography.bodySmall, color = DeepCharcoalInk)
+
+                                    if (!msg.isUser && msg.actions.isNotEmpty()) {
+                                        Spacer(Modifier.height(10.dp))
+                                        HorizontalDivider(color = StructuralBorder)
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            text = "Proposed Workspace Actions",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = GvplRoyalBlue
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            msg.actions.forEach { action ->
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        viewModel.executeAgentAction(action, onDismissAssistant = onDismiss)
+                                                    },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 44.dp),
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    border = BorderStroke(1.dp, GvplRoyalBlue)
+                                                ) {
+                                                    Text(
+                                                        text = action.label,
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = GvplRoyalBlue,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Icon(GvplIcons.ChevronRight, contentDescription = action.label, tint = GvplRoyalBlue, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

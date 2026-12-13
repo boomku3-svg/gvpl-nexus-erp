@@ -25,6 +25,7 @@ export const StoreGrnFormModal: React.FC<{
 }> = ({ open, editing, fromPo, onClose }) => {
   const {
     storeTxns,
+    allStoreTxns,
     purchaseDocs,
     parties,
     items,
@@ -32,6 +33,7 @@ export const StoreGrnFormModal: React.FC<{
     saveRecord,
     adjustItemStock,
     applyGrnToPurchaseOrder,
+    navigateToMasterCreator,
     notify,
   } = useErp();
 
@@ -58,7 +60,7 @@ export const StoreGrnFormModal: React.FC<{
   const [lnRemark, setLnRemark] = useState('');
 
   const storeLocations = useMemo(() => {
-    const locs = storeTxns.filter((t) => t.txnType === 'STORE_LOCATION');
+    const locs = allStoreTxns.filter((t) => t.txnType === 'STORE_LOCATION');
     const out = locs.map((l) => ({
       value: l.rack || l.location || l.itemName,
       label: `${l.itemName} — ${l.rack || l.location}`,
@@ -72,7 +74,7 @@ export const StoreGrnFormModal: React.FC<{
       );
     }
     return out;
-  }, [storeTxns]);
+  }, [allStoreTxns]);
 
   const approvedPos = useMemo(
     () => purchaseDocs.filter((p) => p.docType === 'PO' && (p.status === 'APPROVED' || p.status === 'PENDING')),
@@ -101,7 +103,7 @@ export const StoreGrnFormModal: React.FC<{
       setRemark(editing.remark || '');
       setLines(parseStoreLineItems(editing));
     } else if (fromPo) {
-      setDocNo(nextStoreDocNo(storeTxns, 'GRN', financialYear));
+      setDocNo(nextStoreDocNo(allStoreTxns, 'GRN', financialYear));
       setTxnDate(todayIsoDate());
       setGrnType('Purchase');
       setPartyName(fromPo.partyName || '');
@@ -136,7 +138,7 @@ export const StoreGrnFormModal: React.FC<{
         .filter((l) => l.qty > 0);
       setLines(draft);
     } else {
-      setDocNo(nextStoreDocNo(storeTxns, 'GRN', financialYear));
+      setDocNo(nextStoreDocNo(allStoreTxns, 'GRN', financialYear));
       setTxnDate(todayIsoDate());
       setGrnType('Purchase');
       setPartyName('');
@@ -148,7 +150,7 @@ export const StoreGrnFormModal: React.FC<{
       setRemark('');
       setLines([]);
     }
-  }, [open, editing, fromPo, financialYear]);
+  }, [open, editing, fromPo, financialYear, allStoreTxns]);
 
   const addDirectLine = () => {
     if (!lnItem.trim()) {
@@ -171,7 +173,7 @@ export const StoreGrnFormModal: React.FC<{
         uom: match?.uom || 'NOS',
         qty: q,
         price: Number(lnPrice) || match?.price || 0,
-        heatBatchNo: lnHeat.trim() || `B${String(storeTxns.length + prev.length + 1).padStart(4, '0')}`,
+        heatBatchNo: lnHeat.trim() || `B${String(allStoreTxns.length + prev.length + 1).padStart(4, '0')}`,
         location: defaultLocation,
         rack: defaultRack,
         remark: lnRemark.trim(),
@@ -295,6 +297,11 @@ export const StoreGrnFormModal: React.FC<{
           placeholder="Search supplier..."
           searchPlaceholder="Search supplier / vendor..."
           allowCustom
+          addNewLabel="+ Add Supplier in Account Master"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Store GRN', 'ACCOUNT_MASTER');
+          }}
         />
         <Field label="CH / Inv. No. *" value={challanInvNo} onChange={setChallanInvNo} placeholder="e.g. 313 / INV-442" mono />
         <Field label="CH / Inv. Date *" value={challanInvDate} onChange={setChallanInvDate} type="date" />
@@ -326,6 +333,11 @@ export const StoreGrnFormModal: React.FC<{
           }}
           placeholder="Select rack..."
           allowCustom
+          addNewLabel="+ Add Store Location"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Store GRN', 'STORE', 'STORE_LOCATION');
+          }}
         />
       </div>
 
@@ -352,6 +364,11 @@ export const StoreGrnFormModal: React.FC<{
                 placeholder="Search Item Master..."
                 searchPlaceholder="Type item name, size, grade, code..."
                 allowCustom
+                addNewLabel="+ Add Item in Item Master"
+                onAddNew={() => {
+                  onClose();
+                  navigateToMasterCreator('Store GRN', 'ITEM_MASTER', 'RAW_MATERIAL');
+                }}
               />
             </div>
             <div className="sm:col-span-2">
@@ -487,7 +504,7 @@ export const StoreIssueFormModal: React.FC<{
   forPrc: PrcRecord | null;
   onClose: () => void;
 }> = ({ open, mode, forPrc, onClose }) => {
-  const { storeTxns, items, employees, members, financialYear, saveRecord, adjustItemStock, notify } = useErp();
+  const { allStoreTxns, items, employees, members, financialYear, saveRecord, adjustItemStock, navigateToMasterCreator, notify } = useErp();
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -506,7 +523,7 @@ export const StoreIssueFormModal: React.FC<{
     if (!open) return;
     setError(null);
     setQrInput('');
-    setDocNo(nextStoreDocNo(storeTxns, mode, financialYear));
+    setDocNo(nextStoreDocNo(allStoreTxns, mode, financialYear));
     setTxnDate(todayIsoDate());
     setItemName(forPrc?.productName || '');
     setIssuedTo('');
@@ -515,7 +532,7 @@ export const StoreIssueFormModal: React.FC<{
     setBatchQtyMap({});
     setManualBatch('');
     setManualQty('');
-  }, [open, mode, forPrc, financialYear]);
+  }, [open, mode, forPrc, financialYear, allStoreTxns]);
 
   const employeeOptions = useMemo(() => {
     const names = new Map<string, { value: string; label: string; sublabel?: string; badge?: string }>();
@@ -545,15 +562,15 @@ export const StoreIssueFormModal: React.FC<{
   }, [employees, members]);
 
   const batches = useMemo(
-    () => computeBatchStockForItem(itemName, storeTxns, items),
-    [itemName, storeTxns, items]
+    () => computeBatchStockForItem(itemName, allStoreTxns, items),
+    [itemName, allStoreTxns, items]
   );
 
   const handleQrApply = (raw: string) => {
     setQrInput(raw);
     const parsed = parseStoreQrPayload(raw);
     if (!parsed) return;
-    const matchedGrn = storeTxns.find(
+    const matchedGrn = allStoreTxns.find(
       (t) =>
         t.txnType === 'GRN' &&
         (t.docNo.toLowerCase() === parsed.docNo.toLowerCase() ||
@@ -564,7 +581,7 @@ export const StoreIssueFormModal: React.FC<{
       setItemName(resolvedItem);
       const batchCode = matchedGrn?.heatBatchNo || parsed.heatBatchNo;
       if (batchCode) {
-        const bList = computeBatchStockForItem(resolvedItem, storeTxns, items);
+        const bList = computeBatchStockForItem(resolvedItem, allStoreTxns, items);
         const matchB = bList.find((b) => b.heatBatchNo.toLowerCase() === batchCode.toLowerCase());
         if (matchB) {
           setBatchQtyMap({ [matchB.key]: String(parsed.qty > 0 ? Math.min(parsed.qty, matchB.stockQty) : 1) });
@@ -723,6 +740,11 @@ export const StoreIssueFormModal: React.FC<{
             placeholder="Search employee..."
             searchPlaceholder="Search employee name, code, dept..."
             allowCustom
+            addNewLabel="+ Add Employee in User Master"
+            onAddNew={() => {
+              onClose();
+              navigateToMasterCreator(mode === 'TOOL_ISSUE' ? 'Tool Issue' : 'RM/SF Issue', 'USER_MASTER', 'USER_MASTER');
+            }}
           />
         </div>
       </div>
@@ -743,6 +765,15 @@ export const StoreIssueFormModal: React.FC<{
             placeholder="Search & select item..."
             searchPlaceholder="Type item name, code, or grade..."
             allowCustom
+            addNewLabel="+ Add Item in Item Master"
+            onAddNew={() => {
+              onClose();
+              navigateToMasterCreator(
+                mode === 'TOOL_ISSUE' ? 'Tool Issue' : 'RM/SF Issue',
+                'ITEM_MASTER',
+                mode === 'TOOL_ISSUE' ? 'CONSUMABLE' : 'RAW_MATERIAL'
+              );
+            }}
           />
         </div>
         <label className="flex items-center gap-2 px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs font-semibold cursor-pointer">

@@ -113,7 +113,10 @@ export const StoreView: React.FC = () => {
     purchaseDocs,
     prcOrders,
     companyInfo,
+    isAdmin,
+    canWrite,
     deleteRecord,
+    deleteStoreTxnWithReversal,
     saveRecord,
     seedStoreDefaults,
     notify,
@@ -813,14 +816,19 @@ export const StoreView: React.FC = () => {
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, g.id, 'GRN', g.docNo)}
-                                className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                                title="Delete GRN"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    window.confirm(`Delete GRN ${g.docNo} and reverse its Item Master stock?`) &&
+                                    void deleteStoreTxnWithReversal(g, 'GRN')
+                                  }
+                                  className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                                  title="Delete GRN (Reverses Stock)"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -987,13 +995,19 @@ export const StoreView: React.FC = () => {
                                 <RotateCcw className="w-3 h-3" /> Return
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, t.id, 'RM Issue', t.docNo)}
-                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  window.confirm(`Delete RM Issue ${t.docNo} and restore stock?`) &&
+                                  void deleteStoreTxnWithReversal(t, 'RM Issue')
+                                }
+                                className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                                title="Delete RM Issue (Restores Stock)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1100,13 +1114,19 @@ export const StoreView: React.FC = () => {
                               <RotateCcw className="w-3 h-3" /> Return
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, t.id, 'Tool Issue', t.docNo)}
-                            className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                window.confirm(`Delete Tool Issue ${t.docNo} and restore stock?`) &&
+                                void deleteStoreTxnWithReversal(t, 'Tool Issue')
+                              }
+                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                              title="Delete Tool Issue (Restores Stock)"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1251,7 +1271,16 @@ export const StoreView: React.FC = () => {
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--gvpl-text-meta)]" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search PR no, item, remark..."
+                  className="pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] w-52"
+                />
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -1262,13 +1291,15 @@ export const StoreView: React.FC = () => {
               >
                 Open in Purchase Module →
               </button>
-              <button
-                type="button"
-                onClick={() => setPrModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
-              >
-                <ShoppingBag className="w-3.5 h-3.5" /> Add Purchase Request
-              </button>
+              {canWrite && (
+                <button
+                  type="button"
+                  onClick={() => setPrModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+                >
+                  <ShoppingBag className="w-3.5 h-3.5" /> Add Purchase Request
+                </button>
+              )}
             </div>
           </div>
 
@@ -1284,6 +1315,7 @@ export const StoreView: React.FC = () => {
                   <th className="px-3 py-2.5 text-center">Required By</th>
                   <th className="px-3 py-2.5 text-center">Status</th>
                   <th className="px-3 py-2.5 text-left">Remark</th>
+                  <th className="px-3 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -1291,8 +1323,9 @@ export const StoreView: React.FC = () => {
                   .filter((p) => {
                     if (prTab === 'PENDING') return p.status === 'PENDING';
                     if (prTab === 'COMPLETED') return p.status === 'COMPLETED' || p.status === 'APPROVED';
-                    return p.status === 'CLOSED' || p.status === 'REJECTED';
+                    return p.status === 'CLOSED' || p.status === 'REJECTED' || p.status === 'SHORT_CLOSE';
                   })
+                  .filter((p) => !q || `${p.docNo} ${p.itemName} ${p.remark}`.toLowerCase().includes(q))
                   .map((pr, idx) => (
                     <tr key={pr.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
                       <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
@@ -1304,11 +1337,46 @@ export const StoreView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2 text-center font-mono">{pr.deliveryDate || '-'}</td>
                       <td className="px-3 py-2 text-center">
-                        <Badge tone={pr.status === 'PENDING' ? 'amber' : pr.status === 'CLOSED' ? 'slate' : 'emerald'}>
+                        <Badge tone={pr.status === 'PENDING' ? 'amber' : pr.status === 'CLOSED' || pr.status === 'SHORT_CLOSE' ? 'slate' : 'emerald'}>
                           {pr.status}
                         </Badge>
                       </td>
                       <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{pr.remark || '-'}</td>
+                      <td className="px-3 py-2 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {canWrite && pr.status === 'PENDING' && (
+                            <button
+                              type="button"
+                              title="Close Purchase Request"
+                              onClick={() =>
+                                void saveRecord(
+                                  FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+                                  pr.id,
+                                  { ...pr, status: 'CLOSED' },
+                                  'Store Purchase Request',
+                                  `${pr.docNo} Closed`
+                                )
+                              }
+                              className="px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] hover:border-slate-500"
+                            >
+                              Close
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              title="Delete Purchase Request"
+                              onClick={() =>
+                                window.confirm(`Delete Purchase Request ${pr.docNo}?`) &&
+                                void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, pr.id, 'Purchase Request', pr.docNo)
+                              }
+                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   ))}
               </tbody>
@@ -1439,13 +1507,19 @@ export const StoreView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{r.remark || '-'}</td>
                       <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, r.id, 'Manual Rejection', r.docNo)}
-                          className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              window.confirm(`Delete Manual Rejection ${r.docNo} and restore stock?`) &&
+                              void deleteStoreTxnWithReversal(r, 'Manual Rejection')
+                            }
+                            className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                            title="Delete Rejection (Restores Stock)"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -1507,13 +1581,19 @@ export const StoreView: React.FC = () => {
                         +{Number(o.qty || 0).toFixed(3)}
                       </td>
                       <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, o.id, 'Opening Stock', o.docNo)}
-                          className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              window.confirm(`Delete Opening Stock ${o.docNo} and reverse Item Master stock?`) &&
+                              void deleteStoreTxnWithReversal(o, 'Opening Stock')
+                            }
+                            className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                            title="Delete Opening Stock (Reverses Stock)"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -1601,13 +1681,19 @@ export const StoreView: React.FC = () => {
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, c.id, 'Out Challan', c.docNo)}
-                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  window.confirm(`Delete Out Challan ${c.docNo} and restore stock?`) &&
+                                  void deleteStoreTxnWithReversal(c, 'Out Challan')
+                                }
+                                className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                                title="Delete Out Challan (Restores Stock)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>

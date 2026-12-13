@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Edit2, Printer, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
+import { nextFyScopedDocNo } from '../lib/financialYear';
 import {
   openOfficialDispatchPrint,
   openOfficialQcCertPrint,
@@ -15,7 +17,22 @@ import {
 
 // ---------------- QUALITY & NDT ----------------
 export const QualityNdtView: React.FC = () => {
-  const { qcRecords, companyInfo, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
+  const {
+    qcRecords,
+    allQcRecords,
+    prcOrders,
+    items,
+    financialYear,
+    companyInfo,
+    isAdmin,
+    canWrite,
+    saveRecord,
+    deleteRecord,
+    adjustItemStock,
+    navigateToMasterCreator,
+    notify,
+  } = useErp();
+
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<QcRecord | null>(null);
   const [saving, setSaving] = useState(false);
@@ -24,7 +41,12 @@ export const QualityNdtView: React.FC = () => {
   const [inspectionDate, setInspectionDate] = useState(todayIsoDate());
   const [prcNo, setPrcNo] = useState('');
   const [productName, setProductName] = useState('');
+  const [batchNo, setBatchNo] = useState('');
+  const [heatNo, setHeatNo] = useState('');
+  const [customerName, setCustomerName] = useState('');
   const [testCategory, setTestCategory] = useState('HYDRO_PNEUMATIC');
+  const [testMethod, setTestMethod] = useState('HYDROSTATIC_SHELL');
+  const [standardSpec, setStandardSpec] = useState('API 598 / ASME B16.34');
   const [shellPressureBar, setShellPressureBar] = useState('207');
   const [seatPressureBar, setSeatPressureBar] = useState('152');
   const [inspectedQty, setInspectedQty] = useState('10');
@@ -32,13 +54,47 @@ export const QualityNdtView: React.FC = () => {
   const [result, setResult] = useState<QcRecord['result']>('PASS');
   const [remarks, setRemarks] = useState('');
 
+  const prcOptions = useMemo(
+    () =>
+      prcOrders.map((p) => ({
+        value: p.prcNo,
+        label: p.prcNo,
+        sublabel: `${p.productName} • ${p.customerName || 'SELF'}`,
+        badge: p.status,
+        keywords: `${p.productName} ${p.batchNo} ${p.heatNo} ${p.customerName}`,
+      })),
+    [prcOrders]
+  );
+
+  const productOptions = useMemo(
+    () =>
+      items
+        .filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH')
+        .map((i) => ({
+          value: i.itemName,
+          label: i.itemName,
+          sublabel: [i.itemCode, i.materialGrade, i.category].filter(Boolean).join(' • '),
+          badge: `${i.stockQty || 0} ${i.uom || 'NOS'}`,
+          keywords: `${i.itemCode} ${i.materialGrade}`,
+        })),
+    [items]
+  );
+
   const openModal = (q: QcRecord | null) => {
     setEditing(q);
-    setReportNo(q?.reportNo || `QC/26-27/${String(qcRecords.length + 1).padStart(3, '0')}`);
+    setReportNo(
+      q?.reportNo ||
+        nextFyScopedDocNo('QC', financialYear, allQcRecords.map((r) => r.reportNo), 3)
+    );
     setInspectionDate(q?.inspectionDate || todayIsoDate());
     setPrcNo(q?.prcNo || '');
     setProductName(q?.productName || '');
+    setBatchNo(q?.batchNo || '');
+    setHeatNo(q?.heatNo || '');
+    setCustomerName(q?.customerName || '');
     setTestCategory(q?.testCategory || 'HYDRO_PNEUMATIC');
+    setTestMethod(q?.testMethod || 'HYDROSTATIC_SHELL');
+    setStandardSpec(q?.standardSpec || 'API 598 / ASME B16.34');
     setShellPressureBar(String(q?.shellPressureBar ?? 207));
     setSeatPressureBar(String(q?.seatPressureBar ?? 152));
     setInspectedQty(String(q?.inspectedQty ?? 10));
@@ -47,6 +103,22 @@ export const QualityNdtView: React.FC = () => {
     setRemarks(q?.remarks || '');
     setFormError(null);
     setOpen(true);
+  };
+
+  const handlePrcPick = (selectedPrcNo: string) => {
+    setPrcNo(selectedPrcNo);
+    const matched = prcOrders.find((p) => p.prcNo.toLowerCase() === selectedPrcNo.trim().toLowerCase());
+    if (matched) {
+      setProductName(matched.productName);
+      setBatchNo(matched.batchNo || '');
+      setHeatNo(matched.heatNo || '');
+      setCustomerName(matched.customerName || '');
+      if (!editing && (matched.pendingQcQty > 0 || matched.qty > 0)) {
+        const defaultQty = matched.pendingQcQty > 0 ? matched.pendingQcQty : matched.qty;
+        setInspectedQty(String(defaultQty));
+        setAcceptedQty(String(defaultQty));
+      }
+    }
   };
 
   const cols: ColumnDef<QcRecord>[] = [
@@ -111,7 +183,7 @@ export const QualityNdtView: React.FC = () => {
                   return;
                 }
                 const insp = Number(inspectedQty) || 0;
-                const acc = Number(acceptedQty) || 0;
+                const acc = Math.min(insp, Math.max(0, Number(acceptedQty) || 0));
                 setFormError(null);
                 setSaving(true);
                 try {
@@ -122,13 +194,13 @@ export const QualityNdtView: React.FC = () => {
                       reportNo: reportNo.trim(),
                       inspectionDate: inspectionDate.trim() || todayIsoDate(),
                       prcNo: prcNo.trim(),
-                      batchNo: editing?.batchNo || '',
-                      heatNo: editing?.heatNo || '',
+                      batchNo: batchNo.trim(),
+                      heatNo: heatNo.trim(),
                       productName: productName.trim(),
-                      customerName: editing?.customerName || '',
+                      customerName: customerName.trim(),
                       testCategory,
-                      testMethod: editing?.testMethod || 'HYDROSTATIC_SHELL',
-                      standardSpec: editing?.standardSpec || 'API 598 / ASME B16.34',
+                      testMethod: testMethod.trim() || 'HYDROSTATIC_SHELL',
+                      standardSpec: standardSpec.trim() || 'API 598 / ASME B16.34',
                       shellPressureBar: Number(shellPressureBar) || 0,
                       seatPressureBar: Number(seatPressureBar) || 0,
                       pneumaticPressureBar: 6,
@@ -143,6 +215,37 @@ export const QualityNdtView: React.FC = () => {
                     'Quality & NDT',
                     reportNo.trim()
                   );
+
+                  // Sync Final Inspection Accepted Qty into PRC pendingQcQty & FG stock (transition-safe delta)
+                  const prevPassAcc =
+                    editing && editing.testCategory === 'FINAL_INSPECTION' && editing.result === 'PASS'
+                      ? Number(editing.acceptedQty || 0)
+                      : 0;
+                  const nextPassAcc = testCategory === 'FINAL_INSPECTION' && result === 'PASS' ? acc : 0;
+                  const deltaAcc = nextPassAcc - prevPassAcc;
+                  if (deltaAcc !== 0) {
+                    const matchedPrc = prcOrders.find(
+                      (p) => p.prcNo.toLowerCase() === prcNo.trim().toLowerCase()
+                    );
+                    if (matchedPrc) {
+                      const nextPendingQc = Math.max(0, Number(matchedPrc.pendingQcQty || 0) - deltaAcc);
+                      await saveRecord(
+                        FIRESTORE_COLLECTIONS.PRCS,
+                        matchedPrc.id,
+                        {
+                          ...matchedPrc,
+                          pendingQcQty: nextPendingQc,
+                          status:
+                            matchedPrc.completedQty >= matchedPrc.qty && nextPendingQc <= 0
+                              ? 'COMPLETED'
+                              : matchedPrc.status,
+                        },
+                        'Production',
+                        matchedPrc.prcNo
+                      );
+                    }
+                    await adjustItemStock(productName.trim(), deltaAcc);
+                  }
                   setOpen(false);
                 } catch (err) {
                   setFormError(err instanceof Error ? err.message : 'Failed to save QC report.');
@@ -158,10 +261,38 @@ export const QualityNdtView: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Report No. *" value={reportNo} onChange={setReportNo} mono />
           <Field label="Inspection Date *" value={inspectionDate} onChange={setInspectionDate} type="date" />
-          <Field label="PRC No. *" value={prcNo} onChange={setPrcNo} mono />
-          <Field label="Valve / Product *" value={productName} onChange={setProductName} />
+          <SearchableSelect
+            label="PRC No. *"
+            value={prcNo}
+            options={prcOptions}
+            onChange={handlePrcPick}
+            placeholder="Search & select PRC..."
+            searchPlaceholder="Search PRC no, product, batch..."
+            allowCustom
+            addNewLabel="+ Add PRC Order"
+            onAddNew={() => {
+              setOpen(false);
+              navigateToMasterCreator('Quality & NDT Form', 'PRODUCTION', 'PRCS');
+            }}
+          />
+          <SearchableSelect
+            label="Valve / Product *"
+            value={productName}
+            options={productOptions}
+            onChange={setProductName}
+            placeholder="Search & select Valve / Product..."
+            searchPlaceholder="Search finish goods or semi-finish..."
+            allowCustom
+            addNewLabel="+ Add Finish Good"
+            onAddNew={() => {
+              setOpen(false);
+              navigateToMasterCreator('Quality & NDT Form', 'ITEM_MASTER', 'FINISH_GOODS');
+            }}
+          />
           <SelectField label="Test Category" value={testCategory} options={['HYDRO_PNEUMATIC', 'NDT', 'LINE_INSPECTION', 'FINAL_INSPECTION']} onChange={setTestCategory} />
           <SelectField label="Result" value={result} options={['PASS', 'PENDING', 'HOLD', 'FAIL']} onChange={(v) => setResult(v as QcRecord['result'])} />
+          <Field label="Test Method" value={testMethod} onChange={setTestMethod} />
+          <Field label="Standard / Spec" value={standardSpec} onChange={setStandardSpec} />
           <Field label="Shell Pressure (Bar)" value={shellPressureBar} onChange={setShellPressureBar} type="number" />
           <Field label="Seat Pressure (Bar)" value={seatPressureBar} onChange={setSeatPressureBar} type="number" />
           <Field label="Inspected Qty" value={inspectedQty} onChange={setInspectedQty} type="number" />
@@ -175,15 +306,34 @@ export const QualityNdtView: React.FC = () => {
 
 // ---------------- PACKING & DISPATCH ----------------
 export const DispatchView: React.FC = () => {
-  const { dispatchRecords, companyInfo, isAdmin, canWrite, saveRecord, deleteRecord, notify } = useErp();
+  const {
+    dispatchRecords,
+    allDispatchRecords,
+    prcOrders,
+    parties,
+    items,
+    configMasters,
+    financialYear,
+    companyInfo,
+    isAdmin,
+    canWrite,
+    saveRecord,
+    deleteRecord,
+    adjustItemStock,
+    navigateToMasterCreator,
+    notify,
+  } = useErp();
+
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<DispatchRecord | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [dispatchNo, setDispatchNo] = useState('');
   const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
+  const [prcNo, setPrcNo] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [invoiceNo, setInvoiceNo] = useState('');
+  const [packingMaterial, setPackingMaterial] = useState('18*11*12 inch Box');
   const [boxCount, setBoxCount] = useState('1');
   const [totalQty, setTotalQty] = useState('10');
   const [grossWeightKg, setGrossWeightKg] = useState('50');
@@ -191,12 +341,66 @@ export const DispatchView: React.FC = () => {
   const [lrNo, setLrNo] = useState('');
   const [status, setStatus] = useState<DispatchRecord['status']>('PACKING');
 
+  const customerOptions = useMemo(
+    () =>
+      parties
+        .filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD')
+        .map((p) => ({
+          value: p.companyName,
+          label: p.companyName,
+          sublabel: [p.city, p.state, p.gstin].filter(Boolean).join(' • '),
+          badge: p.partyType,
+        })),
+    [parties]
+  );
+
+  const prcOptions = useMemo(
+    () =>
+      prcOrders.map((p) => ({
+        value: p.prcNo,
+        label: p.prcNo,
+        sublabel: `${p.productName} • ${p.customerName || 'SELF'}`,
+        badge: `${p.qty} NOS`,
+      })),
+    [prcOrders]
+  );
+
+  const packingOptions = useMemo(() => {
+    const fromItems = items
+      .filter((i) => i.itemType === 'PACKING_MATERIAL' || i.itemType === 'CONSUMABLE')
+      .map((i) => ({
+        value: i.itemName,
+        label: i.itemName,
+        sublabel: i.category,
+        badge: `${i.stockQty || 0} ${i.uom}`,
+      }));
+    if (!fromItems.some((o) => o.value === '18*11*12 inch Box')) {
+      fromItems.unshift({ value: '18*11*12 inch Box', label: '18*11*12 inch Box', sublabel: 'Standard Export Box', badge: 'DEFAULT' });
+    }
+    return fromItems;
+  }, [items]);
+
+  const transporterOptions = useMemo(() => {
+    const cfg = configMasters
+      .filter((c) => c.masterType === 'TRANSPORTER' && c.status !== 'INACTIVE')
+      .map((c) => ({ value: c.name, label: c.name, sublabel: c.subtitle || c.details || 'Transporter' }));
+    if (!cfg.some((o) => o.value === 'CHAUDHARY PARCEL')) {
+      cfg.unshift({ value: 'CHAUDHARY PARCEL', label: 'CHAUDHARY PARCEL', sublabel: 'Default Parcel Service' });
+    }
+    return cfg;
+  }, [configMasters]);
+
   const openModal = (d: DispatchRecord | null) => {
     setEditing(d);
-    setDispatchNo(d?.dispatchNo || `DSP/26-27/${String(dispatchRecords.length + 1).padStart(3, '0')}`);
+    setDispatchNo(
+      d?.dispatchNo ||
+        nextFyScopedDocNo('DSP', financialYear, allDispatchRecords.map((r) => r.dispatchNo), 3)
+    );
     setDispatchDate(d?.dispatchDate || todayIsoDate());
+    setPrcNo(d?.prcNo || '');
     setCustomerName(d?.customerName || '');
     setInvoiceNo(d?.invoiceNo || '');
+    setPackingMaterial(d?.packingMaterial || '18*11*12 inch Box');
     setBoxCount(String(d?.boxCount ?? 1));
     setTotalQty(String(d?.totalQty ?? 10));
     setGrossWeightKg(String(d?.grossWeightKg ?? 50));
@@ -270,9 +474,13 @@ export const DispatchView: React.FC = () => {
                 }
                 const safeDate = dispatchDate.trim() || todayIsoDate();
                 const gross = Number(grossWeightKg) || 0;
+                const safeTotalQty = Number(totalQty) || 0;
                 setFormError(null);
                 setSaving(true);
                 try {
+                  const matchedPrc = prcOrders.find(
+                    (p) => p.prcNo.toLowerCase() === prcNo.trim().toLowerCase()
+                  );
                   await saveRecord(
                     FIRESTORE_COLLECTIONS.DISPATCHES,
                     editing?.id || null,
@@ -280,25 +488,34 @@ export const DispatchView: React.FC = () => {
                       dispatchNo: dispatchNo.trim(),
                       dispatchDate: safeDate,
                       targetDate: editing?.targetDate || safeDate,
-                      prcNo: editing?.prcNo || '',
+                      prcNo: prcNo.trim(),
                       customerName: customerName.trim(),
-                      soNo: editing?.soNo || '',
+                      soNo: matchedPrc?.soNo || editing?.soNo || '',
                       invoiceNo: invoiceNo.trim(),
-                      packingMaterial: editing?.packingMaterial || '18*11*12 inch Box',
+                      packingMaterial: packingMaterial.trim() || '18*11*12 inch Box',
                       boxCount: Math.max(1, parseInt(boxCount, 10) || 1),
-                      totalQty: Number(totalQty) || 0,
+                      totalQty: safeTotalQty,
                       netWeightKg: Math.max(0, gross - 4),
                       grossWeightKg: gross,
                       transportName: transportName.trim(),
                       vehicleNo: editing?.vehicleNo || '',
                       lrNo: lrNo.trim(),
-                      boxDetailsText: editing?.boxDetailsText || '',
+                      boxDetailsText: editing?.boxDetailsText || matchedPrc?.productName || '',
                       status,
                       remark: editing?.remark || '',
                     },
                     'Dispatch',
                     dispatchNo.trim()
                   );
+
+                  // Deduct FG stock when transitioning to DISPATCHED (transition-safe delta)
+                  const prevDispatchedQty = editing?.status === 'DISPATCHED' ? Number(editing.totalQty || 0) : 0;
+                  const nextDispatchedQty = status === 'DISPATCHED' ? safeTotalQty : 0;
+                  const deltaOut = nextDispatchedQty - prevDispatchedQty;
+                  const targetItemName = matchedPrc?.productName || editing?.boxDetailsText || '';
+                  if (deltaOut !== 0 && targetItemName.trim()) {
+                    await adjustItemStock(targetItemName.trim(), -deltaOut);
+                  }
                   setOpen(false);
                 } catch (err) {
                   setFormError(err instanceof Error ? err.message : 'Failed to save dispatch.');
@@ -314,12 +531,68 @@ export const DispatchView: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Dispatch No. *" value={dispatchNo} onChange={setDispatchNo} mono />
           <Field label="Dispatch Date *" value={dispatchDate} onChange={setDispatchDate} type="date" />
-          <Field label="Customer Name *" value={customerName} onChange={setCustomerName} />
+          <SearchableSelect
+            label="PRC No. (Optional link)"
+            value={prcNo}
+            options={prcOptions}
+            onChange={(val) => {
+              setPrcNo(val);
+              const m = prcOrders.find((p) => p.prcNo.toLowerCase() === val.trim().toLowerCase());
+              if (m) {
+                if (!customerName && m.customerName && m.customerName !== 'SELF') {
+                  setCustomerName(m.customerName);
+                }
+                if (!editing && m.qty > 0) setTotalQty(String(m.qty));
+              }
+            }}
+            placeholder="Link PRC order..."
+            searchPlaceholder="Search PRC no, product, customer..."
+            allowCustom
+          />
+          <SearchableSelect
+            label="Customer Name *"
+            value={customerName}
+            options={customerOptions}
+            onChange={setCustomerName}
+            placeholder="Search & select Customer..."
+            searchPlaceholder="Search customer name, city, GSTIN..."
+            allowCustom
+            addNewLabel="+ Add Customer"
+            onAddNew={() => {
+              setOpen(false);
+              navigateToMasterCreator('Packing & Dispatch Form', 'ACCOUNT_MASTER');
+            }}
+          />
           <Field label="Invoice No." value={invoiceNo} onChange={setInvoiceNo} mono />
+          <SearchableSelect
+            label="Packing Material"
+            value={packingMaterial}
+            options={packingOptions}
+            onChange={setPackingMaterial}
+            placeholder="Select packing material..."
+            allowCustom
+            addNewLabel="+ Add Packing Material"
+            onAddNew={() => {
+              setOpen(false);
+              navigateToMasterCreator('Packing & Dispatch Form', 'ITEM_MASTER', 'PACKING_MATERIAL');
+            }}
+          />
           <Field label="Boxes" value={boxCount} onChange={setBoxCount} type="number" />
           <Field label="Total Qty" value={totalQty} onChange={setTotalQty} type="number" />
           <Field label="Gross Weight (Kg)" value={grossWeightKg} onChange={setGrossWeightKg} type="number" />
-          <Field label="Transport Name" value={transportName} onChange={setTransportName} />
+          <SearchableSelect
+            label="Transport Name"
+            value={transportName}
+            options={transporterOptions}
+            onChange={setTransportName}
+            placeholder="Search & select Transporter..."
+            allowCustom
+            addNewLabel="+ Add Transporter"
+            onAddNew={() => {
+              setOpen(false);
+              navigateToMasterCreator('Packing & Dispatch Form', 'CONFIGURATION', 'TRANSPORTER');
+            }}
+          />
           <Field label="LR / Docket No." value={lrNo} onChange={setLrNo} mono />
           <SelectField label="Status" value={status} options={['PACKING', 'READY', 'DISPATCHED', 'DELAYED']} onChange={(v) => setStatus(v as DispatchRecord['status'])} />
         </div>
@@ -327,3 +600,4 @@ export const DispatchView: React.FC = () => {
     </div>
   );
 };
+

@@ -570,6 +570,19 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidAiConfig(data) {
+      return optString(data, 'sharedApiKey', 256) &&
+        reqString(data, 'defaultModel', 1, 80) &&
+        data.workspaceKeyEnabled is bool &&
+        data.aiAgentEnabled is bool &&
+        (!('legacyFeatureFlags' in data) || data.legacyFeatureFlags is map) &&
+        optString(data, 'updatedByName', 120) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // --- WORKSPACE ROOT ---
     match /workspaces/{workspaceId} {
       allow get: if isSignedIn() && isValidId(workspaceId) &&
@@ -920,6 +933,25 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(docId) &&
           (isWorkspaceAdmin(workspaceId) || (isActiveMember(workspaceId) && existing().senderUid == request.auth.uid));
+      }
+
+      // --- WORKSPACE SHARED AI CONFIG & LEGACY FEATURE FLAGS ---
+      match /ai_config/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && isActiveMember(workspaceId);
+        allow list: if isSignedIn() && isActiveMember(workspaceId);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidAiConfig(incoming());
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          isValidAiConfig(incoming()) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
     }
   }

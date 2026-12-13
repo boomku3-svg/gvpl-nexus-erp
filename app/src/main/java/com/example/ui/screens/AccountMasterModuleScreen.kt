@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ErpConstants
 import com.example.data.GvplAccountCatalog
 import com.example.data.PartyRecord
 import com.example.services.PrintAndExportService
@@ -89,11 +90,29 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
+    val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
 
     // Primary module tab: CUSTOMER | SUPPLIER | VENDOR
     var primarySection by remember { mutableStateOf("CUSTOMER") }
     // Secondary sub-tab inside Customer: CUSTOMER | LEAD
     var customerSubTab by remember { mutableStateOf("CUSTOMER") }
+
+    LaunchedEffect(pendingSubSection) {
+        val sub = pendingSubSection ?: return@LaunchedEffect
+        viewModel.consumePendingSubSection()
+        when (sub.uppercase()) {
+            "CUSTOMER" -> {
+                primarySection = "CUSTOMER"
+                customerSubTab = "CUSTOMER"
+            }
+            "LEAD" -> {
+                primarySection = "CUSTOMER"
+                customerSubTab = "LEAD"
+            }
+            "SUPPLIER" -> primarySection = "SUPPLIER"
+            "VENDOR" -> primarySection = "VENDOR"
+        }
+    }
 
     val effectivePartyType = if (primarySection == "CUSTOMER") customerSubTab else primarySection
 
@@ -403,6 +422,11 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
             employees = employees,
             members = members,
             configMasters = configMasters,
+            onNavigateToCreator = { label, dest, sub ->
+                showAddParty = false
+                editingParty = null
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = effectivePartyType)
+            },
             onDismiss = {
                 showAddParty = false
                 editingParty = null
@@ -438,8 +462,19 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
     }
 
     vendorProcessParty?.let { target ->
+        val liveStageOptions = remember(configMasters) {
+            val fromConfig = configMasters
+                .filter { it.masterType == "PROCESS_STAGE" && it.name.isNotBlank() }
+                .map { it.name.trim() }
+            (fromConfig + ErpConstants.PROCESS_STAGES).distinct()
+        }
         VendorProcessesDialog(
             vendor = target,
+            stageOptions = liveStageOptions,
+            onNavigateToCreator = { label, dest, sub ->
+                vendorProcessParty = null
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = effectivePartyType)
+            },
             onDismiss = { vendorProcessParty = null },
             onSave = { updated ->
                 viewModel.saveParty(updated)

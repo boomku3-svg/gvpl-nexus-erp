@@ -56,6 +56,7 @@ import com.example.data.BomLine
 import com.example.data.BomSerializer
 import com.example.data.ConfigMasterRecord
 import com.example.data.ErpConstants
+import com.example.data.ErpDestination
 import com.example.data.GvplItemCatalog
 import com.example.data.ImageThumbHelper
 import com.example.data.ItemMasterSection
@@ -64,7 +65,9 @@ import com.example.data.PartyRecord
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
+import com.example.ui.components.SearchableOption
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +82,7 @@ fun ItemInventoryFormDialog(
     allConfigs: List<ConfigMasterRecord>,
     allParties: List<PartyRecord>,
     onQuickCreateGroup: (String) -> Unit,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (ItemRecord) -> Unit
 ) {
@@ -119,17 +123,29 @@ fun ItemInventoryFormDialog(
 
     // Lookup options from live Firestore masters
     val productGroupOptions = remember(allItems) {
-        listOf("") + allItems.filter { it.itemType == "PRODUCT_GROUP" }.map { it.itemName }.distinct().sorted()
+        allItems.filter { it.itemType == "PRODUCT_GROUP" }
+            .map { SearchableOption(it.itemName, it.itemName, it.itemCode, "GROUP") }
+            .distinctBy { it.value.lowercase() }
+            .sortedBy { it.label.lowercase() }
     }
     val customerOptions = remember(allParties) {
-        listOf("") + allParties.filter { it.partyType == "CUSTOMER" || it.partyType == "LEAD" }.map { it.companyName }.distinct().sorted()
+        allParties.filter { it.partyType == "CUSTOMER" || it.partyType == "LEAD" }
+            .map { SearchableOption(it.companyName, it.companyName, listOf(it.city, it.gstin).filter { s -> s.isNotBlank() }.joinToString(" • "), it.partyType) }
+            .distinctBy { it.value.lowercase() }
+            .sortedBy { it.label.lowercase() }
     }
     val gradeOptions = remember(allConfigs) {
-        listOf("") + allConfigs.filter { it.masterType == "MATERIAL_GRADE" }.map { it.name }.distinct().sorted()
+        allConfigs.filter { it.masterType == "MATERIAL_GRADE" }
+            .map { SearchableOption(it.name, it.name, it.parentGroup, it.colorCode.ifBlank { it.code }) }
+            .distinctBy { it.value.lowercase() }
+            .sortedBy { it.label.lowercase() }
     }
     val hsnRecords = remember(allConfigs) { allConfigs.filter { it.masterType == "HSN" } }
     val hsnOptions = remember(hsnRecords) {
-        listOf("") + hsnRecords.map { it.code }.filter { it.isNotBlank() }.distinct().sorted()
+        hsnRecords.filter { it.code.isNotBlank() }
+            .map { SearchableOption(it.code, it.code, it.details.ifBlank { it.name }, "${it.numericA.toInt()}%") }
+            .distinctBy { it.value.lowercase() }
+            .sortedBy { it.label }
     }
     val categoryOptions = remember(allConfigs, section) {
         val parentLabel = when (section) {
@@ -141,12 +157,17 @@ fun ItemInventoryFormDialog(
             else -> ""
         }
         val allCats = allConfigs.filter { it.masterType == "ITEM_CATEGORY" }
-        val preferred = allCats.filter { it.parentGroup.equals(parentLabel, true) || it.name.equals(parentLabel, true) }.map { it.name }
-        val rest = allCats.map { it.name }
-        (preferred + rest).distinct()
+        val preferred = allCats.filter { it.parentGroup.equals(parentLabel, true) || it.name.equals(parentLabel, true) }
+        val rest = allCats.filterNot { it in preferred }
+        (preferred + rest)
+            .distinctBy { it.name.lowercase() }
+            .map { SearchableOption(it.name, it.name, it.parentGroup, it.code) }
     }
     val bomCandidateItems = remember(allItems) {
-        allItems.filter { it.itemType != "PRODUCT_GROUP" }.map { it.itemName }.distinct().sorted()
+        allItems.filter { it.itemType != "PRODUCT_GROUP" }
+            .map { SearchableOption(it.itemName, it.itemName, listOf(it.itemCode, it.itemType.replace('_', ' '), it.materialGrade).filter { s -> s.isNotBlank() }.joinToString(" • "), "${ErpFormatters.qty(it.stockQty)} ${it.uom}") }
+            .distinctBy { it.value.lowercase() }
+            .sortedBy { it.label.lowercase() }
     }
 
     // Zero-permission Android Photo Picker (Google Play compliant)
@@ -207,16 +228,16 @@ fun ItemInventoryFormDialog(
             ErpTextField(itemName, { itemName = it }, "Group Name *", placeholder = "e.g. Gate Valve 2\" 800# Kit")
             HorizontalDivider(color = t.border)
             Text("BOM Kit Builder", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
-            if (bomCandidateItems.isNotEmpty()) {
-                ErpDropdownField(
-                    label = "Select Item / Part",
-                    selectedValue = selectedBomItem,
-                    options = bomCandidateItems,
-                    onSelect = { selectedBomItem = it }
-                )
-            } else {
-                ErpTextField(selectedBomItem, { selectedBomItem = it }, "Item / Part Name")
-            }
+            ErpSearchableDropdownField(
+                label = "Select Item / Part",
+                selectedValue = selectedBomItem,
+                options = bomCandidateItems,
+                onSelect = { selectedBomItem = it },
+                allowCustom = true,
+                addNewLabel = "+ Add Item in Item Master",
+                onAddNew = { onNavigateToCreator("Product Group Form", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
+                testTag = "bom_item_picker"
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ErpTextField(
                     value = bomLineQty,
@@ -295,11 +316,17 @@ fun ItemInventoryFormDialog(
 
             if (section == ItemMasterSection.FINISH_GOODS) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (productGroupOptions.size > 1) {
-                        ErpDropdownField("Group Name", groupName, productGroupOptions, { groupName = it }, modifier = Modifier.weight(1f))
-                    } else {
-                        ErpTextField(groupName, { groupName = it }, "Group Name", modifier = Modifier.weight(1f))
-                    }
+                    ErpSearchableDropdownField(
+                        label = "Group Name",
+                        selectedValue = groupName,
+                        options = productGroupOptions,
+                        onSelect = { groupName = it },
+                        allowCustom = true,
+                        addNewLabel = "+ Add Product Group",
+                        onAddNew = { onNavigateToCreator("Item Form", ErpDestination.ITEM_MASTER, "PRODUCT_GROUP") },
+                        modifier = Modifier.weight(1f),
+                        testTag = "item_group_picker"
+                    )
                     OutlinedButton(
                         onClick = { showQuickGroupBox = !showQuickGroupBox },
                         modifier = Modifier
@@ -334,45 +361,60 @@ fun ItemInventoryFormDialog(
             }
 
             if (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH) {
-                if (customerOptions.size > 1) {
-                    ErpDropdownField("Customer Name", customerName, customerOptions, { customerName = it })
-                } else {
-                    ErpTextField(customerName, { customerName = it }, "Customer Name")
-                }
+                ErpSearchableDropdownField(
+                    label = "Customer Name",
+                    selectedValue = customerName,
+                    options = customerOptions,
+                    onSelect = { customerName = it },
+                    allowCustom = true,
+                    addNewLabel = "+ Add Customer in Account Master",
+                    onAddNew = { onNavigateToCreator("Item Form", ErpDestination.ACCOUNT_MASTER, "CUSTOMER") },
+                    testTag = "item_customer_picker"
+                )
             }
 
             if (section != ItemMasterSection.PACKING_MATERIAL) {
-                if (gradeOptions.size > 1) {
-                    ErpDropdownField("Material Grade", materialGrade, gradeOptions, { materialGrade = it })
-                } else {
-                    ErpTextField(materialGrade, { materialGrade = it }, "Material Grade (e.g. ASTM A 105)")
-                }
+                ErpSearchableDropdownField(
+                    label = "Material Grade",
+                    selectedValue = materialGrade,
+                    options = gradeOptions,
+                    onSelect = { materialGrade = it },
+                    allowCustom = true,
+                    addNewLabel = "+ Add Material Grade",
+                    onAddNew = { onNavigateToCreator("Item Form", ErpDestination.ITEM_MASTER, "MATERIAL_GRADE") },
+                    testTag = "item_grade_picker"
+                )
             }
 
-            if (categoryOptions.isNotEmpty()) {
-                ErpDropdownField("Category *", category, categoryOptions, { category = it })
-            } else {
-                ErpTextField(category, { category = it }, "Category *")
-            }
+            ErpSearchableDropdownField(
+                label = "Category *",
+                selectedValue = category,
+                options = categoryOptions,
+                onSelect = { category = it },
+                allowCustom = true,
+                addNewLabel = "+ Add Item Category",
+                onAddNew = { onNavigateToCreator("Item Form", ErpDestination.ITEM_MASTER, "ITEM_CATEGORY") },
+                testTag = "item_category_picker"
+            )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (hsnOptions.size > 1) {
-                    ErpDropdownField(
-                        label = "HSN Code",
-                        selectedValue = hsnCode,
-                        options = hsnOptions,
-                        onSelect = { chosen ->
-                            hsnCode = chosen
-                            val match = hsnRecords.firstOrNull { it.code == chosen }
-                            if (match != null && match.numericA > 0.0) {
-                                gstPercent = match.numericA.toString()
-                            }
-                        },
-                        modifier = Modifier.weight(1.1f)
-                    )
-                } else {
-                    ErpTextField(hsnCode, { hsnCode = it }, "HSN Code", modifier = Modifier.weight(1.1f))
-                }
+                ErpSearchableDropdownField(
+                    label = "HSN Code",
+                    selectedValue = hsnCode,
+                    options = hsnOptions,
+                    onSelect = { chosen ->
+                        hsnCode = chosen
+                        val match = hsnRecords.firstOrNull { it.code == chosen }
+                        if (match != null && match.numericA > 0.0) {
+                            gstPercent = match.numericA.toString()
+                        }
+                    },
+                    allowCustom = true,
+                    addNewLabel = "+ Add HSN Code",
+                    onAddNew = { onNavigateToCreator("Item Form", ErpDestination.CONFIGURATION, "HSN") },
+                    modifier = Modifier.weight(1.1f),
+                    testTag = "item_hsn_picker"
+                )
                 ErpTextField(gstPercent, { gstPercent = it }, "GST %", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.75f))
             }
 
@@ -484,6 +526,7 @@ fun ItemConfigFormDialog(
     section: ItemMasterSection,
     initial: ConfigMasterRecord,
     allConfigs: List<ConfigMasterRecord>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (ConfigMasterRecord) -> Unit
 ) {
@@ -511,12 +554,26 @@ fun ItemConfigFormDialog(
     }
 
     val hsnRecords = remember(allConfigs) { allConfigs.filter { it.masterType == "HSN" } }
-    val hsnOptions = remember(hsnRecords) { listOf("") + hsnRecords.map { it.code }.filter { it.isNotBlank() }.distinct().sorted() }
+    val hsnOptions = remember(hsnRecords) {
+        hsnRecords.filter { it.code.isNotBlank() }
+            .map { SearchableOption(it.code, it.code, it.details.ifBlank { it.name }, "${it.numericA.toInt()}%") }
+            .distinctBy { it.value.lowercase() }
+            .sortedBy { it.label }
+    }
     val parentCategoryOptions = remember(allConfigs) {
-        listOf("NA") + allConfigs.filter { it.masterType == "ITEM_CATEGORY" }.map { it.name }.distinct().sorted()
+        (listOf(SearchableOption("NA", "NA", "Top-level category")) +
+            allConfigs.filter { it.masterType == "ITEM_CATEGORY" }
+                .distinctBy { it.name.lowercase() }
+                .sortedBy { it.name.lowercase() }
+                .map { SearchableOption(it.name, it.name, it.parentGroup, it.code) })
     }
     val scrapGroupOptions = remember(allConfigs) {
-        (listOf("Scrap & Waste") + allConfigs.filter { it.masterType == "SCRAP_GROUP" }.map { it.name }).distinct().sorted()
+        (listOf(SearchableOption("Scrap & Waste", "Scrap & Waste", "Default scrap group")) +
+            allConfigs.filter { it.masterType == "SCRAP_GROUP" }
+                .filter { !it.name.equals("Scrap & Waste", true) }
+                .distinctBy { it.name.lowercase() }
+                .sortedBy { it.name.lowercase() }
+                .map { SearchableOption(it.name, it.name, it.symbol) })
     }
 
     ErpFormDialog(
@@ -553,7 +610,15 @@ fun ItemConfigFormDialog(
             ItemMasterSection.ITEM_CATEGORY -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ErpTextField(code, { code = it }, "Code *", modifier = Modifier.weight(0.75f))
-                    ErpDropdownField("Parent Category *", parentGroup, parentCategoryOptions, { parentGroup = it }, modifier = Modifier.weight(1.25f))
+                    ErpSearchableDropdownField(
+                        label = "Parent Category *",
+                        selectedValue = parentGroup,
+                        options = parentCategoryOptions,
+                        onSelect = { parentGroup = it },
+                        allowCustom = true,
+                        modifier = Modifier.weight(1.25f),
+                        testTag = "cat_parent_picker"
+                    )
                 }
                 ErpTextField(name, { name = it }, "Category Name *")
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -585,20 +650,20 @@ fun ItemConfigFormDialog(
                     ErpDropdownField("UOM", symbol, GvplItemCatalog.defaultUnits, { symbol = it }, modifier = Modifier.weight(0.8f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (hsnOptions.size > 1) {
-                        ErpDropdownField(
-                            label = "HSN Code",
-                            selectedValue = ledgerName,
-                            options = hsnOptions,
-                            onSelect = { chosen ->
-                                ledgerName = chosen
-                                hsnRecords.firstOrNull { it.code == chosen }?.takeIf { it.numericA > 0 }?.let { numericA = it.numericA.toString() }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    } else {
-                        ErpTextField(ledgerName, { ledgerName = it }, "HSN Code", modifier = Modifier.weight(1f))
-                    }
+                    ErpSearchableDropdownField(
+                        label = "HSN Code",
+                        selectedValue = ledgerName,
+                        options = hsnOptions,
+                        onSelect = { chosen ->
+                            ledgerName = chosen
+                            hsnRecords.firstOrNull { it.code == chosen }?.takeIf { it.numericA > 0 }?.let { numericA = it.numericA.toString() }
+                        },
+                        allowCustom = true,
+                        addNewLabel = "+ Add HSN Code",
+                        onAddNew = { onNavigateToCreator("Machine Form", ErpDestination.CONFIGURATION, "HSN") },
+                        modifier = Modifier.weight(1f),
+                        testTag = "machine_hsn_picker"
+                    )
                     ErpTextField(numericA, { numericA = it }, "GST %", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.7f))
                 }
                 ErpTextField(numericB, { numericB = it }, "Machine Price (INR)", keyboardType = KeyboardType.Decimal)
@@ -644,20 +709,20 @@ fun ItemConfigFormDialog(
                     ErpDropdownField("UOM", symbol, GvplItemCatalog.defaultUnits, { symbol = it }, modifier = Modifier.weight(0.8f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (hsnOptions.size > 1) {
-                        ErpDropdownField(
-                            label = "HSN Code",
-                            selectedValue = ledgerName,
-                            options = hsnOptions,
-                            onSelect = { chosen ->
-                                ledgerName = chosen
-                                hsnRecords.firstOrNull { it.code == chosen }?.takeIf { it.numericA > 0 }?.let { numericA = it.numericA.toString() }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    } else {
-                        ErpTextField(ledgerName, { ledgerName = it }, "HSN Code", modifier = Modifier.weight(1f))
-                    }
+                    ErpSearchableDropdownField(
+                        label = "HSN Code",
+                        selectedValue = ledgerName,
+                        options = hsnOptions,
+                        onSelect = { chosen ->
+                            ledgerName = chosen
+                            hsnRecords.firstOrNull { it.code == chosen }?.takeIf { it.numericA > 0 }?.let { numericA = it.numericA.toString() }
+                        },
+                        allowCustom = true,
+                        addNewLabel = "+ Add HSN Code",
+                        onAddNew = { onNavigateToCreator("Gauge Form", ErpDestination.CONFIGURATION, "HSN") },
+                        modifier = Modifier.weight(1f),
+                        testTag = "gauge_hsn_picker"
+                    )
                     ErpTextField(numericA, { numericA = it }, "GST %", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.7f))
                 }
                 ErpTextField(numericB, { numericB = it }, "Price (INR)", keyboardType = KeyboardType.Decimal)
@@ -666,7 +731,16 @@ fun ItemConfigFormDialog(
 
             ItemMasterSection.MATERIAL_GRADE -> {
                 ErpTextField(name, { name = it }, "Material Grade *", placeholder = "e.g. ASTM A 182 Gr. F-316/L")
-                ErpDropdownField("Scrap Group *", parentGroup.ifBlank { "Scrap & Waste" }, scrapGroupOptions, { parentGroup = it })
+                ErpSearchableDropdownField(
+                    label = "Scrap Group *",
+                    selectedValue = parentGroup.ifBlank { "Scrap & Waste" },
+                    options = scrapGroupOptions,
+                    onSelect = { parentGroup = it },
+                    allowCustom = true,
+                    addNewLabel = "+ Add Scrap Group",
+                    onAddNew = { onNavigateToCreator("Material Grade Form", ErpDestination.ITEM_MASTER, "SCRAP_GROUP") },
+                    testTag = "grade_scrap_picker"
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     ErpDropdownField(
                         label = "Colour Code",

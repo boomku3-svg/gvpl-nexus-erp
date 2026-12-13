@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.data.ConfigMasterRecord
+import com.example.data.ErpDestination
 import com.example.data.ItemRecord
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PartyRecord
@@ -34,6 +35,7 @@ fun PrcEditorDialog(
     itemsList: List<ItemRecord>,
     parties: List<PartyRecord>,
     stageOptions: List<String>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PrcRecord) -> Unit
 ) {
@@ -132,6 +134,8 @@ fun PrcEditorDialog(
             options = customerOptions,
             onSelect = { customerName = it },
             allowCustom = true,
+            addNewLabel = "+ Add Customer in Account Master",
+            onAddNew = { onNavigateToCreator("PRC Form", ErpDestination.ACCOUNT_MASTER, "CUSTOMER") },
             testTag = "prc_customer_picker"
         )
         ErpSearchableDropdownField(
@@ -144,6 +148,8 @@ fun PrcEditorDialog(
                 if (m?.category?.uppercase()?.contains("CAST") == true) valveCategory = "CAST"
             },
             allowCustom = true,
+            addNewLabel = "+ Add Item in Item Master",
+            onAddNew = { onNavigateToCreator("PRC Form", ErpDestination.ITEM_MASTER, "FINISH_GOODS") },
             testTag = "prc_product_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -165,7 +171,17 @@ fun PrcEditorDialog(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ErpDropdownField("Category", valveCategory, listOf("FORGED", "CAST"), { valveCategory = it }, modifier = Modifier.weight(1f))
-            ErpDropdownField("Stage", currentStage, stageOptions, { currentStage = it }, modifier = Modifier.weight(1f))
+            ErpSearchableDropdownField(
+                label = "Stage",
+                selectedValue = currentStage,
+                options = remember(stageOptions) { stageOptions.map { SearchableOption(it, it) } },
+                onSelect = { currentStage = it },
+                allowCustom = true,
+                addNewLabel = "+ Add Process Stage",
+                onAddNew = { onNavigateToCreator("PRC Form", ErpDestination.PRODUCTION, "PROCESS") },
+                modifier = Modifier.weight(1f),
+                testTag = "prc_stage_picker"
+            )
         }
         ErpDropdownField("Status", status, listOf("PLANNING", "IN_PROGRESS", "ON_HOLD", "COMPLETED", "SHORT_CLOSED"), { status = it })
         ErpTextField(instruction, { instruction = it }, "Production Instruction", singleLine = false, minLines = 2)
@@ -184,6 +200,7 @@ fun OutsourceChallanEditorDialog(
     itemsList: List<ItemRecord>,
     configMasters: List<ConfigMasterRecord>,
     stageOptions: List<String>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (OutsourceChallanRecord) -> Unit
 ) {
@@ -252,6 +269,18 @@ fun OutsourceChallanEditorDialog(
             }
         }
     }
+    val hsnOptions = remember(configMasters) {
+        configMasters.filter { it.masterType == "HSN" && it.code.isNotBlank() }
+            .map { SearchableOption(it.code, it.code, it.details.ifBlank { it.name }, "${it.numericA.toInt()}%") }
+            .distinctBy { it.value.lowercase() }
+            .sortedBy { it.label }
+    }
+    val gradeOptions = remember(configMasters) {
+        configMasters.filter { it.masterType == "MATERIAL_GRADE" && it.name.isNotBlank() }
+            .map { SearchableOption(it.name, it.name, it.parentGroup, it.colorCode.ifBlank { it.code }) }
+            .distinctBy { it.value.lowercase() }
+            .sortedBy { it.label }
+    }
 
     ErpFormDialog(
         title = if (isEdit) "Edit Challan ${initial?.challanNo}" else "Add Outsource Challan (GST Sec 143)",
@@ -300,6 +329,8 @@ fun OutsourceChallanEditorDialog(
             options = vendorOptions,
             onSelect = { vendorName = it },
             allowCustom = true,
+            addNewLabel = "+ Add Vendor in Account Master",
+            onAddNew = { onNavigateToCreator("Outsource Challan", ErpDestination.ACCOUNT_MASTER, "VENDOR") },
             testTag = "challan_vendor_picker"
         )
         ErpSearchableDropdownField(
@@ -324,16 +355,48 @@ fun OutsourceChallanEditorDialog(
                 }
             },
             allowCustom = true,
+            addNewLabel = "+ Create PRC in SOP Desk",
+            onAddNew = { onNavigateToCreator("Outsource Challan", ErpDestination.PRODUCTION, "SOP_DESK") },
             testTag = "challan_prc_picker"
         )
         ErpTextField(productName, { productName = it }, "Item / Product Name")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpDropdownField("Challan Process", processName, stageOptions, { processName = it }, modifier = Modifier.weight(1f))
+            ErpSearchableDropdownField(
+                label = "Challan Process",
+                selectedValue = processName,
+                options = remember(stageOptions) { stageOptions.map { SearchableOption(it, it) } },
+                onSelect = { processName = it },
+                allowCustom = true,
+                addNewLabel = "+ Add Process Stage",
+                onAddNew = { onNavigateToCreator("Outsource Challan", ErpDestination.PRODUCTION, "PROCESS") },
+                modifier = Modifier.weight(1f),
+                testTag = "challan_process_picker"
+            )
             ErpTextField(challanQty, { challanQty = it }, "Challan Qty *", modifier = Modifier.weight(0.8f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpTextField(hsnCode, { hsnCode = it }, "HSN Code", modifier = Modifier.weight(1f))
-            ErpTextField(materialGrade, { materialGrade = it }, "Grade", modifier = Modifier.weight(1f))
+            ErpSearchableDropdownField(
+                label = "HSN Code",
+                selectedValue = hsnCode,
+                options = hsnOptions,
+                onSelect = { hsnCode = it },
+                allowCustom = true,
+                addNewLabel = "+ Add HSN Code",
+                onAddNew = { onNavigateToCreator("Outsource Challan", ErpDestination.CONFIGURATION, "HSN") },
+                modifier = Modifier.weight(1f),
+                testTag = "challan_hsn_picker"
+            )
+            ErpSearchableDropdownField(
+                label = "Grade",
+                selectedValue = materialGrade,
+                options = gradeOptions,
+                onSelect = { materialGrade = it },
+                allowCustom = true,
+                addNewLabel = "+ Add Material Grade",
+                onAddNew = { onNavigateToCreator("Outsource Challan", ErpDestination.ITEM_MASTER, "MATERIAL_GRADE") },
+                modifier = Modifier.weight(1f),
+                testTag = "challan_grade_picker"
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ErpTextField(materialWeight, { materialWeight = it }, "Unit Wt (Kg)", modifier = Modifier.weight(1f))
@@ -346,6 +409,8 @@ fun OutsourceChallanEditorDialog(
             options = transportOptions,
             onSelect = { transportName = it },
             allowCustom = true,
+            addNewLabel = "+ Add Transporter in Config",
+            onAddNew = { onNavigateToCreator("Outsource Challan", ErpDestination.CONFIGURATION, "TRANSPORT") },
             testTag = "challan_transport_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -360,6 +425,7 @@ fun OutsourceChallanEditorDialog(
 fun ReceiveJobworkDialog(
     challan: OutsourceChallanRecord,
     stageOptions: List<String>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onConfirm: (
         okQty: Double,
@@ -424,7 +490,16 @@ fun ReceiveJobworkDialog(
             ErpTextField(processLost, { processLost = it }, "Process Lost", modifier = Modifier.weight(1f))
             ErpTextField(netWtAfter, { netWtAfter = it }, "Wt After (Kg)", modifier = Modifier.weight(1f))
         }
-        ErpDropdownField("Move PRC To Next Process", nextProcess, stageOptions, { nextProcess = it })
+        ErpSearchableDropdownField(
+            label = "Move PRC To Next Process",
+            selectedValue = nextProcess,
+            options = remember(stageOptions) { stageOptions.map { SearchableOption(it, it) } },
+            onSelect = { nextProcess = it },
+            allowCustom = true,
+            addNewLabel = "+ Add Process Stage",
+            onAddNew = { onNavigateToCreator("Receive Jobwork", ErpDestination.PRODUCTION, "PROCESS") },
+            testTag = "receive_next_process_picker"
+        )
         ErpTextField(remark, { remark = it }, "Inward Remark")
     }
 }

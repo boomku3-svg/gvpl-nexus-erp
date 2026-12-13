@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +76,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
     val parties by viewModel.parties.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
+    val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
 
     var activeSection by remember { mutableStateOf(ItemMasterSection.FINISH_GOODS) }
     var enquiryFilter by remember { mutableStateOf("EXISTING") }
@@ -82,6 +84,13 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<ItemRecord?>(null) }
     var editingConfig by remember { mutableStateOf<ConfigMasterRecord?>(null) }
+
+    LaunchedEffect(pendingSubSection) {
+        val sub = pendingSubSection ?: return@LaunchedEffect
+        viewModel.consumePendingSubSection()
+        activeSection = ItemMasterSection.fromKey(sub)
+        searchQuery = ""
+    }
 
     val sectionOptions = remember(itemsList, configMasters) {
         ItemMasterSection.entries.map { sec ->
@@ -282,6 +291,11 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                 section = sec,
                 initial = base,
                 allConfigs = configMasters,
+                onNavigateToCreator = { label, dest, sub ->
+                    showAddDialog = false
+                    editingConfig = null
+                    viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = activeSection.key)
+                },
                 onDismiss = {
                     showAddDialog = false
                     editingConfig = null
@@ -315,6 +329,11 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                         uom = "SET"
                     )
                     viewModel.saveItem(newGrp)
+                },
+                onNavigateToCreator = { label, dest, sub ->
+                    showAddDialog = false
+                    editingItem = null
+                    viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = activeSection.key)
                 },
                 onDismiss = {
                     showAddDialog = false

@@ -27,14 +27,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
+import com.example.data.ErpDestination
 import com.example.data.GvplUserCatalog
 import com.example.data.ShiftMath
 import com.example.data.UserMasterSection
 import com.example.data.WorkspaceMember
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
+import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.MetricPill
+import com.example.ui.components.SearchableOption
 import com.example.ui.theme.LocalGvplTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -54,6 +57,7 @@ fun EmployeeMasterFormDialog(
     initial: EmployeeRecord,
     configMasters: List<ConfigMasterRecord>,
     members: List<WorkspaceMember>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (EmployeeRecord) -> Unit
 ) {
@@ -150,12 +154,52 @@ fun EmployeeMasterFormDialog(
             ErpTextField(name, { name = it }, "Employee Name *", modifier = Modifier.weight(1.35f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpDropdownField("Emp Category", category, categoryOptions, { category = it }, modifier = Modifier.weight(1f))
-            ErpDropdownField("Department *", department, deptOptions, { department = it }, modifier = Modifier.weight(1f))
+            ErpSearchableDropdownField(
+                label = "Emp Category",
+                selectedValue = category,
+                options = remember(categoryOptions) { categoryOptions.map { SearchableOption(it, it) } },
+                onSelect = { category = it },
+                allowCustom = true,
+                addNewLabel = "+ Add User Category",
+                onAddNew = { onNavigateToCreator("Employee Form", ErpDestination.USER_MASTER, UserMasterSection.USER_CATEGORY.name) },
+                modifier = Modifier.weight(1f),
+                testTag = "emp_category_picker"
+            )
+            ErpSearchableDropdownField(
+                label = "Department *",
+                selectedValue = department,
+                options = remember(deptOptions) { deptOptions.map { SearchableOption(it, it) } },
+                onSelect = { department = it },
+                allowCustom = true,
+                addNewLabel = "+ Add Department",
+                onAddNew = { onNavigateToCreator("Employee Form", ErpDestination.USER_MASTER, UserMasterSection.DEPARTMENT.name) },
+                modifier = Modifier.weight(1f),
+                testTag = "emp_dept_picker"
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpDropdownField("Designation *", designation, desigOptions, { designation = it }, modifier = Modifier.weight(1f))
-            ErpDropdownField("Shift", shift, shiftOptions, { shift = it }, modifier = Modifier.weight(1f))
+            ErpSearchableDropdownField(
+                label = "Designation *",
+                selectedValue = designation,
+                options = remember(desigOptions) { desigOptions.map { SearchableOption(it, it) } },
+                onSelect = { designation = it },
+                allowCustom = true,
+                addNewLabel = "+ Add Designation",
+                onAddNew = { onNavigateToCreator("Employee Form", ErpDestination.USER_MASTER, UserMasterSection.DESIGNATION.name) },
+                modifier = Modifier.weight(1f),
+                testTag = "emp_desig_picker"
+            )
+            ErpSearchableDropdownField(
+                label = "Shift",
+                selectedValue = shift,
+                options = remember(shiftOptions) { shiftOptions.map { SearchableOption(it, it) } },
+                onSelect = { shift = it },
+                allowCustom = true,
+                addNewLabel = "+ Add Shift",
+                onAddNew = { onNavigateToCreator("Employee Form", ErpDestination.USER_MASTER, UserMasterSection.SHIFT.name) },
+                modifier = Modifier.weight(1f),
+                testTag = "emp_shift_picker"
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(phone, { phone = it }, "Phone No. (Login ID) *", keyboardType = KeyboardType.Phone, modifier = Modifier.weight(1f))
@@ -174,10 +218,10 @@ fun EmployeeMasterFormDialog(
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
             color = t.accentPrimary
         )
-        ErpDropdownField(
+        ErpSearchableDropdownField(
             label = "Linked Cloud Account",
             selectedValue = selectedMemberLabel,
-            options = memberLabels,
+            options = remember(memberLabels) { memberLabels.map { SearchableOption(it, it) } },
             onSelect = { chosen ->
                 if (chosen == "Not Linked") {
                     linkedUid = ""
@@ -187,7 +231,8 @@ fun EmployeeMasterFormDialog(
                     if (found != null && email.isBlank()) email = found.email
                     if (found != null && found.role != "pending") role = found.role
                 }
-            }
+            },
+            testTag = "emp_cloud_member_picker"
         )
         ErpDropdownField("Default Cloud Role", role, listOf("staff", "operator", "qc", "manager", "viewer", "admin"), { role = it })
 
@@ -346,8 +391,9 @@ fun CopyPermissionDialog(
             if (fromSubj != null && toSubj != null) onCopy(fromSubj, toSubj)
         }
     ) {
-        ErpDropdownField("From User *", fromLabel, labels, { fromLabel = it })
-        ErpDropdownField("To User *", toLabel.ifBlank { "Select Target User" }, labels, { toLabel = it })
+        val labelOptions = remember(labels) { labels.map { SearchableOption(it, it) } }
+        ErpSearchableDropdownField("From User *", fromLabel, labelOptions, { fromLabel = it }, testTag = "copy_perm_from_picker")
+        ErpSearchableDropdownField("To User *", toLabel, labelOptions, { toLabel = it }, placeholder = "Select Target User", testTag = "copy_perm_to_picker")
         if (fromSubj != null) {
             Spacer(Modifier.height(4.dp))
             Text(

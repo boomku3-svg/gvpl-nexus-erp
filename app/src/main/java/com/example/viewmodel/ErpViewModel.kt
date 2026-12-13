@@ -6,21 +6,31 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AccessStatus
+import com.example.data.AgentAction
+import com.example.data.AiKeyPreference
 import com.example.data.AiSettingsRepository
 import com.example.data.AiSettingsState
 import com.example.data.AiTestResult
 import com.example.data.AlertSeverity
 import com.example.data.AuditLogRecord
+import com.example.data.AutoFixUndoEntry
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
+import com.example.data.DeleteBlockerState
+import com.example.data.DiagnosticIssue
+import com.example.data.DiagnosticPatch
 import com.example.data.DispatchRecord
 import com.example.data.EmployeeRecord
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
+import com.example.data.ErpDiagnostics
 import com.example.data.ErpRepository
 import com.example.data.ErpSmartAlert
+import com.example.data.FinancialYearHelper
+import com.example.data.GvplPurchaseCatalog
 import com.example.data.GvplUserCatalog
 import com.example.data.ItemRecord
+import com.example.data.LegacyFeatureFlags
 import com.example.data.MachineDowntimeRecord
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PartyRecord
@@ -28,10 +38,17 @@ import com.example.data.PrcRecord
 import com.example.data.ProcessLogRecord
 import com.example.data.ProductionCatalog
 import com.example.data.PurchaseDocRecord
+import com.example.data.PurchaseLineItem
 import com.example.data.QcRecord
+import com.example.data.ReferentialIntegrity
+import com.example.data.ResolvedAiCredentials
+import com.example.data.ReturnJumpContext
+import com.example.data.SharedAiConfig
 import com.example.data.ShiftAttendanceRecord
+import com.example.data.StoreCatalog
 import com.example.data.StoreTxnRecord
 import com.example.data.TeamMessageRecord
+import com.example.data.WorkspaceIntegritySnapshot
 import com.example.data.WorkspaceMember
 import com.example.data.WorkspaceMeta
 import com.example.data.WorkspaceSession
@@ -80,7 +97,9 @@ data class DashboardKpis(
 data class AiChatMessage(
     val isUser: Boolean,
     val content: String,
-    val timestamp: String
+    val timestamp: String,
+    val actions: List<AgentAction> = emptyList(),
+    val modelUsed: String = ""
 )
 
 class ErpViewModel(
@@ -128,23 +147,79 @@ class ErpViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
+    val sharedAiConfig: StateFlow<SharedAiConfig?> = repository.observeSharedAiConfig()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val legacyFlags: StateFlow<LegacyFeatureFlags> = sharedAiConfig
+        .let { flow ->
+            combine(flow, _session) { cfg, _ -> cfg?.legacyFeatureFlags ?: LegacyFeatureFlags() }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), LegacyFeatureFlags())
+        }
+
+    private val _selectedFinancialYear = MutableStateFlow(FinancialYearHelper.computeIndianFy())
+    val selectedFinancialYear: StateFlow<String> = _selectedFinancialYear.asStateFlow()
+    private var fyUserSelected = false
+    private var autoRolledTargetFy: String? = null
+
     val companyInfoList: StateFlow<List<CompanyInfo>> = repository.observeCompanyInfo().safeListState()
     val configMasters: StateFlow<List<ConfigMasterRecord>> = repository.observeConfigMasters().safeListState()
     val employees: StateFlow<List<EmployeeRecord>> = repository.observeEmployees().safeListState()
     val members: StateFlow<List<WorkspaceMember>> = repository.observeMembers().safeListState()
     val parties: StateFlow<List<PartyRecord>> = repository.observeParties().safeListState()
     val items: StateFlow<List<ItemRecord>> = repository.observeItems().safeListState()
-    val purchaseDocs: StateFlow<List<PurchaseDocRecord>> = repository.observePurchaseDocs().safeListState()
-    val storeTxns: StateFlow<List<StoreTxnRecord>> = repository.observeStoreTxns().safeListState()
-    val prcs: StateFlow<List<PrcRecord>> = repository.observePrcs().safeListState()
-    val processLogs: StateFlow<List<ProcessLogRecord>> = repository.observeProcessLogs().safeListState()
-    val outsourceChallans: StateFlow<List<OutsourceChallanRecord>> = repository.observeOutsourceChallans().safeListState()
-    val qcRecords: StateFlow<List<QcRecord>> = repository.observeQcRecords().safeListState()
-    val dispatches: StateFlow<List<DispatchRecord>> = repository.observeDispatches().safeListState()
-    val shiftAttendance: StateFlow<List<ShiftAttendanceRecord>> = repository.observeShiftAttendance().safeListState()
-    val machineDowntime: StateFlow<List<MachineDowntimeRecord>> = repository.observeMachineDowntime().safeListState()
+
+    // Unfiltered transactional streams (used for FY discovery, numbering, referential integrity & Auto-Fix)
+    val allPurchaseDocs: StateFlow<List<PurchaseDocRecord>> = repository.observePurchaseDocs().safeListState()
+    val allStoreTxns: StateFlow<List<StoreTxnRecord>> = repository.observeStoreTxns().safeListState()
+    val allPrcs: StateFlow<List<PrcRecord>> = repository.observePrcs().safeListState()
+    val allProcessLogs: StateFlow<List<ProcessLogRecord>> = repository.observeProcessLogs().safeListState()
+    val allOutsourceChallans: StateFlow<List<OutsourceChallanRecord>> = repository.observeOutsourceChallans().safeListState()
+    val allQcRecords: StateFlow<List<QcRecord>> = repository.observeQcRecords().safeListState()
+    val allDispatches: StateFlow<List<DispatchRecord>> = repository.observeDispatches().safeListState()
+    val allShiftAttendance: StateFlow<List<ShiftAttendanceRecord>> = repository.observeShiftAttendance().safeListState()
+    val allMachineDowntime: StateFlow<List<MachineDowntimeRecord>> = repository.observeMachineDowntime().safeListState()
     val auditLogs: StateFlow<List<AuditLogRecord>> = repository.observeAuditLogs().safeListState()
     val teamMessages: StateFlow<List<TeamMessageRecord>> = repository.observeTeamMessages().safeListState()
+
+    private fun <T> Flow<List<T>>.filterByFy(
+        docNoOf: (T) -> String?,
+        dateOf: (T) -> String?,
+        keepPredicate: (T) -> Boolean = { false }
+    ): StateFlow<List<T>> = combine(this, selectedFinancialYear, legacyFlags) { list, fy, flags ->
+        if (flags.legacyAllYearsUnfiltered) list
+        else list.filter { keepPredicate(it) || FinancialYearHelper.belongsToFy(fy, docNoOf(it), dateOf(it)) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    // Financial Year scoped transactional views (Masters & live stockQty remain persistent across all years)
+    val purchaseDocs: StateFlow<List<PurchaseDocRecord>> = allPurchaseDocs.filterByFy({ it.docNo }, { it.docDate })
+    val storeTxns: StateFlow<List<StoreTxnRecord>> = allStoreTxns.filterByFy(
+        docNoOf = { it.docNo },
+        dateOf = { it.txnDate },
+        keepPredicate = { it.txnType == "STORE_LOCATION" }
+    )
+    val prcs: StateFlow<List<PrcRecord>> = allPrcs.filterByFy({ it.prcNo }, { it.prcDate })
+    val processLogs: StateFlow<List<ProcessLogRecord>> = allProcessLogs.filterByFy({ it.prcNo }, { it.logDate })
+    val outsourceChallans: StateFlow<List<OutsourceChallanRecord>> = allOutsourceChallans.filterByFy({ it.challanNo }, { it.challanDate })
+    val qcRecords: StateFlow<List<QcRecord>> = allQcRecords.filterByFy({ it.reportNo }, { it.inspectionDate })
+    val dispatches: StateFlow<List<DispatchRecord>> = allDispatches.filterByFy({ it.dispatchNo }, { it.dispatchDate })
+    val shiftAttendance: StateFlow<List<ShiftAttendanceRecord>> = allShiftAttendance.filterByFy({ null }, { it.attendanceDate })
+    val machineDowntime: StateFlow<List<MachineDowntimeRecord>> = allMachineDowntime.filterByFy({ it.logNo }, { it.logDate })
+
+    val availableFinancialYears: StateFlow<List<String>> = combine(
+        workspaceMeta,
+        allPurchaseDocs,
+        allPrcs,
+        allStoreTxns,
+        allOutsourceChallans
+    ) { ws, pos, prcList, txns, vcs ->
+        val pairs = buildList {
+            pos.forEach { add(it.docNo to it.docDate) }
+            prcList.forEach { add(it.prcNo to it.prcDate) }
+            txns.filter { it.txnType != "STORE_LOCATION" }.forEach { add(it.docNo to it.txnDate) }
+            vcs.forEach { add(it.challanNo to it.challanDate) }
+        }
+        FinancialYearHelper.buildAvailableFys(pairs, ws?.financialYear)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ErpConstants.FINANCIAL_YEARS)
 
     val smartAlerts: StateFlow<List<ErpSmartAlert>> = combine(
         combine(items, prcs, qcRecords) { i, p, q -> Triple(i, p, q) },
@@ -258,9 +333,9 @@ class ErpViewModel(
         alerts.sortedBy { it.severity.ordinal }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val companyInfo: StateFlow<CompanyInfo> = combine(companyInfoList, workspaceMeta) { list, ws ->
+    val companyInfo: StateFlow<CompanyInfo> = combine(companyInfoList, selectedFinancialYear) { list, fy ->
         val base = list.firstOrNull() ?: CompanyInfo()
-        if (ws != null) base.copy(financialYear = ws.financialYear) else base
+        base.copy(financialYear = fy)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), CompanyInfo())
 
     // Live Derived Dashboard KPIs
@@ -340,9 +415,13 @@ class ErpViewModel(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DashboardKpis())
 
-    // AI Settings & Operational Assistant
+    // AI Settings, Dual-Key Resolution, Integrity & Auto-Fix
     val aiSettings: StateFlow<AiSettingsState> = aiRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AiSettingsState())
+
+    val effectiveAiCredentials: StateFlow<ResolvedAiCredentials> = combine(aiSettings, sharedAiConfig) { local, shared ->
+        aiRepository.resolveEffectiveCredentials(local, shared)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ResolvedAiCredentials("", ErpConstants.AI_MODELS.first(), "Not Configured"))
 
     private val _aiTestResult = MutableStateFlow<AiTestResult?>(null)
     val aiTestResult: StateFlow<AiTestResult?> = _aiTestResult.asStateFlow()
@@ -356,9 +435,84 @@ class ErpViewModel(
     private val _aiGenerating = MutableStateFlow(false)
     val aiGenerating: StateFlow<Boolean> = _aiGenerating.asStateFlow()
 
+    private val _deleteBlockerState = MutableStateFlow<DeleteBlockerState?>(null)
+    val deleteBlockerState: StateFlow<DeleteBlockerState?> = _deleteBlockerState.asStateFlow()
+
+    private val _pendingReturnContext = MutableStateFlow<ReturnJumpContext?>(null)
+    val pendingReturnContext: StateFlow<ReturnJumpContext?> = _pendingReturnContext.asStateFlow()
+
+    private val _pendingSubSection = MutableStateFlow<String?>(null)
+    val pendingSubSection: StateFlow<String?> = _pendingSubSection.asStateFlow()
+
+    private val _agentDraftAction = MutableStateFlow<AgentAction?>(null)
+    val agentDraftAction: StateFlow<AgentAction?> = _agentDraftAction.asStateFlow()
+
+    private val _showAutoFixDialog = MutableStateFlow(false)
+    val showAutoFixDialog: StateFlow<Boolean> = _showAutoFixDialog.asStateFlow()
+
+    private val _isApplyingAutoFix = MutableStateFlow(false)
+    val isApplyingAutoFix: StateFlow<Boolean> = _isApplyingAutoFix.asStateFlow()
+
+    private val _lastAutoFixUndo = MutableStateFlow<AutoFixUndoEntry?>(null)
+    val lastAutoFixUndo: StateFlow<AutoFixUndoEntry?> = _lastAutoFixUndo.asStateFlow()
+
+    private val integritySnapshot: StateFlow<WorkspaceIntegritySnapshot> = combine(
+        combine(configMasters, items, parties, employees) { cfg, itm, pty, emp ->
+            listOf<Any>(cfg, itm, pty, emp)
+        },
+        combine(allPurchaseDocs, allStoreTxns, allPrcs, allProcessLogs) { po, st, prc, pl ->
+            listOf<Any>(po, st, prc, pl)
+        },
+        combine(allOutsourceChallans, allQcRecords, allDispatches, allShiftAttendance, allMachineDowntime) { oc, qc, dp, sa, md ->
+            listOf<Any>(oc, qc, dp, sa, md)
+        }
+    ) { g1, g2, g3 ->
+        @Suppress("UNCHECKED_CAST")
+        WorkspaceIntegritySnapshot(
+            configMasters = g1[0] as List<ConfigMasterRecord>,
+            items = g1[1] as List<ItemRecord>,
+            parties = g1[2] as List<PartyRecord>,
+            employees = g1[3] as List<EmployeeRecord>,
+            purchaseDocs = g2[0] as List<PurchaseDocRecord>,
+            storeTxns = g2[1] as List<StoreTxnRecord>,
+            prcOrders = g2[2] as List<PrcRecord>,
+            processLogs = g2[3] as List<ProcessLogRecord>,
+            outsourceChallans = g3[0] as List<OutsourceChallanRecord>,
+            qcRecords = g3[1] as List<QcRecord>,
+            dispatchRecords = g3[2] as List<DispatchRecord>,
+            shiftAttendance = g3[3] as List<ShiftAttendanceRecord>,
+            machineDowntime = g3[4] as List<MachineDowntimeRecord>
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WorkspaceIntegritySnapshot())
+
+    val diagnosticIssues: StateFlow<List<DiagnosticIssue>> = combine(integritySnapshot, _session) { snap, _ ->
+        ErpDiagnostics.scanErpHealth(snap)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     init {
         refreshSession()
         observeOwnApprovalChanges()
+        observeWorkspaceFyRollover()
+    }
+
+    private fun observeWorkspaceFyRollover() {
+        viewModelScope.launch {
+            combine(workspaceMeta, _session) { ws, sess -> ws to sess }.collect { (ws, sess) ->
+                val calFy = FinancialYearHelper.computeIndianFy()
+                if (ws != null && ws.financialYear.isNotBlank()) {
+                    if (ws.financialYear < calFy && sess.isAdmin && autoRolledTargetFy != calFy) {
+                        autoRolledTargetFy = calFy
+                        _selectedFinancialYear.value = calFy
+                        repository.updateFinancialYear(calFy).onSuccess {
+                            showMessage("New Financial Year FY $calFy started automatically (Masters & Stock carried forward).")
+                            repository.recordAuditLog("Configuration", "SETTINGS", "FY $calFy", "Automatic April 1 FY rollover from ${ws.financialYear} to $calFy")
+                        }
+                    } else if (!fyUserSelected) {
+                        _selectedFinancialYear.value = if (ws.financialYear < calFy) calFy else ws.financialYear
+                    }
+                }
+            }
+        }
     }
 
     private fun observeOwnApprovalChanges() {
@@ -397,8 +551,53 @@ class ErpViewModel(
         }
     }
 
-    fun navigateTo(destination: ErpDestination) {
+    fun navigateTo(destination: ErpDestination, subSection: String? = null) {
+        if (!subSection.isNullOrBlank()) {
+            _pendingSubSection.value = subSection
+        }
         _activeDestination.value = destination
+    }
+
+    fun navigateToMasterCreator(
+        fromLabel: String,
+        targetDestination: ErpDestination,
+        targetSubSection: String? = null,
+        fromDestination: ErpDestination = _activeDestination.value,
+        fromSubSection: String? = null
+    ) {
+        _pendingReturnContext.value = ReturnJumpContext(
+            fromLabel = fromLabel,
+            fromDestination = fromDestination,
+            subSection = fromSubSection
+        )
+        _pendingSubSection.value = targetSubSection
+        _activeDestination.value = targetDestination
+        showMessage("Add new master record, then tap Return to $fromLabel")
+    }
+
+    fun returnFromMasterCreator() {
+        val ctx = _pendingReturnContext.value ?: return
+        _pendingReturnContext.value = null
+        if (!ctx.subSection.isNullOrBlank()) {
+            _pendingSubSection.value = ctx.subSection
+        }
+        _activeDestination.value = ctx.fromDestination
+    }
+
+    fun clearPendingReturnContext() {
+        _pendingReturnContext.value = null
+    }
+
+    fun consumePendingSubSection(): String? {
+        val sub = _pendingSubSection.value
+        _pendingSubSection.value = null
+        return sub
+    }
+
+    fun consumeAgentDraftAction(): AgentAction? {
+        val act = _agentDraftAction.value
+        _agentDraftAction.value = null
+        return act
     }
 
     fun setGlobalSearch(query: String) {
@@ -447,11 +646,19 @@ class ErpViewModel(
     }
 
     fun updateFinancialYear(fy: String) {
+        val cleanFy = fy.trim()
+        if (cleanFy.isBlank()) return
+        fyUserSelected = true
+        _selectedFinancialYear.value = cleanFy
         viewModelScope.launch {
-            repository.updateFinancialYear(fy).fold(
-                onSuccess = { showMessage("Switched financial year to FY $fy") },
-                onFailure = { showMessage("Unable to switch FY: ${it.localizedMessage}") }
-            )
+            if (_session.value.isAdmin) {
+                repository.updateFinancialYear(cleanFy).fold(
+                    onSuccess = { showMessage("Switched workspace Financial Year to FY $cleanFy (All Masters & Stock preserved)") },
+                    onFailure = { showMessage("Viewing FY $cleanFy locally") }
+                )
+            } else {
+                showMessage("Viewing FY $cleanFy transactions (All Masters & Stock preserved)")
+            }
         }
     }
 
@@ -1102,31 +1309,77 @@ class ErpViewModel(
         }
     }
 
-    private fun applyGrnToPurchaseOrder(poNo: String, receivedLines: List<com.example.data.StoreLineItem>) {
-        val po = purchaseDocs.value.firstOrNull {
+    private fun applyGrnToPurchaseOrder(poNo: String, receivedLines: List<com.example.data.StoreLineItem>, sign: Double = 1.0) {
+        val po = allPurchaseDocs.value.firstOrNull {
             it.docType == "PO" && it.docNo.equals(poNo.trim(), ignoreCase = true)
         } ?: return
-        val existingLines = com.example.data.GvplPurchaseCatalog.parsePurchaseLineItems(po)
+        val existingLines = GvplPurchaseCatalog.parsePurchaseLineItems(po)
         val updatedLines = existingLines.map { pl ->
-            val addQty = receivedLines
+            val deltaQty = receivedLines
                 .filter { it.itemName.equals(pl.itemName, ignoreCase = true) }
-                .sumOf { it.qty }
-            if (addQty > 0.0) {
-                pl.copy(receiveQty = com.example.data.StoreCatalog.round3(pl.receiveQty + addQty))
+                .sumOf { it.qty } * sign
+            if (deltaQty != 0.0) {
+                pl.copy(receiveQty = StoreCatalog.round3((pl.receiveQty + deltaQty).coerceAtLeast(0.0)))
             } else pl
         }
-        val totalOrd = updatedLines.sumOf { it.qty }
-        val totalRec = updatedLines.sumOf { it.receiveQty }
+        val totalOrd = if (updatedLines.isNotEmpty()) updatedLines.sumOf { it.qty } else po.orderQty
+        val totalRec = if (updatedLines.isNotEmpty()) {
+            updatedLines.sumOf { it.receiveQty }
+        } else {
+            val sumDelta = receivedLines.sumOf { it.qty } * sign
+            (po.receiveQty + sumDelta).coerceAtLeast(0.0)
+        }
         val totalPend = (totalOrd - totalRec).coerceAtLeast(0.0)
-        val nextStatus = if (totalPend <= 0.001 && totalOrd > 0.0) "COMPLETED" else po.status
+        val nextStatus = when {
+            totalPend <= 0.001 && totalOrd > 0.0 -> "COMPLETED"
+            po.status == "COMPLETED" && totalPend > 0.001 -> "PENDING"
+            else -> po.status
+        }
         savePurchaseDoc(
             po.copy(
-                receiveQty = com.example.data.StoreCatalog.round3(totalRec),
-                pendingQty = com.example.data.StoreCatalog.round3(totalPend),
+                receiveQty = StoreCatalog.round3(totalRec),
+                pendingQty = StoreCatalog.round3(totalPend),
                 status = nextStatus,
-                lineItemsText = com.example.data.GvplPurchaseCatalog.serializePurchaseLineItems(updatedLines)
+                lineItemsText = if (updatedLines.isNotEmpty()) GvplPurchaseCatalog.serializePurchaseLineItems(updatedLines) else po.lineItemsText
             )
         )
+    }
+
+    fun deleteStoreTxnWithReversal(txn: StoreTxnRecord) {
+        if (txn.id.isBlank()) return
+        if (txn.txnType == "STORE_LOCATION") {
+            deleteRecord("store_transactions", txn.id, txn.docNo)
+            return
+        }
+        viewModelScope.launch {
+            repository.deleteDocument("store_transactions", txn.id).fold(
+                onSuccess = {
+                    val lines = StoreCatalog.parseStoreLineItems(txn)
+                    lines.forEach { ln ->
+                        val matchingItem = items.value.firstOrNull { it.itemName.equals(ln.itemName, ignoreCase = true) }
+                        if (matchingItem != null) {
+                            val revertedStock = when (txn.txnType) {
+                                "GRN", "OPENING_STOCK" -> (matchingItem.stockQty - ln.qty).coerceAtLeast(0.0)
+                                "RM_ISSUE", "TOOL_ISSUE", "MANUAL_REJECTION", "OUT_CHALLAN" -> {
+                                    val netOut = (ln.qty - txn.returnQty).coerceAtLeast(0.0)
+                                    matchingItem.stockQty + netOut
+                                }
+                                else -> matchingItem.stockQty
+                            }
+                            if (revertedStock != matchingItem.stockQty) {
+                                saveItem(matchingItem.copy(stockQty = StoreCatalog.round3(revertedStock)))
+                            }
+                        }
+                    }
+                    if (txn.txnType == "GRN" && txn.poNo.isNotBlank()) {
+                        applyGrnToPurchaseOrder(txn.poNo, lines, sign = -1.0)
+                    }
+                    showMessage("Deleted ${txn.docNo} and reversed Item stock / PO links.")
+                    repository.recordAuditLog("Store", "DELETE", txn.docNo, "Deleted ${txn.txnType} ${txn.docNo} with reversal")
+                },
+                onFailure = { showMessage("Delete failed (Admin required): ${it.localizedMessage}") }
+            )
+        }
     }
 
     fun returnStoreIssue(txn: StoreTxnRecord, returnQtyNow: Double, remark: String) {
@@ -1201,11 +1454,34 @@ class ErpViewModel(
     }
 
     fun createPurchaseIndentFromMrp(row: ProductionCatalog.MrpForecastRow) {
-        val fy = companyInfo.value.financialYear.ifBlank { "26-27" }
-        val existingIndents = purchaseDocs.value.count { it.docType == "INDENT" }
-        val indentNo = "PR/$fy/${String.format(java.util.Locale.US, "%03d", existingIndents + 1)}"
+        val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+        val indentNo = FinancialYearHelper.nextFyScopedDocNo(
+            prefix = "PR",
+            fy = fy,
+            existingDocNos = allPurchaseDocs.value.filter { it.docType == "INDENT" }.map { it.docNo },
+            padDigits = 3
+        )
         val qty = if (row.netShortage > 0.0) row.netShortage else maxOf(1.0, row.demand)
         val rate = row.price
+        val line = PurchaseLineItem(
+            id = "ln_1",
+            itemType = when (row.itemType) {
+                "FINISH_GOODS" -> "Finish Goods"
+                "SEMI_FINISH" -> "Semi Finish"
+                "CONSUMABLE" -> "Consumable"
+                "PACKING_MATERIAL" -> "Packing Material"
+                else -> "Raw Material"
+            },
+            itemName = row.itemName,
+            hsnCode = row.hsnCode,
+            materialGrade = row.materialGrade,
+            uom = row.uom.ifBlank { "NOS" },
+            qty = qty,
+            rate = rate,
+            gstPercent = 18.0,
+            deliveryDate = todayStr(),
+            remark = "MRP Auto Indent"
+        )
         val subTotal = qty * rate
         val comp = companyInfo.value
         val actor = session.value.member?.displayName ?: "GVPL"
@@ -1236,7 +1512,7 @@ class ErpViewModel(
                 feasible = "YES",
                 termsText = "Raised automatically from Production MRP shortage.",
                 status = "PENDING",
-                lineItemsText = "${row.itemName} | $qty ${row.uom} @ $rate",
+                lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(listOf(line)),
                 remark = "MRP Shortage Indent (Avail: ${row.availableStock}, Demand: ${row.demand})",
                 createdByName = actor,
                 updatedByName = actor
@@ -1341,8 +1617,13 @@ class ErpViewModel(
                 )
                 savePrc(updatedPrc)
                 if (actionType == "MOVEMENT" && effectiveNext == "Final Inspection") {
-                    val fy = companyInfo.value.financialYear.ifBlank { "26-27" }
-                    val repNo = "QC/$fy/${String.format(java.util.Locale.US, "%03d", qcRecords.value.size + 1)}"
+                    val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+                    val repNo = FinancialYearHelper.nextFyScopedDocNo(
+                        prefix = "QC",
+                        fy = fy,
+                        existingDocNos = allQcRecords.value.map { it.reportNo },
+                        padDigits = 3
+                    )
                     saveQcRecord(
                         QcRecord(
                             reportNo = repNo,
@@ -1454,7 +1735,7 @@ class ErpViewModel(
             remark = remark.ifBlank { vc.remark }
         )
         saveOutsourceChallan(updatedVc)
-        val linkedPrc = prcs.value.firstOrNull { it.prcNo.equals(vc.prcNo, ignoreCase = true) }
+        val linkedPrc = allPrcs.value.firstOrNull { it.prcNo.equals(vc.prcNo, ignoreCase = true) }
         if (linkedPrc != null) {
             recordStageLogAndAdvance(
                 prc = linkedPrc,
@@ -1533,20 +1814,165 @@ class ErpViewModel(
     }
 
     fun deleteRecord(collectionName: String, docId: String, label: String) {
+        val sess = _session.value
+        val bypass = sess.isAdmin && legacyFlags.value.legacyAdminDeleteBypass
+        if (!bypass) {
+            val (resolvedLabel, links) = ReferentialIntegrity.findLinkedRecordsForMaster(
+                collectionName = collectionName,
+                recordId = docId,
+                snapshot = integritySnapshot.value
+            )
+            if (links.isNotEmpty()) {
+                _deleteBlockerState.value = DeleteBlockerState(
+                    collectionName = collectionName,
+                    recordId = docId,
+                    targetLabel = resolvedLabel.ifBlank { label },
+                    links = links
+                )
+                return
+            }
+        }
         viewModelScope.launch {
             repository.deleteDocument(collectionName, docId).fold(
-                onSuccess = { showMessage("Deleted $label") },
+                onSuccess = {
+                    showMessage("Deleted $label")
+                    repository.recordAuditLog(collectionName, "DELETE", label, "Deleted $label")
+                },
                 onFailure = { showMessage("Delete failed (Admin required): ${it.localizedMessage}") }
             )
         }
     }
 
-    // --- AI SETTINGS & OPERATIONAL ASSISTANT ---
+    fun dismissDeleteBlocker() {
+        _deleteBlockerState.value = null
+    }
 
-    fun saveAiSettings(apiKey: String, model: String) {
+    // --- ERP HEALTH DIAGNOSTICS & AUTO-FIX ---
+
+    fun openAutoFixDialog() {
+        _showAutoFixDialog.value = true
+    }
+
+    fun closeAutoFixDialog() {
+        _showAutoFixDialog.value = false
+    }
+
+    fun applyAutoFixIssues(selectedIds: Set<String>? = null) {
+        val fixable = diagnosticIssues.value.filter {
+            it.autoFixable && it.patches.isNotEmpty() && (selectedIds == null || it.id in selectedIds)
+        }
+        if (fixable.isEmpty()) {
+            showMessage("No auto-fixable issues selected.")
+            return
+        }
+        val patches = fixable.flatMap { it.patches }
+        val undoTime = SimpleDateFormat("dd-MM HH:mm:ss", Locale.US).format(Date())
         viewModelScope.launch {
-            aiRepository.saveSettings(apiKey, model)
-            showMessage("Saved AI Settings (Model: $model)")
+            _isApplyingAutoFix.value = true
+            repository.applyDiagnosticPatchesBatch(patches).fold(
+                onSuccess = { count ->
+                    _lastAutoFixUndo.value = AutoFixUndoEntry(
+                        appliedAt = undoTime,
+                        patches = patches,
+                        summary = "${fixable.size} issue(s) across $count record(s)"
+                    )
+                    showMessage("Auto-Fixed ${fixable.size} ERP issue(s) ($count record(s) synced).")
+                    repository.recordAuditLog("Auto-Fix", "UPDATE", "$count patches", "Applied safe ERP repairs: ${fixable.joinToString { it.title }.take(300)}")
+                },
+                onFailure = { showMessage("Auto-Fix failed: ${it.localizedMessage}") }
+            )
+            _isApplyingAutoFix.value = false
+        }
+    }
+
+    fun undoLastAutoFix() {
+        val undo = _lastAutoFixUndo.value ?: return
+        val revertPatches = undo.patches.map { p ->
+            DiagnosticPatch(
+                collectionName = p.collectionName,
+                docId = p.docId,
+                docRef = p.docRef,
+                fields = p.previousFields,
+                previousFields = p.fields
+            )
+        }
+        viewModelScope.launch {
+            _isApplyingAutoFix.value = true
+            repository.applyDiagnosticPatchesBatch(revertPatches).fold(
+                onSuccess = { count ->
+                    _lastAutoFixUndo.value = null
+                    showMessage("Reverted last Auto-Fix ($count record(s) restored).")
+                    repository.recordAuditLog("Auto-Fix", "UPDATE", "Undo $count", "Reverted Auto-Fix applied at ${undo.appliedAt}")
+                },
+                onFailure = { showMessage("Undo failed: ${it.localizedMessage}") }
+            )
+            _isApplyingAutoFix.value = false
+        }
+    }
+
+    // --- AI SETTINGS, SHARED WORKSPACE KEY, LEGACY FLAGS & OPERATIONAL AGENT ---
+
+    fun saveAiSettings(
+        apiKey: String,
+        model: String,
+        keyPreference: AiKeyPreference = aiSettings.value.keyPreference,
+        agentEnabled: Boolean = aiSettings.value.agentEnabled
+    ) {
+        viewModelScope.launch {
+            aiRepository.saveSettings(apiKey, model, keyPreference, agentEnabled)
+            showMessage("Saved device AI Settings (Model: $model)")
+        }
+    }
+
+    fun saveSharedAiConfig(
+        sharedApiKey: String,
+        defaultModel: String,
+        workspaceKeyEnabled: Boolean,
+        aiAgentEnabled: Boolean
+    ) {
+        if (!_session.value.isAdmin) {
+            showMessage("Only Workspace Admins can update Shared Workspace AI Key.")
+            return
+        }
+        viewModelScope.launch {
+            val current = sharedAiConfig.value ?: SharedAiConfig()
+            val actor = _session.value.member?.displayName ?: "Admin"
+            repository.saveSharedAiConfig(
+                current.copy(
+                    sharedApiKey = sharedApiKey.trim(),
+                    defaultModel = defaultModel.ifBlank { ErpConstants.AI_MODELS.first() },
+                    workspaceKeyEnabled = workspaceKeyEnabled,
+                    aiAgentEnabled = aiAgentEnabled
+                ),
+                updatedByName = actor
+            ).fold(
+                onSuccess = {
+                    showMessage("Saved Shared Workspace AI Config to Firestore.")
+                    repository.recordAuditLog("AI Settings", "SETTINGS", "ai_config/main", "Updated workspace AI config (sharedKeyEnabled=$workspaceKeyEnabled)")
+                },
+                onFailure = { showMessage("Failed to save Workspace AI Config: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun saveLegacyFlags(flags: LegacyFeatureFlags) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin role required to change Legacy Feature toggles.")
+            return
+        }
+        viewModelScope.launch {
+            val current = sharedAiConfig.value ?: SharedAiConfig()
+            val actor = _session.value.member?.displayName ?: "Admin"
+            repository.saveSharedAiConfig(
+                current.copy(legacyFeatureFlags = flags),
+                updatedByName = actor
+            ).fold(
+                onSuccess = {
+                    showMessage("Saved Legacy Feature toggles to Firestore.")
+                    repository.recordAuditLog("App Settings", "SETTINGS", "Legacy Flags", "Updated disabled-by-default legacy toggles")
+                },
+                onFailure = { showMessage("Legacy toggle save failed: ${it.localizedMessage}") }
+            )
         }
     }
 
@@ -1554,14 +1980,15 @@ class ErpViewModel(
         viewModelScope.launch {
             aiRepository.clearApiKey()
             _aiTestResult.value = null
-            showMessage("Cleared saved Gemini API Key")
+            showMessage("Cleared personal Gemini API Key on this device")
         }
     }
 
     fun testAiConnection(apiKey: String, model: String) {
         viewModelScope.launch {
             _aiTesting.value = true
-            _aiTestResult.value = aiRepository.testConnection(apiKey, model)
+            val effectiveKey = apiKey.trim().ifBlank { effectiveAiCredentials.value.apiKey }
+            _aiTestResult.value = aiRepository.testConnection(effectiveKey, model)
             _aiTesting.value = false
         }
     }
@@ -1572,9 +1999,9 @@ class ErpViewModel(
         val topShortages = items.value
             .filter { it.netShortage > 0.0 }
             .sortedByDescending { it.netShortage }
-            .take(5)
+            .take(8)
             .joinToString("\n") { "- ${it.itemName}: Demand ${it.demandQty}, Stock ${it.stockQty}, WIP ${it.wipQty}, Net Shortage ${it.netShortage} ${it.uom}" }
-        val activePrcs = prcs.value.take(8).joinToString("\n") {
+        val activePrcs = prcs.value.take(10).joinToString("\n") {
             "- ${it.prcNo} (${it.status}) | ${it.customerName} | ${it.productName} | Stage: ${it.currentStage} | Qty: ${it.completedQty}/${it.qty} (Rej: ${it.rejectedQty})"
         }
         val openVcs = outsourceChallans.value.filter { it.status == "PENDING" }.joinToString("\n") {
@@ -1583,12 +2010,13 @@ class ErpViewModel(
         val qcSummary = qcRecords.value.take(6).joinToString("\n") {
             "- ${it.reportNo} | ${it.prcNo} | ${it.testMethod} | Insp: ${it.inspectedQty}, Pass: ${it.acceptedQty}, Rej: ${it.rejectedQty} | Result: ${it.result}"
         }
-        val dispatchSummary = dispatches.value.take(5).joinToString("\n") {
-            "- ${it.dispatchNo} (${it.status}) | ${it.customerName} | Boxes: ${it.boxCount} | Net/Gross: ${it.netWeightKg}/${it.grossWeightKg} kg"
+        val diagSummary = diagnosticIssues.value.take(8).joinToString("\n") {
+            "- [${it.severity}] ${it.title}: ${it.beforeSummary} -> ${it.afterSummary}"
         }
         return """
-            Company: ${companyInfo.value.companyName} (FY ${companyInfo.value.financialYear}, Rajkot)
-            KPIs: Total Orders=${k.totalOrders}, Avg Order Value=INR ${fmt.format(k.orderAvgValue)}, Conversion=${fmt.format(k.conversionRatePct)}%, Delay Dispatches=${k.delayDispatchCount}, Stock Value=INR ${fmt.format(k.inventoryValue)}, Demand vs Inv=${fmt.format(k.demandVsInventoryPct)}%, OEE=${fmt.format(k.oeePct)}%, Defect Rate=${fmt.format(k.defectRatePct)}%
+            Company: ${companyInfo.value.companyName} (FY ${selectedFinancialYear.value}, Rajkot)
+            Totals: Items=${items.value.size}, Parties=${parties.value.size}, ConfigMasters=${configMasters.value.size}, PRCs=${prcs.value.size}, POs=${purchaseDocs.value.size}
+            KPIs: Total Orders=${k.totalOrders}, Avg Order Value=INR ${fmt.format(k.orderAvgValue)}, Conversion=${fmt.format(k.conversionRatePct)}%, Delay Dispatches=${k.delayDispatchCount}, Stock Value=INR ${fmt.format(k.inventoryValue)}, OEE=${fmt.format(k.oeePct)}%, Defect Rate=${fmt.format(k.defectRatePct)}%
             Active PRCs:
             ${activePrcs.ifBlank { "None" }}
             MRP Shortages:
@@ -1597,8 +2025,8 @@ class ErpViewModel(
             ${openVcs.ifBlank { "None" }}
             Recent QC/NDT & Hydrostatic Tests:
             ${qcSummary.ifBlank { "None" }}
-            Packing & Dispatch:
-            ${dispatchSummary.ifBlank { "None" }}
+            ERP Health Diagnostics (${diagnosticIssues.value.size}):
+            ${diagSummary.ifBlank { "All Healthy" }}
         """.trimIndent()
     }
 
@@ -1609,20 +2037,77 @@ class ErpViewModel(
         _aiMessages.value = _aiMessages.value + AiChatMessage(isUser = true, content = clean, timestamp = nowTime)
         viewModelScope.launch {
             _aiGenerating.value = true
-            val settings = aiSettings.value
-            val result = aiRepository.generateOperationalResponse(
-                apiKey = settings.apiKey,
-                model = settings.selectedModel,
+            val resolved = effectiveAiCredentials.value
+            val useAgent = aiSettings.value.agentEnabled &&
+                (sharedAiConfig.value?.aiAgentEnabled ?: true) &&
+                !legacyFlags.value.legacyStaticAiMode
+
+            val result = aiRepository.generateAgentResponse(
+                apiKey = resolved.apiKey,
+                model = resolved.model,
                 erpContextSummary = buildLiveErpContextSnapshot(),
-                userPrompt = clean
+                userPrompt = clean,
+                agentEnabled = useAgent
             )
             _aiGenerating.value = false
             val replyTime = SimpleDateFormat("HH:mm", Locale.US).format(Date())
-            val replyText = result.fold(
-                onSuccess = { it },
-                onFailure = { "AI Assistant Error (${settings.selectedModel}): ${it.localizedMessage ?: "Check your Gemini API key in AI Settings."}" }
+            val msg = result.fold(
+                onSuccess = { res ->
+                    AiChatMessage(
+                        isUser = false,
+                        content = res.text,
+                        timestamp = replyTime,
+                        actions = res.actions,
+                        modelUsed = res.modelUsed
+                    )
+                },
+                onFailure = { err ->
+                    AiChatMessage(
+                        isUser = false,
+                        content = "AI Assistant Error (${resolved.model}): ${err.localizedMessage ?: "Add a Personal Key or Workspace Shared Key in AI Settings."}",
+                        timestamp = replyTime,
+                        modelUsed = resolved.model
+                    )
+                }
             )
-            _aiMessages.value = _aiMessages.value + AiChatMessage(isUser = false, content = replyText, timestamp = replyTime)
+            _aiMessages.value = _aiMessages.value + msg
+        }
+    }
+
+    fun executeAgentAction(action: AgentAction, onDismissAssistant: () -> Unit = {}) {
+        when (action.type.uppercase()) {
+            "OPEN_AUTOFIX" -> {
+                onDismissAssistant()
+                openAutoFixDialog()
+            }
+            "NAVIGATE" -> {
+                onDismissAssistant()
+                navigateTo(action.destination ?: ErpDestination.DASHBOARD, action.subSection)
+            }
+            "OPEN_PR" -> {
+                _agentDraftAction.value = action
+                onDismissAssistant()
+                navigateTo(ErpDestination.PURCHASE, "INDENT")
+            }
+            "OPEN_PRC" -> {
+                _agentDraftAction.value = action
+                onDismissAssistant()
+                navigateTo(ErpDestination.PRODUCTION, "SOP_DESK")
+            }
+            "OPEN_OUTSOURCE" -> {
+                _agentDraftAction.value = action
+                onDismissAssistant()
+                navigateTo(ErpDestination.OUTSOURCE)
+            }
+            "OPEN_QC" -> {
+                _agentDraftAction.value = action
+                onDismissAssistant()
+                navigateTo(ErpDestination.QUALITY_NDT)
+            }
+            else -> {
+                onDismissAssistant()
+                action.destination?.let { navigateTo(it, action.subSection) }
+            }
         }
     }
 

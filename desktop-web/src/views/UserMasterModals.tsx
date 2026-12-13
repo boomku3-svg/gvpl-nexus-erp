@@ -9,6 +9,7 @@ import {
   SelectField,
   TextAreaField,
 } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
 import {
   computeShiftMetrics,
   countGrantedPermissions,
@@ -36,7 +37,7 @@ export const EmployeeFormModal: React.FC<{
   editing: EmployeeRecord | null;
   onClose: () => void;
 }> = ({ open, editing, onClose }) => {
-  const { employees, configMasters, members, saveRecord, notify } = useErp();
+  const { employees, configMasters, members, saveRecord, navigateToMasterCreator, notify } = useErp();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,14 +60,14 @@ export const EmployeeFormModal: React.FC<{
     const names = configMasters.filter((c) => c.masterType === 'USER_CATEGORY').map((c) => c.name);
     const list = names.length ? names : ['Office Staff', 'Worker', 'Quality Inspector'];
     if (category && !list.includes(category)) list.unshift(category);
-    return [{ value: '', label: 'Select Emp Category' }, ...list.map((v) => ({ value: v, label: v }))];
+    return list.map((v) => ({ value: v, label: v }));
   }, [configMasters, category]);
 
   const departmentOptions = useMemo(() => {
     const names = configMasters.filter((c) => c.masterType === 'DEPARTMENT').map((c) => c.name);
     const list = names.length ? names : ['Administration', 'Production', 'Quality Control', 'Store', 'Purchase', 'Sales'];
     if (department && !list.includes(department)) list.unshift(department);
-    return [{ value: '', label: 'Select Department' }, ...list.map((v) => ({ value: v, label: v }))];
+    return list.map((v) => ({ value: v, label: v }));
   }, [configMasters, department]);
 
   const designationOptions = useMemo(() => {
@@ -75,24 +76,24 @@ export const EmployeeFormModal: React.FC<{
       ? names
       : ['Managing Director', 'Production Supervisor', 'QC Manager', 'Sales Executive', 'Purchase Executive', 'Operator'];
     if (designation && !list.includes(designation)) list.unshift(designation);
-    return [{ value: '', label: 'Select Designation' }, ...list.map((v) => ({ value: v, label: v }))];
+    return list.map((v) => ({ value: v, label: v }));
   }, [configMasters, designation]);
 
   const shiftOptions = useMemo(() => {
     const names = configMasters.filter((c) => c.masterType === 'SHIFT').map((c) => c.name);
     const list = names.length ? names : ['Day Shift', 'Night Shift'];
     if (shift && !list.includes(shift)) list.unshift(shift);
-    return [{ value: '', label: 'Select Shift' }, ...list.map((v) => ({ value: v, label: v }))];
+    return list.map((v) => ({ value: v, label: v }));
   }, [configMasters, shift]);
 
   const memberOptions = useMemo(
-    () => [
-      { value: '', label: 'Not linked to Google Sign-In account' },
-      ...members.map((m) => ({
+    () =>
+      members.map((m) => ({
         value: m.uid,
-        label: `${m.displayName} (${m.email}) — ${m.role.toUpperCase()}`,
+        label: m.displayName,
+        sublabel: m.email,
+        badge: m.role.toUpperCase(),
       })),
-    ],
     [members]
   );
 
@@ -208,9 +209,45 @@ export const EmployeeFormModal: React.FC<{
           <Field label="Employee Name *" value={name} onChange={setName} placeholder="Full Name" />
         </div>
 
-        <SelectField label="Emp Category" value={category} options={categoryOptions} onChange={setCategory} />
-        <SelectField label="Department *" value={department} options={departmentOptions} onChange={setDepartment} />
-        <SelectField label="Designation *" value={designation} options={designationOptions} onChange={setDesignation} />
+        <SearchableSelect
+          label="Emp Category"
+          value={category}
+          options={categoryOptions}
+          onChange={setCategory}
+          placeholder="Select Emp Category..."
+          allowCustom
+          addNewLabel="+ Add User Category"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Employee Form', 'USER_MASTER', 'USER_CATEGORY');
+          }}
+        />
+        <SearchableSelect
+          label="Department *"
+          value={department}
+          options={departmentOptions}
+          onChange={setDepartment}
+          placeholder="Select Department..."
+          allowCustom
+          addNewLabel="+ Add Department"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Employee Form', 'USER_MASTER', 'DEPARTMENT');
+          }}
+        />
+        <SearchableSelect
+          label="Designation *"
+          value={designation}
+          options={designationOptions}
+          onChange={setDesignation}
+          placeholder="Select Designation..."
+          allowCustom
+          addNewLabel="+ Add Designation"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Employee Form', 'USER_MASTER', 'DESIGNATION');
+          }}
+        />
 
         <Field label="Phone No. (Login ID) *" value={phone} onChange={setPhone} placeholder="10-digit mobile" mono />
         <Field label="Emergency Contact" value={emergencyContact} onChange={setEmergencyContact} placeholder="Alternate contact" mono />
@@ -218,7 +255,19 @@ export const EmployeeFormModal: React.FC<{
 
         <Field label="Emp Joining Date" value={joiningDate} onChange={setJoiningDate} type="date" />
         <SelectField label="Gender" value={gender} options={['Male', 'Female', 'Other']} onChange={setGender} />
-        <SelectField label="Shift" value={shift} options={shiftOptions} onChange={setShift} />
+        <SearchableSelect
+          label="Shift"
+          value={shift}
+          options={shiftOptions}
+          onChange={setShift}
+          placeholder="Select Shift..."
+          allowCustom
+          addNewLabel="+ Add Shift"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Employee Form', 'USER_MASTER', 'SHIFT');
+          }}
+        />
 
         <div className="sm:col-span-2 lg:col-span-3">
           <TextAreaField label="Address" value={address} onChange={setAddress} placeholder="Residential / Plant Address" rows={2} />
@@ -232,7 +281,7 @@ export const EmployeeFormModal: React.FC<{
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="sm:col-span-2">
-            <SelectField
+            <SearchableSelect
               label="Link to Google Sign-In Member"
               value={linkedUid}
               options={memberOptions}
@@ -242,6 +291,8 @@ export const EmployeeFormModal: React.FC<{
                 if (m && !email.trim()) setEmail(m.email);
                 if (m && m.role !== 'pending') setRole(m.role);
               }}
+              placeholder="Not linked (optional)"
+              searchPlaceholder="Search Google account name or email..."
             />
           </div>
           <SelectField
@@ -466,10 +517,7 @@ export const CopyPermissionModal: React.FC<{
   const toSubject = subjects.find((s) => s.key === toKey) || null;
   const fromCounts = countGrantedPermissions(fromSubject?.permissions);
 
-  const options = [
-    { value: '', label: 'Select User' },
-    ...subjects.map((s) => ({ value: s.key, label: `${s.label} — ${s.subtitle}` })),
-  ];
+  const options = subjects.map((s) => ({ value: s.key, label: s.label, sublabel: s.subtitle }));
 
   const handleCopy = async () => {
     if (saving) return;
@@ -520,8 +568,8 @@ export const CopyPermissionModal: React.FC<{
     >
       <InlineFormError message={error} />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <SelectField label="From User *" value={fromKey} options={options} onChange={setFromKey} />
-        <SelectField label="To User *" value={toKey} options={options} onChange={setToKey} />
+        <SearchableSelect label="From User *" value={fromKey} options={options} onChange={setFromKey} placeholder="Search source user..." />
+        <SearchableSelect label="To User *" value={toKey} options={options} onChange={setToKey} placeholder="Search target user..." />
       </div>
 
       {fromSubject && (

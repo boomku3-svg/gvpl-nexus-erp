@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
+import com.example.data.ErpDestination
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
@@ -63,6 +64,7 @@ fun PurchaseOrderFormDialog(
     itemsList: List<ItemRecord>,
     configMasters: List<ConfigMasterRecord>,
     onQuickAddParty: (PartyRecord) -> Unit,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PurchaseDocRecord) -> Unit
 ) {
@@ -212,31 +214,31 @@ fun PurchaseOrderFormDialog(
                 }
             }
         }
-        if (partyOptions.isNotEmpty()) {
-            ErpSearchableDropdownField(
-                label = "Search & Select Party (Auto-fills GSTIN)",
-                selectedValue = partyName,
-                options = remember(parties) {
-                    parties.sortedBy { it.companyName }.map { p ->
-                        SearchableOption(
-                            value = p.companyName,
-                            label = p.companyName,
-                            sublabel = listOf(p.partyType, p.city, p.gstin).filter { it.isNotBlank() }.joinToString(" • "),
-                            badge = p.state.ifBlank { p.partyType }
-                        )
-                    }
-                },
-                onSelect = { chosen ->
-                    partyName = chosen
-                    val p = parties.firstOrNull { it.companyName.equals(chosen, ignoreCase = true) }
-                    if (p != null && p.gstin.isNotBlank()) {
-                        gstin = p.gstin
-                    }
-                },
-                allowCustom = true,
-                testTag = "po_party_search_picker"
-            )
-        }
+        ErpSearchableDropdownField(
+            label = "Search & Select Party (Auto-fills GSTIN)",
+            selectedValue = partyName,
+            options = remember(parties) {
+                parties.sortedBy { it.companyName }.map { p ->
+                    SearchableOption(
+                        value = p.companyName,
+                        label = p.companyName,
+                        sublabel = listOf(p.partyType, p.city, p.gstin).filter { it.isNotBlank() }.joinToString(" • "),
+                        badge = p.state.ifBlank { p.partyType }
+                    )
+                }
+            },
+            onSelect = { chosen ->
+                partyName = chosen
+                val p = parties.firstOrNull { it.companyName.equals(chosen, ignoreCase = true) }
+                if (p != null && p.gstin.isNotBlank()) {
+                    gstin = p.gstin
+                }
+            },
+            allowCustom = true,
+            addNewLabel = "+ Add Supplier in Account Master",
+            onAddNew = { onNavigateToCreator("Purchase Order", ErpDestination.ACCOUNT_MASTER, "SUPPLIER") },
+            testTag = "po_party_search_picker"
+        )
         ErpTextField(partyName, { partyName = it }, "Party / Supplier Name *")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             ErpTextField(gstin, { gstin = it.uppercase() }, "Supplier GSTIN", modifier = Modifier.weight(1.2f))
@@ -436,6 +438,11 @@ fun PurchaseOrderFormDialog(
                 deliveryDate = deliveryDate
             ),
             itemsList = itemsList,
+            configMasters = configMasters,
+            onNavigateToCreator = { label, dest, sub ->
+                showLineEditor = false
+                onNavigateToCreator(label, dest, sub)
+            },
             onDismiss = { showLineEditor = false },
             onSave = { savedLine ->
                 val idx = editingLineIndex
@@ -453,6 +460,10 @@ fun PurchaseOrderFormDialog(
         PurchaseTermsDialog(
             initialTerms = termsText,
             configMasters = configMasters,
+            onNavigateToCreator = { label, dest, sub ->
+                showTermsEditor = false
+                onNavigateToCreator(label, dest, sub)
+            },
             onDismiss = { showTermsEditor = false },
             onApply = {
                 termsText = it
@@ -480,6 +491,8 @@ fun PurchaseLineItemDialog(
     initial: PurchaseLineItem,
     itemsList: List<ItemRecord>,
     isRfqMode: Boolean = false,
+    configMasters: List<ConfigMasterRecord> = emptyList(),
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PurchaseLineItem) -> Unit
 ) {
@@ -496,6 +509,16 @@ fun PurchaseLineItemDialog(
     var remark by remember { mutableStateOf(initial.remark) }
 
     val itemNames = remember(itemsList) { itemsList.map { it.itemName }.distinct().sorted() }
+    val hsnOptions = remember(configMasters) {
+        configMasters.filter { it.masterType == "HSN" && it.name.isNotBlank() }.map { c ->
+            SearchableOption(c.name, c.name, c.subtitle.ifBlank { "GST ${c.numericA}%" }, "${c.numericA}%")
+        }
+    }
+    val gradeOptions = remember(configMasters) {
+        configMasters.filter { it.masterType == "MATERIAL_GRADE" && it.name.isNotBlank() }.map { c ->
+            SearchableOption(c.name, c.name, c.subtitle.ifBlank { c.category }, c.code)
+        }
+    }
 
     ErpFormDialog(
         title = if (initial.itemName.isBlank()) "Add Order Item" else "Edit Order Item",
@@ -521,35 +544,35 @@ fun PurchaseLineItemDialog(
         }
     ) {
         ErpDropdownField("Item Type", itemType, GvplPurchaseCatalog.PURCHASE_ITEM_TYPES, { itemType = it })
-        if (itemNames.isNotEmpty()) {
-            ErpSearchableDropdownField(
-                label = "Search Item Master (Live Stock & Auto-fill)",
-                selectedValue = itemName,
-                options = remember(itemsList) {
-                    itemsList.sortedBy { it.itemName }.map { it ->
-                        SearchableOption(
-                            value = it.itemName,
-                            label = it.itemName,
-                            sublabel = listOf(it.itemCode, it.itemType.replace('_', ' '), it.materialGrade).filter { s -> s.isNotBlank() }.joinToString(" • "),
-                            badge = "${ErpFormatters.qty(it.stockQty)} ${it.uom}"
-                        )
-                    }
-                },
-                onSelect = { chosen ->
-                    itemName = chosen
-                    val rec = itemsList.firstOrNull { it.itemName.equals(chosen, ignoreCase = true) }
-                    if (rec != null) {
-                        if (rec.hsnCode.isNotBlank()) hsnCode = rec.hsnCode
-                        if (rec.materialGrade.isNotBlank()) materialGrade = rec.materialGrade
-                        if (rec.uom.isNotBlank()) uom = rec.uom
-                        if (rec.gstPercent > 0.0) gstPct = rec.gstPercent.toString()
-                        if (rec.price > 0.0 && rate.isBlank()) rate = rec.price.toString()
-                    }
-                },
-                allowCustom = true,
-                testTag = "po_item_search_picker"
-            )
-        }
+        ErpSearchableDropdownField(
+            label = "Search Item Master (Live Stock & Auto-fill)",
+            selectedValue = itemName,
+            options = remember(itemsList) {
+                itemsList.sortedBy { it.itemName }.map { it ->
+                    SearchableOption(
+                        value = it.itemName,
+                        label = it.itemName,
+                        sublabel = listOf(it.itemCode, it.itemType.replace('_', ' '), it.materialGrade).filter { s -> s.isNotBlank() }.joinToString(" • "),
+                        badge = "${ErpFormatters.qty(it.stockQty)} ${it.uom}"
+                    )
+                }
+            },
+            onSelect = { chosen ->
+                itemName = chosen
+                val rec = itemsList.firstOrNull { it.itemName.equals(chosen, ignoreCase = true) }
+                if (rec != null) {
+                    if (rec.hsnCode.isNotBlank()) hsnCode = rec.hsnCode
+                    if (rec.materialGrade.isNotBlank()) materialGrade = rec.materialGrade
+                    if (rec.uom.isNotBlank()) uom = rec.uom
+                    if (rec.gstPercent > 0.0) gstPct = rec.gstPercent.toString()
+                    if (rec.price > 0.0 && rate.isBlank()) rate = rec.price.toString()
+                }
+            },
+            allowCustom = true,
+            addNewLabel = "+ Add Item in Item Master",
+            onAddNew = { onNavigateToCreator("Purchase Line Item", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
+            testTag = "po_item_search_picker"
+        )
         ErpTextField(itemName, { itemName = it }, "Item Description *")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(qty, { qty = it }, "Qty *", modifier = Modifier.weight(1f))
@@ -562,8 +585,32 @@ fun PurchaseLineItemDialog(
                 ErpTextField(gstPct, { gstPct = it }, "GST %", modifier = Modifier.weight(0.8f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(hsnCode, { hsnCode = it }, "HSN Code", modifier = Modifier.weight(1f))
-                ErpTextField(materialGrade, { materialGrade = it }, "Material Grade", modifier = Modifier.weight(1f))
+                ErpSearchableDropdownField(
+                    label = "HSN Code",
+                    selectedValue = hsnCode,
+                    options = hsnOptions,
+                    onSelect = { chosen ->
+                        hsnCode = chosen
+                        configMasters.firstOrNull { it.masterType == "HSN" && it.name.equals(chosen, true) }
+                            ?.takeIf { it.numericA > 0.0 }?.let { gstPct = it.numericA.toString() }
+                    },
+                    allowCustom = true,
+                    addNewLabel = "+ Add HSN Code",
+                    onAddNew = { onNavigateToCreator("Purchase Line Item", ErpDestination.CONFIGURATION, "HSN") },
+                    modifier = Modifier.weight(1f),
+                    testTag = "po_line_hsn_picker"
+                )
+                ErpSearchableDropdownField(
+                    label = "Material Grade",
+                    selectedValue = materialGrade,
+                    options = gradeOptions,
+                    onSelect = { materialGrade = it },
+                    allowCustom = true,
+                    addNewLabel = "+ Add Material Grade",
+                    onAddNew = { onNavigateToCreator("Purchase Line Item", ErpDestination.ITEM_MASTER, "MATERIAL_GRADE") },
+                    modifier = Modifier.weight(1f),
+                    testTag = "po_line_grade_picker"
+                )
             }
             ErpTextField(deliveryDate, { deliveryDate = it }, "Item Delivery Date (DD-MM-YYYY)")
         }
@@ -575,6 +622,7 @@ fun PurchaseLineItemDialog(
 fun PurchaseTermsDialog(
     initialTerms: String,
     configMasters: List<ConfigMasterRecord>,
+    onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onApply: (String) -> Unit
 ) {
@@ -594,6 +642,14 @@ fun PurchaseTermsDialog(
             border = BorderStroke(1.dp, t.accentPrimary)
         ) {
             Text("Load Default Purchase Terms from Configuration", color = t.accentPrimary)
+        }
+        OutlinedButton(
+            onClick = { onNavigateToCreator("Purchase Terms", ErpDestination.CONFIGURATION, "TERMS") },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(1.dp, t.border)
+        ) {
+            Text("+ Add / Edit Terms in Configuration", color = t.textPrimary)
         }
         ErpTextField(
             value = text,

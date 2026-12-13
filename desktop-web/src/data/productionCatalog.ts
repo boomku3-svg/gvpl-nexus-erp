@@ -7,6 +7,9 @@ import type {
   QcRecord,
   StoreTxnRecord,
 } from '../types/erp';
+import { nextFyScopedDocNo } from '../lib/financialYear';
+import { parseBomLines } from '../lib/imageThumb';
+import { parsePurchaseLineItems } from './purchaseCatalog';
 
 export const GVPL_STAGE_ORDER: string[] = [
   'Final Inspection',
@@ -496,8 +499,43 @@ export function computeMrpRows(
   items: ItemRecord[],
   prcs: PrcRecord[],
   purchaseDocs: PurchaseDocRecord[],
-  storeTxns: StoreTxnRecord[]
+  storeTxns: StoreTxnRecord[],
+  options?: { legacySubstringMatch?: boolean }
 ): MrpForecastRow[] {
+  const legacySubstring = Boolean(options?.legacySubstringMatch);
+
+  // Explode PRODUCT_GROUP BOM from Finish Goods / Semi-Finish demand or open PRCs into component demand
+  const bomByGroup = new Map<string, ReturnType<typeof parseBomLines>>();
+  items
+    .filter((i) => i.itemType === 'PRODUCT_GROUP' && i.bomSummary)
+    .forEach((grp) => {
+      bomByGroup.set(grp.itemName.trim().toLowerCase(), parseBomLines(grp.bomSummary));
+    });
+
+  const bomComponentDemand = new Map<string, number>();
+  items
+    .filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH')
+    .forEach((fg) => {
+      const grpKey = (fg.groupName || '').trim().toLowerCase();
+      const lines = (grpKey ? bomByGroup.get(grpKey) : undefined) || parseBomLines(fg.bomSummary);
+      if (!lines || lines.length === 0) return;
+
+      const fgKey = fg.itemName.trim().toLowerCase();
+      const fgWip = prcs
+        .filter((p) => p.productName.trim().toLowerCase() === fgKey && (p.status === 'PLANNING' || p.status === 'IN_PROGRESS' || p.status === 'ON_HOLD'))
+        .reduce((acc, p) => acc + Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0)), 0);
+      const baseDemand = Math.max(Number(fg.demandQty || 0), Number(fg.minStockQty || 0));
+      const parentNetNeed = Math.max(fgWip, Math.max(0, baseDemand - Number(fg.stockQty || 0)));
+      if (parentNetNeed <= 0) return;
+
+      lines.forEach((ln) => {
+        const compKey = ln.itemName.trim().toLowerCase();
+        const perUnit = Math.max(0, Number(ln.qty) || 1);
+        if (!compKey || perUnit <= 0) return;
+        bomComponentDemand.set(compKey, (bomComponentDemand.get(compKey) || 0) + parentNetNeed * perUnit);
+      });
+    });
+
   const planningItems = items.filter((i) => i.itemType !== 'PRODUCT_GROUP');
   return planningItems.map((it) => {
     const key = it.itemName.trim().toLowerCase();
@@ -505,20 +543,46 @@ export function computeMrpRows(
       .filter((p) => p.productName.trim().toLowerCase() === key && (p.status === 'PLANNING' || p.status === 'IN_PROGRESS' || p.status === 'ON_HOLD'))
       .reduce((acc, p) => acc + Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0)), 0);
 
-    const prGenerated = purchaseDocs
-      .filter((d) => d.docType === 'INDENT' && d.status === 'PENDING' && d.itemName.trim().toLowerCase().includes(key))
-      .reduce((acc, d) => acc + Number(d.orderQty || 0), 0);
-
-    const pendingPo = purchaseDocs
-      .filter((d) => d.docType === 'PO' && (d.status === 'PENDING' || d.status === 'APPROVED') && d.itemName.trim().toLowerCase().includes(key))
-      .reduce((acc, d) => acc + Math.max(0, Number(d.pendingQty || d.orderQty - d.receiveQty || 0)), 0);
+    let prGenerated = 0;
+    let pendingPo = 0;
+    purchaseDocs.forEach((d) => {
+      if (d.docType === 'INDENT' && d.status === 'PENDING') {
+        if (legacySubstring) {
+          if (d.itemName.trim().toLowerCase().includes(key)) {
+            prGenerated += Number(d.orderQty || 0);
+          }
+        } else {
+          const lines = parsePurchaseLineItems(d);
+          lines.forEach((ln) => {
+            if (ln.itemName.trim().toLowerCase() === key) {
+              prGenerated += Math.max(0, Number(ln.qty || 0) - Number(ln.receiveQty || 0));
+            }
+          });
+        }
+      } else if (d.docType === 'PO' && (d.status === 'PENDING' || d.status === 'APPROVED')) {
+        if (legacySubstring) {
+          if (d.itemName.trim().toLowerCase().includes(key)) {
+            pendingPo += Math.max(0, Number(d.pendingQty || d.orderQty - d.receiveQty || 0));
+          }
+        } else {
+          const lines = parsePurchaseLineItems(d);
+          lines.forEach((ln) => {
+            if (ln.itemName.trim().toLowerCase() === key && !ln.shortClosed) {
+              pendingPo += Math.max(0, Number(ln.qty || 0) - Number(ln.receiveQty || 0));
+            }
+          });
+        }
+      }
+    });
 
     // Live stock uses Item Master stockQty synced with Store transactions
     const grnBonus = storeTxns
       .filter((t) => (t.txnType === 'GRN' || t.txnType === 'OPENING_STOCK') && t.status === 'COMPLETED' && t.itemName.trim().toLowerCase() === key)
       .reduce((acc, t) => acc + Number(t.qty || 0), 0);
     const availableStock = Number(it.stockQty || 0) > 0 ? Number(it.stockQty || 0) : grnBonus;
-    const demand = Math.max(Number(it.demandQty || 0), Number(it.minStockQty || 0));
+    const directDemand = Math.max(Number(it.demandQty || 0), Number(it.minStockQty || 0));
+    const bomDemand = bomComponentDemand.get(key) || 0;
+    const demand = Math.max(directDemand, bomDemand);
     const netShortage = Math.max(0, demand - (availableStock + wipStock + prGenerated + pendingPo));
 
     return {
@@ -577,21 +641,9 @@ export function computeStageBoardCards(
 }
 
 export function nextPrcNumber(prcs: PrcRecord[], fy = '26-27'): string {
-  const prefix = `PRC/${fy}/`;
-  let maxN = 0;
-  prcs.forEach((p) => {
-    const m = p.prcNo.match(/(\d+)$/);
-    if (m) maxN = Math.max(maxN, parseInt(m[1], 10) || 0);
-  });
-  return `${prefix}${maxN + 1}`;
+  return nextFyScopedDocNo('PRC', fy, prcs.map((p) => p.prcNo));
 }
 
 export function nextOutsourceChallanNumber(challans: OutsourceChallanRecord[], fy = '26-27'): string {
-  const prefix = `VC/${fy}/`;
-  let maxN = 0;
-  challans.forEach((c) => {
-    const m = c.challanNo.match(/(\d+)$/);
-    if (m) maxN = Math.max(maxN, parseInt(m[1], 10) || 0);
-  });
-  return `${prefix}${maxN + 1}`;
+  return nextFyScopedDocNo('VC', fy, challans.map((c) => c.challanNo));
 }

@@ -82,6 +82,8 @@ fun DashboardScreen(
     val members by viewModel.members.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val diagnosticIssues by viewModel.diagnosticIssues.collectAsStateWithLifecycle()
     var stageFilter by remember { mutableStateOf("ACTIVE") }
 
     val openBreakdowns = remember(downtime) { downtime.count { it.status != "RESOLVED" } }
@@ -180,6 +182,49 @@ fun DashboardScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = t.warningInk)
                         ) {
                             Text("Approve", color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+
+        // ERP Health & Auto-Fix Banner
+        if (diagnosticIssues.isNotEmpty()) {
+            item {
+                GvplCard(
+                    backgroundColor = t.accentContainer,
+                    borderColor = t.accentBorder,
+                    contentPadding = PaddingValues(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ERP Health Monitor: ${diagnosticIssues.size} Issue${if (diagnosticIssues.size > 1) "s" else ""} Detected",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = t.accentPrimary
+                            )
+                            Text(
+                                text = diagnosticIssues.firstOrNull()?.title ?: "Review & apply safe 1-click fixes.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Button(
+                            onClick = { viewModel.openAutoFixDialog() },
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .testTag("dashboard_autofix_btn"),
+                            shape = RoundedCornerShape(6.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                        ) {
+                            Text("Review & Fix")
                         }
                     }
                 }
@@ -298,6 +343,9 @@ fun DashboardScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    QuickActionChip("Auto-Fix (${diagnosticIssues.size})", GvplIcons.WrenchMaintenance, "qa_autofix") {
+                        viewModel.openAutoFixDialog()
+                    }
                     QuickActionChip("Team Chat", GvplIcons.TeamChat, "qa_team_chat") {
                         viewModel.navigateTo(ErpDestination.TEAM_CHAT)
                     }
@@ -308,7 +356,7 @@ fun DashboardScreen(
                         val today = SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.US).format(Date())
                         val digest = buildString {
                             appendLine("*${company.companyName} — Daily Plant Digest*")
-                            appendLine("Date: $today | FY ${company.financialYear}")
+                            appendLine("Date: $today | FY $selectedFy")
                             appendLine("--------------------------------")
                             appendLine("Total Orders / PRCs: ${kpis.totalOrders} (${prcs.count { it.status == "IN_PROGRESS" }} active)")
                             appendLine("Inventory Value: ${ErpFormatters.inrCompact(kpis.inventoryValue)} (${items.count { it.netShortage > 0 }} MRP shortages)")

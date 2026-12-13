@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ConfigMasterRecord
+import com.example.data.ErpDestination
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PrcRecord
 import com.example.data.ProductionCatalog
@@ -100,8 +102,10 @@ fun ProductionScreen(
     val context = LocalContext.current
     val t = LocalGvplTheme.current
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
+    val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
     val processLogs by viewModel.processLogs.collectAsStateWithLifecycle()
     val outsourceChallans by viewModel.outsourceChallans.collectAsStateWithLifecycle()
+    val allOutsourceChallans by viewModel.allOutsourceChallans.collectAsStateWithLifecycle()
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
@@ -112,10 +116,14 @@ fun ProductionScreen(
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
+    val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val legacyFlags by viewModel.legacyFlags.collectAsStateWithLifecycle()
+    val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
 
     val canWrite = session.isAdmin || (session.member?.active == true && session.member?.role?.lowercase() != "viewer")
     val isAdmin = session.isAdmin
-    val fy = company.financialYear.ifBlank { "26-27" }
+    val fy = selectedFy
     val today = remember { viewModel.todayStr() }
 
     var activeSection by remember(initialQrQuery, initialSection) {
@@ -155,6 +163,45 @@ fun ProductionScreen(
     var editingReason by remember { mutableStateOf<ConfigMasterRecord?>(null) }
     var showReasonDialog by remember { mutableStateOf(false) }
 
+    LaunchedEffect(pendingSubSection) {
+        val sub = pendingSubSection ?: return@LaunchedEffect
+        viewModel.consumePendingSubSection()
+        val normalized = when (val u = sub.uppercase()) {
+            "PRODUCTION_LOG" -> "STAGE_BOARD"
+            else -> u
+        }
+        if (PROD_SUB_TABS.any { it.first == normalized }) {
+            activeSection = normalized
+            searchQuery = ""
+        }
+    }
+
+    LaunchedEffect(agentDraftAction) {
+        val act = agentDraftAction ?: return@LaunchedEffect
+        when (act.type.uppercase()) {
+            "OPEN_PRC" -> {
+                viewModel.consumeAgentDraftAction()
+                activeSection = "SOP_DESK"
+                val prod = act.payload["productName"].orEmpty()
+                val qVal = act.payload["qty"]?.toDoubleOrNull() ?: 100.0
+                editingPrc = PrcRecord(productName = prod, qty = if (qVal > 0.0) qVal else 100.0)
+                showPrcDialog = true
+            }
+            "OPEN_OUTSOURCE" -> {
+                viewModel.consumeAgentDraftAction()
+                activeSection = "OUTSOURCE"
+                val prcRef = act.payload["prcNo"].orEmpty()
+                val procName = act.payload["processName"].orEmpty()
+                val matchedPrc = allPrcs.firstOrNull { it.prcNo.equals(prcRef, ignoreCase = true) }
+                prefillChallanPrc = matchedPrc
+                editingChallan = if (matchedPrc == null && (prcRef.isNotBlank() || procName.isNotBlank())) {
+                    OutsourceChallanRecord(prcNo = prcRef, processName = procName)
+                } else null
+                showChallanDialog = true
+            }
+        }
+    }
+
     // Derived live datasets
     val processRecords = remember(configMasters) {
         configMasters.filter { it.masterType == "PROCESS_STAGE" }.sortedBy { it.code }
@@ -166,8 +213,14 @@ fun ProductionScreen(
         }.toList()
     }
     val orderDemandRows = remember(itemsList, prcs) { ProductionCatalog.computeOrderDemandRows(itemsList, prcs) }
-    val mrpRows = remember(itemsList, prcs, purchaseDocs, storeTxns) {
-        ProductionCatalog.computeMrpRows(itemsList, prcs, purchaseDocs, storeTxns)
+    val mrpRows = remember(itemsList, prcs, purchaseDocs, storeTxns, legacyFlags.legacySubstringMrpMatch) {
+        ProductionCatalog.computeMrpRows(
+            items = itemsList,
+            prcs = prcs,
+            purchaseDocs = purchaseDocs,
+            storeTxns = storeTxns,
+            legacySubstringMatch = legacyFlags.legacySubstringMrpMatch
+        )
     }
     val stageCards = remember(configMasters, prcs, qcRecords) {
         ProductionCatalog.computeStageBoardCards(configMasters, prcs, qcRecords)
@@ -734,12 +787,48 @@ fun ProductionScreen(
                                 )
                                 KeyValueLine("Current Stage", "${selectedPrc.currentStage} • Done ${selectedPrc.completedQty.toInt()}/${selectedPrc.qty.toInt()}")
                                 Spacer(Modifier.height(8.dp))
+                                val stageSearchOptions = remember(stageOptions) {
+                                    stageOptions.map { s -> SearchableOption(s, s, "Production Stage") }
+                                }
+                                val shiftSearchOptions = remember(shiftList) {
+                                    shiftList.map { sh -> SearchableOption(sh, sh, "Plant Shift") }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    ErpDropdownField("Stage", qrStage, stageOptions, { qrStage = it }, modifier = Modifier.weight(1f))
+                                    ErpSearchableDropdownField(
+                                        label = "Stage",
+                                        selectedValue = qrStage,
+                                        options = stageSearchOptions,
+                                        onSelect = { qrStage = it },
+                                        allowCustom = true,
+                                        addNewLabel = "+ Add Process Stage",
+                                        onAddNew = { viewModel.navigateToMasterCreator("QR Workbench", ErpDestination.PRODUCTION, "PROCESS", fromSubSection = "QR_LOG") },
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "qr_stage_picker"
+                                    )
                                     if (qrActionTab == "MOVEMENT") {
-                                        ErpDropdownField("Next Stage", qrNextStage, stageOptions, { qrNextStage = it }, modifier = Modifier.weight(1f))
+                                        ErpSearchableDropdownField(
+                                            label = "Next Stage",
+                                            selectedValue = qrNextStage,
+                                            options = stageSearchOptions,
+                                            onSelect = { qrNextStage = it },
+                                            allowCustom = true,
+                                            addNewLabel = "+ Add Process Stage",
+                                            onAddNew = { viewModel.navigateToMasterCreator("QR Workbench", ErpDestination.PRODUCTION, "PROCESS", fromSubSection = "QR_LOG") },
+                                            modifier = Modifier.weight(1f),
+                                            testTag = "qr_next_stage_picker"
+                                        )
                                     } else {
-                                        ErpDropdownField("Shift", qrShift, shiftList, { qrShift = it }, modifier = Modifier.weight(1f))
+                                        ErpSearchableDropdownField(
+                                            label = "Shift",
+                                            selectedValue = qrShift,
+                                            options = shiftSearchOptions,
+                                            onSelect = { qrShift = it },
+                                            allowCustom = true,
+                                            addNewLabel = "+ Add Shift",
+                                            onAddNew = { viewModel.navigateToMasterCreator("QR Workbench", ErpDestination.USER_MASTER, "SHIFT", fromSubSection = "QR_LOG") },
+                                            modifier = Modifier.weight(1f),
+                                            testTag = "qr_shift_picker"
+                                        )
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
@@ -750,11 +839,38 @@ fun ProductionScreen(
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
-                                ErpSearchableDropdownField("Operator", qrOperator, operatorOptions, { qrOperator = it }, allowCustom = true, testTag = "qr_operator_picker")
+                                ErpSearchableDropdownField(
+                                    label = "Operator",
+                                    selectedValue = qrOperator,
+                                    options = operatorOptions,
+                                    onSelect = { qrOperator = it },
+                                    allowCustom = true,
+                                    addNewLabel = "+ Add Operator / Employee",
+                                    onAddNew = { viewModel.navigateToMasterCreator("QR Workbench", ErpDestination.USER_MASTER, "USER_MASTER", fromSubSection = "QR_LOG") },
+                                    testTag = "qr_operator_picker"
+                                )
                                 Spacer(Modifier.height(8.dp))
-                                ErpSearchableDropdownField("Machine", qrMachine, machineOptions, { qrMachine = it }, allowCustom = true, testTag = "qr_machine_picker")
+                                ErpSearchableDropdownField(
+                                    label = "Machine",
+                                    selectedValue = qrMachine,
+                                    options = machineOptions,
+                                    onSelect = { qrMachine = it },
+                                    allowCustom = true,
+                                    addNewLabel = "+ Add Machine in Item Master",
+                                    onAddNew = { viewModel.navigateToMasterCreator("QR Workbench", ErpDestination.ITEM_MASTER, "MACHINE", fromSubSection = "QR_LOG") },
+                                    testTag = "qr_machine_picker"
+                                )
                                 Spacer(Modifier.height(8.dp))
-                                ErpSearchableDropdownField("Rejection / Idle Reason", qrReason, reasonOptions, { qrReason = it }, allowCustom = true, testTag = "qr_reason_picker")
+                                ErpSearchableDropdownField(
+                                    label = "Rejection / Idle Reason",
+                                    selectedValue = qrReason,
+                                    options = reasonOptions,
+                                    onSelect = { qrReason = it },
+                                    allowCustom = true,
+                                    addNewLabel = "+ Add Reason in Reason Master",
+                                    onAddNew = { viewModel.navigateToMasterCreator("QR Workbench", ErpDestination.PRODUCTION, "REASON_MASTER", fromSubSection = "QR_LOG") },
+                                    testTag = "qr_reason_picker"
+                                )
                                 Spacer(Modifier.height(8.dp))
                                 ErpTextField(qrRemark, { qrRemark = it }, "Shop-Floor Remark")
                                 if (canWrite) {
@@ -1063,11 +1179,15 @@ fun ProductionScreen(
     if (showPrcDialog) {
         PrcEditorDialog(
             initial = editingPrc,
-            nextPrcNo = ProductionCatalog.nextPrcNumber(prcs, fy),
+            nextPrcNo = ProductionCatalog.nextPrcNumber(allPrcs, fy),
             today = today,
             itemsList = itemsList,
             parties = parties,
             stageOptions = stageOptions,
+            onNavigateToCreator = { label, dest, sub ->
+                showPrcDialog = false
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = activeSection)
+            },
             onDismiss = { showPrcDialog = false },
             onSave = { prc ->
                 viewModel.savePrc(prc)
@@ -1080,13 +1200,17 @@ fun ProductionScreen(
         OutsourceChallanEditorDialog(
             initial = editingChallan,
             prefillPrc = prefillChallanPrc,
-            nextChallanNo = ProductionCatalog.nextOutsourceChallanNumber(outsourceChallans, fy),
+            nextChallanNo = ProductionCatalog.nextOutsourceChallanNumber(allOutsourceChallans, fy),
             today = today,
             parties = parties,
-            prcs = prcs,
+            prcs = allPrcs,
             itemsList = itemsList,
             configMasters = configMasters,
             stageOptions = stageOptions,
+            onNavigateToCreator = { label, dest, sub ->
+                showChallanDialog = false
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = activeSection)
+            },
             onDismiss = { showChallanDialog = false },
             onSave = { vc ->
                 viewModel.saveOutsourceChallan(vc)
@@ -1099,6 +1223,10 @@ fun ProductionScreen(
         ReceiveJobworkDialog(
             challan = vc,
             stageOptions = stageOptions,
+            onNavigateToCreator = { label, dest, sub ->
+                receiveChallan = null
+                viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = activeSection)
+            },
             onDismiss = { receiveChallan = null },
             onConfirm = { ok, rej, wp, nextProc, wtBefore, scrap, lost, wtAfter, rem ->
                 viewModel.receiveOutsourceJobwork(

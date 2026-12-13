@@ -1,4 +1,5 @@
 import type { ItemRecord, StoreTxnRecord } from '../types/erp';
+import { nextFyScopedDocNo } from '../lib/financialYear';
 
 export type StoreSection =
   | 'STORE_LOCATION'
@@ -151,41 +152,45 @@ export function serializeStoreLineItems(lines: StoreLineItem[]): string {
   );
 }
 
-export function nextStoreDocNo(
-  txns: StoreTxnRecord[],
-  txnType: StoreTxnRecord['txnType'],
-  fy: string
-): string {
-  const safeFy = fy || '26-27';
-  const filtered = txns.filter((t) => t.txnType === txnType);
+function nextPrefixedSeq(docNos: string[], prefix: string, pad: number): string {
+  const re = new RegExp(`^${prefix}/(\\d+)$`, 'i');
   let maxNum = 0;
-  filtered.forEach((t) => {
-    const m = t.docNo.match(/(\d+)\s*$/);
+  docNos.forEach((raw) => {
+    const m = raw.trim().match(re);
     if (m) {
       const n = parseInt(m[1], 10);
       if (Number.isFinite(n) && n > maxNum) maxNum = n;
     }
   });
-  const next = maxNum + 1;
+  return `${prefix}/${String(maxNum + 1).padStart(pad, '0')}`;
+}
+
+export function nextStoreDocNo(
+  txns: StoreTxnRecord[],
+  txnType: StoreTxnRecord['txnType'],
+  fy: string
+): string {
+  const safeFy = (fy || '26-27').trim();
+  const docNos = txns.filter((t) => t.txnType === txnType).map((t) => t.docNo);
   switch (txnType) {
     case 'GRN':
-      return `GI/${safeFy}/${next}`;
+      return nextFyScopedDocNo('GI', safeFy, docNos);
     case 'RM_ISSUE':
-      return `ISU/${String(next).padStart(5, '0')}`;
+      return nextPrefixedSeq(docNos, 'ISU', 5);
     case 'TOOL_ISSUE':
-      return `TIS/${String(next).padStart(5, '0')}`;
+      return nextPrefixedSeq(docNos, 'TIS', 5);
     case 'OUT_CHALLAN':
-      return `OCH/${safeFy}/${next}`;
+      return nextFyScopedDocNo('OCH', safeFy, docNos);
     case 'MANUAL_REJECTION':
-      return `REJ/${safeFy}/${next}`;
+      return nextFyScopedDocNo('REJ', safeFy, docNos);
     case 'OPENING_STOCK':
-      return `OPN/${safeFy}/${next}`;
+      return nextFyScopedDocNo('OPN', safeFy, docNos);
     case 'STOCK_VERIFICATION':
-      return `VER/${safeFy}/${next}`;
+      return nextFyScopedDocNo('VER', safeFy, docNos);
     case 'INSPECTION':
-      return `INS/${String(next).padStart(5, '0')}`;
+      return nextPrefixedSeq(docNos, 'INS', 5);
     case 'STORE_LOCATION':
-      return `LOC/${String(next).padStart(3, '0')}`;
+      return nextPrefixedSeq(docNos, 'LOC', 3);
   }
 }
 

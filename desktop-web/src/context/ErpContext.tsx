@@ -16,15 +16,20 @@ import {
   ERP_CONSTANTS,
   FIRESTORE_COLLECTIONS,
   type AccentPalette,
+  type AiKeyPreference,
   type AuditLogRecord,
+  type AutoFixUndoEntry,
   type CompanyInfo,
   type ConfigMasterRecord,
+  type DiagnosticIssue,
   type DispatchRecord,
   type EmployeeRecord,
   type ErpDestination,
   type ErpSmartAlert,
   type ItemMasterSection,
   type ItemRecord,
+  type LegacyFeatureFlags,
+  type LinkedRecordRef,
   type MachineDowntimeRecord,
   type OutsourceChallanRecord,
   type PartyRecord,
@@ -34,6 +39,8 @@ import {
   type PurchaseDocRecord,
   type PurchaseSection,
   type QcRecord,
+  type ReturnJumpContext,
+  type SharedAiConfig,
   type ShiftAttendanceRecord,
   type StoreSection,
   type StoreTxnRecord,
@@ -69,6 +76,9 @@ import {
   GVPL_DEFAULT_REASONS,
 } from '../data/productionCatalog';
 import { nowDisplayTime, slugId } from '../lib/csv';
+import { DEFAULT_LEGACY_FLAGS, normalizeLegacyFlags } from '../lib/legacyFlags';
+import { belongsToFy, buildAvailableFys, computeIndianFy } from '../lib/financialYear';
+import { findLinkedRecordsForMaster } from '../lib/referentialIntegrity';
 
 export type AccessStatus = 'CONFIG_REQUIRED' | 'SIGNED_OUT' | 'LOADING' | 'PENDING_APPROVAL' | 'ACTIVE';
 
@@ -111,12 +121,49 @@ interface ErpContextValue {
   setPermissionTargetKey: (key: string) => void;
   financialYear: string;
   setFinancialYear: (fy: string) => void;
+  availableFinancialYears: string[];
+  currentIndianFy: string;
+  pendingReturnContext: ReturnJumpContext | null;
+  navigateToMasterCreator: (
+    fromLabel: string,
+    targetDestination: ErpDestination,
+    targetSubSection?: string
+  ) => void;
+  returnToCaller: () => void;
+  clearReturnContext: () => void;
   themeMode: ThemeMode;
   setThemeMode: (m: ThemeMode) => void;
   accentPalette: AccentPalette;
   setAccentPalette: (p: AccentPalette) => void;
   toasts: ToastMessage[];
   notify: (text: string, tone?: 'info' | 'success' | 'error') => void;
+
+  // AI Configuration, Legacy Feature Flags & Agent State
+  sharedAiConfig: SharedAiConfig | null;
+  legacyFlags: LegacyFeatureFlags;
+  personalAiKey: string;
+  personalAiModel: string;
+  aiKeyPreference: AiKeyPreference;
+  resolvedAiKey: { apiKey: string; source: 'PERSONAL' | 'WORKSPACE' | 'NONE'; model: string };
+  setPersonalAiSettings: (patch: { apiKey?: string; model?: string; preference?: AiKeyPreference }) => void;
+  saveSharedAiConfig: (patch: {
+    sharedApiKey?: string;
+    defaultModel?: string;
+    workspaceKeyEnabled?: boolean;
+    aiAgentEnabled?: boolean;
+    legacyFeatureFlags?: LegacyFeatureFlags;
+  }) => Promise<void>;
+  autoFixOpen: boolean;
+  setAutoFixOpen: (open: boolean) => void;
+  lastAutoFixUndo: AutoFixUndoEntry | null;
+  applyAutoFixBatch: (issues: DiagnosticIssue[]) => Promise<number>;
+  undoLastAutoFix: () => Promise<number>;
+  agentDraftAction: { type: string; payload: Record<string, unknown> } | null;
+  setAgentDraftAction: (act: { type: string; payload: Record<string, unknown> } | null) => void;
+
+  // Delete Integrity Guard
+  deleteBlocker: { open: boolean; targetLabel: string; links: LinkedRecordRef[] };
+  closeDeleteBlocker: () => void;
 
   // Live Sync Diagnostics & Chat Unread State
   syncStatus: 'SYNCING' | 'LIVE' | 'ERROR';
@@ -127,7 +174,7 @@ interface ErpContextValue {
   unreadByThread: Record<string, number>;
   markChatThreadRead: (threadKey: string) => void;
 
-  // Live ERP Data
+  // Live ERP Data (FY-filtered for transactions, always live for Masters)
   workspace: WorkspaceMeta | null;
   members: WorkspaceMember[];
   companyInfo: CompanyInfo | null;
@@ -145,6 +192,15 @@ interface ErpContextValue {
   shiftAttendance: ShiftAttendanceRecord[];
   machineDowntime: MachineDowntimeRecord[];
   auditLogs: AuditLogRecord[];
+  allPurchaseDocs: PurchaseDocRecord[];
+  allStoreTxns: StoreTxnRecord[];
+  allPrcOrders: PrcRecord[];
+  allProcessLogs: ProcessLogRecord[];
+  allOutsourceChallans: OutsourceChallanRecord[];
+  allQcRecords: QcRecord[];
+  allDispatchRecords: DispatchRecord[];
+  allShiftAttendance: ShiftAttendanceRecord[];
+  allMachineDowntime: MachineDowntimeRecord[];
   teamMessages: TeamMessageRecord[];
   smartAlerts: ErpSmartAlert[];
 
@@ -157,7 +213,8 @@ interface ErpContextValue {
     moduleLabel: string,
     docRef: string
   ) => Promise<void>;
-  deleteRecord: (collectionName: string, id: string, moduleLabel: string, docRef: string) => Promise<void>;
+  deleteRecord: (collectionName: string, id: string, moduleLabel: string, docRef: string) => Promise<boolean>;
+  deleteStoreTxnWithReversal: (txn: StoreTxnRecord, moduleLabel?: string) => Promise<boolean>;
   approveOrUpdateMember: (member: WorkspaceMember, role: WorkspaceMember['role'], active: boolean, permissions?: Record<string, string>) => Promise<void>;
   saveUserPermissions: (
     target: { employee?: EmployeeRecord | null; member?: WorkspaceMember | null },
@@ -182,6 +239,7 @@ interface ErpContextValue {
 const ErpContext = createContext<ErpContextValue | null>(null);
 
 const PREFS_KEY = 'gvpl_desktop_prefs_v1';
+const AI_PREFS_KEY = 'gvpl_desktop_ai_prefs_v1';
 const CHAT_READ_KEY = 'gvpl_chat_last_read_v1';
 const STRICT_INT_FIELDS = new Set(['creditDays', 'leadTimeDays', 'holdTimeSec', 'boxCount', 'downtimeMinutes']);
 
@@ -262,6 +320,9 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime',
     'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status',
   ]),
+  [FIRESTORE_COLLECTIONS.AI_CONFIG]: new Set([
+    'sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName',
+  ]),
 };
 
 function sanitizePayloadForCollection(collectionName: string, raw: Record<string, unknown>): Record<string, unknown> {
@@ -314,25 +375,49 @@ function loadChatReadMap(): Record<string, number> {
   return {};
 }
 
-function loadPrefs(): { themeMode: ThemeMode; accentPalette: AccentPalette; financialYear: string } {
+function loadPrefs(): { themeMode: ThemeMode; accentPalette: AccentPalette; financialYear: string; lastAutoRolloverFy: string } {
+  const autoFy = computeIndianFy();
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) {
       const p = JSON.parse(raw);
+      const lastRoll = p.lastAutoRolloverFy || autoFy;
+      const rolledOver = lastRoll !== autoFy;
       return {
         themeMode: p.themeMode || 'LIGHT',
         accentPalette: p.accentPalette || 'ROYAL_BLUE',
-        financialYear: p.financialYear || '26-27',
+        // Automatically start the new FY on April 1 rollover while preserving Masters
+        financialYear: rolledOver ? autoFy : (p.financialYear || autoFy),
+        lastAutoRolloverFy: autoFy,
       };
     }
   } catch {
     // ignore
   }
-  return { themeMode: 'LIGHT', accentPalette: 'ROYAL_BLUE', financialYear: '26-27' };
+  return { themeMode: 'LIGHT', accentPalette: 'ROYAL_BLUE', financialYear: autoFy, lastAutoRolloverFy: autoFy };
+}
+
+function loadAiPrefs(): { apiKey: string; model: string; preference: AiKeyPreference } {
+  try {
+    const raw = localStorage.getItem(AI_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return {
+        apiKey: typeof p.apiKey === 'string' ? p.apiKey : '',
+        model: typeof p.model === 'string' && p.model ? p.model : ERP_CONSTANTS.AI_MODELS[0],
+        preference: p.preference === 'PERSONAL' || p.preference === 'WORKSPACE' ? p.preference : 'AUTO',
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { apiKey: '', model: ERP_CONSTANTS.AI_MODELS[0], preference: 'AUTO' };
 }
 
 export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialPrefs = useMemo(loadPrefs, []);
+  const initialAiPrefs = useMemo(loadAiPrefs, []);
+  const currentIndianFy = useMemo(() => computeIndianFy(), []);
   const [firebaseConfig, setFirebaseConfig] = useState<FirebaseWebConfig | null>(() => resolveActiveFirebaseConfig());
   const [handles, setHandles] = useState<FirebaseHandles | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -348,10 +433,24 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [storeSubSection, setStoreSubSection] = useState<StoreSection>('GRN');
   const [productionSubSection, setProductionSubSection] = useState<ProductionSection>('SOP_DESK');
   const [permissionTargetKey, setPermissionTargetKey] = useState<string>('');
+  const [pendingReturnContext, setPendingReturnContext] = useState<ReturnJumpContext | null>(null);
   const [financialYear, setFinancialYear] = useState<string>(initialPrefs.financialYear);
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialPrefs.themeMode);
   const [accentPalette, setAccentPalette] = useState<AccentPalette>(initialPrefs.accentPalette);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const [personalAiKey, setPersonalAiKey] = useState<string>(initialAiPrefs.apiKey);
+  const [personalAiModel, setPersonalAiModel] = useState<string>(initialAiPrefs.model);
+  const [aiKeyPreference, setAiKeyPreference] = useState<AiKeyPreference>(initialAiPrefs.preference);
+  const [sharedAiConfig, setSharedAiConfig] = useState<SharedAiConfig | null>(null);
+  const [autoFixOpen, setAutoFixOpen] = useState(false);
+  const [lastAutoFixUndo, setLastAutoFixUndo] = useState<AutoFixUndoEntry | null>(null);
+  const [agentDraftAction, setAgentDraftAction] = useState<{ type: string; payload: Record<string, unknown> } | null>(null);
+  const [deleteBlocker, setDeleteBlocker] = useState<{ open: boolean; targetLabel: string; links: LinkedRecordRef[] }>({
+    open: false,
+    targetLabel: '',
+    links: [],
+  });
 
   const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
@@ -364,16 +463,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [parties, setParties] = useState<PartyRecord[]>([]);
   const [items, setItems] = useState<ItemRecord[]>([]);
-  const [purchaseDocs, setPurchaseDocs] = useState<PurchaseDocRecord[]>([]);
-  const [storeTxns, setStoreTxns] = useState<StoreTxnRecord[]>([]);
-  const [prcOrders, setPrcOrders] = useState<PrcRecord[]>([]);
-  const [processLogs, setProcessLogs] = useState<ProcessLogRecord[]>([]);
-  const [outsourceChallans, setOutsourceChallans] = useState<OutsourceChallanRecord[]>([]);
-  const [qcRecords, setQcRecords] = useState<QcRecord[]>([]);
-  const [dispatchRecords, setDispatchRecords] = useState<DispatchRecord[]>([]);
-  const [shiftAttendance, setShiftAttendance] = useState<ShiftAttendanceRecord[]>([]);
-  const [machineDowntime, setMachineDowntime] = useState<MachineDowntimeRecord[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [rawPurchaseDocs, setRawPurchaseDocs] = useState<PurchaseDocRecord[]>([]);
+  const [rawStoreTxns, setRawStoreTxns] = useState<StoreTxnRecord[]>([]);
+  const [rawPrcOrders, setRawPrcOrders] = useState<PrcRecord[]>([]);
+  const [rawProcessLogs, setRawProcessLogs] = useState<ProcessLogRecord[]>([]);
+  const [rawOutsourceChallans, setRawOutsourceChallans] = useState<OutsourceChallanRecord[]>([]);
+  const [rawQcRecords, setRawQcRecords] = useState<QcRecord[]>([]);
+  const [rawDispatchRecords, setRawDispatchRecords] = useState<DispatchRecord[]>([]);
+  const [rawShiftAttendance, setRawShiftAttendance] = useState<ShiftAttendanceRecord[]>([]);
+  const [rawMachineDowntime, setRawMachineDowntime] = useState<MachineDowntimeRecord[]>([]);
+  const [rawAuditLogs, setRawAuditLogs] = useState<AuditLogRecord[]>([]);
   const [teamMessages, setTeamMessages] = useState<TeamMessageRecord[]>([]);
 
   const unsubsRef = useRef<Unsubscribe[]>([]);
@@ -386,15 +485,29 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 3600);
   };
 
-  // Persist & apply theme/palette to root HTML element
+  // Persist & apply theme/palette/FY to root HTML element
   useEffect(() => {
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ themeMode, accentPalette, financialYear }));
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({ themeMode, accentPalette, financialYear, lastAutoRolloverFy: currentIndianFy })
+    );
     const root = document.documentElement;
     const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
     const isDark = themeMode === 'DARK' || (themeMode === 'SYSTEM' && prefersDark);
     root.classList.toggle('dark', isDark);
     root.setAttribute('data-palette', accentPalette);
-  }, [themeMode, accentPalette, financialYear]);
+  }, [themeMode, accentPalette, financialYear, currentIndianFy]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        AI_PREFS_KEY,
+        JSON.stringify({ apiKey: personalAiKey, model: personalAiModel, preference: aiKeyPreference })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [personalAiKey, personalAiModel, aiKeyPreference]);
 
   // Initialize Firebase whenever config changes
   useEffect(() => {
@@ -451,7 +564,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await setDoc(wsDoc(db), {
             name: 'Ghanshyam Valves Private Limited',
             companyCode: 'GVPL',
-            financialYear: '26-27',
+            financialYear: computeIndianFy(),
             ownerUid: u.uid,
             memberUids: [u.uid],
             seeded: false,
@@ -649,7 +762,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedAtMillis: typeof uTs?.toMillis === 'function' ? uTs.toMillis() : undefined,
         };
       });
-      bindCollection<PurchaseDocRecord>(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, setPurchaseDocs, (id, data) => {
+      bindCollection<PurchaseDocRecord>(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, setRawPurchaseDocs, (id, data) => {
         const cTs = data.createdAt as { toMillis?: () => number } | null | undefined;
         const uTs = data.updatedAt as { toMillis?: () => number } | null | undefined;
         return {
@@ -659,15 +772,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedAtMillis: typeof uTs?.toMillis === 'function' ? uTs.toMillis() : undefined,
         };
       });
-      bindCollection<StoreTxnRecord>(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, setStoreTxns);
-      bindCollection<PrcRecord>(FIRESTORE_COLLECTIONS.PRCS, setPrcOrders);
-      bindCollection<ProcessLogRecord>(FIRESTORE_COLLECTIONS.PROCESS_LOGS, setProcessLogs);
-      bindCollection<OutsourceChallanRecord>(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, setOutsourceChallans);
-      bindCollection<QcRecord>(FIRESTORE_COLLECTIONS.QC_RECORDS, setQcRecords);
-      bindCollection<DispatchRecord>(FIRESTORE_COLLECTIONS.DISPATCHES, setDispatchRecords);
-      bindCollection<ShiftAttendanceRecord>(FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE, setShiftAttendance);
-      bindCollection<MachineDowntimeRecord>(FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME, setMachineDowntime);
-      bindCollection<AuditLogRecord>(FIRESTORE_COLLECTIONS.AUDIT_LOGS, setAuditLogs);
+      bindCollection<StoreTxnRecord>(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, setRawStoreTxns);
+      bindCollection<PrcRecord>(FIRESTORE_COLLECTIONS.PRCS, setRawPrcOrders);
+      bindCollection<ProcessLogRecord>(FIRESTORE_COLLECTIONS.PROCESS_LOGS, setRawProcessLogs);
+      bindCollection<OutsourceChallanRecord>(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, setRawOutsourceChallans);
+      bindCollection<QcRecord>(FIRESTORE_COLLECTIONS.QC_RECORDS, setRawQcRecords);
+      bindCollection<DispatchRecord>(FIRESTORE_COLLECTIONS.DISPATCHES, setRawDispatchRecords);
+      bindCollection<ShiftAttendanceRecord>(FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE, setRawShiftAttendance);
+      bindCollection<MachineDowntimeRecord>(FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME, setRawMachineDowntime);
+      bindCollection<AuditLogRecord>(FIRESTORE_COLLECTIONS.AUDIT_LOGS, setRawAuditLogs);
       bindCollection<TeamMessageRecord>(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, setTeamMessages, (id, data) => {
         const ts = data.createdAt as { toMillis?: () => number } | null | undefined;
         return {
@@ -676,6 +789,33 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           createdAtMillis: typeof ts?.toMillis === 'function' ? ts.toMillis() : Date.now(),
         };
       });
+
+      // Workspace Shared AI Config & Legacy Feature Flags (ai_config/main)
+      unsubsRef.current.push(
+        onSnapshot(
+          doc(db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.AI_CONFIG, 'main'),
+          (snap) => {
+            if (snap.exists()) {
+              const data = snap.data() as Record<string, unknown>;
+              setSharedAiConfig({
+                id: snap.id,
+                sharedApiKey: typeof data.sharedApiKey === 'string' ? data.sharedApiKey : '',
+                defaultModel: typeof data.defaultModel === 'string' && data.defaultModel ? data.defaultModel : ERP_CONSTANTS.AI_MODELS[0],
+                workspaceKeyEnabled: Boolean(data.workspaceKeyEnabled),
+                aiAgentEnabled: data.aiAgentEnabled === undefined ? true : Boolean(data.aiAgentEnabled),
+                legacyFeatureFlags: normalizeLegacyFlags(data.legacyFeatureFlags as Record<string, unknown> | undefined),
+                updatedByName: typeof data.updatedByName === 'string' ? data.updatedByName : undefined,
+                memberUids: Array.isArray(data.memberUids) ? (data.memberUids as string[]) : [],
+                createdBy: typeof data.createdBy === 'string' ? data.createdBy : '',
+              });
+            } else {
+              setSharedAiConfig(null);
+            }
+            recordSyncOk(FIRESTORE_COLLECTIONS.AI_CONFIG);
+          },
+          (err) => recordSyncErr(FIRESTORE_COLLECTIONS.AI_CONFIG, err)
+        )
+      );
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Failed to connect to GVPL cloud workspace.');
       setAccessStatus('SIGNED_OUT');
@@ -975,15 +1115,336 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const deleteRecord = async (collectionName: string, id: string, moduleLabel: string, docRefLabel: string) => {
-    if (!handles || !user) return;
+  const legacyFlags = useMemo<LegacyFeatureFlags>(
+    () => normalizeLegacyFlags(sharedAiConfig?.legacyFeatureFlags || DEFAULT_LEGACY_FLAGS),
+    [sharedAiConfig]
+  );
+
+  const availableFinancialYears = useMemo(() => {
+    const pairs: Array<{ docNo?: string | null; date?: string | null }> = [
+      ...rawPurchaseDocs.map((d) => ({ docNo: d.docNo, date: d.docDate })),
+      ...rawStoreTxns.filter((s) => s.txnType !== 'STORE_LOCATION').map((s) => ({ docNo: s.docNo, date: s.txnDate })),
+      ...rawPrcOrders.map((p) => ({ docNo: p.prcNo, date: p.prcDate })),
+      ...rawProcessLogs.map((l) => ({ docNo: l.prcNo, date: l.logDate })),
+      ...rawOutsourceChallans.map((o) => ({ docNo: o.challanNo, date: o.challanDate })),
+      ...rawQcRecords.map((q) => ({ docNo: q.reportNo, date: q.inspectionDate })),
+      ...rawDispatchRecords.map((d) => ({ docNo: d.dispatchNo, date: d.dispatchDate })),
+      ...rawMachineDowntime.map((m) => ({ docNo: m.logNo, date: m.logDate })),
+      ...rawShiftAttendance.map((s) => ({ docNo: null, date: s.attendanceDate })),
+    ];
+    return buildAvailableFys(pairs, companyInfo?.financialYear || workspace?.financialYear);
+  }, [
+    rawPurchaseDocs,
+    rawStoreTxns,
+    rawPrcOrders,
+    rawProcessLogs,
+    rawOutsourceChallans,
+    rawQcRecords,
+    rawDispatchRecords,
+    rawMachineDowntime,
+    rawShiftAttendance,
+    companyInfo,
+    workspace,
+  ]);
+
+  const legacyAll = legacyFlags.legacyAllYearsUnfiltered;
+
+  const purchaseDocs = useMemo(
+    () => rawPurchaseDocs.filter((d) => belongsToFy(financialYear, d.docNo, d.docDate, legacyAll)),
+    [rawPurchaseDocs, financialYear, legacyAll]
+  );
+  const storeTxns = useMemo(
+    () =>
+      rawStoreTxns.filter(
+        (s) => s.txnType === 'STORE_LOCATION' || belongsToFy(financialYear, s.docNo, s.txnDate, legacyAll)
+      ),
+    [rawStoreTxns, financialYear, legacyAll]
+  );
+  const prcOrders = useMemo(
+    () => rawPrcOrders.filter((p) => belongsToFy(financialYear, p.prcNo, p.prcDate, legacyAll)),
+    [rawPrcOrders, financialYear, legacyAll]
+  );
+  const processLogs = useMemo(
+    () => rawProcessLogs.filter((l) => belongsToFy(financialYear, l.prcNo, l.logDate, legacyAll)),
+    [rawProcessLogs, financialYear, legacyAll]
+  );
+  const outsourceChallans = useMemo(
+    () => rawOutsourceChallans.filter((o) => belongsToFy(financialYear, o.challanNo, o.challanDate, legacyAll)),
+    [rawOutsourceChallans, financialYear, legacyAll]
+  );
+  const qcRecords = useMemo(
+    () => rawQcRecords.filter((q) => belongsToFy(financialYear, q.reportNo, q.inspectionDate, legacyAll)),
+    [rawQcRecords, financialYear, legacyAll]
+  );
+  const dispatchRecords = useMemo(
+    () => rawDispatchRecords.filter((d) => belongsToFy(financialYear, d.dispatchNo, d.dispatchDate, legacyAll)),
+    [rawDispatchRecords, financialYear, legacyAll]
+  );
+  const shiftAttendance = useMemo(
+    () => rawShiftAttendance.filter((s) => belongsToFy(financialYear, null, s.attendanceDate, legacyAll)),
+    [rawShiftAttendance, financialYear, legacyAll]
+  );
+  const machineDowntime = useMemo(
+    () => rawMachineDowntime.filter((m) => belongsToFy(financialYear, m.logNo, m.logDate, legacyAll)),
+    [rawMachineDowntime, financialYear, legacyAll]
+  );
+  const auditLogs = useMemo(
+    () => rawAuditLogs.filter((a) => belongsToFy(financialYear, a.docRef, a.logTime, legacyAll)),
+    [rawAuditLogs, financialYear, legacyAll]
+  );
+
+  const resolvedAiKey = useMemo(() => {
+    const pKey = personalAiKey.trim();
+    const wKey = sharedAiConfig?.workspaceKeyEnabled ? (sharedAiConfig.sharedApiKey || '').trim() : '';
+    const model = personalAiModel || sharedAiConfig?.defaultModel || ERP_CONSTANTS.AI_MODELS[0];
+    if (aiKeyPreference === 'PERSONAL') {
+      return pKey ? { apiKey: pKey, source: 'PERSONAL' as const, model } : { apiKey: '', source: 'NONE' as const, model };
+    }
+    if (aiKeyPreference === 'WORKSPACE') {
+      return wKey ? { apiKey: wKey, source: 'WORKSPACE' as const, model } : { apiKey: '', source: 'NONE' as const, model };
+    }
+    if (pKey) return { apiKey: pKey, source: 'PERSONAL' as const, model };
+    if (wKey) return { apiKey: wKey, source: 'WORKSPACE' as const, model };
+    return { apiKey: '', source: 'NONE' as const, model };
+  }, [personalAiKey, personalAiModel, aiKeyPreference, sharedAiConfig]);
+
+  const setPersonalAiSettings = (patch: { apiKey?: string; model?: string; preference?: AiKeyPreference }) => {
+    if (patch.apiKey !== undefined) setPersonalAiKey(patch.apiKey);
+    if (patch.model !== undefined) setPersonalAiModel(patch.model);
+    if (patch.preference !== undefined) setAiKeyPreference(patch.preference);
+  };
+
+  const saveSharedAiConfig = async (patch: {
+    sharedApiKey?: string;
+    defaultModel?: string;
+    workspaceKeyEnabled?: boolean;
+    aiAgentEnabled?: boolean;
+    legacyFeatureFlags?: LegacyFeatureFlags;
+  }) => {
+    if (!handles || !user || !isAdmin) {
+      const msg = 'Only GVPL Administrators can update Workspace Shared AI & Legacy Flags.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    try {
+      const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.AI_CONFIG, 'main');
+      const snap = await getDoc(ref);
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      const nextPayload = {
+        sharedApiKey: patch.sharedApiKey !== undefined ? patch.sharedApiKey.trim() : (sharedAiConfig?.sharedApiKey || ''),
+        defaultModel: patch.defaultModel || sharedAiConfig?.defaultModel || ERP_CONSTANTS.AI_MODELS[0],
+        workspaceKeyEnabled:
+          patch.workspaceKeyEnabled !== undefined
+            ? patch.workspaceKeyEnabled
+            : Boolean(sharedAiConfig?.workspaceKeyEnabled),
+        aiAgentEnabled:
+          patch.aiAgentEnabled !== undefined
+            ? patch.aiAgentEnabled
+            : (sharedAiConfig?.aiAgentEnabled ?? true),
+        legacyFeatureFlags: patch.legacyFeatureFlags ?? legacyFlags,
+        updatedByName: currentMember?.displayName || user.displayName || 'Admin',
+        memberUids: membersList,
+        updatedAt: serverTimestamp(),
+      };
+      if (snap.exists()) {
+        await updateDoc(ref, nextPayload);
+      } else {
+        await setDoc(ref, { ...nextPayload, createdBy: user.uid, createdAt: serverTimestamp() });
+      }
+      await writeAudit(handles.db, user, 'AI & System', 'SETTINGS', 'ai_config/main', 'Updated workspace shared AI key & legacy feature flags');
+      notify('Workspace AI Settings & Feature Flags saved.', 'success');
+    } catch (err) {
+      const msg = formatCloudError(err, 'Failed to save Workspace AI settings.');
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+  };
+
+  const applySubSectionForDestination = (dest: ErpDestination, sub?: string) => {
+    if (!sub) return;
+    if (dest === 'ITEM_MASTER') setItemSubSection(sub as ItemMasterSection);
+    if (dest === 'USER_MASTER') setUserSubSection(sub as UserMasterSection);
+    if (dest === 'PURCHASE') setPurchaseSubSection(sub as PurchaseSection);
+    if (dest === 'STORE') setStoreSubSection(sub as StoreSection);
+    if (dest === 'PRODUCTION') setProductionSubSection(sub as ProductionSection);
+  };
+
+  const navigateToMasterCreator = (
+    fromLabel: string,
+    targetDestination: ErpDestination,
+    targetSubSection?: string
+  ) => {
+    setPendingReturnContext({
+      fromLabel,
+      destination,
+      itemSubSection,
+      userSubSection,
+      purchaseSubSection,
+      storeSubSection,
+      productionSubSection,
+    });
+    setDestination(targetDestination);
+    applySubSectionForDestination(targetDestination, targetSubSection);
+  };
+
+  const returnToCaller = () => {
+    if (!pendingReturnContext) return;
+    setDestination(pendingReturnContext.destination);
+    if (pendingReturnContext.itemSubSection) setItemSubSection(pendingReturnContext.itemSubSection);
+    if (pendingReturnContext.userSubSection) setUserSubSection(pendingReturnContext.userSubSection);
+    if (pendingReturnContext.purchaseSubSection) setPurchaseSubSection(pendingReturnContext.purchaseSubSection);
+    if (pendingReturnContext.storeSubSection) setStoreSubSection(pendingReturnContext.storeSubSection);
+    if (pendingReturnContext.productionSubSection) setProductionSubSection(pendingReturnContext.productionSubSection);
+    setPendingReturnContext(null);
+  };
+
+  const clearReturnContext = () => setPendingReturnContext(null);
+
+  const deleteRecord = async (
+    collectionName: string,
+    id: string,
+    moduleLabel: string,
+    docRefLabel: string
+  ): Promise<boolean> => {
+    if (!handles || !user) return false;
+    if (!legacyFlags.legacyAdminDeleteBypass) {
+      const check = findLinkedRecordsForMaster(collectionName, id, {
+        configMasters,
+        items,
+        parties,
+        employees,
+        purchaseDocs: rawPurchaseDocs,
+        storeTxns: rawStoreTxns,
+        prcOrders: rawPrcOrders,
+        processLogs: rawProcessLogs,
+        outsourceChallans: rawOutsourceChallans,
+        qcRecords: rawQcRecords,
+        dispatchRecords: rawDispatchRecords,
+        shiftAttendance: rawShiftAttendance,
+        machineDowntime: rawMachineDowntime,
+      });
+      if (check.links.length > 0) {
+        setDeleteBlocker({ open: true, targetLabel: check.targetLabel || docRefLabel, links: check.links });
+        notify(`Cannot delete ${docRefLabel}: used in ${check.links.length} record(s).`, 'error');
+        return false;
+      }
+    }
     try {
       await deleteDoc(doc(wsCol(handles.db, collectionName), id));
       await writeAudit(handles.db, user, moduleLabel, 'DELETE', docRefLabel, `Deleted ${docRefLabel} from Desktop`);
       notify(`${docRefLabel} deleted.`, 'info');
+      return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : `Failed to delete ${docRefLabel}.`;
+      const msg = formatCloudError(err, `Failed to delete ${docRefLabel}.`);
       notify(msg, 'error');
+      return false;
+    }
+  };
+
+  const deleteStoreTxnWithReversal = async (txn: StoreTxnRecord, moduleLabel = 'Store'): Promise<boolean> => {
+    if (!handles || !user) return false;
+    if (!isAdmin) {
+      notify('Only GVPL Administrators can delete store transactions.', 'error');
+      return false;
+    }
+    if (txn.txnType === 'STORE_LOCATION') {
+      return deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, txn.id, moduleLabel, txn.docNo);
+    }
+    try {
+      // Reverse item stock impact before deleting
+      const lines: Array<{ itemName: string; qty: number }> = [];
+      if (txn.lineItemsText && txn.lineItemsText.trim().startsWith('[')) {
+        try {
+          const arr = JSON.parse(txn.lineItemsText) as Array<{ itemName?: string; qty?: number }>;
+          arr.forEach((l) => {
+            if (l.itemName && Number(l.qty)) lines.push({ itemName: l.itemName, qty: Number(l.qty) });
+          });
+        } catch {
+          // ignore
+        }
+      }
+      if (lines.length === 0 && txn.itemName) {
+        lines.push({ itemName: txn.itemName, qty: Number(txn.qty) || 0 });
+      }
+      for (const ln of lines) {
+        const netOut = Math.max(0, ln.qty - (Number(txn.returnQty) || 0));
+        if (txn.txnType === 'GRN' || txn.txnType === 'OPENING_STOCK') {
+          await adjustItemStock(ln.itemName, -ln.qty);
+        } else if (
+          txn.txnType === 'RM_ISSUE' ||
+          txn.txnType === 'TOOL_ISSUE' ||
+          txn.txnType === 'MANUAL_REJECTION' ||
+          txn.txnType === 'OUT_CHALLAN'
+        ) {
+          await adjustItemStock(ln.itemName, netOut);
+        }
+      }
+      if (txn.txnType === 'GRN' && txn.poNo) {
+        await applyGrnToPurchaseOrder(
+          txn.poNo,
+          lines.map((l) => ({ itemName: l.itemName, qty: -l.qty }))
+        );
+      }
+      await deleteDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), txn.id));
+      await writeAudit(handles.db, user, moduleLabel, 'DELETE', txn.docNo, `Deleted & reversed stock for ${txn.txnType} ${txn.docNo}`);
+      notify(`${txn.docNo} deleted and stock balances reversed.`, 'info');
+      return true;
+    } catch (err) {
+      const msg = formatCloudError(err, `Failed to reverse & delete ${txn.docNo}.`);
+      notify(msg, 'error');
+      return false;
+    }
+  };
+
+  const applyAutoFixBatch = async (issues: DiagnosticIssue[]): Promise<number> => {
+    if (!handles || !user || !canWrite) return 0;
+    const fixable = issues.filter((i) => i.autoFixable && i.patches.length > 0);
+    if (fixable.length === 0) return 0;
+    const allPatches = fixable.flatMap((i) => i.patches);
+    try {
+      for (const patch of allPatches) {
+        const ref = doc(wsCol(handles.db, patch.collectionName), patch.docId);
+        await updateDoc(ref, { ...patch.fields, updatedAt: serverTimestamp() });
+      }
+      setLastAutoFixUndo({
+        appliedAt: nowDisplayTime(),
+        issueCount: fixable.length,
+        summary: fixable.map((i) => i.title).slice(0, 3).join('; '),
+        patches: allPatches,
+      });
+      await writeAudit(
+        handles.db,
+        user,
+        'AI Auto-Fix',
+        'UPDATE',
+        `${fixable.length} fixes`,
+        `Applied ${allPatches.length} repairs: ${fixable.map((i) => i.title).slice(0, 3).join(', ')}`
+      );
+      notify(`Applied ${fixable.length} Auto-Fix repair(s) to GVPL Cloud.`, 'success');
+      return fixable.length;
+    } catch (err) {
+      const msg = formatCloudError(err, 'Failed to apply Auto-Fix repairs.');
+      notify(msg, 'error');
+      return 0;
+    }
+  };
+
+  const undoLastAutoFix = async (): Promise<number> => {
+    if (!handles || !user || !canWrite || !lastAutoFixUndo) return 0;
+    try {
+      for (const patch of lastAutoFixUndo.patches) {
+        const ref = doc(wsCol(handles.db, patch.collectionName), patch.docId);
+        await updateDoc(ref, { ...patch.previousFields, updatedAt: serverTimestamp() });
+      }
+      const count = lastAutoFixUndo.patches.length;
+      await writeAudit(handles.db, user, 'AI Auto-Fix', 'UPDATE', 'UNDO', `Rolled back ${count} Auto-Fix field(s)`);
+      setLastAutoFixUndo(null);
+      notify(`Reverted ${count} Auto-Fix change(s).`, 'info');
+      return count;
+    } catch (err) {
+      const msg = formatCloudError(err, 'Failed to undo Auto-Fix.');
+      notify(msg, 'error');
+      return 0;
     }
   };
 
@@ -1277,7 +1738,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       // 3. Authentic Sample PRCs
-      const existingPrcNos = new Set(prcOrders.map((p) => p.prcNo.trim().toUpperCase()));
+      const existingPrcNos = new Set(rawPrcOrders.map((p) => p.prcNo.trim().toUpperCase()));
       for (const prc of authenticGvplSamplePrcs()) {
         if (!existingPrcNos.has(prc.prcNo.trim().toUpperCase())) {
           const { id: prcDocId, ...rest } = prc;
@@ -1294,7 +1755,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       // 4. Authentic Sample Outsource Challans
-      const existingVcNos = new Set(outsourceChallans.map((c) => c.challanNo.trim().toUpperCase()));
+      const existingVcNos = new Set(rawOutsourceChallans.map((c) => c.challanNo.trim().toUpperCase()));
       for (const vc of authenticGvplSampleChallans()) {
         if (!existingVcNos.has(vc.challanNo.trim().toUpperCase())) {
           const { id: vcDocId, ...rest } = vc;
@@ -1437,7 +1898,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!handles || !user || !canWrite) return 0;
     try {
       const samples = authenticGvplSamplePurchaseOrders();
-      const existingNos = new Set(purchaseDocs.map((p) => `${p.docType}::${p.docNo.trim().toUpperCase()}`));
+      const existingNos = new Set(rawPurchaseDocs.map((p) => `${p.docType}::${p.docNo.trim().toUpperCase()}`));
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
       let added = 0;
       for (const po of samples) {
@@ -1471,7 +1932,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!handles || !user || !canWrite) return 0;
     try {
       const defaults = authenticGvplStoreDefaults();
-      const existingKeys = new Set(storeTxns.map((s) => `${s.txnType}::${s.docNo.trim().toUpperCase()}`));
+      const existingKeys = new Set(rawStoreTxns.map((s) => `${s.txnType}::${s.docNo.trim().toUpperCase()}`));
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
       let added = 0;
       for (const entry of defaults) {
@@ -1525,7 +1986,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     receivedLines: Array<{ itemName: string; qty: number }>
   ): Promise<void> => {
     if (!handles || !user || !canWrite || !poNo.trim()) return;
-    const po = purchaseDocs.find(
+    const po = rawPurchaseDocs.find(
       (d) => d.docType === 'PO' && d.docNo.trim().toLowerCase() === poNo.trim().toLowerCase()
     );
     if (!po) return;
@@ -1534,18 +1995,26 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const inc = receivedLines
         .filter((r) => r.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase())
         .reduce((s, r) => s + (Number(r.qty) || 0), 0);
-      if (inc <= 0) return ln;
-      return { ...ln, receiveQty: Number(((ln.receiveQty || 0) + inc).toFixed(3)) };
+      if (inc === 0) return ln;
+      return { ...ln, receiveQty: Math.max(0, Number(((ln.receiveQty || 0) + inc).toFixed(3))) };
     });
     const totalAdded = receivedLines.reduce((s, r) => s + (Number(r.qty) || 0), 0);
     const totalOrder = updatedLines.length
       ? updatedLines.reduce((s, l) => s + (Number(l.qty) || 0), 0)
       : po.orderQty || 0;
-    const totalRecv = updatedLines.length
-      ? updatedLines.reduce((s, l) => s + (Number(l.receiveQty) || 0), 0)
-      : (po.receiveQty || 0) + totalAdded;
+    const totalRecv = Math.max(
+      0,
+      updatedLines.length
+        ? updatedLines.reduce((s, l) => s + (Number(l.receiveQty) || 0), 0)
+        : (po.receiveQty || 0) + totalAdded
+    );
     const pendingQty = Math.max(0, Number((totalOrder - totalRecv).toFixed(3)));
-    const nextStatus = pendingQty <= 0.0001 && totalOrder > 0 ? 'COMPLETED' : po.status;
+    const nextStatus =
+      pendingQty <= 0.0001 && totalOrder > 0
+        ? 'COMPLETED'
+        : po.status === 'COMPLETED' && pendingQty > 0.0001
+          ? 'PENDING'
+          : po.status;
     try {
       await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.PURCHASE_ORDERS), po.id), {
         receiveQty: Number(totalRecv.toFixed(3)),
@@ -1649,12 +2118,35 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPermissionTargetKey,
     financialYear,
     setFinancialYear,
+    availableFinancialYears,
+    currentIndianFy,
+    pendingReturnContext,
+    navigateToMasterCreator,
+    returnToCaller,
+    clearReturnContext,
     themeMode,
     setThemeMode,
     accentPalette,
     setAccentPalette,
     toasts,
     notify,
+    sharedAiConfig,
+    legacyFlags,
+    personalAiKey,
+    personalAiModel,
+    aiKeyPreference,
+    resolvedAiKey,
+    setPersonalAiSettings,
+    saveSharedAiConfig,
+    autoFixOpen,
+    setAutoFixOpen,
+    lastAutoFixUndo,
+    applyAutoFixBatch,
+    undoLastAutoFix,
+    agentDraftAction,
+    setAgentDraftAction,
+    deleteBlocker,
+    closeDeleteBlocker: () => setDeleteBlocker({ open: false, targetLabel: '', links: [] }),
     syncStatus,
     syncErrors,
     lastSyncedAt,
@@ -1679,11 +2171,21 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     shiftAttendance,
     machineDowntime,
     auditLogs,
+    allPurchaseDocs: rawPurchaseDocs,
+    allStoreTxns: rawStoreTxns,
+    allPrcOrders: rawPrcOrders,
+    allProcessLogs: rawProcessLogs,
+    allOutsourceChallans: rawOutsourceChallans,
+    allQcRecords: rawQcRecords,
+    allDispatchRecords: rawDispatchRecords,
+    allShiftAttendance: rawShiftAttendance,
+    allMachineDowntime: rawMachineDowntime,
     teamMessages,
     smartAlerts,
     saveCompanyInfo,
     saveRecord,
     deleteRecord,
+    deleteStoreTxnWithReversal,
     approveOrUpdateMember,
     saveUserPermissions,
     sendTeamMessage,

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightCircle,
   CheckCircle2,
@@ -35,6 +35,7 @@ import {
   PurchaseIndentModal,
   PurchaseRfqFormModal,
   RfqQuotationModal,
+  type IndentPrefillDraft,
   type RfqPrefillDraft,
 } from './PurchaseRfqIndentModals';
 
@@ -62,6 +63,8 @@ export const PurchaseView: React.FC = () => {
     saveRecord,
     deleteRecord,
     seedSamplePurchaseOrders,
+    agentDraftAction,
+    setAgentDraftAction,
     notify,
   } = useErp();
 
@@ -77,6 +80,23 @@ export const PurchaseView: React.FC = () => {
   // Modals state
   const [indentModalOpen, setIndentModalOpen] = useState(false);
   const [editingIndent, setEditingIndent] = useState<PurchaseDocRecord | null>(null);
+  const [indentPrefill, setIndentPrefill] = useState<IndentPrefillDraft | null>(null);
+
+  useEffect(() => {
+    if (agentDraftAction?.type === 'OPEN_PR') {
+      const p = agentDraftAction.payload || {};
+      setPurchaseSubSection('PURCHASE_INDENT');
+      setEditingIndent(null);
+      setIndentPrefill({
+        itemName: String(p.itemName || ''),
+        qty: Number(p.qty) || 10,
+        uom: p.uom ? String(p.uom) : undefined,
+        remark: String(p.remark || 'Requested via GVPL AI Copilot'),
+      });
+      setIndentModalOpen(true);
+      setAgentDraftAction(null);
+    }
+  }, [agentDraftAction, setAgentDraftAction, setPurchaseSubSection]);
 
   const [rfqModalOpen, setRfqModalOpen] = useState(false);
   const [editingRfq, setEditingRfq] = useState<PurchaseDocRecord | null>(null);
@@ -795,9 +815,11 @@ export const PurchaseView: React.FC = () => {
       <PurchaseIndentModal
         open={indentModalOpen}
         editing={editingIndent}
+        prefill={indentPrefill}
         onClose={() => {
           setIndentModalOpen(false);
           setEditingIndent(null);
+          setIndentPrefill(null);
         }}
       />
       <PurchaseRfqFormModal

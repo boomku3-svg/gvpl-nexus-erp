@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   CheckCircle2,
@@ -22,12 +22,13 @@ import {
   DataGrid,
   Field,
   SaveActionButton,
-  SelectField,
   StatusBadge,
   type ColumnDef,
 } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
+import { nextFyScopedDocNo } from '../lib/financialYear';
+import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
 import { openOfficialOutsourceChallanPrint, openOfficialPrcPrint } from '../lib/gvplPrintBrand';
 import {
   computeMrpRows,
@@ -69,13 +70,19 @@ export const ProductionView: React.FC = () => {
     employees,
     configMasters,
     purchaseDocs,
+    allPurchaseDocs,
     storeTxns,
     prcOrders,
     processLogs,
     outsourceChallans,
     qcRecords,
+    allQcRecords,
     companyInfo,
     financialYear,
+    legacyFlags,
+    agentDraftAction,
+    setAgentDraftAction,
+    navigateToMasterCreator,
     currentMember,
     user,
     isAdmin,
@@ -129,11 +136,39 @@ export const ProductionView: React.FC = () => {
   const [qrRemark, setQrRemark] = useState('');
   const [qrSaving, setQrSaving] = useState(false);
 
+  useEffect(() => {
+    if (!agentDraftAction) return;
+    if (agentDraftAction.type === 'OPEN_PRC') {
+      const p = agentDraftAction.payload || {};
+      setEditingPrc(null);
+      setPrcPrefill({
+        productName: typeof p.productName === 'string' ? p.productName : undefined,
+        qty: Number(p.qty) > 0 ? Number(p.qty) : undefined,
+        customerName: typeof p.customerName === 'string' ? p.customerName : undefined,
+      });
+      setPrcModalOpen(true);
+      setAgentDraftAction(null);
+    } else if (agentDraftAction.type === 'OPEN_OUTSOURCE') {
+      const p = agentDraftAction.payload || {};
+      const matchedPrc =
+        typeof p.prcNo === 'string'
+          ? prcOrders.find((o) => o.prcNo.toLowerCase() === String(p.prcNo).toLowerCase()) || null
+          : null;
+      setEditingChallan(null);
+      setChallanPrefillPrc(matchedPrc);
+      setChallanModalOpen(true);
+      setAgentDraftAction(null);
+    }
+  }, [agentDraftAction, prcOrders, setAgentDraftAction]);
+
   // Derived data across modules
   const orderDemandRows = useMemo(() => computeOrderDemandRows(items, prcOrders), [items, prcOrders]);
   const mrpRows = useMemo(
-    () => computeMrpRows(items, prcOrders, purchaseDocs, storeTxns),
-    [items, prcOrders, purchaseDocs, storeTxns]
+    () =>
+      computeMrpRows(items, prcOrders, purchaseDocs, storeTxns, {
+        legacySubstringMatch: legacyFlags.legacySubstringMrpMatch,
+      }),
+    [items, prcOrders, purchaseDocs, storeTxns, legacyFlags.legacySubstringMrpMatch]
   );
   const stageCards = useMemo(
     () => computeStageBoardCards(configMasters, prcOrders, qcRecords),
@@ -246,11 +281,11 @@ export const ProductionView: React.FC = () => {
       notify('Write access required to raise a Purchase Indent.', 'error');
       return;
     }
-    const existingIndents = purchaseDocs.filter((d) => d.docType === 'INDENT');
-    const nextIdx = existingIndents.length + 1;
-    const indentNo = `PR/${financialYear}/${String(nextIdx).padStart(3, '0')}`;
+    const indentNo = nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear);
+    const matchedItem = items.find((i) => i.itemName.trim().toLowerCase() === row.itemName.trim().toLowerCase());
     const orderQty = row.netShortage > 0 ? row.netShortage : Math.max(1, row.demand || 10);
     const rate = row.price || 0;
+    const gstPct = matchedItem?.gstPercent ?? 18;
     const subTotal = Number((orderQty * rate).toFixed(2));
     try {
       await saveRecord(
@@ -275,8 +310,8 @@ export const ProductionView: React.FC = () => {
           pendingQty: orderQty,
           rate,
           discount: 0,
-          cgstPercent: 9,
-          sgstPercent: 9,
+          cgstPercent: Number((gstPct / 2).toFixed(2)),
+          sgstPercent: Number((gstPct / 2).toFixed(2)),
           igstPercent: 0,
           tcsPercent: 0,
           tcsAmount: 0,
@@ -284,16 +319,32 @@ export const ProductionView: React.FC = () => {
           tdsAmount: 0,
           roundOff: 0,
           subTotal,
-          netAmount: Number((subTotal * 1.18).toFixed(2)),
+          netAmount: Number((subTotal * (1 + gstPct / 100)).toFixed(2)),
           leadTimeDays: 7,
           moq: 1,
           quotNo: '',
           quotDate: '',
-          feasible: true,
+          feasible: 'YES',
           quotRemark: '',
           termsText: 'Raised automatically from Production MRP shortage.',
           status: 'PENDING',
-          lineItemsText: `${row.itemName} | ${orderQty} ${row.uom || 'NOS'} @ ${rate}`,
+          lineItemsText: serializePurchaseLineItems([
+            {
+              id: 'ln_1',
+              itemType: matchedItem?.itemType || 'RAW_MATERIAL',
+              itemName: row.itemName,
+              hsnCode: matchedItem?.hsnCode || '',
+              materialGrade: matchedItem?.materialGrade || '',
+              uom: row.uom || 'NOS',
+              qty: orderQty,
+              receiveQty: 0,
+              rate,
+              discountPercent: 0,
+              gstPercent: gstPct,
+              deliveryDate: todayIsoDate(),
+              remark: 'MRP Shortage',
+            },
+          ]),
           remark: `MRP Shortage Indent (Avail: ${row.availableStock}, Demand: ${row.demand})`,
           createdByName: currentMember?.displayName || user?.displayName || 'GVPL',
           updatedByName: currentMember?.displayName || user?.displayName || 'GVPL',
@@ -448,9 +499,9 @@ export const ProductionView: React.FC = () => {
         activeQrPrc.prcNo
       );
 
-      // If moved to Final Inspection, auto-create a PENDING Final Inspection QC record!
+      // If moved to Final Inspection, auto-create a HOLD Final Inspection QC record!
       if (qrTab === 'MOVEMENT' && nextStageValue === 'Final Inspection') {
-        const repNo = `QC/${financialYear}/${String(qcRecords.length + 1).padStart(3, '0')}`;
+        const repNo = nextFyScopedDocNo('QC', financialYear, allQcRecords.map((r) => r.reportNo), 3);
         await saveRecord(
           FIRESTORE_COLLECTIONS.QC_RECORDS,
           null,
@@ -473,7 +524,7 @@ export const ProductionView: React.FC = () => {
             acceptedQty: 0,
             rejectedQty: 0,
             inspectorName: currentMember?.displayName || 'GVPL QC',
-            result: 'PENDING',
+            result: 'HOLD',
             remarks: `Auto-queued from Production Movement (${activeQrPrc.prcNo})`,
           },
           'Quality & NDT',
@@ -1019,11 +1070,38 @@ export const ProductionView: React.FC = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <Field label="Log Date" value={qrLogDate} onChange={setQrLogDate} type="date" />
-                  <SelectField label="Process Stage" value={qrStage} options={stageNames} onChange={setQrStage} />
+                  <SearchableSelect
+                    label="Process Stage"
+                    value={qrStage}
+                    options={stageNames.map((s) => ({ value: s, label: s }))}
+                    onChange={setQrStage}
+                    placeholder="Search stage..."
+                    allowCustom
+                    addNewLabel="+ Add Process Stage"
+                    onAddNew={() => navigateToMasterCreator('QR Workbench', 'PRODUCTION', 'PROCESS_MASTER')}
+                  />
                   {qrTab === 'MOVEMENT' ? (
-                    <SelectField label="Move To Next Stage" value={qrNextStage} options={stageNames} onChange={setQrNextStage} />
+                    <SearchableSelect
+                      label="Move To Next Stage"
+                      value={qrNextStage}
+                      options={stageNames.map((s) => ({ value: s, label: s }))}
+                      onChange={setQrNextStage}
+                      placeholder="Search next stage..."
+                      allowCustom
+                      addNewLabel="+ Add Process Stage"
+                      onAddNew={() => navigateToMasterCreator('QR Workbench', 'PRODUCTION', 'PROCESS_MASTER')}
+                    />
                   ) : (
-                    <SelectField label="Shift" value={qrShift} options={shiftOptions} onChange={setQrShift} />
+                    <SearchableSelect
+                      label="Shift"
+                      value={qrShift}
+                      options={shiftOptions.map((s) => ({ value: s, label: s }))}
+                      onChange={setQrShift}
+                      placeholder="Search shift..."
+                      allowCustom
+                      addNewLabel="+ Add Shift in User Master"
+                      onAddNew={() => navigateToMasterCreator('QR Workbench', 'USER_MASTER', 'SHIFT')}
+                    />
                   )}
                 </div>
 
@@ -1044,6 +1122,8 @@ export const ProductionView: React.FC = () => {
                     onChange={setQrOperator}
                     placeholder="Select Operator..."
                     allowCustom
+                    addNewLabel="+ Add Employee in User Master"
+                    onAddNew={() => navigateToMasterCreator('QR Workbench', 'USER_MASTER', 'USER_MASTER')}
                   />
                   <SearchableSelect
                     label="Machine"
@@ -1052,6 +1132,8 @@ export const ProductionView: React.FC = () => {
                     onChange={setQrMachine}
                     placeholder="Select Machine..."
                     allowCustom
+                    addNewLabel="+ Add Machine in Item Master"
+                    onAddNew={() => navigateToMasterCreator('QR Workbench', 'ITEM_MASTER', 'MACHINE')}
                   />
                 </div>
 
@@ -1063,6 +1145,8 @@ export const ProductionView: React.FC = () => {
                     onChange={setQrReason}
                     placeholder="Optional reason..."
                     allowCustom
+                    addNewLabel="+ Add Reason in Reason Master"
+                    onAddNew={() => navigateToMasterCreator('QR Workbench', 'PRODUCTION', 'REASON_MASTER')}
                   />
                   <Field label="Shop-Floor Remark" value={qrRemark} onChange={setQrRemark} placeholder="Notes, heat no., inspection observation..." />
                 </div>

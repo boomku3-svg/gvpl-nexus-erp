@@ -41,14 +41,13 @@ interface PrcEditorModalProps {
 
 export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, prefill, onClose }) => {
   const {
-    prcOrders,
+    allPrcOrders,
     items,
     parties,
     configMasters,
     financialYear,
     saveRecord,
-    setDestination,
-    setItemSubSection,
+    navigateToMasterCreator,
     notify,
   } = useErp();
 
@@ -141,7 +140,7 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
       setRemark(editing.remark || '');
       setOrderValue(String(editing.orderValue ?? 0));
     } else {
-      const autoNo = nextPrcNumber(prcOrders, financialYear);
+      const autoNo = nextPrcNumber(allPrcOrders, financialYear);
       const preItem = prefill?.productName
         ? items.find((i) => i.itemName.trim().toLowerCase() === prefill.productName?.trim().toLowerCase())
         : undefined;
@@ -168,7 +167,7 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
       setRemark('');
       setOrderValue(String(preItem ? Math.round((preItem.price || 0) * defaultQty) : 0));
     }
-  }, [open, editing, prefill, financialYear, prcOrders, items]);
+  }, [open, editing, prefill, financialYear, allPrcOrders, items]);
 
   const handleProductChange = (val: string) => {
     setProductName(val);
@@ -271,6 +270,11 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
           placeholder="Select Customer or SELF Stock..."
           searchPlaceholder="Search customer name, city, GSTIN..."
           allowCustom
+          addNewLabel="+ Add Customer in Account Master"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('PRC Form', 'ACCOUNT_MASTER');
+          }}
         />
         <SearchableSelect
           label="Product / Valve Item (from Item Master) *"
@@ -283,8 +287,7 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
           addNewLabel="+ Add New Item in Item Master"
           onAddNew={() => {
             onClose();
-            setDestination('ITEM_MASTER');
-            setItemSubSection('FINISH_GOODS');
+            navigateToMasterCreator('PRC Form', 'ITEM_MASTER', 'FINISH_GOODS');
           }}
         />
       </div>
@@ -310,7 +313,19 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
 
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
         <SelectField label="Valve Category" value={valveCategory} options={['FORGED', 'CAST']} onChange={setValveCategory} />
-        <SelectField label="Current Stage" value={currentStage} options={processOptions} onChange={setCurrentStage} />
+        <SearchableSelect
+          label="Current Stage"
+          value={currentStage}
+          options={processOptions.map((p) => ({ value: p, label: p }))}
+          onChange={setCurrentStage}
+          placeholder="Search stage..."
+          allowCustom
+          addNewLabel="+ Add Process Stage"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('PRC Form', 'PRODUCTION', 'PROCESS_MASTER');
+          }}
+        />
         <SelectField
           label="Status"
           value={status}
@@ -375,13 +390,14 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
   onClose,
 }) => {
   const {
-    outsourceChallans,
+    allOutsourceChallans,
     prcOrders,
     parties,
     items,
     configMasters,
     financialYear,
     saveRecord,
+    navigateToMasterCreator,
     notify,
   } = useErp();
 
@@ -403,6 +419,30 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
       .map((c) => c.name.trim())
       .filter(Boolean);
     return Array.from(new Set([...GVPL_STAGE_ORDER.slice(1), ...custom]));
+  }, [configMasters]);
+
+  const hsnOptions = useMemo<SearchableOption[]>(() => {
+    const list = configMasters
+      .filter((c) => c.masterType === 'HSN' && c.status === 'ACTIVE')
+      .map((c) => ({
+        value: c.code || c.name,
+        label: c.code ? `${c.code} — ${c.name}` : c.name,
+        badge: `${c.numericA}%`,
+      }));
+    if (!list.some((h) => h.value === '73261990')) {
+      list.unshift({ value: '73261990', label: '73261990 — Forged Steel Articles', badge: '18%' });
+    }
+    return list;
+  }, [configMasters]);
+
+  const gradeOptions = useMemo<SearchableOption[]>(() => {
+    return configMasters
+      .filter((c) => c.masterType === 'MATERIAL_GRADE' && c.status === 'ACTIVE')
+      .map((c) => ({
+        value: c.name,
+        label: c.name,
+        sublabel: c.code || c.category || 'Material Grade',
+      }));
   }, [configMasters]);
 
   const vendorOptions = useMemo<SearchableOption[]>(() => {
@@ -492,7 +532,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
         },
       ]);
     } else {
-      setChallanNo(nextOutsourceChallanNumber(outsourceChallans, financialYear));
+      setChallanNo(nextOutsourceChallanNumber(allOutsourceChallans, financialYear));
       setChallanDate(todayIsoDate());
       setDeliveryDate(todayIsoDate());
       setVendorName('');
@@ -501,7 +541,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
       setRemark('');
       setLines([makeLineFromPrc(prefillPrc || null)]);
     }
-  }, [open, editing, prefillPrc, outsourceChallans, financialYear, items]);
+  }, [open, editing, prefillPrc, allOutsourceChallans, financialYear, items]);
 
   const updateLine = (idx: number, patch: Partial<ChallanDraftLine>) => {
     setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
@@ -659,6 +699,11 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
           placeholder="Select Vendor from Account Master..."
           searchPlaceholder="Search vendor name, GSTIN, process..."
           allowCustom
+          addNewLabel="+ Add Vendor in Account Master"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Outsource Challan', 'ACCOUNT_MASTER');
+          }}
         />
         <SearchableSelect
           label="Transport"
@@ -667,6 +712,11 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
           onChange={setTransportName}
           placeholder="Select Transport..."
           allowCustom
+          addNewLabel="+ Add Transport in Configuration"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Outsource Challan', 'CONFIGURATION');
+          }}
         />
         <Field label="Vehicle No." value={vehicleNo} onChange={setVehicleNo} mono placeholder="GJ-03-XX-0000" />
       </div>
@@ -701,12 +751,24 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
                     onChange={(v) => handleSelectPrc(idx, v)}
                     placeholder="Search PRC No. or Product..."
                     allowCustom
+                    addNewLabel="+ Create New PRC in SOP Desk"
+                    onAddNew={() => {
+                      onClose();
+                      navigateToMasterCreator('Outsource Challan', 'PRODUCTION', 'SOP_DESK');
+                    }}
                   />
-                  <SelectField
+                  <SearchableSelect
                     label="Challan Process *"
                     value={ln.processName}
-                    options={processOptions}
+                    options={processOptions.map((p) => ({ value: p, label: p }))}
                     onChange={(v) => updateLine(idx, { processName: v })}
+                    placeholder="Search process..."
+                    allowCustom
+                    addNewLabel="+ Add Process Stage"
+                    onAddNew={() => {
+                      onClose();
+                      navigateToMasterCreator('Outsource Challan', 'PRODUCTION', 'PROCESS_MASTER');
+                    }}
                   />
                   <Field
                     label="Challan Qty (Pcs) *"
@@ -729,8 +791,32 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
 
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                 <Field label="Product / Item" value={ln.productName} onChange={(v) => updateLine(idx, { productName: v })} />
-                <Field label="HSN Code" value={ln.hsnCode} onChange={(v) => updateLine(idx, { hsnCode: v })} mono />
-                <Field label="Material Grade" value={ln.materialGrade} onChange={(v) => updateLine(idx, { materialGrade: v })} />
+                <SearchableSelect
+                  label="HSN Code"
+                  value={ln.hsnCode}
+                  options={hsnOptions}
+                  onChange={(v) => updateLine(idx, { hsnCode: v })}
+                  placeholder="HSN..."
+                  allowCustom
+                  addNewLabel="+ Add HSN in Configuration"
+                  onAddNew={() => {
+                    onClose();
+                    navigateToMasterCreator('Outsource Challan', 'CONFIGURATION');
+                  }}
+                />
+                <SearchableSelect
+                  label="Material Grade"
+                  value={ln.materialGrade}
+                  options={gradeOptions}
+                  onChange={(v) => updateLine(idx, { materialGrade: v })}
+                  placeholder="Grade..."
+                  allowCustom
+                  addNewLabel="+ Add Material Grade"
+                  onAddNew={() => {
+                    onClose();
+                    navigateToMasterCreator('Outsource Challan', 'ITEM_MASTER', 'MATERIAL_GRADE');
+                  }}
+                />
                 <Field label="Unit Wt (Kg)" value={ln.materialWeight} onChange={(v) => updateLine(idx, { materialWeight: v })} type="number" />
                 <Field label="Process Rate (INR)" value={ln.rate} onChange={(v) => updateLine(idx, { rate: v })} type="number" />
               </div>
@@ -763,7 +849,7 @@ interface ReceiveJobworkModalProps {
 }
 
 export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challan, onClose }) => {
-  const { configMasters, prcOrders, saveRecord, notify } = useErp();
+  const { configMasters, prcOrders, saveRecord, navigateToMasterCreator, notify } = useErp();
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -951,7 +1037,19 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <SelectField label="Move To Next Process" value={nextProcess} options={processOptions} onChange={setNextProcess} />
+        <SearchableSelect
+          label="Move To Next Process"
+          value={nextProcess}
+          options={processOptions.map((p) => ({ value: p, label: p }))}
+          onChange={setNextProcess}
+          placeholder="Search next process..."
+          allowCustom
+          addNewLabel="+ Add Process Stage"
+          onAddNew={() => {
+            onClose();
+            navigateToMasterCreator('Jobwork Inward', 'PRODUCTION', 'PROCESS_MASTER');
+          }}
+        />
         <Field label="Inward Remark" value={remark} onChange={setRemark} placeholder="Challan / QC remarks..." />
       </div>
     </Modal>
