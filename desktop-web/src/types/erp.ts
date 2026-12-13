@@ -88,14 +88,85 @@ export interface NavItemDef {
   group: string;
 }
 
+export type ItemMasterSection =
+  | 'ITEM_CATEGORY'
+  | 'FINISH_GOODS'
+  | 'PRODUCT_GROUP'
+  | 'RAW_MATERIAL'
+  | 'CONSUMABLE'
+  | 'SEMI_FINISH'
+  | 'PACKING_MATERIAL'
+  | 'MACHINE'
+  | 'GAUGE'
+  | 'MATERIAL_GRADE'
+  | 'SCRAP_GROUP';
+
+export interface ItemMasterSectionDef {
+  id: ItemMasterSection;
+  label: string;
+  shortLabel: string;
+  source: 'ITEMS' | 'CONFIG';
+}
+
+export const ITEM_MASTER_SECTIONS: ItemMasterSectionDef[] = [
+  { id: 'ITEM_CATEGORY', label: 'Item Category', shortLabel: 'Item Category', source: 'CONFIG' },
+  { id: 'FINISH_GOODS', label: 'Products', shortLabel: 'Finish Goods', source: 'ITEMS' },
+  { id: 'PRODUCT_GROUP', label: 'Product Group', shortLabel: 'Product Group', source: 'ITEMS' },
+  { id: 'RAW_MATERIAL', label: 'Raw Material', shortLabel: 'Raw Material', source: 'ITEMS' },
+  { id: 'CONSUMABLE', label: 'Consumable', shortLabel: 'Consumable', source: 'ITEMS' },
+  { id: 'SEMI_FINISH', label: 'Semi Finish', shortLabel: 'Semi Finish', source: 'ITEMS' },
+  { id: 'PACKING_MATERIAL', label: 'Packing Material', shortLabel: 'Packing Material', source: 'ITEMS' },
+  { id: 'MACHINE', label: 'Machine Master', shortLabel: 'Machineries', source: 'CONFIG' },
+  { id: 'GAUGE', label: 'Gauge & Instruments', shortLabel: 'Gauges & Instruments', source: 'CONFIG' },
+  { id: 'MATERIAL_GRADE', label: 'Material Grade', shortLabel: 'Material Grade', source: 'CONFIG' },
+  { id: 'SCRAP_GROUP', label: 'Scrap Group', shortLabel: 'Scrap Group', source: 'CONFIG' },
+];
+
+export type UserMasterSection =
+  | 'USER_MASTER'
+  | 'USER_PERMISSION'
+  | 'USER_CATEGORY'
+  | 'DEPARTMENT'
+  | 'DESIGNATION'
+  | 'SHIFT';
+
+export interface UserMasterSectionDef {
+  id: UserMasterSection;
+  label: string;
+  shortLabel: string;
+}
+
+export const USER_MASTER_SECTIONS: UserMasterSectionDef[] = [
+  { id: 'USER_MASTER', label: 'User Master', shortLabel: 'User Master' },
+  { id: 'USER_PERMISSION', label: 'User Permission', shortLabel: 'User Permission' },
+  { id: 'USER_CATEGORY', label: 'User Category', shortLabel: 'User Category' },
+  { id: 'DEPARTMENT', label: 'Departments', shortLabel: 'Departments' },
+  { id: 'DESIGNATION', label: 'Designations', shortLabel: 'Designations' },
+  { id: 'SHIFT', label: 'Shift', shortLabel: 'Shift' },
+];
+
+export type PurchaseSection = 'PURCHASE_INDENT' | 'PURCHASE_RFQ' | 'PURCHASE_ORDER';
+
+export interface PurchaseSectionDef {
+  id: PurchaseSection;
+  label: string;
+  shortLabel: string;
+}
+
+export const PURCHASE_SECTIONS: PurchaseSectionDef[] = [
+  { id: 'PURCHASE_INDENT', label: 'Purchase Indent', shortLabel: 'Purchase Indent' },
+  { id: 'PURCHASE_RFQ', label: 'Purchase RFQ', shortLabel: 'Purchase Desk (RFQ)' },
+  { id: 'PURCHASE_ORDER', label: 'Purchase Order', shortLabel: 'Purchase Order' },
+];
+
 export const NAV_ITEMS: NavItemDef[] = [
   { id: 'DASHBOARD', title: 'Dashboard', group: 'Core' },
   { id: 'TEAM_CHAT', title: 'Team Chat', group: 'Core' },
   { id: 'ALERTS_CENTER', title: 'Smart Alerts', group: 'Core' },
   { id: 'CONFIGURATION', title: 'Configuration', group: 'Masters' },
   { id: 'ACCOUNT_MASTER', title: 'Account Master', group: 'Masters' },
-  { id: 'ITEM_MASTER', title: 'Item Master & BOMs', group: 'Masters' },
-  { id: 'USER_MASTER', title: 'User Master & RBAC', group: 'Masters' },
+  { id: 'ITEM_MASTER', title: 'Item Master', group: 'Masters' },
+  { id: 'USER_MASTER', title: 'User Master', group: 'Masters' },
   { id: 'PURCHASE', title: 'Purchase', group: 'Supply Chain' },
   { id: 'STORE', title: 'Store & Inventory', group: 'Supply Chain' },
   { id: 'PRODUCTION', title: 'Production (PRC)', group: 'Manufacturing' },
@@ -197,6 +268,8 @@ export interface ConfigMasterRecord {
   symbol: string;
   memberUids: string[];
   createdBy: string;
+  createdAtMillis?: number;
+  updatedAtMillis?: number;
 }
 
 export interface EmployeeRecord {
@@ -273,10 +346,15 @@ export interface ItemRecord {
   mfgStatus: string;
   makeBrand: string;
   packingType: string;
+  customerName?: string;
+  enquiryStatus?: 'EXISTING' | 'NEW_ENQUIRY';
+  imageThumb?: string;
   bomSummary: string;
   remark: string;
   memberUids: string[];
   createdBy: string;
+  createdAtMillis?: number;
+  updatedAtMillis?: number;
 }
 
 export interface PurchaseDocRecord {
@@ -288,6 +366,10 @@ export interface PurchaseDocRecord {
   partyName: string;
   gstin: string;
   refNo: string;
+  refDate?: string;
+  indentRefNo?: string;
+  deliveryAddress?: string;
+  deliveryPincode?: string;
   itemName: string;
   uom: string;
   orderQty: number;
@@ -298,18 +380,29 @@ export interface PurchaseDocRecord {
   cgstPercent: number;
   sgstPercent: number;
   igstPercent: number;
+  tcsPercent?: number;
   tcsAmount: number;
+  tdsPercent?: number;
   tdsAmount: number;
   roundOff: number;
   subTotal: number;
   netAmount: number;
   leadTimeDays: number;
   moq: number;
-  status: 'PENDING' | 'QUOTATION_RECEIVED' | 'APPROVED' | 'COMPLETED' | 'SHORT_CLOSE' | 'REJECTED';
+  quotNo?: string;
+  quotDate?: string;
+  feasible?: string;
+  quotRemark?: string;
+  termsText?: string;
+  status: 'PENDING' | 'QUOTATION_RECEIVED' | 'APPROVED' | 'COMPLETED' | 'SHORT_CLOSE' | 'REJECTED' | 'CLOSED';
   lineItemsText: string;
   remark: string;
+  createdByName?: string;
+  updatedByName?: string;
   memberUids: string[];
   createdBy: string;
+  createdAtMillis?: number;
+  updatedAtMillis?: number;
 }
 
 export interface StoreTxnRecord {

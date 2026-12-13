@@ -1,0 +1,626 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Database,
+  Edit2,
+  KeyRound,
+  Shield,
+  ShieldAlert,
+  Trash2,
+  UserCheck,
+  Users,
+  UserX,
+  XCircle,
+} from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import { DataGrid, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { exportToCsv } from '../lib/csv';
+import {
+  FIRESTORE_COLLECTIONS,
+  USER_MASTER_SECTIONS,
+  type ConfigMasterRecord,
+  type EmployeeRecord,
+  type UserMasterSection,
+  type WorkspaceMember,
+} from '../types/erp';
+import { EmployeeFormModal, HrConfigMasterModal } from './UserMasterModals';
+import { UserPermissionMatrix } from './UserPermissionMatrix';
+
+export const UserMasterView: React.FC = () => {
+  const {
+    employees,
+    members,
+    configMasters,
+    isAdmin,
+    userSubSection,
+    setUserSubSection,
+    setPermissionTargetKey,
+    saveRecord,
+    deleteRecord,
+    approveOrUpdateMember,
+    seedUserMasterDefaults,
+    resyncAll,
+  } = useErp();
+
+  const [activeFilter, setActiveFilter] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
+  const [showCloudPanel, setShowCloudPanel] = useState(false);
+  const [empModalOpen, setEmpModalOpen] = useState(false);
+  const [editingEmp, setEditingEmp] = useState<EmployeeRecord | null>(null);
+
+  const [cfgModalOpen, setCfgModalOpen] = useState(false);
+  const [editingCfg, setEditingCfg] = useState<ConfigMasterRecord | null>(null);
+  const [seedingDefaults, setSeedingDefaults] = useState(false);
+
+  const categories = useMemo(
+    () => configMasters.filter((c) => c.masterType === 'USER_CATEGORY'),
+    [configMasters]
+  );
+  const departments = useMemo(
+    () => configMasters.filter((c) => c.masterType === 'DEPARTMENT'),
+    [configMasters]
+  );
+  const designations = useMemo(
+    () => configMasters.filter((c) => c.masterType === 'DESIGNATION'),
+    [configMasters]
+  );
+  const shifts = useMemo(
+    () => configMasters.filter((c) => c.masterType === 'SHIFT'),
+    [configMasters]
+  );
+
+  const activeEmployees = useMemo(() => employees.filter((e) => e.active !== false), [employees]);
+  const inactiveEmployees = useMemo(() => employees.filter((e) => e.active === false), [employees]);
+  const displayedEmployees = activeFilter === 'ACTIVE' ? activeEmployees : inactiveEmployees;
+
+  const pendingMembers = useMemo(
+    () => members.filter((m) => !m.active || m.role === 'pending'),
+    [members]
+  );
+  const sortedMembers = useMemo(
+    () => [...members].sort((a, b) => Number(a.active) - Number(b.active)),
+    [members]
+  );
+
+  const sectionCount = (id: UserMasterSection): number | null => {
+    switch (id) {
+      case 'USER_MASTER':
+        return employees.length;
+      case 'USER_PERMISSION':
+        return null;
+      case 'USER_CATEGORY':
+        return categories.length;
+      case 'DEPARTMENT':
+        return departments.length;
+      case 'DESIGNATION':
+        return designations.length;
+      case 'SHIFT':
+        return shifts.length;
+    }
+  };
+
+  const toggleEmployeeActive = async (emp: EmployeeRecord) => {
+    if (!isAdmin) return;
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.EMPLOYEES,
+      emp.id,
+      {
+        empCode: emp.empCode,
+        name: emp.name,
+        category: emp.category || '',
+        department: emp.department || '',
+        designation: emp.designation || '',
+        shift: emp.shift || '',
+        phone: emp.phone || '',
+        emergencyContact: emp.emergencyContact || '',
+        email: emp.email || '',
+        joiningDate: emp.joiningDate || '',
+        gender: emp.gender || 'Male',
+        address: emp.address || '',
+        active: emp.active === false,
+        linkedUid: emp.linkedUid || '',
+        role: emp.role || 'staff',
+        permissions: emp.permissions || {},
+      },
+      'User Master',
+      emp.name
+    );
+  };
+
+  const jumpToPermission = (key: string) => {
+    setPermissionTargetKey(key);
+    setUserSubSection('USER_PERMISSION');
+  };
+
+  const handleLoadDefaults = async () => {
+    if (seedingDefaults) return;
+    setSeedingDefaults(true);
+    try {
+      await seedUserMasterDefaults();
+    } finally {
+      setSeedingDefaults(false);
+    }
+  };
+
+  // Column definitions matching user screenshots
+  const employeeColumns: ColumnDef<EmployeeRecord>[] = [
+    {
+      key: 'name',
+      label: 'Employee Name',
+      accessor: (r) => r.name,
+      render: (r) => (
+        <div className="min-w-0">
+          <div className="font-semibold text-[var(--gvpl-text)]">{r.name}</div>
+          {r.email && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{r.email}</div>}
+        </div>
+      ),
+    },
+    { key: 'empCode', label: 'Emp Code', mono: true, accessor: (r) => r.empCode || '-' },
+    { key: 'department', label: 'Department', accessor: (r) => r.department || '-' },
+    { key: 'designation', label: 'Designation', accessor: (r) => r.designation || '-' },
+    { key: 'category', label: 'Category', accessor: (r) => r.category || '-' },
+    { key: 'phone', label: 'Contact No.', mono: true, accessor: (r) => r.phone || '-' },
+  ];
+
+  const categoryColumns: ColumnDef<ConfigMasterRecord>[] = [
+    { key: 'name', label: 'Category Name', accessor: (r) => r.name },
+    {
+      key: 'overTime',
+      label: 'Over Time',
+      accessor: (r) => (r.flagA ? 'Yes' : 'No'),
+      render: (r) => <StatusBadge label={r.flagA ? 'YES' : 'NO'} />,
+    },
+  ];
+
+  const deptDesigColumns = (label: string): ColumnDef<ConfigMasterRecord>[] => [
+    { key: 'name', label, accessor: (r) => r.name },
+    { key: 'details', label: 'Remark', accessor: (r) => r.details || '-' },
+  ];
+
+  const shiftColumns: ColumnDef<ConfigMasterRecord>[] = [
+    { key: 'name', label: 'Shift Name', accessor: (r) => r.name },
+    { key: 'start', label: 'Start Time', mono: true, accessor: (r) => r.entryType || '-' },
+    { key: 'end', label: 'End Time', mono: true, accessor: (r) => r.calcType || '-' },
+    {
+      key: 'productionTime',
+      label: 'Production Time',
+      mono: true,
+      accessor: (r) => r.refCode || '-',
+      render: (r) => (
+        <span className="px-2 py-0.5 rounded font-mono text-[11px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+          {r.refCode || '-'}
+        </span>
+      ),
+    },
+    { key: 'lunchTime', label: 'Lunch Time', mono: true, accessor: (r) => r.ledgerName || '-' },
+    { key: 'shiftHour', label: 'Shift Hour', mono: true, accessor: (r) => r.subtitle || '-' },
+  ];
+
+  const isHrConfigSection =
+    userSubSection === 'USER_CATEGORY' ||
+    userSubSection === 'DEPARTMENT' ||
+    userSubSection === 'DESIGNATION' ||
+    userSubSection === 'SHIFT';
+
+  const currentHrRows =
+    userSubSection === 'USER_CATEGORY'
+      ? categories
+      : userSubSection === 'DEPARTMENT'
+      ? departments
+      : userSubSection === 'DESIGNATION'
+      ? designations
+      : shifts;
+
+  const currentHrCols =
+    userSubSection === 'USER_CATEGORY'
+      ? categoryColumns
+      : userSubSection === 'DEPARTMENT'
+      ? deptDesigColumns('Department Name')
+      : userSubSection === 'DESIGNATION'
+      ? deptDesigColumns('Designation Name')
+      : shiftColumns;
+
+  const currentHrAddLabel =
+    userSubSection === 'USER_CATEGORY'
+      ? 'Add Category'
+      : userSubSection === 'DEPARTMENT'
+      ? 'Add Department'
+      : userSubSection === 'DESIGNATION'
+      ? 'Add Designation'
+      : 'Add Shift';
+
+  return (
+    <div className="space-y-4">
+      {/* 6 Sub-Module Quick Tabs + Load GVPL Defaults Button */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5">
+          {USER_MASTER_SECTIONS.map((sec) => {
+            const active = userSubSection === sec.id;
+            const count = sectionCount(sec.id);
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => setUserSubSection(sec.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition ${
+                  active
+                    ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)] shadow-sm'
+                    : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-text)]'
+                }`}
+              >
+                <span>{sec.label}</span>
+                {count !== null && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
+                      active ? 'bg-white/20 text-white' : 'bg-[var(--gvpl-header)] text-[var(--gvpl-text-meta)]'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {isAdmin && isHrConfigSection && (
+          <button
+            type="button"
+            disabled={seedingDefaults}
+            onClick={() => void handleLoadDefaults()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-accent)]/40 bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] hover:opacity-90 disabled:opacity-60"
+          >
+            <Database className="w-3.5 h-3.5" />
+            {seedingDefaults ? 'Loading GVPL Defaults...' : 'Load GVPL Defaults'}
+          </button>
+        )}
+      </div>
+
+      {/* 1. USER MASTER (Employees + Active/Inactive + Cloud Access & Approvals) */}
+      {userSubSection === 'USER_MASTER' && (
+        <div className="space-y-3.5">
+          {/* Pending Approvals Banner */}
+          {isAdmin && pendingMembers.length > 0 && (
+            <div className="p-3.5 rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-amber-900 dark:text-amber-200">
+                <ShieldAlert className="w-4 h-4 shrink-0 text-amber-600" />
+                <span>
+                  <strong>{pendingMembers.length}</strong> Google Sign-In access request
+                  {pendingMembers.length > 1 ? 's' : ''} waiting for admin approval.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCloudPanel(true)}
+                className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+              >
+                Review Requests
+              </button>
+            </div>
+          )}
+
+          {/* Active / Inactive Pill Bar + Cloud Access Drawer Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveFilter('ACTIVE')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-md border transition ${
+                  activeFilter === 'ACTIVE'
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                    : 'bg-[var(--gvpl-card)] text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-500/10'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Active ({activeEmployees.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveFilter('INACTIVE')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-md border transition ${
+                  activeFilter === 'INACTIVE'
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                    : 'bg-[var(--gvpl-card)] text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-800 hover:bg-rose-500/10'
+                }`}
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                Inactive ({inactiveEmployees.length})
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowCloudPanel((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md border transition ${
+                showCloudPanel
+                  ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                  : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text)] border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Cloud Access &amp; Approvals ({members.length})
+              {pendingMembers.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                  {pendingMembers.length}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {/* Integrated Google Sign-In Workspace Members Panel */}
+          {showCloudPanel && (
+            <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]/50 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
+                    Google Sign-In Cloud Workspace Accounts
+                  </h3>
+                  <p className="text-[11px] text-[var(--gvpl-text-sec)]">
+                    Approve new Google Sign-In members, assign roles, and link granular permissions.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {sortedMembers.map((m) => (
+                  <div
+                    key={m.id}
+                    className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full ${
+                              m.online ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                          />
+                          <span className="font-bold text-sm text-[var(--gvpl-text)] truncate">
+                            {m.displayName}
+                          </span>
+                        </div>
+                        <div className="font-mono text-xs text-[var(--gvpl-text-sec)] truncate">{m.email}</div>
+                        <div className="text-[11px] text-[var(--gvpl-text-meta)]">
+                          Last seen: {m.lastSeenText || '-'}
+                        </div>
+                      </div>
+                      <div className="flex flex-col items-end gap-1">
+                        <StatusBadge label={m.active ? 'ACTIVE' : 'PENDING'} />
+                        <StatusBadge label={m.role} />
+                      </div>
+                    </div>
+
+                    {isAdmin && m.email.toLowerCase() !== 'boomku3@gmail.com' ? (
+                      <div className="pt-2 border-t border-[var(--gvpl-border)] flex flex-wrap items-center gap-2">
+                        <select
+                          value={m.role}
+                          onChange={(e) =>
+                            void approveOrUpdateMember(
+                              m,
+                              e.target.value as WorkspaceMember['role'],
+                              e.target.value !== 'pending'
+                            )
+                          }
+                          className="px-2.5 py-1 text-xs rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
+                        >
+                          {['pending', 'viewer', 'operator', 'qc', 'staff', 'manager', 'admin'].map((r) => (
+                            <option key={r} value={r}>
+                              Role: {r.toUpperCase()}
+                            </option>
+                          ))}
+                        </select>
+                        {!m.active ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void approveOrUpdateMember(m, m.role === 'pending' ? 'staff' : m.role, true)
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" /> Approve
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void approveOrUpdateMember(m, 'pending', false)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-rose-300 text-rose-600 dark:text-rose-300 text-xs font-semibold"
+                          >
+                            <UserX className="w-3.5 h-3.5" /> Suspend
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const linkedEmp = employees.find(
+                              (e) =>
+                                e.linkedUid === m.uid ||
+                                (e.email && e.email.toLowerCase() === m.email.toLowerCase())
+                            );
+                            jumpToPermission(linkedEmp ? `emp:${linkedEmp.id}` : `mem:${m.id}`);
+                          }}
+                          className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--gvpl-accent)]/40 text-[var(--gvpl-accent)] text-xs font-semibold hover:bg-[var(--gvpl-accent-soft)]"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" /> Permissions
+                        </button>
+                      </div>
+                    ) : (
+                      m.email.toLowerCase() === 'boomku3@gmail.com' && (
+                        <div className="pt-2 border-t border-[var(--gvpl-border)] text-[11px] text-[var(--gvpl-accent)] font-medium flex items-center gap-1.5">
+                          <Shield className="w-3.5 h-3.5" /> Primary Bootstrapped Workspace Administrator
+                        </div>
+                      )
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Employee Directory Table */}
+          <DataGrid
+            rows={displayedEmployees}
+            columns={employeeColumns}
+            addLabel={isAdmin ? 'Add Employee' : undefined}
+            onAdd={
+              isAdmin
+                ? () => {
+                    setEditingEmp(null);
+                    setEmpModalOpen(true);
+                  }
+                : undefined
+            }
+            onRefresh={() => void resyncAll()}
+            onExport={(rows) =>
+              exportToCsv(
+                `GVPL_Employees_${activeFilter}.csv`,
+                employeeColumns.map((c) => c.label),
+                rows.map((r) => employeeColumns.map((c) => c.accessor(r)))
+              )
+            }
+            emptyTitle={`No ${activeFilter.toLowerCase()} employees found`}
+            emptyHint={
+              activeFilter === 'ACTIVE'
+                ? 'Click Add Employee to register GVPL staff members.'
+                : 'Deactivated employees appear here and can be reactivated anytime.'
+            }
+            renderActions={(row) => (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  title="Manage User Permissions"
+                  onClick={() => jumpToPermission(`emp:${row.id}`)}
+                  className="p-1.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 hover:bg-teal-500/25"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                </button>
+                {isAdmin && (
+                  <>
+                    <button
+                      type="button"
+                      title={row.active === false ? 'Activate Employee' : 'Deactivate Employee'}
+                      onClick={() => void toggleEmployeeActive(row)}
+                      className={`p-1.5 rounded-full ${
+                        row.active === false
+                          ? 'bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25'
+                          : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25'
+                      }`}
+                    >
+                      {row.active === false ? (
+                        <UserCheck className="w-3.5 h-3.5" />
+                      ) : (
+                        <UserX className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      title="Edit Employee"
+                      onClick={() => {
+                        setEditingEmp(row);
+                        setEmpModalOpen(true);
+                      }}
+                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete Employee"
+                      onClick={() => {
+                        if (window.confirm(`Delete employee "${row.name}"?`)) {
+                          void deleteRecord(FIRESTORE_COLLECTIONS.EMPLOYEES, row.id, 'User Master', row.name);
+                        }
+                      }}
+                      className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          />
+        </div>
+      )}
+
+      {/* 2. USER PERMISSION MATRIX */}
+      {userSubSection === 'USER_PERMISSION' && <UserPermissionMatrix />}
+
+      {/* 3-6. USER CATEGORY, DEPARTMENTS, DESIGNATIONS, SHIFT */}
+      {isHrConfigSection && (
+        <DataGrid
+          rows={currentHrRows}
+          columns={currentHrCols}
+          addLabel={isAdmin ? currentHrAddLabel : undefined}
+          onAdd={
+            isAdmin
+              ? () => {
+                  setEditingCfg(null);
+                  setCfgModalOpen(true);
+                }
+              : undefined
+          }
+          onRefresh={() => void resyncAll()}
+          onExport={(rows) =>
+            exportToCsv(
+              `GVPL_${userSubSection}.csv`,
+              currentHrCols.map((c) => c.label),
+              rows.map((r) => currentHrCols.map((c) => c.accessor(r)))
+            )
+          }
+          emptyTitle={`No ${USER_MASTER_SECTIONS.find((s) => s.id === userSubSection)?.label || 'records'} found`}
+          emptyHint="Use Add button or Load GVPL Defaults to populate authentic GVPL HR masters."
+          renderActions={
+            isAdmin
+              ? (row) => (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      title="Edit"
+                      onClick={() => {
+                        setEditingCfg(row);
+                        setCfgModalOpen(true);
+                      }}
+                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete"
+                      onClick={() => {
+                        if (window.confirm(`Delete "${row.name}"?`)) {
+                          void deleteRecord(
+                            FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+                            row.id,
+                            userSubSection,
+                            row.name
+                          );
+                        }
+                      }}
+                      className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )
+              : undefined
+          }
+        />
+      )}
+
+      {/* Modals */}
+      <EmployeeFormModal
+        open={empModalOpen}
+        editing={editingEmp}
+        onClose={() => setEmpModalOpen(false)}
+      />
+
+      {isHrConfigSection && (
+        <HrConfigMasterModal
+          open={cfgModalOpen}
+          masterType={userSubSection}
+          editing={editingCfg}
+          onClose={() => setCfgModalOpen(false)}
+        />
+      )}
+    </div>
+  );
+};

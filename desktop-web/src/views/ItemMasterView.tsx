@@ -1,0 +1,577 @@
+import React, { useMemo, useState } from 'react';
+import { ClipboardCheck, Database, Edit2, Layers, Trash2 } from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import { DataGrid, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { exportToCsv } from '../lib/csv';
+import { formatAuditStamp, parseBomLines } from '../lib/imageThumb';
+import { ItemConfigMasterModal, ItemInventoryModal } from './ItemMasterModals';
+import {
+  FIRESTORE_COLLECTIONS,
+  ITEM_MASTER_SECTIONS,
+  type ConfigMasterRecord,
+  type ItemMasterSection,
+  type ItemRecord,
+} from '../types/erp';
+
+const GRADE_SWATCH: Record<string, string> = {
+  GREEN: 'bg-emerald-500',
+  RED: 'bg-rose-500',
+  BLUE: 'bg-blue-500',
+  YELLOW: 'bg-amber-400',
+  ORANGE: 'bg-orange-500',
+  WHITE: 'bg-slate-200 border border-slate-400',
+  BLACK: 'bg-slate-900',
+};
+
+export const ItemMasterView: React.FC = () => {
+  const {
+    items,
+    configMasters,
+    members,
+    itemSubSection,
+    setItemSubSection,
+    isAdmin,
+    canWrite,
+    deleteRecord,
+    seedItemMasterDefaults,
+  } = useErp();
+
+  const [fgEnquiryTab, setFgEnquiryTab] = useState<'EXISTING' | 'NEW_ENQUIRY'>('EXISTING');
+  const [seeding, setSeeding] = useState(false);
+
+  // Modals
+  const [itemModalOpen, setItemModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<ItemRecord | null>(null);
+  const [cfgModalOpen, setCfgModalOpen] = useState(false);
+  const [editingCfg, setEditingCfg] = useState<ConfigMasterRecord | null>(null);
+  const [previewItem, setPreviewItem] = useState<ItemRecord | null>(null);
+
+  const countForSection = (sec: ItemMasterSection): number => {
+    const def = ITEM_MASTER_SECTIONS.find((s) => s.id === sec);
+    if (!def) return 0;
+    if (def.source === 'ITEMS') {
+      return items.filter((i) => i.itemType === sec).length;
+    }
+    return configMasters.filter((c) => c.masterType === sec).length;
+  };
+
+  const activeDef = ITEM_MASTER_SECTIONS.find((s) => s.id === itemSubSection) || ITEM_MASTER_SECTIONS[1];
+
+  const handleSeedDefaults = async () => {
+    if (seeding) return;
+    setSeeding(true);
+    try {
+      await seedItemMasterDefaults();
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const fgCounts = useMemo(() => {
+    const fgs = items.filter((i) => i.itemType === 'FINISH_GOODS');
+    const existing = fgs.filter((i) => (i.enquiryStatus || 'EXISTING') !== 'NEW_ENQUIRY').length;
+    const enquiry = fgs.filter((i) => i.enquiryStatus === 'NEW_ENQUIRY').length;
+    return { existing, enquiry };
+  }, [items]);
+
+  // Filtered rows for ITEMS-backed sections
+  const itemRows = useMemo(() => {
+    if (activeDef.source !== 'ITEMS') return [];
+    const base = items.filter((i) => i.itemType === itemSubSection);
+    if (itemSubSection === 'FINISH_GOODS') {
+      return base.filter((i) =>
+        fgEnquiryTab === 'NEW_ENQUIRY'
+          ? i.enquiryStatus === 'NEW_ENQUIRY'
+          : (i.enquiryStatus || 'EXISTING') !== 'NEW_ENQUIRY'
+      );
+    }
+    return base;
+  }, [items, itemSubSection, activeDef.source, fgEnquiryTab]);
+
+  // Filtered rows for CONFIG-backed sections
+  const configRows = useMemo(() => {
+    if (activeDef.source !== 'CONFIG') return [];
+    return configMasters.filter((c) => c.masterType === itemSubSection);
+  }, [configMasters, itemSubSection, activeDef.source]);
+
+  const itemColumns = useMemo<ColumnDef<ItemRecord>[]>(() => {
+    const auditCols: ColumnDef<ItemRecord>[] = [
+      {
+        key: 'createdBy',
+        label: 'Created By/At',
+        accessor: (r) => formatAuditStamp(r.createdBy, r.createdAtMillis, members),
+        render: (r) => (
+          <div className="whitespace-pre-line text-[11px] leading-tight text-[var(--gvpl-text-sec)]">
+            {formatAuditStamp(r.createdBy, r.createdAtMillis, members)}
+          </div>
+        ),
+      },
+      {
+        key: 'updatedAt',
+        label: 'Updated By/At',
+        accessor: (r) => (r.updatedAtMillis ? formatAuditStamp(r.createdBy, r.updatedAtMillis, members) : ''),
+        render: (r) => (
+          <div className="whitespace-pre-line text-[11px] leading-tight text-[var(--gvpl-text-sec)]">
+            {r.updatedAtMillis ? formatAuditStamp(r.createdBy, r.updatedAtMillis, members) : '-'}
+          </div>
+        ),
+      },
+    ];
+
+    if (itemSubSection === 'PRODUCT_GROUP') {
+      return [
+        {
+          key: 'itemName',
+          label: 'Group Name',
+          accessor: (r) => r.itemName,
+          render: (r) => {
+            const bomCount = parseBomLines(r.bomSummary).length;
+            return (
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-[var(--gvpl-text)]">{r.itemName}</span>
+                {bomCount > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]">
+                    {bomCount} BOM parts
+                  </span>
+                )}
+              </div>
+            );
+          },
+        },
+        ...auditCols,
+      ];
+    }
+
+    const nameCol: ColumnDef<ItemRecord> = {
+      key: 'itemName',
+      label: 'Item Name',
+      accessor: (r) => r.itemName,
+      render: (r) => (
+        <div className="flex items-center gap-2 min-w-[200px]">
+          {r.imageThumb && (
+            <button
+              type="button"
+              onClick={() => setPreviewItem(r)}
+              title="View product thumbnail"
+              className="shrink-0"
+            >
+              <img
+                src={r.imageThumb}
+                alt={r.itemName}
+                className="w-7 h-7 rounded object-cover border border-[var(--gvpl-border)] bg-white"
+              />
+            </button>
+          )}
+          <div className="min-w-0">
+            <div className="font-medium text-[var(--gvpl-text)]">{r.itemName}</div>
+            {r.customerName && (
+              <div className="text-[10px] text-[var(--gvpl-text-meta)] truncate">Party: {r.customerName}</div>
+            )}
+          </div>
+        </div>
+      ),
+    };
+
+    if (itemSubSection === 'RAW_MATERIAL') {
+      return [
+        { key: 'itemCode', label: 'Item Code', mono: true, accessor: (r) => r.itemCode || '' },
+        nameCol,
+        { key: 'materialGrade', label: 'Material Grade', accessor: (r) => r.materialGrade || '-' },
+        { key: 'category', label: 'Category', accessor: (r) => r.category || '-' },
+        { key: 'uom', label: 'UOM', accessor: (r) => r.uom || 'KGS' },
+        { key: 'hsnCode', label: 'HSN Code', mono: true, accessor: (r) => r.hsnCode || '' },
+        { key: 'gstPercent', label: 'GST (%)', align: 'right', mono: true, accessor: (r) => r.gstPercent ?? 0 },
+        { key: 'minStockQty', label: 'Min. Stock', align: 'right', mono: true, accessor: (r) => (r.minStockQty ?? 0).toFixed(2) },
+        ...auditCols,
+      ];
+    }
+
+    if (itemSubSection === 'FINISH_GOODS' || itemSubSection === 'SEMI_FINISH') {
+      return [
+        { key: 'itemCode', label: 'Item Code', mono: true, accessor: (r) => r.itemCode || '' },
+        nameCol,
+        { key: 'category', label: 'Category', accessor: (r) => r.category || '-' },
+        { key: 'uom', label: 'UOM', accessor: (r) => r.uom || 'NOS' },
+        { key: 'hsnCode', label: 'HSN Code', mono: true, accessor: (r) => r.hsnCode || '' },
+        { key: 'gstPercent', label: 'GST (%)', align: 'right', mono: true, accessor: (r) => r.gstPercent ?? 0 },
+        { key: 'minStockQty', label: 'Min. Stock', align: 'right', mono: true, accessor: (r) => (r.minStockQty ?? 0).toFixed(2) },
+        { key: 'mfgStatus', label: 'MFG Status', accessor: (r) => r.mfgStatus || '' },
+        ...auditCols,
+      ];
+    }
+
+    // CONSUMABLE & PACKING_MATERIAL
+    return [
+      { key: 'itemCode', label: 'Item Code', mono: true, accessor: (r) => r.itemCode || '' },
+      nameCol,
+      { key: 'category', label: 'Category', accessor: (r) => r.category || '-' },
+      { key: 'uom', label: 'UOM', accessor: (r) => r.uom || 'NOS' },
+      { key: 'hsnCode', label: 'HSN Code', mono: true, accessor: (r) => r.hsnCode || '' },
+      { key: 'gstPercent', label: 'GST (%)', align: 'right', mono: true, accessor: (r) => r.gstPercent ?? 0 },
+      { key: 'minStockQty', label: 'Min. Stock', align: 'right', mono: true, accessor: (r) => (r.minStockQty ?? 0).toFixed(2) },
+      ...auditCols,
+    ];
+  }, [itemSubSection, members]);
+
+  const configColumns = useMemo<ColumnDef<ConfigMasterRecord>[]>(() => {
+    const auditCols: ColumnDef<ConfigMasterRecord>[] = [
+      {
+        key: 'createdBy',
+        label: 'Created By/At',
+        accessor: (r) => formatAuditStamp(r.createdBy, r.createdAtMillis, members),
+        render: (r) => (
+          <div className="whitespace-pre-line text-[11px] leading-tight text-[var(--gvpl-text-sec)]">
+            {formatAuditStamp(r.createdBy, r.createdAtMillis, members)}
+          </div>
+        ),
+      },
+      {
+        key: 'updatedAt',
+        label: 'Updated By/At',
+        accessor: (r) => (r.updatedAtMillis ? formatAuditStamp(r.createdBy, r.updatedAtMillis, members) : ''),
+        render: (r) => (
+          <div className="whitespace-pre-line text-[11px] leading-tight text-[var(--gvpl-text-sec)]">
+            {r.updatedAtMillis ? formatAuditStamp(r.createdBy, r.updatedAtMillis, members) : '-'}
+          </div>
+        ),
+      },
+    ];
+
+    if (itemSubSection === 'ITEM_CATEGORY') {
+      return [
+        { key: 'code', label: 'Code', mono: true, accessor: (r) => r.code || '' },
+        { key: 'name', label: 'Category Name', accessor: (r) => r.name },
+        { key: 'parentGroup', label: 'Parent Category', accessor: (r) => r.parentGroup || 'NA' },
+        { key: 'flagA', label: 'Is Final ?', accessor: (r) => (r.flagA ? 'YES' : 'NO') },
+        { key: 'flagB', label: 'Is Returnable?', accessor: (r) => (r.flagB ? 'YES' : 'NO') },
+        { key: 'effectIn', label: 'Dimensional Inspection', accessor: (r) => (r.effectIn || 'NO').toUpperCase() },
+        { key: 'details', label: 'Remark', accessor: (r) => r.details || '' },
+      ];
+    }
+
+    if (itemSubSection === 'MACHINE') {
+      return [
+        { key: 'code', label: 'Machine Code', mono: true, accessor: (r) => r.code || '' },
+        { key: 'name', label: 'Machine Name', accessor: (r) => r.name },
+        { key: 'subtitle', label: 'Make/Brand', accessor: (r) => r.subtitle || '' },
+        { key: 'refCode', label: 'Serial No.', mono: true, accessor: (r) => r.refCode || '' },
+        { key: 'entryType', label: 'Installed On', mono: true, accessor: (r) => r.entryType || '' },
+        {
+          key: 'flagA',
+          label: 'Preventive Maintenance?',
+          accessor: (r) => (r.flagA ? 'Yes' : 'No'),
+          render: (r) => <StatusBadge label={r.flagA ? 'YES' : 'NO'} />,
+        },
+        ...auditCols,
+      ];
+    }
+
+    if (itemSubSection === 'GAUGE') {
+      return [
+        { key: 'name', label: 'Item Name', accessor: (r) => r.name },
+        { key: 'category', label: 'Category', accessor: (r) => r.category || '' },
+        { key: 'symbol', label: 'UOM', accessor: (r) => r.symbol || 'NOS' },
+        { key: 'ledgerName', label: 'HSN Code', mono: true, accessor: (r) => r.ledgerName || '' },
+        { key: 'numericA', label: 'GST (%)', align: 'right', mono: true, accessor: (r) => r.numericA ?? 0 },
+        ...auditCols,
+      ];
+    }
+
+    if (itemSubSection === 'MATERIAL_GRADE') {
+      return [
+        { key: 'name', label: 'Material Grade', accessor: (r) => r.name },
+        { key: 'parentGroup', label: 'Scrap Group', accessor: (r) => r.parentGroup || '-' },
+        {
+          key: 'colorCode',
+          label: 'Colour Code',
+          accessor: (r) => r.colorCode || '',
+          render: (r) =>
+            r.colorCode ? (
+              <span className="inline-flex items-center gap-1.5 font-semibold text-xs">
+                <span className={`w-2.5 h-2.5 rounded-full ${GRADE_SWATCH[r.colorCode.toUpperCase()] || 'bg-slate-400'}`} />
+                {r.colorCode}
+              </span>
+            ) : (
+              <span className="text-[var(--gvpl-text-meta)]">-</span>
+            ),
+        },
+      ];
+    }
+
+    // SCRAP_GROUP
+    return [
+      { key: 'name', label: 'Scrap Group Name', accessor: (r) => r.name },
+      { key: 'symbol', label: 'Unit Name', accessor: (r) => r.symbol || 'NOS' },
+    ];
+  }, [itemSubSection, members]);
+
+  const addLabels: Record<ItemMasterSection, string> = {
+    ITEM_CATEGORY: 'Add Category',
+    FINISH_GOODS: 'Add Finish Goods',
+    PRODUCT_GROUP: 'Add Product Group',
+    RAW_MATERIAL: 'Add Raw Material',
+    CONSUMABLE: 'Add Consumable',
+    SEMI_FINISH: 'Add Semi Finish',
+    PACKING_MATERIAL: 'Add Packing Material',
+    MACHINE: 'Add Machineries',
+    GAUGE: 'Add Gauges Instruments',
+    MATERIAL_GRADE: 'Add Material Grade',
+    SCRAP_GROUP: 'Add Scrap Group',
+  };
+
+  const showDefaultsButton =
+    canWrite && (itemSubSection === 'ITEM_CATEGORY' || itemSubSection === 'MATERIAL_GRADE' || itemSubSection === 'SCRAP_GROUP');
+
+  return (
+    <div className="space-y-4">
+      {/* Quick 11-module horizontal tab bar (synced with collapsible sidebar submenu) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5">
+          {ITEM_MASTER_SECTIONS.map((sec) => {
+            const active = itemSubSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => setItemSubSection(sec.id)}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md border transition ${
+                  active
+                    ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)] shadow-sm'
+                    : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]'
+                }`}
+              >
+                {sec.label} ({countForSection(sec.id)})
+              </button>
+            );
+          })}
+        </div>
+
+        {showDefaultsButton && (
+          <button
+            type="button"
+            disabled={seeding}
+            onClick={() => void handleSeedDefaults()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] hover:opacity-90 disabled:opacity-50"
+          >
+            <Database className="w-3.5 h-3.5" />
+            {seeding ? 'Loading Defaults...' : 'Load GVPL Defaults'}
+          </button>
+        )}
+      </div>
+
+      {/* Finish Goods Existing vs New Enquiry sub-tabs */}
+      {itemSubSection === 'FINISH_GOODS' && (
+        <div className="inline-flex rounded-md border border-[var(--gvpl-border)] overflow-hidden bg-[var(--gvpl-card)]">
+          <button
+            type="button"
+            onClick={() => setFgEnquiryTab('EXISTING')}
+            className={`px-4 py-1.5 text-xs font-semibold transition ${
+              fgEnquiryTab === 'EXISTING'
+                ? 'bg-teal-700 text-white'
+                : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+            }`}
+          >
+            Existing ({fgCounts.existing})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFgEnquiryTab('NEW_ENQUIRY')}
+            className={`px-4 py-1.5 text-xs font-semibold border-l border-[var(--gvpl-border)] transition ${
+              fgEnquiryTab === 'NEW_ENQUIRY'
+                ? 'bg-teal-700 text-white'
+                : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+            }`}
+          >
+            New Enquiry ({fgCounts.enquiry})
+          </button>
+        </div>
+      )}
+
+      {/* Main DataGrid */}
+      {activeDef.source === 'ITEMS' ? (
+        <DataGrid
+          rows={itemRows}
+          columns={itemColumns}
+          addLabel={canWrite ? addLabels[itemSubSection] : undefined}
+          onAdd={
+            canWrite
+              ? () => {
+                  setEditingItem(null);
+                  setItemModalOpen(true);
+                }
+              : undefined
+          }
+          onExport={(f) =>
+            exportToCsv(
+              `GVPL_${itemSubSection}.csv`,
+              itemColumns.map((c) => c.label),
+              f.map((r) => itemColumns.map((c) => c.accessor(r)))
+            )
+          }
+          renderActions={(row) => (
+            <div className="flex items-center gap-1">
+              {(itemSubSection === 'PRODUCT_GROUP' || itemSubSection === 'SEMI_FINISH' || row.imageThumb) && (
+                <button
+                  type="button"
+                  title="Inspect BOM / Thumbnail"
+                  onClick={() => setPreviewItem(row)}
+                  className="p-1.5 rounded-full bg-orange-500/15 text-orange-600 dark:text-orange-300"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {canWrite && (
+                <button
+                  type="button"
+                  title="Edit"
+                  onClick={() => {
+                    setEditingItem(row);
+                    setItemModalOpen(true);
+                  }}
+                  className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {isAdmin && (
+                <button
+                  type="button"
+                  title="Delete"
+                  onClick={() => {
+                    if (window.confirm(`Delete "${row.itemName}"?`)) {
+                      void deleteRecord(FIRESTORE_COLLECTIONS.ITEMS, row.id, `Item Master (${activeDef.label})`, row.itemName);
+                    }
+                  }}
+                  className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+        />
+      ) : (
+        <DataGrid
+          rows={configRows}
+          columns={configColumns}
+          addLabel={canWrite ? addLabels[itemSubSection] : undefined}
+          onAdd={
+            canWrite
+              ? () => {
+                  setEditingCfg(null);
+                  setCfgModalOpen(true);
+                }
+              : undefined
+          }
+          onExport={(f) =>
+            exportToCsv(
+              `GVPL_${itemSubSection}.csv`,
+              configColumns.map((c) => c.label),
+              f.map((r) => configColumns.map((c) => c.accessor(r)))
+            )
+          }
+          renderActions={(row) => (
+            <div className="flex items-center gap-1">
+              {itemSubSection === 'MACHINE' && row.expenseNames && (
+                <span
+                  title={`Processes: ${row.expenseNames}`}
+                  className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                </span>
+              )}
+              {canWrite && (
+                <button
+                  type="button"
+                  title="Edit"
+                  onClick={() => {
+                    setEditingCfg(row);
+                    setCfgModalOpen(true);
+                  }}
+                  className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {isAdmin && (
+                <button
+                  type="button"
+                  title="Delete"
+                  onClick={() => {
+                    if (window.confirm(`Delete "${row.name}"?`)) {
+                      void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, `Item Master (${activeDef.label})`, row.name);
+                    }
+                  }}
+                  className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+        />
+      )}
+
+      {/* Inventory Item Add/Edit Modal */}
+      {activeDef.source === 'ITEMS' && (
+        <ItemInventoryModal
+          open={itemModalOpen}
+          section={itemSubSection as ItemRecord['itemType']}
+          defaultEnquiryStatus={fgEnquiryTab}
+          editing={editingItem}
+          onClose={() => setItemModalOpen(false)}
+        />
+      )}
+
+      {/* Config-backed Item Master Add/Edit Modal */}
+      {activeDef.source === 'CONFIG' && (
+        <ItemConfigMasterModal
+          open={cfgModalOpen}
+          masterType={itemSubSection as 'ITEM_CATEGORY' | 'MACHINE' | 'GAUGE' | 'MATERIAL_GRADE' | 'SCRAP_GROUP'}
+          editing={editingCfg}
+          onClose={() => setCfgModalOpen(false)}
+        />
+      )}
+
+      {/* BOM / Thumbnail Detail Inspector Modal */}
+      <Modal
+        open={Boolean(previewItem)}
+        onClose={() => setPreviewItem(null)}
+        title={previewItem ? `${previewItem.itemName}` : 'Item Detail'}
+        maxWidthClass="max-w-lg"
+      >
+        {previewItem && (
+          <div className="space-y-3 text-xs">
+            {previewItem.imageThumb && (
+              <div className="flex justify-center p-2 rounded-md border border-[var(--gvpl-border)] bg-white">
+                <img src={previewItem.imageThumb} alt={previewItem.itemName} className="max-h-56 rounded object-contain" />
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-2 text-[var(--gvpl-text-sec)]">
+              <div><strong>Code:</strong> <span className="font-mono">{previewItem.itemCode || '-'}</span></div>
+              <div><strong>Category:</strong> {previewItem.category || '-'}</div>
+              <div><strong>Material Grade:</strong> {previewItem.materialGrade || '-'}</div>
+              <div><strong>HSN / GST:</strong> <span className="font-mono">{previewItem.hsnCode || '-'} ({previewItem.gstPercent}%)</span></div>
+              {previewItem.groupName && <div className="col-span-2"><strong>Product Group:</strong> {previewItem.groupName}</div>}
+              {previewItem.customerName && <div className="col-span-2"><strong>Customer:</strong> {previewItem.customerName}</div>}
+              {previewItem.remark && <div className="col-span-2"><strong>Remark:</strong> {previewItem.remark}</div>}
+            </div>
+            {previewItem.bomSummary && (
+              <div className="rounded-md border border-[var(--gvpl-border)] overflow-hidden">
+                <div className="px-3 py-1.5 bg-[var(--gvpl-header)] font-semibold">BOM Components</div>
+                <div className="divide-y divide-[var(--gvpl-border)]">
+                  {parseBomLines(previewItem.bomSummary).map((line, i) => (
+                    <div key={i} className="px-3 py-1.5 flex items-center justify-between">
+                      <span>{i + 1}. {line.itemName}</span>
+                      <span className="font-mono font-bold">Qty {line.qty}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+};

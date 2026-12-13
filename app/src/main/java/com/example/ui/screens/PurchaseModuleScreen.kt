@@ -1,0 +1,899 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.GvplPurchaseCatalog
+import com.example.data.PurchaseDocRecord
+import com.example.data.PurchaseLineItem
+import com.example.services.PrintAndExportService
+import com.example.ui.components.BadgeTone
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErpFormatters
+import com.example.ui.components.FilterChipStrip
+import com.example.ui.components.GvplCard
+import com.example.ui.components.KeyValueLine
+import com.example.ui.components.MetricPill
+import com.example.ui.components.SectionToolbar
+import com.example.ui.components.StatusBadge
+import com.example.ui.icons.GvplIcons
+import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.MonoCodeStyle
+import com.example.viewmodel.ErpViewModel
+
+private data class ExpandedPoRow(
+    val key: String,
+    val doc: PurchaseDocRecord,
+    val line: PurchaseLineItem,
+    val lineIndex: Int,
+    val totalLines: Int,
+    val pendingQty: Double
+)
+
+@Composable
+fun PurchaseModuleScreen(viewModel: ErpViewModel) {
+    val context = LocalContext.current
+    val t = LocalGvplTheme.current
+    val docs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
+    val company by viewModel.companyInfo.collectAsStateWithLifecycle()
+    val parties by viewModel.parties.collectAsStateWithLifecycle()
+    val itemsList by viewModel.items.collectAsStateWithLifecycle()
+    val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
+
+    var section by remember { mutableStateOf("PO") } // INDENT | RFQ | PO
+    var indentStatusTab by remember { mutableStateOf("PENDING") }
+    var rfqStatusTab by remember { mutableStateOf("PENDING") }
+    var poStatusTab by remember { mutableStateOf("PENDING") }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedIndentIds by remember { mutableStateOf(setOf<String>()) }
+
+    // Modal state
+    var editingIndent by remember { mutableStateOf<PurchaseDocRecord?>(null) }
+    var editingRfq by remember { mutableStateOf<PurchaseDocRecord?>(null) }
+    var quotationRfq by remember { mutableStateOf<PurchaseDocRecord?>(null) }
+    var editingPo by remember { mutableStateOf<PurchaseDocRecord?>(null) }
+    var receivePo by remember { mutableStateOf<PurchaseDocRecord?>(null) }
+    var conversionSourceDocs by remember { mutableStateOf<List<PurchaseDocRecord>>(emptyList()) }
+
+    val indents = remember(docs) { docs.filter { it.docType == "INDENT" } }
+    val rfqs = remember(docs) { docs.filter { it.docType == "RFQ" } }
+    val pos = remember(docs) { docs.filter { it.docType == "PO" } }
+
+    val filteredIndents = remember(indents, indentStatusTab, searchQuery) {
+        indents.filter { d ->
+            d.status.uppercase() == indentStatusTab && matchesSearch(d, searchQuery)
+        }
+    }
+
+    val filteredRfqs = remember(rfqs, rfqStatusTab, searchQuery) {
+        rfqs.filter { d ->
+            val st = d.status.uppercase()
+            val tabOk = when (rfqStatusTab) {
+                "REJECTED" -> st == "REJECTED" || d.feasible.equals("No", ignoreCase = true)
+                else -> st == rfqStatusTab
+            }
+            tabOk && matchesSearch(d, searchQuery)
+        }
+    }
+
+    // Per-line PO expansion matching GVPL ERP (APPROVED POs split completed lines to Completed tab & open lines to Approved tab)
+    val expandedPoRows = remember(pos, poStatusTab, searchQuery) {
+        val out = mutableListOf<ExpandedPoRow>()
+        pos.forEach { doc ->
+            val lines = GvplPurchaseCatalog.parsePurchaseLineItems(doc)
+            val effectiveLines = if (lines.isEmpty()) {
+                listOf(
+                    PurchaseLineItem(
+                        id = "ln_1",
+                        itemName = doc.itemName,
+                        uom = doc.uom,
+                        qty = doc.orderQty,
+                        receiveQty = doc.receiveQty,
+                        rate = doc.rate,
+                        deliveryDate = doc.deliveryDate,
+                        remark = doc.remark
+                    )
+                )
+            } else lines
+
+            effectiveLines.forEachIndexed { idx, line ->
+                val pend = (line.qty - line.receiveQty).coerceAtLeast(0.0)
+                val lineComplete = line.qty > 0.0 && pend <= 0.0
+                val belongs = when (poStatusTab) {
+                    "PENDING" -> doc.status == "PENDING"
+                    "APPROVED" -> doc.status == "APPROVED" && !lineComplete && !line.shortClosed
+                    "COMPLETED" -> doc.status == "COMPLETED" || (doc.status == "APPROVED" && lineComplete)
+                    "SHORT_CLOSE" -> doc.status == "SHORT_CLOSE" || line.shortClosed
+                    else -> true
+                }
+                val q = searchQuery.trim()
+                val queryOk = q.isBlank() ||
+                    doc.docNo.contains(q, true) ||
+                    doc.partyName.contains(q, true) ||
+                    line.itemName.contains(q, true) ||
+                    doc.indentRefNo.contains(q, true) ||
+                    line.remark.contains(q, true)
+                if (belongs && queryOk) {
+                    out.add(ExpandedPoRow("${doc.id}_${line.id}_$idx", doc, line, idx, effectiveLines.size, pend))
+                }
+            }
+        }
+        out
+    }
+
+    val fy = company.financialYear.ifBlank { "26-27" }
+    val today = viewModel.todayStr()
+
+    fun startConvertIndentsTo(targetType: String) {
+        val chosen = filteredIndents.filter { it.id in selectedIndentIds }
+        if (chosen.isEmpty()) return
+        val convertedLines = chosen.mapIndexed { idx, ind ->
+            val parsed = GvplPurchaseCatalog.parsePurchaseLineItems(ind).firstOrNull()
+            PurchaseLineItem(
+                id = "ln_${idx + 1}",
+                itemType = parsed?.itemType ?: "Raw Material",
+                itemName = ind.itemName,
+                hsnCode = parsed?.hsnCode.orEmpty(),
+                materialGrade = parsed?.materialGrade.orEmpty(),
+                uom = ind.uom.ifBlank { "NOS" },
+                qty = ind.orderQty,
+                rate = parsed?.rate ?: ind.rate,
+                gstPercent = parsed?.gstPercent ?: 18.0,
+                deliveryDate = ind.deliveryDate,
+                remark = ind.remark
+            )
+        }
+        val refs = chosen.joinToString(", ") { it.docNo }
+        conversionSourceDocs = chosen
+        if (targetType == "RFQ") {
+            editingRfq = PurchaseDocRecord(
+                docType = "RFQ",
+                docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "RFQ", fy),
+                docDate = today,
+                indentRefNo = refs,
+                itemName = GvplPurchaseCatalog.summarizeLineItemName(convertedLines),
+                uom = convertedLines.firstOrNull()?.uom ?: "NOS",
+                orderQty = convertedLines.sumOf { it.qty },
+                lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(convertedLines),
+                status = "PENDING"
+            )
+        } else {
+            editingPo = PurchaseDocRecord(
+                docType = "PO",
+                docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "PO", fy),
+                docDate = today,
+                indentRefNo = refs,
+                refNo = refs,
+                refDate = today,
+                itemName = GvplPurchaseCatalog.summarizeLineItemName(convertedLines),
+                uom = convertedLines.firstOrNull()?.uom ?: "NOS",
+                orderQty = convertedLines.sumOf { it.qty },
+                lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(convertedLines),
+                status = "PENDING"
+            )
+        }
+    }
+
+    fun startConvertRfqToPo(rfq: PurchaseDocRecord) {
+        val rfqLines = GvplPurchaseCatalog.parsePurchaseLineItems(rfq).map { l ->
+            l.copy(rate = if (l.rate > 0.0) l.rate else rfq.rate, deliveryDate = l.deliveryDate.ifBlank { rfq.deliveryDate })
+        }
+        conversionSourceDocs = listOf(rfq)
+        editingPo = PurchaseDocRecord(
+            docType = "PO",
+            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "PO", fy),
+            docDate = today,
+            deliveryDate = rfq.deliveryDate,
+            partyName = rfq.partyName,
+            gstin = rfq.gstin,
+            refNo = rfq.quotNo.ifBlank { rfq.docNo },
+            refDate = rfq.quotDate.ifBlank { rfq.docDate },
+            indentRefNo = rfq.docNo,
+            itemName = GvplPurchaseCatalog.summarizeLineItemName(rfqLines),
+            uom = rfqLines.firstOrNull()?.uom ?: rfq.uom,
+            orderQty = rfqLines.sumOf { it.qty },
+            rate = rfq.rate,
+            termsText = rfq.termsText,
+            lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(rfqLines),
+            remark = rfq.quotRemark.ifBlank { rfq.remark },
+            status = "PENDING"
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(t.pageBackground),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 3 Sub-module Switcher
+        item {
+            FilterChipStrip(
+                options = listOf(
+                    "INDENT" to "Purchase Indent (${indents.size})",
+                    "RFQ" to "Purchase RFQ (${rfqs.size})",
+                    "PO" to "Purchase Order (${pos.size})"
+                ),
+                selectedKey = section,
+                onSelect = {
+                    section = it
+                    selectedIndentIds = emptySet()
+                },
+                testTagPrefix = "purchase_section"
+            )
+        }
+
+        // Toolbar for active sub-module
+        item {
+            val (title, subtitle, addLabel) = when (section) {
+                "INDENT" -> Triple(
+                    "Purchase Indent",
+                    "Internal purchase requisitions with 1-click bulk conversion to RFQ or Purchase Order",
+                    "Add Indent"
+                )
+                "RFQ" -> Triple(
+                    "Purchase Desk (RFQ)",
+                    "Supplier enquiries, quotation capture, feasibility review & 1-click PO conversion",
+                    "Add Enquiry"
+                )
+                else -> Triple(
+                    "Purchase Order",
+                    "Multi-item POs with auto CGST/SGST vs IGST, TCS/TDS, receipt tracking & official GVPL PDF",
+                    "Add Order"
+                )
+            }
+            SectionToolbar(
+                title = title,
+                subtitle = subtitle,
+                searchQuery = searchQuery,
+                onSearchChange = { searchQuery = it },
+                addButtonLabel = addLabel,
+                onAddClick = {
+                    conversionSourceDocs = emptyList()
+                    when (section) {
+                        "INDENT" -> editingIndent = PurchaseDocRecord(
+                            docType = "INDENT",
+                            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "INDENT", fy),
+                            docDate = today,
+                            deliveryDate = today,
+                            status = "PENDING"
+                        )
+                        "RFQ" -> editingRfq = PurchaseDocRecord(
+                            docType = "RFQ",
+                            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "RFQ", fy),
+                            docDate = today,
+                            status = "PENDING"
+                        )
+                        else -> editingPo = PurchaseDocRecord(
+                            docType = "PO",
+                            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "PO", fy),
+                            docDate = today,
+                            status = "PENDING"
+                        )
+                    }
+                },
+                extraActionLabel = if (section == "PO") "Load Sample POs" else null,
+                extraActionIcon = if (section == "PO") GvplIcons.DownloadCloud else null,
+                onExtraAction = if (section == "PO") ({ viewModel.seedSamplePurchaseOrders() }) else null,
+                onExportCsv = {
+                    val res = when (section) {
+                        "INDENT" -> PrintAndExportService.exportCsvAndShare(
+                            context, "GVPL_Purchase_Indents",
+                            listOf("Indent No", "Date", "Item Name", "UOM", "Qty", "Required By", "Status", "Remark"),
+                            filteredIndents.map { listOf(it.docNo, it.docDate, it.itemName, it.uom, "${it.orderQty}", it.deliveryDate, it.status, it.remark) }
+                        )
+                        "RFQ" -> PrintAndExportService.exportCsvAndShare(
+                            context, "GVPL_Purchase_RFQ",
+                            listOf("Enquiry No", "Date", "Supplier", "Item", "Unit", "Qty", "MOQ", "Price", "Lead Days", "Quot No", "Quot Date", "Feasible", "Status"),
+                            filteredRfqs.map { listOf(it.docNo, it.docDate, it.partyName, it.itemName, it.uom, "${it.orderQty}", "${it.moq}", "${it.rate}", "${it.leadTimeDays}", it.quotNo, it.quotDate, it.feasible, it.status) }
+                        )
+                        else -> PrintAndExportService.exportCsvAndShare(
+                            context, "GVPL_Purchase_Orders_$poStatusTab",
+                            listOf("PO No", "PO Date", "Party Name", "Item Name", "Order Qty", "Receive Qty", "Pending Qty", "Rate", "Net Payable", "Status"),
+                            expandedPoRows.map { r ->
+                                listOf(r.doc.docNo, r.doc.docDate, r.doc.partyName, r.line.itemName, "${r.line.qty}", "${r.line.receiveQty}", "${r.pendingQty}", "${r.line.rate}", "${r.doc.netAmount}", r.doc.status)
+                            }
+                        )
+                    }
+                    viewModel.showMessage(res.getOrElse { "Export failed" })
+                },
+                testTagPrefix = "purchase_${section.lowercase()}"
+            )
+        }
+
+        // Status Tabs per sub-module
+        item {
+            when (section) {
+                "INDENT" -> FilterChipStrip(
+                    options = listOf(
+                        "PENDING" to "Pending (${indents.count { it.status == "PENDING" }})",
+                        "COMPLETED" to "Completed (${indents.count { it.status == "COMPLETED" }})",
+                        "CLOSED" to "Closed (${indents.count { it.status == "CLOSED" }})"
+                    ),
+                    selectedKey = indentStatusTab,
+                    onSelect = {
+                        indentStatusTab = it
+                        selectedIndentIds = emptySet()
+                    },
+                    testTagPrefix = "indent_status"
+                )
+                "RFQ" -> FilterChipStrip(
+                    options = listOf(
+                        "PENDING" to "Pending (${rfqs.count { it.status == "PENDING" }})",
+                        "QUOTATION_RECEIVED" to "Quotation Received (${rfqs.count { it.status == "QUOTATION_RECEIVED" }})",
+                        "APPROVED" to "Approved (${rfqs.count { it.status == "APPROVED" }})",
+                        "COMPLETED" to "Completed (${rfqs.count { it.status == "COMPLETED" }})",
+                        "REJECTED" to "Rejected / Not Feasible (${rfqs.count { it.status == "REJECTED" || it.feasible.equals("No", true) }})"
+                    ),
+                    selectedKey = rfqStatusTab,
+                    onSelect = { rfqStatusTab = it },
+                    testTagPrefix = "rfq_status"
+                )
+                else -> FilterChipStrip(
+                    options = listOf(
+                        "PENDING" to "Pending (${pos.count { it.status == "PENDING" }})",
+                        "APPROVED" to "Approved (${pos.count { it.status == "APPROVED" }})",
+                        "COMPLETED" to "Completed (${pos.count { it.status == "COMPLETED" }})",
+                        "SHORT_CLOSE" to "Short Close (${pos.count { it.status == "SHORT_CLOSE" }})"
+                    ),
+                    selectedKey = poStatusTab,
+                    onSelect = { poStatusTab = it },
+                    testTagPrefix = "po_status"
+                )
+            }
+        }
+
+        // Bulk Indent Selection Bar (Pending tab only)
+        if (section == "INDENT" && indentStatusTab == "PENDING" && filteredIndents.isNotEmpty()) {
+            item {
+                GvplCard(contentPadding = PaddingValues(10.dp), backgroundColor = t.accentContainer, borderColor = t.accentBorder) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = selectedIndentIds.size == filteredIndents.size && filteredIndents.isNotEmpty(),
+                                onCheckedChange = { all ->
+                                    selectedIndentIds = if (all) filteredIndents.map { it.id }.toSet() else emptySet()
+                                },
+                                modifier = Modifier.testTag("indent_select_all_cb")
+                            )
+                            Text(
+                                text = "${selectedIndentIds.size} selected",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = t.accentPrimary
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { startConvertIndentsTo("RFQ") },
+                                enabled = selectedIndentIds.isNotEmpty(),
+                                modifier = Modifier.heightIn(min = 42.dp).testTag("indent_to_rfq_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.accentPrimary),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Create RFQ", style = MaterialTheme.typography.labelMedium, color = t.accentPrimary)
+                            }
+                            Button(
+                                onClick = { startConvertIndentsTo("PO") },
+                                enabled = selectedIndentIds.isNotEmpty(),
+                                modifier = Modifier.heightIn(min = 42.dp).testTag("indent_to_po_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Create PO", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Content List per Sub-Module
+        when (section) {
+            "INDENT" -> {
+                if (filteredIndents.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "No ${indentStatusTab.lowercase()} indents",
+                            subtitle = "Create an internal Purchase Indent and convert selected indents into RFQs or POs in 1 click.",
+                            actionLabel = "Add Indent",
+                            onAction = {
+                                editingIndent = PurchaseDocRecord(
+                                    docType = "INDENT",
+                                    docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "INDENT", fy),
+                                    docDate = today,
+                                    deliveryDate = today,
+                                    status = "PENDING"
+                                )
+                            }
+                        )
+                    }
+                } else {
+                    items(filteredIndents, key = { it.id }) { ind ->
+                        GvplCard(contentPadding = PaddingValues(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    if (indentStatusTab == "PENDING") {
+                                        Checkbox(
+                                            checked = ind.id in selectedIndentIds,
+                                            onCheckedChange = { ck ->
+                                                selectedIndentIds = if (ck) selectedIndentIds + ind.id else selectedIndentIds - ind.id
+                                            }
+                                        )
+                                    }
+                                    Column {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(ind.docNo, style = MonoCodeStyle, color = t.accentPrimary)
+                                            StatusBadge(ind.status)
+                                        }
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(ind.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                        Text("Date: ${GvplPurchaseCatalog.formatDateDmy(ind.docDate)} | Qty: ${ErpFormatters.qty(ind.orderQty)} ${ind.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                    }
+                                }
+                                Row {
+                                    IconButton(onClick = { editingIndent = ind }, modifier = Modifier.testTag("edit_indent_${ind.id}")) {
+                                        Icon(GvplIcons.EditPen, contentDescription = "Edit indent", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                    }
+                                    if (session.isAdmin) {
+                                        IconButton(onClick = { viewModel.deleteRecord("purchase_orders", ind.id, ind.docNo) }) {
+                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete indent", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            if (ind.remark.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                KeyValueLine("Remark", ind.remark)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (ind.status == "PENDING") {
+                                    OutlinedButton(
+                                        onClick = { viewModel.savePurchaseDoc(ind.copy(status = "CLOSED")) },
+                                        modifier = Modifier.heightIn(min = 40.dp),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text("Close Indent", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { viewModel.savePurchaseDoc(ind.copy(status = "PENDING")) },
+                                        modifier = Modifier.heightIn(min = 40.dp),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text("Reopen", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            "RFQ" -> {
+                if (filteredRfqs.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "No RFQs in ${rfqStatusTab.replace("_", " ").lowercase()}",
+                            subtitle = "Create a Purchase Enquiry, capture supplier quotations, approve, and convert to PO.",
+                            actionLabel = "Add Enquiry",
+                            onAction = {
+                                editingRfq = PurchaseDocRecord(
+                                    docType = "RFQ",
+                                    docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "RFQ", fy),
+                                    docDate = today,
+                                    status = "PENDING"
+                                )
+                            }
+                        )
+                    }
+                } else {
+                    items(filteredRfqs, key = { it.id }) { rfq ->
+                        GvplCard(contentPadding = PaddingValues(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(rfq.docNo, style = MonoCodeStyle, color = t.accentPrimary)
+                                        StatusBadge(rfq.status)
+                                        if (rfq.feasible.isNotBlank()) {
+                                            StatusBadge(
+                                                label = "Feasible: ${rfq.feasible}",
+                                                tone = if (rfq.feasible.equals("Yes", true)) BadgeTone.SUCCESS else BadgeTone.DANGER
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(rfq.partyName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                    Text(
+                                        text = "${rfq.itemName} | Enq Date: ${GvplPurchaseCatalog.formatDateDmy(rfq.docDate)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = t.textSecondary
+                                    )
+                                }
+                                Row {
+                                    IconButton(onClick = { editingRfq = rfq }, modifier = Modifier.testTag("edit_rfq_${rfq.id}")) {
+                                        Icon(GvplIcons.EditPen, contentDescription = "Edit RFQ", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                    }
+                                    if (session.isAdmin) {
+                                        IconButton(onClick = { viewModel.deleteRecord("purchase_orders", rfq.id, rfq.docNo) }) {
+                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete RFQ", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricPill("Qty", "${ErpFormatters.qty(rfq.orderQty)} ${rfq.uom}", t.textPrimary, Modifier.weight(1f))
+                                MetricPill("Price", if (rfq.rate > 0) ErpFormatters.inr(rfq.rate) else "Awaiting", t.accentPrimary, Modifier.weight(1f))
+                                MetricPill("MOQ / Lead", "${ErpFormatters.qty(rfq.moq)} / ${rfq.leadTimeDays}d", t.textSecondary, Modifier.weight(1f))
+                            }
+                            if (rfq.quotNo.isNotBlank() || rfq.quotRemark.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                KeyValueLine("Quotation", "${rfq.quotNo.ifBlank { "-" }} (${GvplPurchaseCatalog.formatDateDmy(rfq.quotDate)})")
+                                if (rfq.quotRemark.isNotBlank()) KeyValueLine("Quot. Remark", rfq.quotRemark)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (rfq.status in listOf("PENDING", "QUOTATION_RECEIVED")) {
+                                    OutlinedButton(
+                                        onClick = { quotationRfq = rfq },
+                                        modifier = Modifier.heightIn(min = 42.dp).testTag("record_quot_${rfq.id}"),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, t.accentPrimary)
+                                    ) {
+                                        Text("Record Quotation", style = MaterialTheme.typography.labelMedium, color = t.accentPrimary)
+                                    }
+                                }
+                                if (rfq.status == "QUOTATION_RECEIVED") {
+                                    Button(
+                                        onClick = { viewModel.savePurchaseDoc(rfq.copy(status = "APPROVED", feasible = "Yes")) },
+                                        modifier = Modifier.heightIn(min = 42.dp),
+                                        shape = RoundedCornerShape(6.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
+                                    ) {
+                                        Text("Approve", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.savePurchaseDoc(rfq.copy(status = "REJECTED", feasible = "No")) },
+                                        modifier = Modifier.heightIn(min = 42.dp),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, t.dangerInk)
+                                    ) {
+                                        Text("Reject", style = MaterialTheme.typography.labelMedium, color = t.dangerInk)
+                                    }
+                                }
+                                if (rfq.status == "APPROVED") {
+                                    Button(
+                                        onClick = { startConvertRfqToPo(rfq) },
+                                        modifier = Modifier.heightIn(min = 42.dp).testTag("rfq_to_po_${rfq.id}"),
+                                        shape = RoundedCornerShape(6.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                                    ) {
+                                        Text("Convert to PO", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                if (expandedPoRows.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "No Purchase Orders in ${poStatusTab.replace("_", " ").lowercase()}",
+                            subtitle = "Create a multi-item Purchase Order or tap 'Load Sample POs' to load PO/26-27/1 through PO/26-27/7.",
+                            actionLabel = "Add Purchase Order",
+                            onAction = {
+                                editingPo = PurchaseDocRecord(
+                                    docType = "PO",
+                                    docNo = GvplPurchaseCatalog.nextPurchaseDocNo(docs, "PO", fy),
+                                    docDate = today,
+                                    status = "PENDING"
+                                )
+                            }
+                        )
+                    }
+                } else {
+                    items(expandedPoRows, key = { it.key }) { row ->
+                        val doc = row.doc
+                        val line = row.line
+                        val matchedParty = parties.firstOrNull { it.companyName.equals(doc.partyName, ignoreCase = true) }
+                        GvplCard(contentPadding = PaddingValues(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(doc.docNo, style = MonoCodeStyle, color = t.accentPrimary)
+                                        StatusBadge(doc.status)
+                                        if (row.totalLines > 1) {
+                                            StatusBadge("Line ${row.lineIndex + 1}/${row.totalLines}", BadgeTone.NEUTRAL)
+                                        }
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(doc.partyName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                    Text(
+                                        text = line.itemName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = t.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "PO Date: ${GvplPurchaseCatalog.formatDateDmy(doc.docDate)}" +
+                                            if (line.materialGrade.isNotBlank()) " | ${line.materialGrade}" else "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = t.textSecondary
+                                    )
+                                }
+                                Row {
+                                    IconButton(
+                                        onClick = {
+                                            val html = PrintAndExportService.buildPurchaseOrderHtml(company, doc, matchedParty)
+                                            PrintAndExportService.printHtmlDocument(context, "GVPL_${doc.docNo.replace("/", "_")}", html)
+                                        },
+                                        modifier = Modifier.testTag("print_po_${row.key}")
+                                    ) {
+                                        Icon(GvplIcons.PrintDoc, contentDescription = "Print official PO PDF", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { editingPo = doc },
+                                        modifier = Modifier.testTag("edit_po_${row.key}")
+                                    ) {
+                                        Icon(GvplIcons.EditPen, contentDescription = "Edit PO", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                    }
+                                    if (session.isAdmin) {
+                                        IconButton(onClick = { viewModel.deleteRecord("purchase_orders", doc.id, doc.docNo) }) {
+                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete PO", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                MetricPill("Order", "${ErpFormatters.qty(line.qty)} ${line.uom}", t.textPrimary, Modifier.weight(1f))
+                                MetricPill("Received", ErpFormatters.qty(line.receiveQty), t.successInk, Modifier.weight(1f))
+                                MetricPill("Pending", ErpFormatters.qty(row.pendingQty), if (row.pendingQty > 0) t.warningInk else t.successInk, Modifier.weight(1f))
+                                MetricPill("PO Total", ErpFormatters.inr(doc.netAmount), t.accentPrimary, Modifier.weight(1.25f))
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            KeyValueLine(
+                                label = "Tax & Rate",
+                                value = "Rate ${ErpFormatters.inr(line.rate)} | " +
+                                    if (doc.igstPercent > 0) "IGST ${doc.igstPercent}%" else "CGST ${doc.cgstPercent}% + SGST ${doc.sgstPercent}%",
+                                isMono = true
+                            )
+                            if (doc.indentRefNo.isNotBlank()) {
+                                KeyValueLine("Indent / Enq. Ref", doc.indentRefNo, isMono = true)
+                            }
+                            val note = line.remark.ifBlank { doc.remark }
+                            if (note.isNotBlank()) {
+                                KeyValueLine("Notes", note)
+                            }
+                            val createdAudit = "${doc.createdByName.ifBlank { "GVPL" }} · ${GvplPurchaseCatalog.formatAuditTimestamp(doc.createdAt, doc.docDate)}"
+                            KeyValueLine("Created By/At", createdAudit)
+                            Spacer(Modifier.height(8.dp))
+                            HorizontalDivider(color = t.border)
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val html = PrintAndExportService.buildPurchaseOrderHtml(company, doc, matchedParty)
+                                        PrintAndExportService.printHtmlDocument(context, "GVPL_${doc.docNo.replace("/", "_")}", html)
+                                    },
+                                    modifier = Modifier.heightIn(min = 40.dp),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, t.accentPrimary)
+                                ) {
+                                    Icon(GvplIcons.PrintDoc, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Print PO PDF", style = MaterialTheme.typography.labelMedium, color = t.accentPrimary)
+                                }
+                                if (doc.status == "PENDING") {
+                                    Button(
+                                        onClick = { viewModel.savePurchaseDoc(doc.copy(status = "APPROVED")) },
+                                        modifier = Modifier.heightIn(min = 40.dp).testTag("approve_po_${row.key}"),
+                                        shape = RoundedCornerShape(6.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
+                                    ) {
+                                        Text("Approve PO", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                if (doc.status == "APPROVED") {
+                                    Button(
+                                        onClick = { receivePo = doc },
+                                        modifier = Modifier.heightIn(min = 40.dp).testTag("receive_po_${row.key}"),
+                                        shape = RoundedCornerShape(6.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                                    ) {
+                                        Text("Receive Qty", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.savePurchaseDoc(doc.copy(status = "SHORT_CLOSE")) },
+                                        modifier = Modifier.heightIn(min = 40.dp),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, t.dangerInk)
+                                    ) {
+                                        Text("Short Close", style = MaterialTheme.typography.labelMedium, color = t.dangerInk)
+                                    }
+                                }
+                                if (doc.status == "SHORT_CLOSE") {
+                                    OutlinedButton(
+                                        onClick = { viewModel.savePurchaseDoc(doc.copy(status = "APPROVED")) },
+                                        modifier = Modifier.heightIn(min = 40.dp),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text("Reopen PO", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Dialogs
+    editingIndent?.let { ind ->
+        PurchaseIndentDialog(
+            initial = ind,
+            itemsList = itemsList,
+            onDismiss = { editingIndent = null },
+            onSave = {
+                viewModel.savePurchaseDoc(it)
+                editingIndent = null
+            }
+        )
+    }
+
+    editingRfq?.let { rfq ->
+        PurchaseRfqFormDialog(
+            initial = rfq,
+            parties = parties,
+            itemsList = itemsList,
+            configMasters = configMasters,
+            onDismiss = {
+                editingRfq = null
+                conversionSourceDocs = emptyList()
+            },
+            onSave = { saved ->
+                viewModel.savePurchaseDoc(saved)
+                conversionSourceDocs.forEach { src ->
+                    viewModel.savePurchaseDoc(src.copy(status = "COMPLETED"))
+                }
+                conversionSourceDocs = emptyList()
+                selectedIndentIds = emptySet()
+                editingRfq = null
+                section = "RFQ"
+            }
+        )
+    }
+
+    quotationRfq?.let { rfq ->
+        RfqQuotationDialog(
+            doc = rfq,
+            todayStr = today,
+            onDismiss = { quotationRfq = null },
+            onSave = {
+                viewModel.savePurchaseDoc(it)
+                quotationRfq = null
+            }
+        )
+    }
+
+    editingPo?.let { po ->
+        PurchaseOrderFormDialog(
+            initial = po,
+            company = company,
+            parties = parties,
+            itemsList = itemsList,
+            configMasters = configMasters,
+            onQuickAddParty = { viewModel.saveParty(it) },
+            onDismiss = {
+                editingPo = null
+                conversionSourceDocs = emptyList()
+            },
+            onSave = { saved ->
+                viewModel.savePurchaseDoc(saved)
+                conversionSourceDocs.forEach { src ->
+                    viewModel.savePurchaseDoc(src.copy(status = "COMPLETED"))
+                }
+                conversionSourceDocs = emptyList()
+                selectedIndentIds = emptySet()
+                editingPo = null
+                section = "PO"
+            }
+        )
+    }
+
+    receivePo?.let { po ->
+        PoReceiveQtyDialog(
+            doc = po,
+            companyGstin = company.gstin,
+            onDismiss = { receivePo = null },
+            onSave = {
+                viewModel.savePurchaseDoc(it)
+                receivePo = null
+            }
+        )
+    }
+}
+
+private fun matchesSearch(doc: PurchaseDocRecord, query: String): Boolean {
+    val q = query.trim()
+    if (q.isBlank()) return true
+    return doc.docNo.contains(q, true) ||
+        doc.partyName.contains(q, true) ||
+        doc.itemName.contains(q, true) ||
+        doc.quotNo.contains(q, true) ||
+        doc.remark.contains(q, true)
+}

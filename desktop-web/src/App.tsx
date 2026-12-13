@@ -4,6 +4,9 @@ import {
   Bell,
   Boxes,
   Calculator,
+  ChevronDown,
+  ChevronRight,
+  CircleDot,
   ClipboardList,
   Download,
   Factory,
@@ -31,7 +34,10 @@ import { Modal, UpdateModal } from './components/UiPrimitives';
 import { DashboardView, SmartAlertsView, TeamChatView } from './views/DashboardAndChatViews';
 import { ConfigurationView } from './views/ConfigurationView';
 import { AccountMasterView } from './views/AccountMasterView';
-import { ItemMasterView, PurchaseView, StoreView, UserMasterView } from './views/MastersAndSupplyViews';
+import { ItemMasterView } from './views/ItemMasterView';
+import { UserMasterView } from './views/UserMasterView';
+import { PurchaseView } from './views/PurchaseView';
+import { StoreView } from './views/MastersAndSupplyViews';
 import { DispatchView, OutsourceView, ProductionView, QualityNdtView } from './views/ManufacturingAndQualityViews';
 import { AppSettingsView, EngineeringToolsView, OperationsLogView } from './views/OperationsToolsAndSettingsViews';
 import {
@@ -42,7 +48,14 @@ import {
   skipDesktopUpdate,
   type DesktopReleaseManifest,
 } from './lib/updater';
-import { ERP_CONSTANTS, NAV_ITEMS, type ErpDestination } from './types/erp';
+import {
+  ERP_CONSTANTS,
+  ITEM_MASTER_SECTIONS,
+  NAV_ITEMS,
+  PURCHASE_SECTIONS,
+  USER_MASTER_SECTIONS,
+  type ErpDestination,
+} from './types/erp';
 
 function navIcon(id: ErpDestination) {
   const cls = 'w-4 h-4 shrink-0';
@@ -73,6 +86,14 @@ const ErpWorkspaceShell: React.FC = () => {
     currentMember,
     destination,
     setDestination,
+    itemSubSection,
+    setItemSubSection,
+    userSubSection,
+    setUserSubSection,
+    purchaseSubSection,
+    setPurchaseSubSection,
+    canAccessModule,
+    isAdmin,
     financialYear,
     setFinancialYear,
     themeMode,
@@ -82,6 +103,7 @@ const ErpWorkspaceShell: React.FC = () => {
     members,
     parties,
     items,
+    purchaseDocs,
     prcOrders,
     toasts,
     notify,
@@ -93,6 +115,9 @@ const ErpWorkspaceShell: React.FC = () => {
   } = useErp();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [itemMenuExpanded, setItemMenuExpanded] = useState(false);
+  const [userMenuExpanded, setUserMenuExpanded] = useState(false);
+  const [purchaseMenuExpanded, setPurchaseMenuExpanded] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -163,16 +188,22 @@ const ErpWorkspaceShell: React.FC = () => {
       .filter((p) => p.prcNo.toLowerCase().includes(q) || p.productName.toLowerCase().includes(q))
       .slice(0, 5)
       .forEach((p) => hits.push({ title: `${p.prcNo} — ${p.productName}`, subtitle: `Stage: ${p.currentStage}`, dest: 'PRODUCTION' }));
+    purchaseDocs
+      .filter((p) => p.docNo.toLowerCase().includes(q) || p.partyName.toLowerCase().includes(q) || p.itemName.toLowerCase().includes(q))
+      .slice(0, 5)
+      .forEach((p) => hits.push({ title: `${p.docNo} — ${p.partyName || p.itemName}`, subtitle: `${p.docType} • ${p.status}`, dest: 'PURCHASE' }));
     return hits;
-  }, [searchQuery, parties, items, prcOrders]);
+  }, [searchQuery, parties, items, prcOrders, purchaseDocs]);
 
   if (accessStatus !== 'ACTIVE') {
     return <AuthGate />;
   }
 
-  const groups = Array.from(new Set(NAV_ITEMS.map((n) => n.group)));
+  const visibleNavItems = NAV_ITEMS.filter((n) => canAccessModule(n.id));
+  const groups = Array.from(new Set(visibleNavItems.map((n) => n.group)));
   const currentNav = NAV_ITEMS.find((n) => n.id === destination);
   const onlineCount = members.filter((m) => m.active && m.online).length;
+  const pendingApprovalCount = isAdmin ? members.filter((m) => !m.active || m.role === 'pending').length : 0;
 
   return (
     <div className="h-screen flex overflow-hidden bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]">
@@ -200,33 +231,154 @@ const ErpWorkspaceShell: React.FC = () => {
                   {grp}
                 </div>
               )}
-              {NAV_ITEMS.filter((n) => n.group === grp).map((item) => {
+              {visibleNavItems.filter((n) => n.group === grp).map((item) => {
                 const active = destination === item.id;
+                const isItemMaster = item.id === 'ITEM_MASTER';
+                const isUserMaster = item.id === 'USER_MASTER';
+                const isPurchase = item.id === 'PURCHASE';
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    title={item.title}
-                    onClick={() => setDestination(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition ${
-                      active
-                        ? 'bg-[var(--gvpl-accent)] text-white shadow-sm'
-                        : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)] hover:text-[var(--gvpl-text)]'
-                    }`}
-                  >
-                    {navIcon(item.id)}
-                    {sidebarOpen && <span className="truncate flex-1 text-left">{item.title}</span>}
-                    {sidebarOpen && item.id === 'TEAM_CHAT' && unreadChatCount > 0 && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-600 text-white">
-                        {unreadChatCount > 99 ? '99+' : unreadChatCount}
-                      </span>
+                  <div key={item.id} className="space-y-0.5">
+                    <button
+                      type="button"
+                      title={item.title}
+                      onClick={() => {
+                        if (isItemMaster) {
+                          if (destination === 'ITEM_MASTER') {
+                            setItemMenuExpanded((prev) => !prev);
+                          } else {
+                            setDestination('ITEM_MASTER');
+                            setItemMenuExpanded(true);
+                          }
+                        } else if (isUserMaster) {
+                          if (destination === 'USER_MASTER') {
+                            setUserMenuExpanded((prev) => !prev);
+                          } else {
+                            setDestination('USER_MASTER');
+                            setUserMenuExpanded(true);
+                          }
+                        } else if (isPurchase) {
+                          if (destination === 'PURCHASE') {
+                            setPurchaseMenuExpanded((prev) => !prev);
+                          } else {
+                            setDestination('PURCHASE');
+                            setPurchaseMenuExpanded(true);
+                          }
+                        } else {
+                          setDestination(item.id);
+                        }
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition ${
+                        active
+                          ? 'bg-[var(--gvpl-accent)] text-white shadow-sm'
+                          : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)] hover:text-[var(--gvpl-text)]'
+                      }`}
+                    >
+                      {navIcon(item.id)}
+                      {sidebarOpen && <span className="truncate flex-1 text-left">{item.title}</span>}
+                      {sidebarOpen && isUserMaster && pendingApprovalCount > 0 && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-500 text-white">
+                          {pendingApprovalCount}
+                        </span>
+                      )}
+                      {sidebarOpen && isItemMaster && (
+                        itemMenuExpanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-80" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                      )}
+                      {sidebarOpen && isUserMaster && (
+                        userMenuExpanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-80" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                      )}
+                      {sidebarOpen && isPurchase && (
+                        purchaseMenuExpanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-80" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                      )}
+                      {sidebarOpen && item.id === 'TEAM_CHAT' && unreadChatCount > 0 && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-600 text-white">
+                          {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                        </span>
+                      )}
+                      {sidebarOpen && item.id === 'ALERTS_CENTER' && smartAlerts.length > 0 && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-500 text-white">
+                          {smartAlerts.length}
+                        </span>
+                      )}
+                    </button>
+
+                    {sidebarOpen && isItemMaster && itemMenuExpanded && (
+                      <div className="ml-2 pl-2 border-l border-[var(--gvpl-border)] space-y-0.5 py-0.5">
+                        {ITEM_MASTER_SECTIONS.map((sec) => {
+                          const subActive = destination === 'ITEM_MASTER' && itemSubSection === sec.id;
+                          return (
+                            <button
+                              key={sec.id}
+                              type="button"
+                              onClick={() => {
+                                setDestination('ITEM_MASTER');
+                                setItemSubSection(sec.id);
+                              }}
+                              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-[11px] transition ${
+                                subActive
+                                  ? 'bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] font-bold'
+                                  : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)] hover:text-[var(--gvpl-text)] font-medium'
+                              }`}
+                            >
+                              <CircleDot className={`w-3 h-3 shrink-0 ${subActive ? 'text-[var(--gvpl-accent)]' : 'opacity-50'}`} />
+                              <span className="truncate text-left">{sec.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     )}
-                    {sidebarOpen && item.id === 'ALERTS_CENTER' && smartAlerts.length > 0 && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-500 text-white">
-                        {smartAlerts.length}
-                      </span>
+
+                    {sidebarOpen && isUserMaster && userMenuExpanded && (
+                      <div className="ml-2 pl-2 border-l border-[var(--gvpl-border)] space-y-0.5 py-0.5">
+                        {USER_MASTER_SECTIONS.map((sec) => {
+                          const subActive = destination === 'USER_MASTER' && userSubSection === sec.id;
+                          return (
+                            <button
+                              key={sec.id}
+                              type="button"
+                              onClick={() => {
+                                setDestination('USER_MASTER');
+                                setUserSubSection(sec.id);
+                              }}
+                              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-[11px] transition ${
+                                subActive
+                                  ? 'bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] font-bold'
+                                  : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)] hover:text-[var(--gvpl-text)] font-medium'
+                              }`}
+                            >
+                              <CircleDot className={`w-3 h-3 shrink-0 ${subActive ? 'text-[var(--gvpl-accent)]' : 'opacity-50'}`} />
+                              <span className="truncate text-left">{sec.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     )}
-                  </button>
+
+                    {sidebarOpen && isPurchase && purchaseMenuExpanded && (
+                      <div className="ml-2 pl-2 border-l border-[var(--gvpl-border)] space-y-0.5 py-0.5">
+                        {PURCHASE_SECTIONS.map((sec) => {
+                          const subActive = destination === 'PURCHASE' && purchaseSubSection === sec.id;
+                          return (
+                            <button
+                              key={sec.id}
+                              type="button"
+                              onClick={() => {
+                                setDestination('PURCHASE');
+                                setPurchaseSubSection(sec.id);
+                              }}
+                              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-[11px] transition ${
+                                subActive
+                                  ? 'bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] font-bold'
+                                  : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)] hover:text-[var(--gvpl-text)] font-medium'
+                              }`}
+                            >
+                              <CircleDot className={`w-3 h-3 shrink-0 ${subActive ? 'text-[var(--gvpl-accent)]' : 'opacity-50'}`} />
+                              <span className="truncate text-left">{sec.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -260,7 +412,15 @@ const ErpWorkspaceShell: React.FC = () => {
               <Menu className="w-4 h-4" />
             </button>
             <div className="min-w-0">
-              <h1 className="text-sm font-bold text-[var(--gvpl-text)] truncate">{currentNav?.title || 'GVPL Nexus ERP'}</h1>
+              <h1 className="text-sm font-bold text-[var(--gvpl-text)] truncate">
+                {destination === 'ITEM_MASTER'
+                  ? `Item Master — ${ITEM_MASTER_SECTIONS.find((s) => s.id === itemSubSection)?.shortLabel || 'Finish Goods'}`
+                  : destination === 'USER_MASTER'
+                  ? `User Master — ${USER_MASTER_SECTIONS.find((s) => s.id === userSubSection)?.shortLabel || 'User Master'}`
+                  : destination === 'PURCHASE'
+                  ? PURCHASE_SECTIONS.find((s) => s.id === purchaseSubSection)?.shortLabel || 'Purchase Order'
+                  : currentNav?.title || 'GVPL Nexus ERP'}
+              </h1>
               <div className="text-[11px] text-[var(--gvpl-text-meta)] flex items-center gap-2">
                 <span className="inline-flex items-center gap-1">
                   <span

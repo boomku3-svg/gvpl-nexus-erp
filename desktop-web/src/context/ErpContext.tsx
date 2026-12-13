@@ -23,6 +23,7 @@ import {
   type EmployeeRecord,
   type ErpDestination,
   type ErpSmartAlert,
+  type ItemMasterSection,
   type ItemRecord,
   type MachineDowntimeRecord,
   type OutsourceChallanRecord,
@@ -30,11 +31,13 @@ import {
   type PrcRecord,
   type ProcessLogRecord,
   type PurchaseDocRecord,
+  type PurchaseSection,
   type QcRecord,
   type ShiftAttendanceRecord,
   type StoreTxnRecord,
   type TeamMessageRecord,
   type ThemeMode,
+  type UserMasterSection,
   type WorkspaceMember,
   type WorkspaceMeta,
 } from '../types/erp';
@@ -47,7 +50,15 @@ import {
   type FirebaseHandles,
   type FirebaseWebConfig,
 } from '../lib/firebase';
-import { authenticConfigDefaults, authenticGvplParties, DEFAULT_COMPANY_INFO } from '../data/gvplCatalogs';
+import { authenticConfigDefaults, authenticGvplParties, authenticItemMasterDefaults, DEFAULT_COMPANY_INFO } from '../data/gvplCatalogs';
+import {
+  authenticUserMasterDefaults,
+  canAccessDestination,
+  hasPermission,
+  summarizeModulePermissions,
+  type PermissionAction,
+} from '../data/userMasterCatalog';
+import { authenticGvplSamplePurchaseOrders } from '../data/purchaseCatalog';
 import { nowDisplayTime, slugId } from '../lib/csv';
 
 export type AccessStatus = 'CONFIG_REQUIRED' | 'SIGNED_OUT' | 'LOADING' | 'PENDING_APPROVAL' | 'ACTIVE';
@@ -67,6 +78,8 @@ interface ErpContextValue {
   currentMember: WorkspaceMember | null;
   isAdmin: boolean;
   canWrite: boolean;
+  canAccess: (permKey: string, action?: PermissionAction) => boolean;
+  canAccessModule: (dest: ErpDestination) => boolean;
   authError: string | null;
   signIn: () => Promise<void>;
   signOutUser: () => Promise<void>;
@@ -75,6 +88,14 @@ interface ErpContextValue {
   // Navigation & Theme
   destination: ErpDestination;
   setDestination: (d: ErpDestination) => void;
+  itemSubSection: ItemMasterSection;
+  setItemSubSection: (s: ItemMasterSection) => void;
+  userSubSection: UserMasterSection;
+  setUserSubSection: (s: UserMasterSection) => void;
+  purchaseSubSection: PurchaseSection;
+  setPurchaseSubSection: (s: PurchaseSection) => void;
+  permissionTargetKey: string;
+  setPermissionTargetKey: (key: string) => void;
   financialYear: string;
   setFinancialYear: (fy: string) => void;
   themeMode: ThemeMode;
@@ -125,10 +146,17 @@ interface ErpContextValue {
   ) => Promise<void>;
   deleteRecord: (collectionName: string, id: string, moduleLabel: string, docRef: string) => Promise<void>;
   approveOrUpdateMember: (member: WorkspaceMember, role: WorkspaceMember['role'], active: boolean, permissions?: Record<string, string>) => Promise<void>;
+  saveUserPermissions: (
+    target: { employee?: EmployeeRecord | null; member?: WorkspaceMember | null },
+    permissions: Record<string, string>
+  ) => Promise<void>;
   sendTeamMessage: (channel: TeamMessageRecord['channel'], text: string, recipientUid?: string, recipientName?: string, priority?: 'NORMAL' | 'URGENT') => Promise<{ ok: boolean; error?: string }>;
   deleteTeamMessage: (id: string) => Promise<void>;
   seedConfigDefaults: () => Promise<number>;
   seedAccountDefaults: () => Promise<number>;
+  seedItemMasterDefaults: () => Promise<number>;
+  seedUserMasterDefaults: () => Promise<number>;
+  seedSamplePurchaseOrders: () => Promise<number>;
 }
 
 const ErpContext = createContext<ErpContextValue | null>(null);
@@ -163,13 +191,15 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
   [FIRESTORE_COLLECTIONS.ITEMS]: new Set([
     'itemType', 'itemCode', 'itemName', 'category', 'groupName', 'materialGrade', 'uom', 'hsnCode',
     'gstPercent', 'price', 'weightKg', 'minStockQty', 'stockQty', 'wipQty', 'demandQty', 'poQty',
-    'pendingQcQty', 'mfgStatus', 'makeBrand', 'packingType', 'bomSummary', 'remark',
+    'pendingQcQty', 'mfgStatus', 'makeBrand', 'packingType', 'customerName', 'enquiryStatus', 'imageThumb',
+    'bomSummary', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.PURCHASE_ORDERS]: new Set([
-    'docType', 'docNo', 'docDate', 'deliveryDate', 'partyName', 'gstin', 'refNo', 'itemName', 'uom',
-    'orderQty', 'receiveQty', 'pendingQty', 'rate', 'discount', 'cgstPercent', 'sgstPercent',
-    'igstPercent', 'tcsAmount', 'tdsAmount', 'roundOff', 'subTotal', 'netAmount', 'leadTimeDays',
-    'moq', 'status', 'lineItemsText', 'remark',
+    'docType', 'docNo', 'docDate', 'deliveryDate', 'partyName', 'gstin', 'refNo', 'refDate', 'indentRefNo',
+    'deliveryAddress', 'deliveryPincode', 'itemName', 'uom', 'orderQty', 'receiveQty', 'pendingQty', 'rate',
+    'discount', 'cgstPercent', 'sgstPercent', 'igstPercent', 'tcsPercent', 'tcsAmount', 'tdsPercent', 'tdsAmount',
+    'roundOff', 'subTotal', 'netAmount', 'leadTimeDays', 'moq', 'quotNo', 'quotDate', 'feasible', 'quotRemark',
+    'termsText', 'status', 'lineItemsText', 'remark', 'createdByName', 'updatedByName',
   ]),
   [FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS]: new Set([
     'txnType', 'docNo', 'txnDate', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'itemName',
@@ -216,7 +246,7 @@ function sanitizePayloadForCollection(collectionName: string, raw: Record<string
   const allowed = COLLECTION_ALLOWED_KEYS[collectionName];
   const out: Record<string, unknown> = {};
   Object.entries(raw).forEach(([key, value]) => {
-    if (key === 'id' || key === 'createdAt' || key === 'updatedAt' || key === 'createdBy' || key === 'memberUids' || key === 'createdAtMillis') {
+    if (key === 'id' || key === 'createdAt' || key === 'updatedAt' || key === 'createdBy' || key === 'memberUids' || key === 'createdAtMillis' || key === 'updatedAtMillis') {
       return;
     }
     if (allowed && !allowed.has(key)) return;
@@ -290,6 +320,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [destination, setDestination] = useState<ErpDestination>('DASHBOARD');
+  const [itemSubSection, setItemSubSection] = useState<ItemMasterSection>('FINISH_GOODS');
+  const [userSubSection, setUserSubSection] = useState<UserMasterSection>('USER_MASTER');
+  const [purchaseSubSection, setPurchaseSubSection] = useState<PurchaseSection>('PURCHASE_ORDER');
+  const [permissionTargetKey, setPermissionTargetKey] = useState<string>('');
   const [financialYear, setFinancialYear] = useState<string>(initialPrefs.financialYear);
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialPrefs.themeMode);
   const [accentPalette, setAccentPalette] = useState<AccentPalette>(initialPrefs.accentPalette);
@@ -569,11 +603,38 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
       );
 
-      bindCollection<ConfigMasterRecord>(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, setConfigMasters);
+      bindCollection<ConfigMasterRecord>(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, setConfigMasters, (id, data) => {
+        const cTs = data.createdAt as { toMillis?: () => number } | null | undefined;
+        const uTs = data.updatedAt as { toMillis?: () => number } | null | undefined;
+        return {
+          id,
+          ...(data as Omit<ConfigMasterRecord, 'id'>),
+          createdAtMillis: typeof cTs?.toMillis === 'function' ? cTs.toMillis() : undefined,
+          updatedAtMillis: typeof uTs?.toMillis === 'function' ? uTs.toMillis() : undefined,
+        };
+      });
       bindCollection<EmployeeRecord>(FIRESTORE_COLLECTIONS.EMPLOYEES, setEmployees);
       bindCollection<PartyRecord>(FIRESTORE_COLLECTIONS.PARTIES, setParties);
-      bindCollection<ItemRecord>(FIRESTORE_COLLECTIONS.ITEMS, setItems);
-      bindCollection<PurchaseDocRecord>(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, setPurchaseDocs);
+      bindCollection<ItemRecord>(FIRESTORE_COLLECTIONS.ITEMS, setItems, (id, data) => {
+        const cTs = data.createdAt as { toMillis?: () => number } | null | undefined;
+        const uTs = data.updatedAt as { toMillis?: () => number } | null | undefined;
+        return {
+          id,
+          ...(data as Omit<ItemRecord, 'id'>),
+          createdAtMillis: typeof cTs?.toMillis === 'function' ? cTs.toMillis() : undefined,
+          updatedAtMillis: typeof uTs?.toMillis === 'function' ? uTs.toMillis() : undefined,
+        };
+      });
+      bindCollection<PurchaseDocRecord>(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, setPurchaseDocs, (id, data) => {
+        const cTs = data.createdAt as { toMillis?: () => number } | null | undefined;
+        const uTs = data.updatedAt as { toMillis?: () => number } | null | undefined;
+        return {
+          id,
+          ...(data as Omit<PurchaseDocRecord, 'id'>),
+          createdAtMillis: typeof cTs?.toMillis === 'function' ? cTs.toMillis() : undefined,
+          updatedAtMillis: typeof uTs?.toMillis === 'function' ? uTs.toMillis() : undefined,
+        };
+      });
       bindCollection<StoreTxnRecord>(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, setStoreTxns);
       bindCollection<PrcRecord>(FIRESTORE_COLLECTIONS.PRCS, setPrcOrders);
       bindCollection<ProcessLogRecord>(FIRESTORE_COLLECTIONS.PROCESS_LOGS, setProcessLogs);
@@ -654,6 +715,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isAdmin) return true;
     return Boolean(currentMember?.active && ['manager', 'staff', 'operator', 'qc'].includes(currentMember.role));
   }, [isAdmin, currentMember]);
+
+  const canAccess = (permKey: string, action: PermissionAction = 'R') =>
+    hasPermission(currentMember, isAdmin, permKey, action);
+
+  const canAccessModule = (dest: ErpDestination) =>
+    canAccessDestination(currentMember, isAdmin, dest);
 
   const activeMemberUids = useMemo(() => {
     const set = new Set<string>();
@@ -935,6 +1002,78 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const saveUserPermissions = async (
+    target: { employee?: EmployeeRecord | null; member?: WorkspaceMember | null },
+    permissions: Record<string, string>
+  ) => {
+    if (!handles || !user) {
+      const msg = 'Not connected to GVPL Cloud. Please sign in and retry.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    if (!isAdmin) {
+      const msg = 'Only GVPL Workspace Administrators can modify user permissions.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    try {
+      const normalized = summarizeModulePermissions(permissions);
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      const emp = target.employee || null;
+      let linkedMember = target.member || null;
+
+      if (!linkedMember && emp) {
+        if (emp.linkedUid) {
+          linkedMember = members.find((m) => m.uid === emp.linkedUid || m.id === emp.linkedUid) || null;
+        }
+        if (!linkedMember && emp.email && emp.email.trim()) {
+          const emailLower = emp.email.trim().toLowerCase();
+          linkedMember = members.find((m) => m.email?.toLowerCase() === emailLower) || null;
+        }
+      }
+
+      if (emp) {
+        const empRef = doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.EMPLOYEES), emp.id);
+        await updateDoc(empRef, {
+          permissions: normalized,
+          ...(linkedMember && emp.linkedUid !== linkedMember.uid ? { linkedUid: linkedMember.uid } : {}),
+          memberUids: membersList,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (linkedMember) {
+        const memRef = doc(
+          handles.db,
+          'workspaces',
+          ERP_CONSTANTS.WORKSPACE_ID,
+          FIRESTORE_COLLECTIONS.MEMBERS,
+          linkedMember.id
+        );
+        await updateDoc(memRef, {
+          permissions: normalized,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const label = emp?.name || linkedMember?.displayName || linkedMember?.email || 'User';
+      const syncNote = emp && linkedMember ? ' & synced to Google Sign-In account' : '';
+      await writeAudit(
+        handles.db,
+        user,
+        'User Permission',
+        'APPROVE',
+        emp?.empCode || linkedMember?.email || label,
+        `Saved granular permissions for ${label}${syncNote}`
+      );
+      notify(`Saved permissions for ${label}${syncNote}.`, 'success');
+    } catch (err) {
+      const msg = formatCloudError(err, 'Failed to save user permissions.');
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+  };
+
   const sendTeamMessage = async (
     channel: TeamMessageRecord['channel'],
     text: string,
@@ -1059,6 +1198,109 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const seedItemMasterDefaults = async (): Promise<number> => {
+    if (!handles || !user || !canWrite) return 0;
+    try {
+      const defaults = authenticItemMasterDefaults();
+      const existingKeys = new Set(configMasters.map((c) => `${c.masterType}::${c.name.toLowerCase()}`));
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      let added = 0;
+      for (const item of defaults) {
+        const k = `${item.masterType}::${item.name.toLowerCase()}`;
+        if (!existingKeys.has(k)) {
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS), slugId('itm')), {
+            ...item,
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added++;
+        }
+      }
+      if (added > 0) {
+        notify(`Loaded ${added} GVPL Item Master defaults (Categories, ASTM Grades & Scrap Groups).`, 'success');
+      } else {
+        notify('All GVPL Item Master defaults are already loaded.', 'info');
+      }
+      return added;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load Item Master defaults.';
+      notify(msg, 'error');
+      return 0;
+    }
+  };
+
+  const seedUserMasterDefaults = async (): Promise<number> => {
+    if (!handles || !user || !isAdmin) {
+      if (!isAdmin) notify('Only GVPL Administrators can load HR Master defaults.', 'error');
+      return 0;
+    }
+    try {
+      const defaults = authenticUserMasterDefaults();
+      const existingKeys = new Set(configMasters.map((c) => `${c.masterType}::${c.name.toLowerCase()}`));
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      let added = 0;
+      for (const item of defaults) {
+        const k = `${item.masterType}::${item.name.toLowerCase()}`;
+        if (!existingKeys.has(k)) {
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS), slugId('usr')), {
+            ...item,
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added++;
+        }
+      }
+      if (added > 0) {
+        notify(`Loaded ${added} GVPL User Master defaults (Categories, Departments, Designations & Shifts).`, 'success');
+      } else {
+        notify('All GVPL User Master defaults are already loaded.', 'info');
+      }
+      return added;
+    } catch (err) {
+      const msg = formatCloudError(err, 'Failed to load User Master defaults.');
+      notify(msg, 'error');
+      return 0;
+    }
+  };
+
+  const seedSamplePurchaseOrders = async (): Promise<number> => {
+    if (!handles || !user || !canWrite) return 0;
+    try {
+      const samples = authenticGvplSamplePurchaseOrders();
+      const existingNos = new Set(purchaseDocs.map((p) => `${p.docType}::${p.docNo.trim().toUpperCase()}`));
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      let added = 0;
+      for (const po of samples) {
+        const key = `${po.docType}::${po.docNo.trim().toUpperCase()}`;
+        if (!existingNos.has(key)) {
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.PURCHASE_ORDERS), slugId('po')), {
+            ...po,
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added++;
+        }
+      }
+      if (added > 0) {
+        await writeAudit(handles.db, user, 'Purchase Order', 'CREATE', 'GVPL Samples', `Loaded ${added} sample GVPL Purchase Orders`);
+        notify(`Loaded ${added} GVPL sample Purchase Orders (PO/26-27/1 to 7) to cloud.`, 'success');
+      } else {
+        notify('All 7 GVPL sample Purchase Orders are already loaded.', 'info');
+      }
+      return added;
+    } catch (err) {
+      const msg = formatCloudError(err, 'Failed to load sample Purchase Orders.');
+      notify(msg, 'error');
+      return 0;
+    }
+  };
+
   const smartAlerts = useMemo<ErpSmartAlert[]>(() => {
     const alerts: ErpSmartAlert[] = [];
     const pendingApprovals = members.filter((m) => !m.active || m.role === 'pending');
@@ -1126,12 +1368,22 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     currentMember,
     isAdmin,
     canWrite,
+    canAccess,
+    canAccessModule,
     authError,
     signIn,
     signOutUser,
     refreshAccess,
     destination,
     setDestination,
+    itemSubSection,
+    setItemSubSection,
+    userSubSection,
+    setUserSubSection,
+    purchaseSubSection,
+    setPurchaseSubSection,
+    permissionTargetKey,
+    setPermissionTargetKey,
     financialYear,
     setFinancialYear,
     themeMode,
@@ -1170,10 +1422,14 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveRecord,
     deleteRecord,
     approveOrUpdateMember,
+    saveUserPermissions,
     sendTeamMessage,
     deleteTeamMessage,
     seedConfigDefaults,
     seedAccountDefaults,
+    seedItemMasterDefaults,
+    seedUserMasterDefaults,
+    seedSamplePurchaseOrders,
   };
 
   return <ErpContext.Provider value={value}>{children}</ErpContext.Provider>;

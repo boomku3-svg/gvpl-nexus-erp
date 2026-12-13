@@ -19,6 +19,7 @@ import com.example.data.ErpConstants
 import com.example.data.ErpDestination
 import com.example.data.ErpRepository
 import com.example.data.ErpSmartAlert
+import com.example.data.GvplUserCatalog
 import com.example.data.ItemRecord
 import com.example.data.MachineDowntimeRecord
 import com.example.data.OutsourceChallanRecord
@@ -600,10 +601,79 @@ class ErpViewModel(
             )
             repository.saveDocument("employees", emp.id.ifBlank { null }, { u, m -> emp.toCreateMap(u, m) }, updates)
                 .fold(
-                    onSuccess = { showMessage("Saved employee ${emp.empCode} — ${emp.name}") },
+                    onSuccess = {
+                        showMessage("Saved employee ${emp.empCode} — ${emp.name}")
+                        repository.recordAuditLog("User Master", if (emp.id.isBlank()) "CREATE" else "UPDATE", emp.empCode, "Saved employee ${emp.name}")
+                    },
                     onFailure = { showMessage("Employee save failed: ${it.localizedMessage}") }
                 )
         }
+    }
+
+    fun toggleEmployeeActive(emp: EmployeeRecord) {
+        if (emp.id.isBlank()) return
+        saveEmployee(emp.copy(active = !emp.active))
+    }
+
+    fun seedUserMasterDefaults() {
+        viewModelScope.launch {
+            _isSeeding.value = true
+            val res = repository.seedUserMasterDefaults()
+            _isSeeding.value = false
+            res.fold(
+                onSuccess = { count ->
+                    if (count > 0) {
+                        showMessage("Loaded $count GVPL User Master defaults (Categories, Departments, Designations & Shifts).")
+                        repository.recordAuditLog("User Master", "SETTINGS", "GVPL Defaults", "Added $count User Master HR defaults")
+                    } else {
+                        showMessage("All GVPL User Master defaults are already loaded.")
+                    }
+                },
+                onFailure = { showMessage("User Master defaults failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun saveGranularPermissions(
+        emp: EmployeeRecord?,
+        member: WorkspaceMember?,
+        permissions: Map<String, String>
+    ) {
+        viewModelScope.launch {
+            val allMembers = members.value
+            val resolvedMember = member ?: emp?.let { e ->
+                allMembers.firstOrNull { m ->
+                    (e.linkedUid.isNotBlank() && (m.uid == e.linkedUid || m.id == e.linkedUid)) ||
+                        (e.email.isNotBlank() && m.email.equals(e.email.trim(), ignoreCase = true))
+                }
+            }
+            val label = emp?.name?.ifBlank { resolvedMember?.displayName } ?: resolvedMember?.displayName ?: "User"
+            repository.saveUserPermissions(
+                employeeId = emp?.id?.ifBlank { null },
+                memberUid = resolvedMember?.uid?.ifBlank { resolvedMember.id },
+                permissions = permissions
+            ).fold(
+                onSuccess = {
+                    val syncNote = if (emp != null && resolvedMember != null) " & synced to Google Sign-In" else ""
+                    showMessage("Saved permissions for $label$syncNote.")
+                    repository.recordAuditLog("User Permission", "APPROVE", emp?.empCode ?: resolvedMember?.email ?: label, "Updated granular permissions for $label")
+                },
+                onFailure = { showMessage("Permission save failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun copyPermissions(
+        fromPermissions: Map<String, String>,
+        toEmp: EmployeeRecord?,
+        toMember: WorkspaceMember?
+    ) {
+        saveGranularPermissions(toEmp, toMember, fromPermissions)
+    }
+
+    fun canAccess(permKey: String, action: Char = 'R'): Boolean {
+        val s = _session.value
+        return GvplUserCatalog.hasPermission(s.member, s.isAdmin, permKey, action)
     }
 
     fun updateMemberAccess(
@@ -782,6 +852,8 @@ class ErpViewModel(
                 "itemName" to item.itemName,
                 "category" to item.category,
                 "groupName" to item.groupName,
+                "customerName" to item.customerName,
+                "enquiryStatus" to item.enquiryStatus.ifBlank { "EXISTING" },
                 "materialGrade" to item.materialGrade,
                 "uom" to item.uom,
                 "hsnCode" to item.hsnCode,
@@ -798,24 +870,94 @@ class ErpViewModel(
                 "makeBrand" to item.makeBrand,
                 "packingType" to item.packingType,
                 "bomSummary" to item.bomSummary,
+                "imageThumb" to item.imageThumb,
                 "remark" to item.remark
             )
+            val isNew = item.id.isBlank()
             repository.saveDocument("items", item.id.ifBlank { null }, { u, m -> item.toCreateMap(u, m) }, updates)
                 .fold(
-                    onSuccess = { showMessage("Saved item: ${item.itemName}") },
+                    onSuccess = {
+                        showMessage("Saved ${item.itemType.replace("_", " ").lowercase()}: ${item.itemName}")
+                        repository.recordAuditLog(
+                            module = "Item Master",
+                            action = if (isNew) "CREATE" else "UPDATE",
+                            docRef = item.itemCode.ifBlank { item.itemType },
+                            summary = "${if (isNew) "Added" else "Updated"} ${item.itemName}"
+                        )
+                    },
                     onFailure = { showMessage("Item save failed: ${it.localizedMessage}") }
                 )
         }
     }
 
+    fun seedItemMasterDefaults() {
+        viewModelScope.launch {
+            _isSeeding.value = true
+            val res = repository.seedItemMasterDefaults()
+            _isSeeding.value = false
+            res.fold(
+                onSuccess = { count ->
+                    if (count > 0) {
+                        showMessage("Loaded $count authentic GVPL Item Master defaults (Categories, ASTM Grades & Scrap Groups).")
+                        repository.recordAuditLog("Item Master", "SETTINGS", "GVPL Defaults", "Loaded $count Item Master defaults")
+                    } else {
+                        showMessage("All authentic GVPL Item Master defaults are already present.")
+                    }
+                },
+                onFailure = { showMessage("Item defaults load failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
     fun savePurchaseDoc(doc: PurchaseDocRecord) {
         viewModelScope.launch {
-            val subTotal = (doc.orderQty * doc.rate) - doc.discount
-            val taxPct = doc.cgstPercent + doc.sgstPercent + doc.igstPercent
-            val taxAmt = subTotal * (taxPct / 100.0)
-            val net = subTotal + taxAmt + doc.tcsAmount - doc.tdsAmount + doc.roundOff
-            val pending = (doc.orderQty - doc.receiveQty).coerceAtLeast(0.0)
-            val computed = doc.copy(subTotal = subTotal, netAmount = net, pendingQty = pending)
+            val actorName = _session.value.member?.displayName?.ifBlank { "GVPL" } ?: "GVPL"
+            val hasMultiLines = doc.lineItemsText.trim().startsWith("[")
+            val computed = if (hasMultiLines) {
+                val lines = com.example.data.GvplPurchaseCatalog.parsePurchaseLineItems(doc)
+                val isInterstate = com.example.data.GvplPurchaseCatalog.isInterstateTransaction(
+                    companyInfo.value.gstin,
+                    doc.gstin
+                )
+                val totals = com.example.data.GvplPurchaseCatalog.calculatePurchaseTotals(
+                    lines = lines,
+                    isInterstate = isInterstate,
+                    tcsPercent = doc.tcsPercent,
+                    tdsPercent = doc.tdsPercent
+                )
+                doc.copy(
+                    itemName = doc.itemName.ifBlank { com.example.data.GvplPurchaseCatalog.summarizeLineItemName(lines) },
+                    uom = doc.uom.ifBlank { lines.firstOrNull()?.uom ?: "NOS" },
+                    orderQty = totals.totalQty,
+                    receiveQty = totals.totalReceiveQty,
+                    pendingQty = totals.totalPendingQty,
+                    rate = lines.firstOrNull()?.rate ?: doc.rate,
+                    discount = totals.discountTotal,
+                    cgstPercent = totals.effectiveCgstPercent,
+                    sgstPercent = totals.effectiveSgstPercent,
+                    igstPercent = totals.effectiveIgstPercent,
+                    tcsAmount = totals.tcsAmount,
+                    tdsAmount = totals.tdsAmount,
+                    roundOff = totals.roundOff,
+                    subTotal = totals.subTotal,
+                    netAmount = totals.netAmount,
+                    createdByName = doc.createdByName.ifBlank { actorName },
+                    updatedByName = actorName
+                )
+            } else {
+                val subTotal = com.example.data.GvplPurchaseCatalog.round2((doc.orderQty * doc.rate) - doc.discount)
+                val taxPct = doc.cgstPercent + doc.sgstPercent + doc.igstPercent
+                val taxAmt = com.example.data.GvplPurchaseCatalog.round2(subTotal * (taxPct / 100.0))
+                val net = com.example.data.GvplPurchaseCatalog.round2(subTotal + taxAmt + doc.tcsAmount - doc.tdsAmount + doc.roundOff)
+                val pending = (doc.orderQty - doc.receiveQty).coerceAtLeast(0.0)
+                doc.copy(
+                    subTotal = subTotal,
+                    netAmount = net,
+                    pendingQty = pending,
+                    createdByName = doc.createdByName.ifBlank { actorName },
+                    updatedByName = actorName
+                )
+            }
             val updates = mapOf(
                 "docType" to computed.docType,
                 "docNo" to computed.docNo,
@@ -824,6 +966,10 @@ class ErpViewModel(
                 "partyName" to computed.partyName,
                 "gstin" to computed.gstin,
                 "refNo" to computed.refNo,
+                "refDate" to computed.refDate,
+                "indentRefNo" to computed.indentRefNo,
+                "deliveryAddress" to computed.deliveryAddress,
+                "deliveryPincode" to computed.deliveryPincode,
                 "itemName" to computed.itemName,
                 "uom" to computed.uom,
                 "orderQty" to computed.orderQty,
@@ -834,22 +980,59 @@ class ErpViewModel(
                 "cgstPercent" to computed.cgstPercent,
                 "sgstPercent" to computed.sgstPercent,
                 "igstPercent" to computed.igstPercent,
+                "tcsPercent" to computed.tcsPercent,
                 "tcsAmount" to computed.tcsAmount,
+                "tdsPercent" to computed.tdsPercent,
                 "tdsAmount" to computed.tdsAmount,
                 "roundOff" to computed.roundOff,
                 "subTotal" to computed.subTotal,
                 "netAmount" to computed.netAmount,
                 "leadTimeDays" to computed.leadTimeDays,
                 "moq" to computed.moq,
+                "quotNo" to computed.quotNo,
+                "quotDate" to computed.quotDate,
+                "feasible" to computed.feasible,
+                "quotRemark" to computed.quotRemark,
+                "termsText" to computed.termsText,
                 "status" to computed.status,
                 "lineItemsText" to computed.lineItemsText,
-                "remark" to computed.remark
+                "remark" to computed.remark,
+                "createdByName" to computed.createdByName,
+                "updatedByName" to computed.updatedByName
             )
+            val isNew = computed.id.isBlank()
             repository.saveDocument("purchase_orders", computed.id.ifBlank { null }, { u, m -> computed.toCreateMap(u, m) }, updates)
                 .fold(
-                    onSuccess = { showMessage("Saved ${computed.docType} ${computed.docNo}") },
+                    onSuccess = {
+                        showMessage("Saved ${computed.docType} ${computed.docNo}")
+                        repository.recordAuditLog(
+                            module = "Purchase",
+                            action = if (isNew) "CREATE" else "UPDATE",
+                            docRef = computed.docNo,
+                            summary = "${if (isNew) "Created" else "Updated"} ${computed.docType} ${computed.docNo} (${computed.status})"
+                        )
+                    },
                     onFailure = { showMessage("Purchase save failed: ${it.localizedMessage}") }
                 )
+        }
+    }
+
+    fun seedSamplePurchaseOrders() {
+        viewModelScope.launch {
+            _isSeeding.value = true
+            val res = repository.seedSamplePurchaseOrders()
+            _isSeeding.value = false
+            res.fold(
+                onSuccess = { count ->
+                    if (count > 0) {
+                        showMessage("Loaded $count authentic GVPL sample Purchase Orders (PO/26-27/1 to PO/26-27/7).")
+                        repository.recordAuditLog("Purchase", "SETTINGS", "Sample POs", "Loaded $count authentic GVPL sample POs")
+                    } else {
+                        showMessage("All 7 authentic GVPL sample Purchase Orders are already loaded.")
+                    }
+                },
+                onFailure = { showMessage("Sample PO load failed: ${it.localizedMessage}") }
+            )
         }
     }
 

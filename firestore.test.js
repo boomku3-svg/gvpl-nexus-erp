@@ -631,4 +631,438 @@ test("Account Master: Staff creates Customer/Lead/Vendor with Sales Executive, G
   );
 });
 
+test("Item Master 11-module writes (Finish Goods Enquiry + imageThumb, Product Group BOM, Category, Machine, Gauge, Material Grade, Scrap Group)", async () => {
+  await seedMembers();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // 1. Finish Goods (New Enquiry) with customerName and compressed imageThumb
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("fg_enq_1").set({
+      itemType: "FINISH_GOODS",
+      itemCode: "GV-15-SW",
+      itemName: '1/2" x 800# Gate Valve A182 Gr. F304 / SS304 Trim Part SW Ends',
+      category: "GATE VALVE",
+      groupName: "15MM RB GATE VALVE 800# A-105 SOCKET WELD",
+      materialGrade: "ASTM A 182 Gr. F-304/L",
+      customerName: "HAWA ENGINEERS LTD.",
+      enquiryStatus: "NEW_ENQUIRY",
+      uom: "NOS",
+      hsnCode: "84818030",
+      gstPercent: 18,
+      price: 1250,
+      weightKg: 2.4,
+      minStockQty: 10,
+      stockQty: 25,
+      wipQty: 0,
+      demandQty: 0,
+      poQty: 0,
+      pendingQcQty: 0,
+      mfgStatus: "Regular",
+      makeBrand: "",
+      packingType: "Box",
+      imageThumb: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA==",
+      bomSummary: "",
+      remark: "IBR certified",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Update enquiryStatus to EXISTING and update imageThumb
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("fg_enq_1").update({
+      enquiryStatus: "EXISTING",
+      imageThumb: "",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Oversize imageThumb (>85,000 chars) must be rejected
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("fg_oversize").set({
+      itemType: "FINISH_GOODS",
+      itemName: "Oversize Thumbnail Valve",
+      uom: "NOS",
+      imageThumb: "a".repeat(86000),
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Product Group BOM kit
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("pg_bom_1").set({
+      itemType: "PRODUCT_GROUP",
+      itemName: "15MM RB GATE VALVE 800# A-105 SOCKET WELD",
+      uom: "SET",
+      bomSummary: "15MM BODY 800# A-105 :: 1\n15/20MM BONNET 800# A-105 :: 1\n15/20MM GGC HEX BOLT :: 4",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Item Category, Machine, Gauge, Material Grade, Scrap Group in config_masters
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("cat_fg").set({
+      masterType: "ITEM_CATEGORY",
+      code: "FG",
+      name: "Finish Goods",
+      parentGroup: "NA",
+      flagA: false,
+      flagB: false,
+      effectIn: "No",
+      details: "Root finished valve category",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("mach_cnc1").set({
+      masterType: "MACHINE",
+      code: "CNC1",
+      name: "CNC1",
+      subtitle: "Jyoti CNC",
+      refCode: "SN-9012",
+      entryType: "2024-04-01",
+      category: "Machineries",
+      symbol: "NOS",
+      ledgerName: "84581100",
+      numericA: 18,
+      numericB: 1850000,
+      flagA: true,
+      expenseNames: "Ruff Machining, Finish Machining",
+      details: "2-axis CNC turning center",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Viewer cannot create items
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("viewer_item").set({
+      itemType: "RAW_MATERIAL",
+      itemName: "Unauthorized Bar",
+      uom: "KGS",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("User Master 6 sub-modules: Employees, 97-key General+Report Permissions sync to Members, HR Config Masters & Admin-only enforcement", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // Build realistic 97-key granular General + Report permission map
+  const granularPerms = {
+    "Configuration": "RWMD",
+    "Account Master": "RWMD",
+    "Item Master": "RWMD",
+    "User Master": "R",
+    "Purchase": "RWMD",
+    "Store": "RWM",
+    "Production": "RWMD",
+    "Quality & NDT": "RWMD",
+    "Packing & Dispatch": "RWM",
+    "gen:configuration:company_info": "R",
+    "gen:item_master:products": "RWMD",
+    "gen:maintenance:machine_breakdown": "RWMDA",
+    "gen:sales:sales_quotation": "RWMDA",
+    "gen:npd:sales_enquiry": "RWMDA",
+    "rpt:purchase:enquiry_register": "R",
+    "rpt:production:oee_register": "R",
+    "rpt:quality:cost_of_poor_quality": "R",
+    "rpt:sales:order_monitoring": "R",
+  };
+  for (let i = 1; i <= 80; i++) {
+    granularPerms[`gen:mod:page_${i}`] = "RWMD";
+  }
+
+  // 1. Admin creates Employee with full GVPL onboarding fields + 97+ permission keys
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("employees").doc("emp_gvpl1012").set({
+      empCode: "GVPL1012",
+      name: "Jaydip",
+      category: "Office Staff",
+      department: "Administration",
+      designation: "Sr. QC Engineer",
+      shift: "Day Shift",
+      phone: "7359306677",
+      emergencyContact: "9327907910",
+      email: "jaydip@gevalves.in",
+      joiningDate: "2026-12-13",
+      gender: "Male",
+      address: "Padavala, Rajkot, Gujarat",
+      active: true,
+      linkedUid: STAFF_UID,
+      role: "qc",
+      permissions: granularPerms,
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Admin syncs exact 97-key permissions to linked Google Sign-In Workspace Member
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(STAFF_UID).update({
+      empCode: "GVPL1012",
+      department: "Administration",
+      designation: "Sr. QC Engineer",
+      permissions: granularPerms,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Admin toggles Employee Inactive -> Active
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("employees").doc("emp_gvpl1012").update({
+      active: false,
+      updatedAt: now,
+    })
+  );
+
+  // 4. HR Config Masters: USER_CATEGORY, DEPARTMENT, DESIGNATION, SHIFT
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("usr_cat_worker").set({
+      masterType: "USER_CATEGORY",
+      code: "UC-02",
+      name: "Worker",
+      flagA: true,
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("usr_dept_admin").set({
+      masterType: "DEPARTMENT",
+      code: "DEPT-01",
+      name: "Administration",
+      details: "Core plant administration",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("usr_desig_qc").set({
+      masterType: "DESIGNATION",
+      code: "DES-12",
+      name: "Sr. QC Engineer",
+      details: "API 598 / NDT Level II",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("usr_shift_day").set({
+      masterType: "SHIFT",
+      code: "SHF-01",
+      name: "Day Shift",
+      entryType: "08:00",
+      calcType: "20:00",
+      calcOn: "13:00",
+      amountEffect: "14:00",
+      numericA: 720,
+      numericB: 60,
+      numericC: 660,
+      subtitle: "12:00",
+      ledgerName: "01:00",
+      refCode: "11:00",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. Non-admin Staff CANNOT create/modify Employees or edit permissions
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("employees").doc("emp_unauth").set({
+      empCode: "GVPL9999",
+      name: "Rogue Employee",
+      department: "Administration",
+      designation: "Operator",
+      active: true,
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(STAFF_UID).update({
+      permissions: { "User Master": "RWMDA", "gen:user_master:user_permission": "RWMDA" },
+      updatedAt: now,
+    })
+  );
+});
+
+test("Purchase 3-stage workflow: Indent (PENDING->CLOSED/COMPLETED), RFQ Quotation Desk, and multi-item PO with TCS/TDS/Terms", async () => {
+  await seedMembers();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // 1. Purchase Indent creation and closing
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("purchase_orders").doc("ind_1").set({
+      docType: "INDENT",
+      docNo: "IND/26-27/1",
+      docDate: "13-12-2026",
+      deliveryDate: "20-12-2026",
+      itemName: "25MM GLOBE PLUG 800# CA-15",
+      uom: "NOS",
+      orderQty: 50,
+      receiveQty: 0,
+      pendingQty: 50,
+      status: "PENDING",
+      remark: "Urgent assembly batch",
+      createdByName: "Jaydip QC",
+      updatedByName: "Jaydip QC",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("purchase_orders").doc("ind_1").update({
+      status: "CLOSED",
+      updatedByName: "Jaydip QC",
+      updatedAt: now,
+    })
+  );
+
+  // 2. Purchase RFQ (Purchase Desk) with Quotation fields
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("purchase_orders").doc("rfq_1").set({
+      docType: "RFQ",
+      docNo: "ENQ/26-27/1",
+      docDate: "13-12-2026",
+      deliveryDate: "22-12-2026",
+      partyName: "NEON TECHNOCAST PVT.LTD.",
+      gstin: "24AAHCN5185D1ZI",
+      indentRefNo: "IND/26-27/1",
+      itemName: "25MM GLOBE PLUG 800# CA-15",
+      uom: "NOS",
+      orderQty: 50,
+      rate: 20,
+      moq: 50,
+      leadTimeDays: 10,
+      quotNo: "Q-NEON-442",
+      quotDate: "13-12-2026",
+      feasible: "YES",
+      quotRemark: "Ex-works Shapar",
+      termsText: "Delivery within 10 days. MTC required.",
+      status: "QUOTATION_RECEIVED",
+      lineItemsText: JSON.stringify([{ itemType: "RAW_MATERIAL", itemName: "25MM GLOBE PLUG 800# CA-15", uom: "NOS", qty: 50, rate: 20, gstPercent: 18 }]),
+      remark: "ge198",
+      createdByName: "Jaydip QC",
+      updatedByName: "Jaydip QC",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Multi-item Purchase Order (PO/26-27/5) with Delivery Address, TCS/TDS & Terms
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("purchase_orders").doc("po_5").set({
+      docType: "PO",
+      docNo: "PO/26-27/5",
+      docDate: "11-12-2026",
+      deliveryDate: "20-12-2026",
+      partyName: "NEON TECHNOCAST PVT.LTD.",
+      gstin: "24AAHCN5185D1ZI",
+      refNo: "REF-198",
+      refDate: "11-12-2026",
+      indentRefNo: "ENQ/26-27/1",
+      deliveryAddress: "Survey No. 707, Plot No.1, Opp Captain Tractors, Veraval, Main Road, Padavala, Shapar, Gujarat.-360024",
+      deliveryPincode: "360024",
+      itemName: "25MM GLOBE PLUG 800# CA-15 (+1 more)",
+      uom: "NOS",
+      orderQty: 300,
+      receiveQty: 0,
+      pendingQty: 300,
+      rate: 20,
+      discount: 0,
+      cgstPercent: 9,
+      sgstPercent: 9,
+      igstPercent: 0,
+      tcsPercent: 0,
+      tcsAmount: 0,
+      tdsPercent: 0,
+      tdsAmount: 0,
+      roundOff: 0,
+      subTotal: 7250,
+      netAmount: 8555,
+      termsText: "1. Supply with chemical & mechanical MTC.\n2. Subject to Rajkot jurisdiction.",
+      status: "PENDING",
+      lineItemsText: JSON.stringify([
+        { itemName: "25MM GLOBE PLUG 800# CA-15", hsnCode: "73259910", materialGrade: "ASTM A 217 GR. CA-15", uom: "NOS", qty: 50, receiveQty: 0, rate: 20, discountPercent: 0, gstPercent: 18, remark: "ge198" },
+        { itemName: "25MM GLOBE PLUG 800# CF8", hsnCode: "73259910", materialGrade: "ASTM A 351 GR. CF8", uom: "NOS", qty: 250, receiveQty: 0, rate: 25, discountPercent: 0, gstPercent: 18, remark: "ge198" },
+      ]),
+      remark: "ge198",
+      createdByName: "GVPL",
+      updatedByName: "GVPL",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Viewer cannot write Purchase Orders
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("purchase_orders").doc("po_bad").set({
+      docType: "PO",
+      docNo: "PO/26-27/99",
+      docDate: "13-12-2026",
+      itemName: "Unauthorized Valve",
+      status: "PENDING",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+
+
+
 

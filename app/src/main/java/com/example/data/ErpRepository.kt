@@ -593,6 +593,152 @@ class ErpRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun seedItemMasterDefaults(): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/config_masters"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            val existingSnap = workspaceRef.collection("config_masters").get().await()
+            val existingIds = existingSnap.documents.map { it.id }.toSet()
+            val existingKeys = existingSnap.documents.mapNotNull { doc ->
+                val mt = doc.getString("masterType") ?: return@mapNotNull null
+                val name = doc.getString("name").orEmpty().trim().uppercase()
+                if (name.isBlank()) null else "$mt|$name"
+            }.toSet()
+
+            val toWrite = GvplItemCatalog.authenticItemMasterDefaults().filter { (docId, rec) ->
+                val key = "${rec.masterType}|${rec.name.trim().uppercase()}"
+                docId !in existingIds && key !in existingKeys
+            }
+
+            toWrite.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (docId, rec) ->
+                    batch.set(
+                        workspaceRef.collection("config_masters").document(docId),
+                        rec.toCreateMap(uid, members)
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(toWrite.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun seedUserMasterDefaults(): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/config_masters"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            val existingSnap = workspaceRef.collection("config_masters").get().await()
+            val existingIds = existingSnap.documents.map { it.id }.toSet()
+            val existingKeys = existingSnap.documents.mapNotNull { doc ->
+                val mt = doc.getString("masterType") ?: return@mapNotNull null
+                val name = doc.getString("name").orEmpty().trim().uppercase()
+                if (name.isBlank()) null else "$mt|$name"
+            }.toSet()
+
+            val toWrite = GvplUserCatalog.authenticUserMasterDefaults().filter { (docId, rec) ->
+                val key = "${rec.masterType}|${rec.name.trim().uppercase()}"
+                docId !in existingIds && key !in existingKeys
+            }
+
+            toWrite.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (docId, rec) ->
+                    batch.set(
+                        workspaceRef.collection("config_masters").document(docId),
+                        rec.toCreateMap(uid, members)
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(toWrite.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun seedSamplePurchaseOrders(): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/purchase_orders"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            val existingSnap = workspaceRef.collection("purchase_orders").get().await()
+            val existingDocNos = existingSnap.documents.mapNotNull { doc ->
+                doc.getString("docNo")?.trim()?.uppercase()
+            }.toSet()
+
+            val toWrite = GvplPurchaseCatalog.authenticGvplSamplePurchaseOrders().filter { rec ->
+                rec.docNo.trim().uppercase() !in existingDocNos
+            }
+
+            toWrite.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { rec ->
+                    val ref = workspaceRef.collection("purchase_orders").document()
+                    batch.set(ref, rec.toCreateMap(uid, members))
+                }
+                batch.commit().await()
+            }
+            Result.success(toWrite.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveUserPermissions(
+        employeeId: String?,
+        memberUid: String?,
+        permissions: Map<String, String>
+    ): Result<Unit> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/permissions"
+        return try {
+            requireUserId()
+            val members = getActiveMemberUids()
+            val normalized = GvplUserCatalog.summarizeModulePermissions(permissions)
+
+            if (!employeeId.isNullOrBlank()) {
+                val empUpdates = mutableMapOf<String, Any>(
+                    "permissions" to normalized,
+                    "memberUids" to members,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!memberUid.isNullOrBlank()) {
+                    empUpdates["linkedUid"] = memberUid
+                }
+                workspaceRef.collection("employees").document(employeeId).update(empUpdates).await()
+            }
+
+            if (!memberUid.isNullOrBlank()) {
+                workspaceRef.collection("members").document(memberUid).update(
+                    mapOf(
+                        "permissions" to normalized,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveCurrencyRatesBatch(
         updates: List<Triple<String, ConfigMasterRecord, Double>>
     ): Result<Int> {

@@ -281,7 +281,10 @@ service cloud.firestore {
         optString(data, 'mfgStatus', 40) &&
         optString(data, 'makeBrand', 80) &&
         optString(data, 'packingType', 40) &&
-        optString(data, 'bomSummary', 1200) &&
+        optString(data, 'customerName', 180) &&
+        optString(data, 'enquiryStatus', 24) &&
+        optString(data, 'imageThumb', 85000) &&
+        optString(data, 'bomSummary', 4000) &&
         optString(data, 'remark', 400) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
@@ -291,34 +294,28 @@ service cloud.firestore {
 
     function isValidPurchaseDoc(data) {
       return data.docType in ['INDENT', 'RFQ', 'PO'] &&
-        reqString(data, 'docNo', 1, 60) &&
-        reqString(data, 'docDate', 4, 32) &&
-        optString(data, 'deliveryDate', 32) &&
-        optString(data, 'partyName', 180) &&
-        optString(data, 'gstin', 32) &&
-        optString(data, 'refNo', 60) &&
-        reqString(data, 'itemName', 1, 220) &&
-        optString(data, 'uom', 24) &&
-        optNumber(data, 'orderQty') &&
-        optNumber(data, 'receiveQty') &&
-        optNumber(data, 'pendingQty') &&
-        optNumber(data, 'rate') &&
-        optNumber(data, 'discount') &&
-        optNumber(data, 'cgstPercent') &&
-        optNumber(data, 'sgstPercent') &&
-        optNumber(data, 'igstPercent') &&
-        optNumber(data, 'tcsAmount') &&
-        optNumber(data, 'tdsAmount') &&
-        optNumber(data, 'roundOff') &&
-        optNumber(data, 'subTotal') &&
-        optNumber(data, 'netAmount') &&
-        optInt(data, 'leadTimeDays') &&
-        optNumber(data, 'moq') &&
-        data.status in ['PENDING', 'QUOTATION_RECEIVED', 'APPROVED', 'COMPLETED', 'SHORT_CLOSE', 'REJECTED'] &&
-        optString(data, 'lineItemsText', 1500) &&
-        optString(data, 'remark', 400) &&
+        data.status in ['PENDING', 'QUOTATION_RECEIVED', 'APPROVED', 'COMPLETED', 'SHORT_CLOSE', 'REJECTED', 'CLOSED'] &&
+        data.docNo is string && data.docNo.size() >= 1 && data.docNo.size() <= 60 &&
+        data.docDate is string && data.docDate.size() >= 4 && data.docDate.size() <= 32 &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 220 &&
+        data.get('partyName', '') is string && data.get('partyName', '').size() <= 180 &&
+        data.get('gstin', '') is string && data.get('gstin', '').size() <= 32 &&
+        data.get('deliveryAddress', '') is string && data.get('deliveryAddress', '').size() <= 500 &&
+        data.get('termsText', '') is string && data.get('termsText', '').size() <= 4000 &&
+        data.get('lineItemsText', '') is string && data.get('lineItemsText', '').size() <= 16000 &&
+        data.get('remark', '') is string && data.get('remark', '').size() <= 500 &&
+        data.get('quotRemark', '') is string && data.get('quotRemark', '').size() <= 400 &&
+        data.get('orderQty', 0) is number &&
+        data.get('receiveQty', 0) is number &&
+        data.get('pendingQty', 0) is number &&
+        data.get('rate', 0) is number &&
+        data.get('subTotal', 0) is number &&
+        data.get('netAmount', 0) is number &&
+        data.get('tcsPercent', 0) is number &&
+        data.get('tdsPercent', 0) is number &&
+        data.get('leadTimeDays', 0) is int &&
         isValidMemberUids(data.memberUids) &&
-        reqString(data, 'createdBy', 2, 128) &&
+        data.createdBy is string && data.createdBy.size() >= 2 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -685,7 +682,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['itemType', 'itemName', 'uom', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['itemType', 'itemCode', 'itemName', 'category', 'groupName', 'materialGrade', 'uom', 'hsnCode', 'gstPercent', 'price', 'weightKg', 'minStockQty', 'stockQty', 'wipQty', 'demandQty', 'poQty', 'pendingQcQty', 'mfgStatus', 'makeBrand', 'packingType', 'bomSummary', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['itemType', 'itemCode', 'itemName', 'category', 'groupName', 'materialGrade', 'uom', 'hsnCode', 'gstPercent', 'price', 'weightKg', 'minStockQty', 'stockQty', 'wipQty', 'demandQty', 'poQty', 'pendingQcQty', 'mfgStatus', 'makeBrand', 'packingType', 'customerName', 'enquiryStatus', 'imageThumb', 'bomSummary', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidItem(incoming()) &&
           canWriteWorkspace(workspaceId);
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -693,7 +690,7 @@ service cloud.firestore {
           canWriteWorkspace(workspaceId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['itemType', 'itemCode', 'itemName', 'category', 'groupName', 'materialGrade', 'uom', 'hsnCode', 'gstPercent', 'price', 'weightKg', 'minStockQty', 'stockQty', 'wipQty', 'demandQty', 'poQty', 'pendingQcQty', 'mfgStatus', 'makeBrand', 'packingType', 'bomSummary', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['itemType', 'itemCode', 'itemName', 'category', 'groupName', 'materialGrade', 'uom', 'hsnCode', 'gstPercent', 'price', 'weightKg', 'minStockQty', 'stockQty', 'wipQty', 'demandQty', 'poQty', 'pendingQcQty', 'mfgStatus', 'makeBrand', 'packingType', 'customerName', 'enquiryStatus', 'imageThumb', 'bomSummary', 'remark', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 
@@ -704,7 +701,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['docType', 'docNo', 'docDate', 'itemName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['docType', 'docNo', 'docDate', 'deliveryDate', 'partyName', 'gstin', 'refNo', 'itemName', 'uom', 'orderQty', 'receiveQty', 'pendingQty', 'rate', 'discount', 'cgstPercent', 'sgstPercent', 'igstPercent', 'tcsAmount', 'tdsAmount', 'roundOff', 'subTotal', 'netAmount', 'leadTimeDays', 'moq', 'status', 'lineItemsText', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['docType', 'docNo', 'docDate', 'deliveryDate', 'partyName', 'gstin', 'refNo', 'refDate', 'indentRefNo', 'deliveryAddress', 'deliveryPincode', 'itemName', 'uom', 'orderQty', 'receiveQty', 'pendingQty', 'rate', 'discount', 'cgstPercent', 'sgstPercent', 'igstPercent', 'tcsPercent', 'tcsAmount', 'tdsPercent', 'tdsAmount', 'roundOff', 'subTotal', 'netAmount', 'leadTimeDays', 'moq', 'quotNo', 'quotDate', 'feasible', 'quotRemark', 'termsText', 'status', 'lineItemsText', 'remark', 'createdByName', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidPurchaseDoc(incoming()) &&
           canWriteWorkspace(workspaceId);
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -713,7 +710,7 @@ service cloud.firestore {
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           (isWorkspaceAdmin(workspaceId) || existing().status != 'COMPLETED') &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['docType', 'docNo', 'docDate', 'deliveryDate', 'partyName', 'gstin', 'refNo', 'itemName', 'uom', 'orderQty', 'receiveQty', 'pendingQty', 'rate', 'discount', 'cgstPercent', 'sgstPercent', 'igstPercent', 'tcsAmount', 'tdsAmount', 'roundOff', 'subTotal', 'netAmount', 'leadTimeDays', 'moq', 'status', 'lineItemsText', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['docType', 'docNo', 'docDate', 'deliveryDate', 'partyName', 'gstin', 'refNo', 'refDate', 'indentRefNo', 'deliveryAddress', 'deliveryPincode', 'itemName', 'uom', 'orderQty', 'receiveQty', 'pendingQty', 'rate', 'discount', 'cgstPercent', 'sgstPercent', 'igstPercent', 'tcsPercent', 'tcsAmount', 'tdsPercent', 'tdsAmount', 'roundOff', 'subTotal', 'netAmount', 'leadTimeDays', 'moq', 'quotNo', 'quotDate', 'feasible', 'quotRemark', 'termsText', 'status', 'lineItemsText', 'remark', 'createdByName', 'updatedByName', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 

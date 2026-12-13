@@ -1,0 +1,749 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.BomSerializer
+import com.example.data.ConfigMasterRecord
+import com.example.data.GvplItemCatalog
+import com.example.data.ImageThumbHelper
+import com.example.data.ItemMasterSection
+import com.example.data.ItemRecord
+import com.example.services.PrintAndExportService
+import com.example.ui.components.BadgeTone
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErpFormatters
+import com.example.ui.components.FilterChipStrip
+import com.example.ui.components.GvplCard
+import com.example.ui.components.KeyValueLine
+import com.example.ui.components.MetricPill
+import com.example.ui.components.SectionToolbar
+import com.example.ui.components.StatusBadge
+import com.example.ui.icons.GvplIcons
+import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.MonoCodeStyle
+import com.example.viewmodel.ErpViewModel
+
+@Composable
+fun ItemMasterScreen(viewModel: ErpViewModel) {
+    val context = LocalContext.current
+    val t = LocalGvplTheme.current
+    val itemsList by viewModel.items.collectAsStateWithLifecycle()
+    val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
+    val parties by viewModel.parties.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
+
+    var activeSection by remember { mutableStateOf(ItemMasterSection.FINISH_GOODS) }
+    var enquiryFilter by remember { mutableStateOf("EXISTING") }
+    var searchQuery by remember { mutableStateOf("") }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var editingItem by remember { mutableStateOf<ItemRecord?>(null) }
+    var editingConfig by remember { mutableStateOf<ConfigMasterRecord?>(null) }
+
+    val sectionOptions = remember(itemsList, configMasters) {
+        ItemMasterSection.entries.map { sec ->
+            val count = if (sec.isConfigMaster) {
+                configMasters.count { it.masterType == sec.key }
+            } else {
+                itemsList.count { it.itemType == sec.key }
+            }
+            sec.key to "${sec.label} ($count)"
+        }
+    }
+
+    val fgExistingCount = remember(itemsList) {
+        itemsList.count { it.itemType == "FINISH_GOODS" && it.enquiryStatus != "NEW_ENQUIRY" }
+    }
+    val fgEnquiryCount = remember(itemsList) {
+        itemsList.count { it.itemType == "FINISH_GOODS" && it.enquiryStatus == "NEW_ENQUIRY" }
+    }
+
+    val filteredItems = remember(itemsList, activeSection, enquiryFilter, searchQuery) {
+        if (activeSection.isConfigMaster) emptyList()
+        else itemsList.filter { item ->
+            item.itemType == activeSection.key &&
+                (activeSection != ItemMasterSection.FINISH_GOODS ||
+                    if (enquiryFilter == "NEW_ENQUIRY") item.enquiryStatus == "NEW_ENQUIRY"
+                    else item.enquiryStatus != "NEW_ENQUIRY") &&
+                (searchQuery.isBlank() ||
+                    item.itemName.contains(searchQuery, true) ||
+                    item.itemCode.contains(searchQuery, true) ||
+                    item.category.contains(searchQuery, true) ||
+                    item.groupName.contains(searchQuery, true) ||
+                    item.customerName.contains(searchQuery, true) ||
+                    item.materialGrade.contains(searchQuery, true) ||
+                    item.hsnCode.contains(searchQuery, true) ||
+                    item.makeBrand.contains(searchQuery, true) ||
+                    item.bomSummary.contains(searchQuery, true))
+        }
+    }
+
+    val filteredConfigs = remember(configMasters, activeSection, searchQuery) {
+        if (!activeSection.isConfigMaster) emptyList()
+        else configMasters.filter { cfg ->
+            cfg.masterType == activeSection.key &&
+                (searchQuery.isBlank() ||
+                    cfg.name.contains(searchQuery, true) ||
+                    cfg.code.contains(searchQuery, true) ||
+                    cfg.category.contains(searchQuery, true) ||
+                    cfg.parentGroup.contains(searchQuery, true) ||
+                    cfg.subtitle.contains(searchQuery, true) ||
+                    cfg.refCode.contains(searchQuery, true) ||
+                    cfg.colorCode.contains(searchQuery, true) ||
+                    cfg.expenseNames.contains(searchQuery, true) ||
+                    cfg.details.contains(searchQuery, true))
+        }
+    }
+
+    val supportsDefaults = activeSection in setOf(
+        ItemMasterSection.ITEM_CATEGORY,
+        ItemMasterSection.MATERIAL_GRADE,
+        ItemMasterSection.SCRAP_GROUP
+    )
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(t.pageBackground),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            FilterChipStrip(
+                options = sectionOptions,
+                selectedKey = activeSection.key,
+                onSelect = { key ->
+                    activeSection = ItemMasterSection.fromKey(key)
+                    searchQuery = ""
+                },
+                testTagPrefix = "item_section"
+            )
+        }
+
+        if (activeSection == ItemMasterSection.FINISH_GOODS) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    EnquiryTabPill(
+                        label = "Existing ($fgExistingCount)",
+                        selected = enquiryFilter == "EXISTING",
+                        onClick = { enquiryFilter = "EXISTING" },
+                        testTag = "fg_tab_existing",
+                        modifier = Modifier.weight(1f)
+                    )
+                    EnquiryTabPill(
+                        label = "New Enquiry ($fgEnquiryCount)",
+                        selected = enquiryFilter == "NEW_ENQUIRY",
+                        onClick = { enquiryFilter = "NEW_ENQUIRY" },
+                        testTag = "fg_tab_new_enquiry",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        item {
+            SectionToolbar(
+                title = activeSection.label,
+                subtitle = activeSection.subtitle,
+                searchQuery = searchQuery,
+                onSearchChange = { searchQuery = it },
+                addButtonLabel = activeSection.addLabel,
+                onAddClick = { showAddDialog = true },
+                extraActionLabel = if (supportsDefaults) {
+                    if (isSeeding) "Loading..." else "Load GVPL Defaults"
+                } else null,
+                extraActionIcon = if (supportsDefaults) GvplIcons.DownloadCloud else null,
+                onExtraAction = if (supportsDefaults && !isSeeding) {
+                    { viewModel.seedItemMasterDefaults() }
+                } else null,
+                onExportCsv = {
+                    val res = exportActiveItemSectionCsv(
+                        context = context,
+                        section = activeSection,
+                        items = filteredItems,
+                        configs = filteredConfigs
+                    )
+                    viewModel.showMessage(res.getOrElse { "Export failed" })
+                },
+                testTagPrefix = "item_${activeSection.key.lowercase()}"
+            )
+        }
+
+        if (activeSection.isConfigMaster) {
+            if (filteredConfigs.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        title = "No ${activeSection.label} records",
+                        subtitle = if (supportsDefaults) {
+                            "Tap '${activeSection.addLabel}' or use 'Load GVPL Defaults' to populate authentic GVPL masters."
+                        } else {
+                            "Tap '${activeSection.addLabel}' to add your first ${activeSection.label.lowercase()} record."
+                        },
+                        actionLabel = activeSection.addLabel,
+                        onAction = { showAddDialog = true }
+                    )
+                }
+            } else {
+                items(filteredConfigs, key = { it.id }) { cfg ->
+                    ItemConfigMasterCard(
+                        section = activeSection,
+                        record = cfg,
+                        isAdmin = session.isAdmin,
+                        onEdit = { editingConfig = cfg },
+                        onDelete = { viewModel.deleteRecord("config_masters", cfg.id, cfg.name) }
+                    )
+                }
+            }
+        } else {
+            if (filteredItems.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        title = "No ${activeSection.label} found",
+                        subtitle = "Tap '${activeSection.addLabel}' to create a cloud-synced record across phone, PC & Web.",
+                        actionLabel = activeSection.addLabel,
+                        onAction = { showAddDialog = true }
+                    )
+                }
+            } else {
+                items(filteredItems, key = { it.id }) { item ->
+                    ItemInventoryCard(
+                        section = activeSection,
+                        item = item,
+                        isAdmin = session.isAdmin,
+                        onEdit = { editingItem = item },
+                        onDelete = { viewModel.deleteRecord("items", item.id, item.itemName) },
+                        onConvertToExisting = if (activeSection == ItemMasterSection.FINISH_GOODS && item.enquiryStatus == "NEW_ENQUIRY") {
+                            { viewModel.saveItem(item.copy(enquiryStatus = "EXISTING")) }
+                        } else null
+                    )
+                }
+            }
+        }
+    }
+
+    if (showAddDialog || editingItem != null || editingConfig != null) {
+        if (activeSection.isConfigMaster || editingConfig != null) {
+            val sec = editingConfig?.let { ItemMasterSection.fromKey(it.masterType) } ?: activeSection
+            val base = editingConfig ?: ConfigMasterRecord(
+                masterType = sec.key,
+                code = nextConfigCode(sec, configMasters.count { it.masterType == sec.key }),
+                status = "ACTIVE",
+                symbol = if (sec == ItemMasterSection.SCRAP_GROUP) "KGS" else "NOS",
+                effectIn = if (sec == ItemMasterSection.ITEM_CATEGORY) "No" else "",
+                numericA = if (sec == ItemMasterSection.MACHINE || sec == ItemMasterSection.GAUGE) 18.0 else 0.0
+            )
+            ItemConfigFormDialog(
+                section = sec,
+                initial = base,
+                allConfigs = configMasters,
+                onDismiss = {
+                    showAddDialog = false
+                    editingConfig = null
+                },
+                onSave = {
+                    viewModel.saveConfigMaster(it)
+                    showAddDialog = false
+                    editingConfig = null
+                }
+            )
+        } else {
+            val sec = editingItem?.let { ItemMasterSection.fromKey(it.itemType) } ?: activeSection
+            val base = editingItem ?: ItemRecord(
+                itemType = sec.key,
+                itemCode = nextItemCode(sec, itemsList.count { it.itemType == sec.key }),
+                enquiryStatus = if (sec == ItemMasterSection.FINISH_GOODS) enquiryFilter else "EXISTING",
+                uom = if (sec == ItemMasterSection.RAW_MATERIAL) "KGS" else "NOS"
+            )
+            ItemInventoryFormDialog(
+                section = sec,
+                initial = base,
+                allItems = itemsList,
+                allConfigs = configMasters,
+                allParties = parties,
+                onQuickCreateGroup = { groupName ->
+                    val newGrp = ItemRecord(
+                        itemType = "PRODUCT_GROUP",
+                        itemCode = "PG-${101 + itemsList.count { it.itemType == "PRODUCT_GROUP" }}",
+                        itemName = groupName.trim(),
+                        category = "Product Group",
+                        uom = "SET"
+                    )
+                    viewModel.saveItem(newGrp)
+                },
+                onDismiss = {
+                    showAddDialog = false
+                    editingItem = null
+                },
+                onSave = {
+                    viewModel.saveItem(it)
+                    showAddDialog = false
+                    editingItem = null
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun EnquiryTabPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val t = LocalGvplTheme.current
+    Surface(
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        shape = RoundedCornerShape(6.dp),
+        color = if (selected) t.accentContainer else t.cardSurface,
+        border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (selected) t.accentPrimary else t.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ItemInventoryCard(
+    section: ItemMasterSection,
+    item: ItemRecord,
+    isAdmin: Boolean,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onConvertToExisting: (() -> Unit)?
+) {
+    val t = LocalGvplTheme.current
+    val decodedThumb = remember(item.imageThumb) {
+        ImageThumbHelper.decodeDataUrlToBitmap(item.imageThumb)
+    }
+    val bomLines = remember(item.bomSummary) { BomSerializer.parse(item.bomSummary) }
+
+    GvplCard(contentPadding = PaddingValues(14.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            if (decodedThumb != null) {
+                Image(
+                    bitmap = decodedThumb.asImageBitmap(),
+                    contentDescription = "Product thumbnail for ${item.itemName}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, t.border, RoundedCornerShape(8.dp))
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (item.itemCode.isNotBlank()) {
+                        Text(item.itemCode, style = MonoCodeStyle, color = t.accentPrimary)
+                    }
+                    if (section == ItemMasterSection.FINISH_GOODS && item.enquiryStatus == "NEW_ENQUIRY") {
+                        StatusBadge(label = "NEW ENQUIRY", tone = BadgeTone.WARNING)
+                    } else if (section == ItemMasterSection.PRODUCT_GROUP) {
+                        StatusBadge(label = "${bomLines.size} BOM PARTS", tone = BadgeTone.INFO)
+                    } else if (item.mfgStatus.isNotBlank() && (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH)) {
+                        StatusBadge(label = item.mfgStatus, tone = BadgeTone.INFO)
+                    }
+                    if (item.netShortage > 0.0) {
+                        StatusBadge(label = "SHORTAGE", tone = BadgeTone.DANGER)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = item.itemName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = t.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val metaLine = listOfNotNull(
+                    item.category.takeIf { it.isNotBlank() },
+                    item.materialGrade.takeIf { it.isNotBlank() },
+                    item.groupName.takeIf { it.isNotBlank() }?.let { "Grp: $it" }
+                ).joinToString(" | ")
+                if (metaLine.isNotBlank()) {
+                    Text(
+                        text = metaLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Row {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.testTag("edit_item_${item.id}")
+                ) {
+                    Icon(GvplIcons.EditPen, contentDescription = "Edit ${item.itemName}", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                }
+                if (isAdmin) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.testTag("delete_item_${item.id}")
+                    ) {
+                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete ${item.itemName}", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+
+        if (section == ItemMasterSection.PRODUCT_GROUP) {
+            if (bomLines.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = t.border)
+                Spacer(Modifier.height(8.dp))
+                bomLines.take(6).forEach { line ->
+                    KeyValueLine(
+                        label = line.itemName,
+                        value = "Qty ${ErpFormatters.qty(line.qty)}",
+                        isMono = true
+                    )
+                }
+                if (bomLines.size > 6) {
+                    Text(
+                        text = "+ ${bomLines.size - 6} more kit items (tap edit to view all)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.textMeta
+                    )
+                }
+            }
+        } else {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MetricPill("Price", ErpFormatters.inr(item.price), t.textPrimary, Modifier.weight(1f))
+                MetricPill("HSN / GST", "${item.hsnCode.ifBlank { "-" }} (${ErpFormatters.qty(item.gstPercent)}%)", t.accentPrimary, Modifier.weight(1f))
+                MetricPill("Stock", "${ErpFormatters.qty(item.stockQty)} ${item.uom}", t.successInk, Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(8.dp))
+            if (item.customerName.isNotBlank()) {
+                KeyValueLine("Customer", item.customerName)
+            }
+            if (item.makeBrand.isNotBlank()) {
+                KeyValueLine("Make / Brand", item.makeBrand)
+            }
+            KeyValueLine(
+                label = "Weight / Min Stock",
+                value = "${ErpFormatters.qty(item.weightKg)} kg  |  Min ${ErpFormatters.qty(item.minStockQty)} ${item.uom}",
+                isMono = true
+            )
+            if (item.packingType.isNotBlank() && (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH)) {
+                KeyValueLine("Packing Type", item.packingType)
+            }
+            if (item.remark.isNotBlank()) {
+                KeyValueLine("Remark", item.remark)
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Updated ${GvplItemCatalog.formatTimestamp(item.updatedAt ?: item.createdAt)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = t.textMeta
+            )
+            if (onConvertToExisting != null) {
+                OutlinedButton(
+                    onClick = onConvertToExisting,
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .testTag("convert_enquiry_${item.id}"),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, t.successInk),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(GvplIcons.Check, contentDescription = "Move to Existing", tint = t.successInk, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Move to Existing", style = MaterialTheme.typography.labelSmall, color = t.successInk)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ItemConfigMasterCard(
+    section: ItemMasterSection,
+    record: ConfigMasterRecord,
+    isAdmin: Boolean,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    val gradeSwatch = remember(record.colorCode) { GvplItemCatalog.colorForGradeCode(record.colorCode) }
+
+    GvplCard(contentPadding = PaddingValues(14.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (record.code.isNotBlank()) {
+                        Text(record.code, style = MonoCodeStyle, color = t.accentPrimary)
+                    }
+                    when (section) {
+                        ItemMasterSection.ITEM_CATEGORY -> {
+                            if (record.flagA) StatusBadge(label = "FINAL", tone = BadgeTone.SUCCESS)
+                            if (record.flagB) StatusBadge(label = "RETURNABLE", tone = BadgeTone.INFO)
+                            if (record.effectIn.equals("Yes", true)) StatusBadge(label = "DIM. INSP", tone = BadgeTone.WARNING)
+                        }
+                        ItemMasterSection.MACHINE -> {
+                            StatusBadge(
+                                label = if (record.flagA) "PM ENABLED" else "NO PM",
+                                tone = if (record.flagA) BadgeTone.SUCCESS else BadgeTone.NEUTRAL
+                            )
+                        }
+                        ItemMasterSection.MATERIAL_GRADE -> {
+                            if (record.colorCode.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(t.headerSurface)
+                                        .border(1.dp, t.border, RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    if (gradeSwatch != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(gradeSwatch)
+                                                .border(1.dp, t.border, CircleShape)
+                                        )
+                                    }
+                                    Text(
+                                        text = record.colorCode.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = t.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                        ItemMasterSection.SCRAP_GROUP -> {
+                            if (record.symbol.isNotBlank()) {
+                                StatusBadge(label = "UNIT: ${record.symbol}", tone = BadgeTone.INFO)
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = record.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = t.textPrimary
+                )
+            }
+            Row {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.testTag("edit_cfg_${record.id}")
+                ) {
+                    Icon(GvplIcons.EditPen, contentDescription = "Edit ${record.name}", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                }
+                if (isAdmin) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.testTag("delete_cfg_${record.id}")
+                    ) {
+                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete ${record.name}", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        when (section) {
+            ItemMasterSection.ITEM_CATEGORY -> {
+                KeyValueLine("Parent Category", record.parentGroup.ifBlank { "NA" })
+                KeyValueLine("Dimensional Inspection", record.effectIn.ifBlank { "No" })
+                if (record.details.isNotBlank()) KeyValueLine("Remark", record.details)
+            }
+            ItemMasterSection.MACHINE -> {
+                if (record.subtitle.isNotBlank()) KeyValueLine("Make / Brand", record.subtitle)
+                if (record.refCode.isNotBlank() || record.entryType.isNotBlank()) {
+                    KeyValueLine("Serial No. / Installed", "${record.refCode.ifBlank { "-" }} | ${record.entryType.ifBlank { "-" }}", isMono = true)
+                }
+                KeyValueLine("Category / UOM", "${record.category.ifBlank { "-" }} | ${record.symbol.ifBlank { "NOS" }}")
+                KeyValueLine("HSN / GST / Price", "${record.ledgerName.ifBlank { "-" }} (${ErpFormatters.qty(record.numericA)}%) | ${ErpFormatters.inr(record.numericB)}", isMono = true)
+                if (record.expenseNames.isNotBlank()) KeyValueLine("Process Stages", record.expenseNames)
+                if (record.details.isNotBlank()) KeyValueLine("Specification", record.details)
+            }
+            ItemMasterSection.GAUGE -> {
+                KeyValueLine("Category / UOM", "${record.category.ifBlank { "-" }} | ${record.symbol.ifBlank { "NOS" }}")
+                KeyValueLine("HSN / GST / Price", "${record.ledgerName.ifBlank { "-" }} (${ErpFormatters.qty(record.numericA)}%) | ${ErpFormatters.inr(record.numericB)}", isMono = true)
+                if (record.details.isNotBlank()) KeyValueLine("Remark", record.details)
+            }
+            ItemMasterSection.MATERIAL_GRADE -> {
+                KeyValueLine("Scrap Group", record.parentGroup.ifBlank { "-" })
+                KeyValueLine("Colour Code", record.colorCode.ifBlank { "None" })
+            }
+            ItemMasterSection.SCRAP_GROUP -> {
+                KeyValueLine("Unit", record.symbol.ifBlank { "NOS" })
+            }
+            else -> Unit
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Updated ${GvplItemCatalog.formatTimestamp(record.updatedAt ?: record.createdAt)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = t.textMeta
+        )
+    }
+}
+
+private fun nextItemCode(section: ItemMasterSection, count: Int): String {
+    val prefix = when (section) {
+        ItemMasterSection.FINISH_GOODS -> "FG"
+        ItemMasterSection.PRODUCT_GROUP -> "PG"
+        ItemMasterSection.RAW_MATERIAL -> "RM"
+        ItemMasterSection.CONSUMABLE -> "CON"
+        ItemMasterSection.SEMI_FINISH -> "SF"
+        ItemMasterSection.PACKING_MATERIAL -> "PKG"
+        else -> "SKU"
+    }
+    return "$prefix-${101 + count}"
+}
+
+private fun nextConfigCode(section: ItemMasterSection, count: Int): String {
+    val prefix = when (section) {
+        ItemMasterSection.ITEM_CATEGORY -> "CAT"
+        ItemMasterSection.MACHINE -> "MCH"
+        ItemMasterSection.GAUGE -> "GAU"
+        ItemMasterSection.MATERIAL_GRADE -> "GRD"
+        ItemMasterSection.SCRAP_GROUP -> "SCR"
+        else -> "CFG"
+    }
+    return "$prefix-${101 + count}"
+}
+
+private fun exportActiveItemSectionCsv(
+    context: android.content.Context,
+    section: ItemMasterSection,
+    items: List<ItemRecord>,
+    configs: List<ConfigMasterRecord>
+): Result<String> {
+    val prefix = "GVPL_${section.key}"
+    return when (section) {
+        ItemMasterSection.ITEM_CATEGORY -> PrintAndExportService.exportCsvAndShare(
+            context, prefix,
+            listOf("Code", "Category Name", "Parent Category", "Final", "Returnable", "Dim Inspection", "Remark"),
+            configs.map { listOf(it.code, it.name, it.parentGroup, if (it.flagA) "Yes" else "No", if (it.flagB) "Yes" else "No", it.effectIn, it.details) }
+        )
+        ItemMasterSection.MACHINE -> PrintAndExportService.exportCsvAndShare(
+            context, prefix,
+            listOf("Machine Code", "Machine Name", "Make/Brand", "Serial No", "Installed On", "Category", "UOM", "HSN", "GST%", "Price", "PM", "Process", "Spec"),
+            configs.map { listOf(it.code, it.name, it.subtitle, it.refCode, it.entryType, it.category, it.symbol, it.ledgerName, "${it.numericA}", "${it.numericB}", if (it.flagA) "Yes" else "No", it.expenseNames, it.details) }
+        )
+        ItemMasterSection.GAUGE -> PrintAndExportService.exportCsvAndShare(
+            context, prefix,
+            listOf("Item Name", "Category", "UOM", "HSN", "GST%", "Price", "Remark"),
+            configs.map { listOf(it.name, it.category, it.symbol, it.ledgerName, "${it.numericA}", "${it.numericB}", it.details) }
+        )
+        ItemMasterSection.MATERIAL_GRADE -> PrintAndExportService.exportCsvAndShare(
+            context, prefix,
+            listOf("Material Grade", "Scrap Group", "Colour Code"),
+            configs.map { listOf(it.name, it.parentGroup, it.colorCode) }
+        )
+        ItemMasterSection.SCRAP_GROUP -> PrintAndExportService.exportCsvAndShare(
+            context, prefix,
+            listOf("Scrap Group Name", "Unit"),
+            configs.map { listOf(it.name, it.symbol) }
+        )
+        ItemMasterSection.PRODUCT_GROUP -> PrintAndExportService.exportCsvAndShare(
+            context, prefix,
+            listOf("Group Name", "BOM Parts"),
+            items.map { listOf(it.itemName, it.bomSummary.replace("\n", "; ")) }
+        )
+        else -> PrintAndExportService.exportCsvAndShare(
+            context, prefix,
+            listOf("Code", "Name", "Status", "Group", "Customer", "Category", "Grade", "UOM", "HSN", "GST%", "Price", "Weight(Kg)", "Min Stock", "Stock", "MFG Status", "Make/Brand", "Packing", "Remark"),
+            items.map {
+                listOf(it.itemCode, it.itemName, it.enquiryStatus, it.groupName, it.customerName, it.category, it.materialGrade, it.uom, it.hsnCode, "${it.gstPercent}", "${it.price}", "${it.weightKg}", "${it.minStockQty}", "${it.stockQty}", it.mfgStatus, it.makeBrand, it.packingType, it.remark)
+            }
+        )
+    }
+}

@@ -326,3 +326,57 @@ export function authenticGvplParties(): NewPartyRecord[] {
     party({ partyType: 'VENDOR', companyName: 'AASHUTOSH ENGINEERING COMPANY', contactPerson: 'DIPAKBHAI', mobile: '9824285625', address: 'Aji GIDC, Rajkot, Gujarat', vendorProcesses: 'Electro Polishing | 35 | NOS | SS316 Trim Parts\nPhosphating | 16 | NOS | Carbon Steel Trim' }),
   ];
 }
+
+export function authenticItemMasterDefaults(): NewConfigRecord[] {
+  return [
+    // 7 Base Root Item Categories (matching Item Category screenshot)
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'FG', name: 'Finish Goods', parentGroup: 'NA', flagA: false, flagB: false, effectIn: 'No' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'CON', name: 'Consumable', parentGroup: 'NA', flagA: false, flagB: false, effectIn: 'No' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'RM', name: 'Raw Material', parentGroup: 'NA', flagA: false, flagB: false, effectIn: 'No' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'SF', name: 'Semi Finish', parentGroup: 'NA', flagA: false, flagB: false, effectIn: 'No' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'MCH', name: 'Machineries', parentGroup: 'NA', flagA: false, flagB: false, effectIn: 'No' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'GAU', name: 'Gauges & Instruments', parentGroup: 'NA', flagA: false, flagB: false, effectIn: 'No' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'PKG', name: 'Packing Material', parentGroup: 'NA', flagA: false, flagB: false, effectIn: 'No' }),
+    // Common GVPL Valve Sub-Categories from screenshots
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'GV', name: 'GATE VALVE', parentGroup: 'Finish Goods', flagA: true, flagB: false, effectIn: 'Yes' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'GLV', name: 'GLOBE VALVE', parentGroup: 'Finish Goods', flagA: true, flagB: false, effectIn: 'Yes' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'BV', name: 'BALL VALVE', parentGroup: 'Finish Goods', flagA: true, flagB: false, effectIn: 'Yes' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'LCV', name: 'LIFT CHECK VALVE', parentGroup: 'Finish Goods', flagA: true, flagB: false, effectIn: 'Yes' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'RB', name: 'ROUND BAR', parentGroup: 'Raw Material', flagA: false, flagB: false, effectIn: 'Yes' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'SB', name: 'SQUARE BAR', parentGroup: 'Raw Material', flagA: false, flagB: false, effectIn: 'Yes' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'BDY', name: 'BODY', parentGroup: 'Semi Finish', flagA: false, flagB: false, effectIn: 'Yes' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'BNT', name: 'BONNET', parentGroup: 'Semi Finish', flagA: false, flagB: false, effectIn: 'Yes' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'PLG', name: 'PLUG', parentGroup: 'Semi Finish', flagA: false, flagB: false, effectIn: 'Yes' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'STM', name: 'GLOBE STEM', parentGroup: 'Consumable', flagA: false, flagB: false, effectIn: 'Yes' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'SRG', name: 'GLOBE SEAT RING', parentGroup: 'Consumable', flagA: false, flagB: false, effectIn: 'Yes' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'GSK', name: 'GASKET', parentGroup: 'Consumable', flagA: false, flagB: false, effectIn: 'No' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'HBT', name: 'HEX BOLT', parentGroup: 'Consumable', flagA: false, flagB: false, effectIn: 'No' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'EBT', name: 'EYE BOLT', parentGroup: 'Consumable', flagA: false, flagB: false, effectIn: 'No' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'GBS', name: 'GLAND BUSH', parentGroup: 'Consumable', flagA: false, flagB: false, effectIn: 'No' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'GFL', name: 'GLAND FLANGED', parentGroup: 'Consumable', flagA: false, flagB: false, effectIn: 'No' }),
+    cfg({ masterType: 'ITEM_CATEGORY', code: 'BOX', name: 'Box', parentGroup: 'Packing Material', flagA: false, flagB: false, effectIn: 'No' }),
+    // Scrap Groups
+    cfg({ masterType: 'SCRAP_GROUP', code: 'SCR-01', name: 'Scrap & Waste', symbol: 'NOS' }),
+    cfg({ masterType: 'SCRAP_GROUP', code: 'SCR-02', name: 'SS Turning Scrap', symbol: 'KGS' }),
+    cfg({ masterType: 'SCRAP_GROUP', code: 'SCR-03', name: 'CS / MS Forging Scrap', symbol: 'KGS' }),
+    // Authentic GVPL ASTM Material Grades (matching Material Grade screenshot)
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'A105', name: 'ASTM A 105', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'F304L', name: 'ASTM A 182 Gr. F-304/L', parentGroup: 'Scrap & Waste', colorCode: 'GREEN' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'F316L', name: 'ASTM A 182 Gr. F-316/L', parentGroup: 'Scrap & Waste', colorCode: 'RED' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'B7', name: 'ASTM A 193 Gr. B7', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'B8', name: 'ASTM A 193 Gr. B8', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: '8M', name: 'ASTM A 194 GR. 8M', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'CA15', name: 'ASTM A 217 GR. CA-15', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'CF8M', name: 'ASTM A 351 GR. CF8M', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'WCB', name: 'ASTM A 216 GR. WCB', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'SS304', name: 'ASTM A 479 TYPE SS304', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'SS410', name: 'ASTM A 479 TYPE SS410', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'INCW', name: 'BRAIDED RING WITH INCONEL WIRE', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'CS', name: 'CARBON STEEL', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'CSZP', name: 'CARBON STEEL WITH ZINK PLATED', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'EN1A', name: 'EN1A', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'GRFL', name: 'GRAFOIL', parentGroup: 'Scrap & Waste', colorCode: '' }),
+    cfg({ masterType: 'MATERIAL_GRADE', code: 'MS', name: 'MS', parentGroup: 'Scrap & Waste', colorCode: '' }),
+  ];
+}
+

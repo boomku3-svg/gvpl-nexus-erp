@@ -174,10 +174,12 @@ export const Field: React.FC<{
   </label>
 );
 
+export type SelectOption = string | { value: string; label: string };
+
 export const SelectField: React.FC<{
   label: string;
   value: string;
-  options: string[];
+  options: SelectOption[];
   onChange: (v: string) => void;
 }> = ({ label, value, options, onChange }) => (
   <label className="block space-y-1">
@@ -187,11 +189,15 @@ export const SelectField: React.FC<{
       onChange={(e) => onChange(e.target.value)}
       className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] focus:outline-none focus:ring-2 focus:ring-[var(--gvpl-accent)]/40 focus:border-[var(--gvpl-accent)]"
     >
-      {options.map((opt) => (
-        <option key={opt} value={opt}>
-          {opt}
-        </option>
-      ))}
+      {options.map((opt, idx) => {
+        const optValue = typeof opt === 'string' ? opt : opt.value;
+        const optLabel = typeof opt === 'string' ? opt : opt.label;
+        return (
+          <option key={`${optValue}_${idx}`} value={optValue}>
+            {optLabel}
+          </option>
+        );
+      })}
     </select>
   </label>
 );

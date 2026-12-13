@@ -1,0 +1,539 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Clock, Copy, Link2 } from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import {
+  Field,
+  InlineFormError,
+  Modal,
+  SaveActionButton,
+  SelectField,
+  TextAreaField,
+} from '../components/UiPrimitives';
+import {
+  computeShiftMetrics,
+  countGrantedPermissions,
+} from '../data/userMasterCatalog';
+import { todayIsoDate } from '../lib/csv';
+import {
+  FIRESTORE_COLLECTIONS,
+  type ConfigMasterRecord,
+  type EmployeeRecord,
+  type WorkspaceMember,
+} from '../types/erp';
+
+export interface PermissionSubject {
+  key: string;
+  label: string;
+  subtitle: string;
+  employee: EmployeeRecord | null;
+  member: WorkspaceMember | null;
+  permissions: Record<string, string>;
+}
+
+// ===== 1. ADD / EDIT EMPLOYEE MODAL =====
+export const EmployeeFormModal: React.FC<{
+  open: boolean;
+  editing: EmployeeRecord | null;
+  onClose: () => void;
+}> = ({ open, editing, onClose }) => {
+  const { employees, configMasters, members, saveRecord, notify } = useErp();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [empCode, setEmpCode] = useState('');
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState('');
+  const [department, setDepartment] = useState('');
+  const [designation, setDesignation] = useState('');
+  const [phone, setPhone] = useState('');
+  const [emergencyContact, setEmergencyContact] = useState('');
+  const [email, setEmail] = useState('');
+  const [joiningDate, setJoiningDate] = useState('');
+  const [gender, setGender] = useState('Male');
+  const [shift, setShift] = useState('');
+  const [address, setAddress] = useState('');
+  const [linkedUid, setLinkedUid] = useState('');
+  const [role, setRole] = useState('staff');
+
+  const categoryOptions = useMemo(() => {
+    const names = configMasters.filter((c) => c.masterType === 'USER_CATEGORY').map((c) => c.name);
+    const list = names.length ? names : ['Office Staff', 'Worker', 'Quality Inspector'];
+    if (category && !list.includes(category)) list.unshift(category);
+    return [{ value: '', label: 'Select Emp Category' }, ...list.map((v) => ({ value: v, label: v }))];
+  }, [configMasters, category]);
+
+  const departmentOptions = useMemo(() => {
+    const names = configMasters.filter((c) => c.masterType === 'DEPARTMENT').map((c) => c.name);
+    const list = names.length ? names : ['Administration', 'Production', 'Quality Control', 'Store', 'Purchase', 'Sales'];
+    if (department && !list.includes(department)) list.unshift(department);
+    return [{ value: '', label: 'Select Department' }, ...list.map((v) => ({ value: v, label: v }))];
+  }, [configMasters, department]);
+
+  const designationOptions = useMemo(() => {
+    const names = configMasters.filter((c) => c.masterType === 'DESIGNATION').map((c) => c.name);
+    const list = names.length
+      ? names
+      : ['Managing Director', 'Production Supervisor', 'QC Manager', 'Sales Executive', 'Purchase Executive', 'Operator'];
+    if (designation && !list.includes(designation)) list.unshift(designation);
+    return [{ value: '', label: 'Select Designation' }, ...list.map((v) => ({ value: v, label: v }))];
+  }, [configMasters, designation]);
+
+  const shiftOptions = useMemo(() => {
+    const names = configMasters.filter((c) => c.masterType === 'SHIFT').map((c) => c.name);
+    const list = names.length ? names : ['Day Shift', 'Night Shift'];
+    if (shift && !list.includes(shift)) list.unshift(shift);
+    return [{ value: '', label: 'Select Shift' }, ...list.map((v) => ({ value: v, label: v }))];
+  }, [configMasters, shift]);
+
+  const memberOptions = useMemo(
+    () => [
+      { value: '', label: 'Not linked to Google Sign-In account' },
+      ...members.map((m) => ({
+        value: m.uid,
+        label: `${m.displayName} (${m.email}) — ${m.role.toUpperCase()}`,
+      })),
+    ],
+    [members]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setEmpCode(editing?.empCode || `EMP-${String(employees.length + 1).padStart(3, '0')}`);
+    setName(editing?.name || '');
+    setCategory(editing?.category || '');
+    setDepartment(editing?.department || '');
+    setDesignation(editing?.designation || '');
+    setPhone(editing?.phone || '');
+    setEmergencyContact(editing?.emergencyContact || '');
+    setEmail(editing?.email || '');
+    setJoiningDate(editing?.joiningDate || todayIsoDate());
+    setGender(editing?.gender || 'Male');
+    setShift(editing?.shift || 'Day Shift');
+    setAddress(editing?.address || '');
+    setLinkedUid(editing?.linkedUid || '');
+    setRole(editing?.role || 'staff');
+  }, [open, editing, employees.length]);
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!empCode.trim()) {
+      setError('Emp. Code is required.');
+      return;
+    }
+    if (!name.trim()) {
+      setError('Employee Name is required.');
+      return;
+    }
+    if (!department.trim()) {
+      setError('Department is required.');
+      return;
+    }
+    if (!designation.trim()) {
+      setError('Designation is required.');
+      return;
+    }
+    if (!phone.trim()) {
+      setError('Phone No. (Login ID) is required.');
+      return;
+    }
+    setError(null);
+    setSaving(true);
+    try {
+      const matchedMember = linkedUid
+        ? members.find((m) => m.uid === linkedUid)
+        : email.trim()
+        ? members.find((m) => m.email?.toLowerCase() === email.trim().toLowerCase())
+        : undefined;
+
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.EMPLOYEES,
+        editing?.id || null,
+        {
+          empCode: empCode.trim(),
+          name: name.trim(),
+          category: category.trim(),
+          department: department.trim(),
+          designation: designation.trim(),
+          shift: shift.trim(),
+          phone: phone.trim(),
+          emergencyContact: emergencyContact.trim(),
+          email: email.trim(),
+          joiningDate: joiningDate.trim(),
+          gender: gender.trim() || 'Male',
+          address: address.trim(),
+          active: editing?.active ?? true,
+          linkedUid: linkedUid || matchedMember?.uid || '',
+          role: role || 'staff',
+          permissions: editing?.permissions || {},
+        },
+        'User Master',
+        `${empCode.trim()} - ${name.trim()}`
+      );
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save employee.';
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title={editing ? 'Update Employee' : 'Add Employee'}
+      subtitle="Ghanshyam Valves Pvt. Ltd. — Employee Directory & Cloud Access Profile"
+      maxWidthClass="max-w-3xl"
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-medium rounded border border-[var(--gvpl-border)] disabled:opacity-50"
+          >
+            Close
+          </button>
+          <SaveActionButton saving={saving} label="Save" onClick={() => void handleSave()} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        <Field label="Emp. Code *" value={empCode} onChange={setEmpCode} placeholder="e.g. EMP-001" mono />
+        <div className="sm:col-span-2">
+          <Field label="Employee Name *" value={name} onChange={setName} placeholder="Full Name" />
+        </div>
+
+        <SelectField label="Emp Category" value={category} options={categoryOptions} onChange={setCategory} />
+        <SelectField label="Department *" value={department} options={departmentOptions} onChange={setDepartment} />
+        <SelectField label="Designation *" value={designation} options={designationOptions} onChange={setDesignation} />
+
+        <Field label="Phone No. (Login ID) *" value={phone} onChange={setPhone} placeholder="10-digit mobile" mono />
+        <Field label="Emergency Contact" value={emergencyContact} onChange={setEmergencyContact} placeholder="Alternate contact" mono />
+        <Field label="Email ID" value={email} onChange={setEmail} placeholder="name@gevalves.in" type="email" />
+
+        <Field label="Emp Joining Date" value={joiningDate} onChange={setJoiningDate} type="date" />
+        <SelectField label="Gender" value={gender} options={['Male', 'Female', 'Other']} onChange={setGender} />
+        <SelectField label="Shift" value={shift} options={shiftOptions} onChange={setShift} />
+
+        <div className="sm:col-span-2 lg:col-span-3">
+          <TextAreaField label="Address" value={address} onChange={setAddress} placeholder="Residential / Plant Address" rows={2} />
+        </div>
+      </div>
+
+      <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] space-y-2.5">
+        <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--gvpl-text)]">
+          <Link2 className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" />
+          Google Sign-In Cloud Sync (Optional)
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="sm:col-span-2">
+            <SelectField
+              label="Link to Google Sign-In Member"
+              value={linkedUid}
+              options={memberOptions}
+              onChange={(uid) => {
+                setLinkedUid(uid);
+                const m = members.find((x) => x.uid === uid);
+                if (m && !email.trim()) setEmail(m.email);
+                if (m && m.role !== 'pending') setRole(m.role);
+              }}
+            />
+          </div>
+          <SelectField
+            label="Default Cloud Role"
+            value={role}
+            options={['staff', 'operator', 'qc', 'manager', 'viewer', 'admin'].map((r) => ({
+              value: r,
+              label: r.toUpperCase(),
+            }))}
+            onChange={setRole}
+          />
+        </div>
+      </div>
+    </Modal>
+  );
+};
+
+// ===== 2. ADD / EDIT HR CONFIG MASTER MODAL (USER_CATEGORY, DEPARTMENT, DESIGNATION, SHIFT) =====
+export const HrConfigMasterModal: React.FC<{
+  open: boolean;
+  masterType: 'USER_CATEGORY' | 'DEPARTMENT' | 'DESIGNATION' | 'SHIFT';
+  editing: ConfigMasterRecord | null;
+  onClose: () => void;
+}> = ({ open, masterType, editing, onClose }) => {
+  const { saveRecord, notify } = useErp();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [name, setName] = useState('');
+  const [overTime, setOverTime] = useState('No');
+  const [remark, setRemark] = useState('');
+  const [startTime, setStartTime] = useState('08:00');
+  const [endTime, setEndTime] = useState('20:00');
+  const [lunchStart, setLunchStart] = useState('13:00');
+  const [lunchEnd, setLunchEnd] = useState('14:00');
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setName(editing?.name || '');
+    setOverTime(editing?.flagA ? 'Yes' : 'No');
+    setRemark(editing?.details || '');
+    setStartTime(editing?.entryType || '08:00');
+    setEndTime(editing?.calcType || '20:00');
+    setLunchStart(editing?.calcOn || '13:00');
+    setLunchEnd(editing?.amountEffect || '14:00');
+  }, [open, editing, masterType]);
+
+  const shiftMetrics = useMemo(
+    () => computeShiftMetrics(startTime, endTime, lunchStart, lunchEnd),
+    [startTime, endTime, lunchStart, lunchEnd]
+  );
+
+  const titleLabel =
+    masterType === 'USER_CATEGORY'
+      ? 'User Category'
+      : masterType === 'DEPARTMENT'
+      ? 'Department'
+      : masterType === 'DESIGNATION'
+      ? 'Designation'
+      : 'Shift';
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!name.trim()) {
+      setError(`${titleLabel} Name is required.`);
+      return;
+    }
+    if (masterType === 'SHIFT' && !shiftMetrics.isValid) {
+      setError(shiftMetrics.error || 'Please check Shift & Lunch times.');
+      return;
+    }
+    setError(null);
+    setSaving(true);
+    try {
+      const base = {
+        masterType,
+        code: editing?.code || `${masterType.slice(0, 4)}-${Date.now().toString().slice(-4)}`,
+        name: name.trim(),
+        subtitle: masterType === 'SHIFT' ? shiftMetrics.shiftHourText : '',
+        category: '',
+        status: 'ACTIVE',
+        numericA: masterType === 'SHIFT' ? shiftMetrics.shiftMinutes : 0,
+        numericB: masterType === 'SHIFT' ? shiftMetrics.lunchMinutes : 0,
+        numericC: masterType === 'SHIFT' ? shiftMetrics.productionMinutes : 0,
+        flagA: masterType === 'USER_CATEGORY' ? overTime === 'Yes' : false,
+        flagB: false,
+        colorCode: '',
+        refCode: masterType === 'SHIFT' ? shiftMetrics.productionTimeText : '',
+        details:
+          masterType === 'USER_CATEGORY'
+            ? `Overtime: ${overTime}`
+            : masterType === 'SHIFT'
+            ? `${startTime} to ${endTime} (Lunch ${lunchStart}-${lunchEnd})`
+            : remark.trim(),
+        entryType: masterType === 'SHIFT' ? startTime : '',
+        calcType: masterType === 'SHIFT' ? endTime : '',
+        calcOn: masterType === 'SHIFT' ? lunchStart : '',
+        amountEffect: masterType === 'SHIFT' ? lunchEnd : '',
+        position: '',
+        ledgerName: masterType === 'SHIFT' ? shiftMetrics.lunchTimeText : '',
+        parentGroup: '',
+        nature: '',
+        effectIn: '',
+        taxNames: '',
+        expenseNames: '',
+        symbol: '',
+      };
+      await saveRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, editing?.id || null, base, titleLabel, name.trim());
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Failed to save ${titleLabel}.`;
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title={`${editing ? 'Edit' : 'Add'} ${titleLabel}`}
+      maxWidthClass="max-w-lg"
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-medium rounded border border-[var(--gvpl-border)] disabled:opacity-50"
+          >
+            Close
+          </button>
+          <SaveActionButton saving={saving} label="Save" onClick={() => void handleSave()} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+
+      {masterType === 'USER_CATEGORY' && (
+        <div className="space-y-3">
+          <Field label="Category Name *" value={name} onChange={setName} placeholder="e.g. Office Staff, Worker" />
+          <SelectField label="Over Time" value={overTime} options={['No', 'Yes']} onChange={setOverTime} />
+        </div>
+      )}
+
+      {(masterType === 'DEPARTMENT' || masterType === 'DESIGNATION') && (
+        <div className="space-y-3">
+          <Field
+            label={`${titleLabel} Name *`}
+            value={name}
+            onChange={setName}
+            placeholder={masterType === 'DEPARTMENT' ? 'e.g. Administration, Production' : 'e.g. QC Manager, Operator'}
+          />
+          <TextAreaField label="Remark" value={remark} onChange={setRemark} placeholder="Optional notes or scope" rows={2} />
+        </div>
+      )}
+
+      {masterType === 'SHIFT' && (
+        <div className="space-y-3.5">
+          <Field label="Shift Name *" value={name} onChange={setName} placeholder="e.g. Day Shift, Night Shift" />
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Shift Start Time *" value={startTime} onChange={setStartTime} type="time" mono />
+            <Field label="Shift End Time *" value={endTime} onChange={setEndTime} type="time" mono />
+            <Field label="Lunch Start Time *" value={lunchStart} onChange={setLunchStart} type="time" mono />
+            <Field label="Lunch End Time *" value={lunchEnd} onChange={setLunchEnd} type="time" mono />
+          </div>
+
+          <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--gvpl-text)]">
+              <Clock className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" />
+              Auto-Calculated Shift Durations (24-Hour Accurate)
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="p-2 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
+                <div className="text-[10px] uppercase text-[var(--gvpl-text-meta)]">Shift Hour</div>
+                <div className="font-mono text-sm font-bold text-[var(--gvpl-text)]">{shiftMetrics.shiftHourText}</div>
+              </div>
+              <div className="p-2 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
+                <div className="text-[10px] uppercase text-[var(--gvpl-text-meta)]">Lunch Time</div>
+                <div className="font-mono text-sm font-bold text-amber-600 dark:text-amber-400">{shiftMetrics.lunchTimeText}</div>
+              </div>
+              <div className="p-2 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
+                <div className="text-[10px] uppercase text-[var(--gvpl-text-meta)]">Production Time</div>
+                <div className="font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400">{shiftMetrics.productionTimeText}</div>
+              </div>
+            </div>
+            {!shiftMetrics.isValid && shiftMetrics.error && (
+              <div className="text-[11px] text-rose-600 dark:text-rose-400">{shiftMetrics.error}</div>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+};
+
+// ===== 3. COPY PERMISSION MODAL =====
+export const CopyPermissionModal: React.FC<{
+  open: boolean;
+  subjects: PermissionSubject[];
+  defaultFromKey?: string;
+  onClose: () => void;
+  onCopied: (targetKey: string) => void;
+}> = ({ open, subjects, defaultFromKey, onClose, onCopied }) => {
+  const { saveUserPermissions } = useErp();
+  const [fromKey, setFromKey] = useState('');
+  const [toKey, setToKey] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setFromKey(defaultFromKey || subjects[0]?.key || '');
+    setToKey('');
+  }, [open, defaultFromKey, subjects]);
+
+  const fromSubject = subjects.find((s) => s.key === fromKey) || null;
+  const toSubject = subjects.find((s) => s.key === toKey) || null;
+  const fromCounts = countGrantedPermissions(fromSubject?.permissions);
+
+  const options = [
+    { value: '', label: 'Select User' },
+    ...subjects.map((s) => ({ value: s.key, label: `${s.label} — ${s.subtitle}` })),
+  ];
+
+  const handleCopy = async () => {
+    if (saving) return;
+    if (!fromSubject || !toSubject) {
+      setError('Select both From User and To User.');
+      return;
+    }
+    if (fromSubject.key === toSubject.key) {
+      setError('From User and To User must be different.');
+      return;
+    }
+    setError(null);
+    setSaving(true);
+    try {
+      await saveUserPermissions(
+        { employee: toSubject.employee, member: toSubject.member },
+        { ...(fromSubject.permissions || {}) }
+      );
+      onCopied(toSubject.key);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to copy permissions.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title="Copy Permission"
+      subtitle="Clone General (71 pages) and Report (26 reports) permissions to another user"
+      maxWidthClass="max-w-lg"
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-medium rounded border border-[var(--gvpl-border)] disabled:opacity-50"
+          >
+            Close
+          </button>
+          <SaveActionButton saving={saving} label="Copy & Save" onClick={() => void handleCopy()} />
+        </>
+      }
+    >
+      <InlineFormError message={error} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <SelectField label="From User *" value={fromKey} options={options} onChange={setFromKey} />
+        <SelectField label="To User *" value={toKey} options={options} onChange={setToKey} />
+      </div>
+
+      {fromSubject && (
+        <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] flex items-center gap-2.5 text-xs text-[var(--gvpl-text-sec)]">
+          <Copy className="w-4 h-4 text-[var(--gvpl-accent)] shrink-0" />
+          <span>
+            Source <strong>{fromSubject.label}</strong> has{' '}
+            <strong>{fromCounts.general}</strong> General page permissions and{' '}
+            <strong>{fromCounts.reports}</strong> Report permissions configured.
+          </span>
+        </div>
+      )}
+    </Modal>
+  );
+};
