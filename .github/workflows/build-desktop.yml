@@ -342,16 +342,33 @@ jobs:
     name: Deploy Live Web ERP to GitHub Pages
     needs: build-web
     runs-on: ubuntu-latest
-    continue-on-error: true
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Check if GitHub Pages (Actions) is enabled
+        id: check_pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BUILD_TYPE=$(gh api "repos/${{ github.repository }}/pages" --jq '.build_type' 2>/dev/null || echo "none")
+          if [ "$BUILD_TYPE" = "workflow" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GitHub Pages is not set to 'GitHub Actions' yet (current: ${BUILD_TYPE}). Go to Repo Settings -> Pages -> Build and deployment -> Source: GitHub Actions, then re-run this workflow to publish the live Web ERP."
+          fi
+
       - name: Configure GitHub Pages
+        if: steps.check_pages.outputs.enabled == 'true'
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Deploy Web ERP bundle to GitHub Pages
+        if: steps.check_pages.outputs.enabled == 'true'
         id: deployment
         uses: actions/deploy-pages@v4
+
