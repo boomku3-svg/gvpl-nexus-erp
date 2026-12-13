@@ -227,9 +227,10 @@ jobs:
           mkdir -p publish-files
           cp -f release-assets/* publish-files/ 2>/dev/null || true
           cd publish-files
-          BASE="https://github.com/${REPO_FULL}/releases/download/latest"
+          BASE="https://github.com/${REPO_FULL}/releases/download/desktop-latest"
+          ANDROID_BASE="https://github.com/${REPO_FULL}/releases/download/latest"
 
-          # Create stable latest aliases alongside versioned files
+          # Create stable desktop-latest aliases alongside versioned files
           WIN_SETUP=$(ls *Setup*.exe 2>/dev/null | head -n1 || true)
           WIN_PORT=$(ls *Portable*.exe 2>/dev/null | head -n1 || true)
           MAC_ARM=$(ls *mac-arm64*.dmg 2>/dev/null | head -n1 || true)
@@ -253,7 +254,7 @@ jobs:
             "buildCode": ${APP_BUILD},
             "publishedAt": "${PUBLISHED_AT}",
             "releaseNotes": "${COMMIT_MSG}",
-            "releasePageUrl": "https://github.com/${REPO_FULL}/releases/tag/latest",
+            "releasePageUrl": "https://github.com/${REPO_FULL}/releases/tag/desktop-latest",
             "windowsInstallerUrl": "${BASE}/GVPL-Nexus-ERP-Setup-win-x64.exe",
             "windowsPortableUrl": "${BASE}/GVPL-Nexus-ERP-Portable-win-x64.exe",
             "macArm64Url": "${BASE}/GVPL-Nexus-ERP-mac-arm64.dmg",
@@ -261,25 +262,29 @@ jobs:
             "linuxAppImageUrl": "${BASE}/GVPL-Nexus-ERP-linux-x64.AppImage",
             "linuxDebUrl": "${BASE}/GVPL-Nexus-ERP-linux-x64.deb",
             "webZipUrl": "${BASE}/GVPL-Nexus-ERP-Web.zip",
-            "androidApkUrl": "${BASE}/GVPL-Nexus-ERP.apk"
+            "androidApkUrl": "${ANDROID_BASE}/GVPL-Nexus-ERP.apk"
           }
           EOF
 
-      - name: Upload Desktop & Web files to GitHub Release (latest)
+      - name: Upload Desktop & Web files to GitHub Release (desktop-latest)
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VER: ${{ needs.build-web.outputs.version }}
+          APP_BUILD: ${{ needs.build-web.outputs.build_code }}
         run: |
           FILES=$(ls publish-files/GVPL-Nexus-ERP-* publish-files/desktop-update-manifest.json 2>/dev/null || true)
           if [ -z "$FILES" ]; then
             echo "No desktop files found to upload."
             exit 0
           fi
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest $FILES --clobber
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          NOTES="GVPL Nexus ERP Desktop & Web v${APP_VER} (Build ${APP_BUILD}) — ${COMMIT_MSG}"
+          if gh release view desktop-latest >/dev/null 2>&1; then
+            gh release upload desktop-latest $FILES --clobber
+            gh release edit desktop-latest --title "GVPL Nexus ERP Desktop v${APP_VER}" --notes "$NOTES"
           else
-            gh release create latest $FILES \
-              --title "GVPL Nexus ERP v${APP_VER}" \
-              --notes "Multi-platform release: Android APK, Windows EXE, macOS DMG, Linux AppImage/DEB, and Web PWA."
+            gh release create desktop-latest $FILES \
+              --title "GVPL Nexus ERP Desktop v${APP_VER}" \
+              --notes "$NOTES"
           fi

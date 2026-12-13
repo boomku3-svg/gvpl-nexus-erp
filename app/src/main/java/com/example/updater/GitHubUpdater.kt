@@ -158,9 +158,9 @@ object GitHubUpdater {
             Log.w("Updater", "Manifest direct fetch fallback to GitHub API: ${e.message}")
         }
 
-        // 2. Fallback to GitHub public Releases API
+        // 2. Fallback to GitHub public Releases API (pinned to Android 'latest' tag)
         try {
-            val apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
+            val apiUrl = "https://api.github.com/repos/$owner/$repo/releases/tags/latest"
             val req = Request.Builder()
                 .url(apiUrl)
                 .header("Accept", "application/vnd.github+json")

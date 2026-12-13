@@ -10,6 +10,7 @@ import {
   PackageCheck,
   Send,
   ShieldCheck,
+  Trash2,
   Truck,
   Users,
 } from 'lucide-react';
@@ -232,12 +233,20 @@ export const DashboardView: React.FC = () => {
   );
 };
 
+const CHANNEL_META: Array<{ id: Exclude<TeamMessageRecord['channel'], 'DIRECT'>; label: string; desc: string }> = [
+  { id: 'GENERAL', label: '# All Staff', desc: 'Plant-wide broadcast & announcements' },
+  { id: 'PRODUCTION', label: '# Production', desc: 'Shop floor PRCs, CNC & stage handoffs' },
+  { id: 'QUALITY', label: '# Quality & NDT', desc: 'API 598 hydro testing, NDT & hold clearances' },
+  { id: 'DISPATCH', label: '# Dispatch', desc: 'Packing lists, transporters & LR tracking' },
+];
+
 export const TeamChatView: React.FC = () => {
-  const { teamMessages, members, user, sendTeamMessage } = useErp();
+  const { teamMessages, members, user, isAdmin, sendTeamMessage, deleteTeamMessage, notify } = useErp();
   const [channel, setChannel] = useState<TeamMessageRecord['channel']>('GENERAL');
   const [dmTarget, setDmTarget] = useState<{ uid: string; name: string } | null>(null);
   const [text, setText] = useState('');
   const [urgent, setUrgent] = useState(false);
+  const [sending, setSending] = useState(false);
 
   const visibleMessages = useMemo(() => {
     return teamMessages
@@ -251,21 +260,48 @@ export const TeamChatView: React.FC = () => {
         }
         return m.channel === channel;
       })
-      .sort((a, b) => a.sentTimeText.localeCompare(b.sentTimeText));
+      .sort((a, b) => {
+        const ta = a.createdAtMillis ?? 0;
+        const tb = b.createdAtMillis ?? 0;
+        if (ta !== tb) return ta - tb;
+        return (a.sentTimeText || '').localeCompare(b.sentTimeText || '');
+      });
   }, [teamMessages, channel, dmTarget, user]);
+
+  const activeMembers = useMemo(
+    () =>
+      members
+        .filter((m) => m.active && m.uid !== user?.uid)
+        .sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online))),
+    [members, user]
+  );
+
+  const onlineCount = members.filter((m) => m.active && m.online).length;
+  const activeChannelInfo = CHANNEL_META.find((c) => c.id === channel);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!text.trim()) return;
-    await sendTeamMessage(
-      channel,
-      text,
-      channel === 'DIRECT' && dmTarget ? dmTarget.uid : 'ALL',
-      channel === 'DIRECT' && dmTarget ? dmTarget.name : 'All Staff',
-      urgent ? 'URGENT' : 'NORMAL'
-    );
-    setText('');
-    setUrgent(false);
+    if (!text.trim() || sending) return;
+    if (channel === 'DIRECT' && !dmTarget) {
+      notify('Select a staff member before sending a direct message.', 'error');
+      return;
+    }
+    setSending(true);
+    try {
+      const ok = await sendTeamMessage(
+        channel,
+        text,
+        channel === 'DIRECT' && dmTarget ? dmTarget.uid : 'ALL',
+        channel === 'DIRECT' && dmTarget ? dmTarget.name : 'All Staff',
+        urgent ? 'URGENT' : 'NORMAL'
+      );
+      if (ok) {
+        setText('');
+        setUrgent(false);
+      }
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
@@ -273,66 +309,75 @@ export const TeamChatView: React.FC = () => {
       {/* Channels & Online Users */}
       <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3 flex flex-col gap-3 overflow-y-auto">
         <div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--gvpl-text-meta)] px-2 mb-1.5">
-            Plant Channels
+          <div className="flex items-center justify-between px-2 mb-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--gvpl-text-meta)]">
+              Plant Channels
+            </span>
+            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+              {onlineCount} ONLINE
+            </span>
           </div>
-          {(['GENERAL', 'PRODUCTION', 'QUALITY', 'DISPATCH'] as const).map((ch) => (
+          {CHANNEL_META.map((ch) => (
             <button
-              key={ch}
+              key={ch.id}
               type="button"
               onClick={() => {
-                setChannel(ch);
+                setChannel(ch.id);
                 setDmTarget(null);
               }}
               className={`w-full text-left px-2.5 py-2 rounded-md text-xs font-semibold flex items-center gap-2 ${
-                channel === ch && !dmTarget
+                channel === ch.id && !dmTarget
                   ? 'bg-[var(--gvpl-accent)] text-white'
                   : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
               }`}
             >
-              <MessageSquare className="w-3.5 h-3.5" />
-              # {ch.toLowerCase()}
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{ch.label}</span>
             </button>
           ))}
         </div>
         <div className="pt-2 border-t border-[var(--gvpl-border)]">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--gvpl-text-meta)] px-2 mb-1.5">
-            Direct Messages (Online Staff)
+            Direct Messages ({activeMembers.length} Staff)
           </div>
-          {members
-            .filter((m) => m.active && m.uid !== user?.uid)
-            .map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => {
-                  setChannel('DIRECT');
-                  setDmTarget({ uid: m.uid, name: m.displayName });
-                }}
-                className={`w-full text-left px-2.5 py-2 rounded-md text-xs flex items-center justify-between gap-2 ${
-                  channel === 'DIRECT' && dmTarget?.uid === m.uid
-                    ? 'bg-[var(--gvpl-accent)] text-white'
-                    : 'text-[var(--gvpl-text)] hover:bg-[var(--gvpl-header)]'
-                }`}
-              >
-                <span className="flex items-center gap-2 truncate">
-                  <span className={`w-2 h-2 rounded-full ${m.online ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                  <span className="truncate font-medium">{m.displayName}</span>
-                </span>
-                <span className="text-[10px] opacity-75 uppercase">{m.role}</span>
-              </button>
-            ))}
+          {activeMembers.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => {
+                setChannel('DIRECT');
+                setDmTarget({ uid: m.uid, name: m.displayName });
+              }}
+              className={`w-full text-left px-2.5 py-2 rounded-md text-xs flex items-center justify-between gap-2 ${
+                channel === 'DIRECT' && dmTarget?.uid === m.uid
+                  ? 'bg-[var(--gvpl-accent)] text-white'
+                  : 'text-[var(--gvpl-text)] hover:bg-[var(--gvpl-header)]'
+              }`}
+            >
+              <span className="flex items-center gap-2 truncate">
+                <span className={`w-2 h-2 rounded-full shrink-0 ${m.online ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                <span className="truncate font-medium">{m.displayName}</span>
+              </span>
+              <span className="text-[10px] opacity-75 uppercase shrink-0">{m.role}</span>
+            </button>
+          ))}
         </div>
       </div>
 
       {/* Chat Pane */}
       <div className="lg:col-span-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] flex flex-col overflow-hidden">
-        <div className="px-4 py-3 bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-bold text-[var(--gvpl-text)]">
-              {channel === 'DIRECT' && dmTarget ? `Direct Message — ${dmTarget.name}` : `# ${channel}`}
+        <div className="px-4 py-3 bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold text-[var(--gvpl-text)] truncate">
+              {channel === 'DIRECT' && dmTarget
+                ? `Direct Chat — ${dmTarget.name}`
+                : activeChannelInfo?.label || `# ${channel}`}
             </h3>
-            <p className="text-[11px] text-[var(--gvpl-text-sec)]">Real-time sync with GVPL Nexus ERP Android chat</p>
+            <p className="text-[11px] text-[var(--gvpl-text-sec)] truncate">
+              {channel === 'DIRECT' && dmTarget
+                ? '1-to-1 encrypted sync with GVPL Nexus ERP Android & Desktop'
+                : activeChannelInfo?.desc || 'Real-time sync with GVPL Nexus ERP Android chat'}
+            </p>
           </div>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
@@ -343,18 +388,36 @@ export const TeamChatView: React.FC = () => {
           ) : (
             visibleMessages.map((msg) => {
               const mine = msg.senderUid === user?.uid;
+              const canDelete = mine || isAdmin;
               return (
                 <div key={msg.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
                   <div
                     className={`max-w-[78%] rounded-lg px-3.5 py-2.5 border text-xs space-y-1 ${
                       mine
                         ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                        : msg.priority === 'URGENT'
+                        ? 'bg-rose-500/10 text-[var(--gvpl-text)] border-rose-500/50'
                         : 'bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] border-[var(--gvpl-border)]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-3 text-[10px] opacity-85">
-                      <span className="font-bold">{msg.senderName}</span>
-                      <span className="font-mono">{msg.sentTimeText}</span>
+                      <span className="font-bold">
+                        {mine ? 'You' : msg.senderName}
+                        {msg.senderRole ? ` • ${msg.senderRole.toUpperCase()}` : ''}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono">{msg.sentTimeText}</span>
+                        {canDelete && (
+                          <button
+                            type="button"
+                            title="Delete message"
+                            onClick={() => void deleteTeamMessage(msg.id)}
+                            className="opacity-75 hover:opacity-100"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                     {msg.priority === 'URGENT' && (
                       <span className="inline-block px-1.5 py-0.5 text-[10px] font-bold rounded bg-rose-600 text-white">
@@ -376,15 +439,21 @@ export const TeamChatView: React.FC = () => {
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Write a message to GVPL team..."
-            className="flex-1 px-3 py-2 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
+            disabled={sending}
+            placeholder={
+              channel === 'DIRECT' && dmTarget
+                ? `Message ${dmTarget.name}...`
+                : `Message ${activeChannelInfo?.label || 'GVPL team'}...`
+            }
+            className="flex-1 px-3 py-2 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)] disabled:opacity-60"
           />
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95"
+            disabled={sending || !text.trim()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50"
           >
             <Send className="w-3.5 h-3.5" />
-            Send
+            {sending ? 'Sending...' : 'Send'}
           </button>
         </form>
       </div>

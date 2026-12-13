@@ -6,16 +6,15 @@ import {
   doc,
   getDoc,
   onSnapshot,
-  query,
   serverTimestamp,
   setDoc,
   updateDoc,
-  where,
   type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
   ERP_CONSTANTS,
+  FIRESTORE_COLLECTIONS,
   type AccentPalette,
   type AuditLogRecord,
   type CompanyInfo,
@@ -117,7 +116,8 @@ interface ErpContextValue {
   ) => Promise<void>;
   deleteRecord: (collectionName: string, id: string, moduleLabel: string, docRef: string) => Promise<void>;
   approveOrUpdateMember: (member: WorkspaceMember, role: WorkspaceMember['role'], active: boolean, permissions?: Record<string, string>) => Promise<void>;
-  sendTeamMessage: (channel: TeamMessageRecord['channel'], text: string, recipientUid?: string, recipientName?: string, priority?: 'NORMAL' | 'URGENT') => Promise<void>;
+  sendTeamMessage: (channel: TeamMessageRecord['channel'], text: string, recipientUid?: string, recipientName?: string, priority?: 'NORMAL' | 'URGENT') => Promise<boolean>;
+  deleteTeamMessage: (id: string) => Promise<void>;
   seedConfigDefaults: () => Promise<number>;
   seedAccountDefaults: () => Promise<number>;
 }
@@ -246,7 +246,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const isBootAdmin = isBootstrappedAdminUser(u);
 
     try {
-      // Ensure workspace meta exists for admin
+      // Ensure workspace meta exists for admin and includes admin UID in memberUids
       if (isBootAdmin) {
         const wSnap = await getDoc(wsDoc(db));
         if (!wSnap.exists()) {
@@ -260,11 +260,19 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+        } else {
+          const existingUids = (wSnap.data()?.memberUids as string[] | undefined) || [];
+          if (!existingUids.includes(u.uid)) {
+            await updateDoc(wsDoc(db), {
+              memberUids: Array.from(new Set([...existingUids, u.uid])),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
       }
 
       // Check or create member document
-      const myMemberRef = doc(db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, 'members', u.uid);
+      const myMemberRef = doc(db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, u.uid);
       const mySnap = await getDoc(myMemberRef);
       let activeMember = false;
 
@@ -340,30 +348,36 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
       );
 
-      // Members subscription (admin gets all incl. pending; active staff get active/all allowed by rules)
-      const membersQuery = isBootAdmin
-        ? wsCol(db, 'members')
-        : query(wsCol(db, 'members'), where('memberUids', 'array-contains', u.uid));
+      // Members subscription (all active workspace members are permitted to list workspace members)
       unsubsRef.current.push(
-        onSnapshot(membersQuery, (snap) => {
-          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WorkspaceMember, 'id'>) }));
-          setMembers(list);
-        })
+        onSnapshot(
+          wsCol(db, FIRESTORE_COLLECTIONS.MEMBERS),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WorkspaceMember, 'id'>) }));
+            setMembers(list);
+          },
+          (err) => {
+            console.warn('[GVPL Sync] members:', err.message);
+          }
+        )
       );
 
-      // Helper for workspace subcollections
+      // Helper for workspace subcollections (matches Android observeScopedCollection)
       const bindCollection = <T extends { id: string }>(
         colName: string,
-        setter: React.Dispatch<React.SetStateAction<T[]>>
+        setter: React.Dispatch<React.SetStateAction<T[]>>,
+        mapper?: (id: string, data: Record<string, unknown>) => T
       ) => {
-        const qRef = isBootAdmin
-          ? wsCol(db, colName)
-          : query(wsCol(db, colName), where('memberUids', 'array-contains', u.uid));
         unsubsRef.current.push(
           onSnapshot(
-            qRef,
+            wsCol(db, colName),
             (snap) => {
-              setter(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<T, 'id'>) }) as T));
+              setter(
+                snap.docs.map((d) => {
+                  const data = d.data() as Record<string, unknown>;
+                  return mapper ? mapper(d.id, data) : ({ id: d.id, ...(data as Omit<T, 'id'>) } as T);
+                })
+              );
             },
             (err) => {
               console.warn(`[GVPL Sync] ${colName}:`, err.message);
@@ -372,32 +386,53 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       };
 
-      // Company Info (primary doc)
+      // Company Info (primary doc "main", matching Android ErpViewModel)
       unsubsRef.current.push(
-        onSnapshot(doc(db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, 'companyInfo', 'primary'), (snap) => {
-          if (snap.exists()) {
-            setCompanyInfo({ id: snap.id, ...(snap.data() as Omit<CompanyInfo, 'id'>) });
-          } else {
-            setCompanyInfo({ id: 'primary', ...DEFAULT_COMPANY_INFO, memberUids: [u.uid], createdBy: u.uid });
+        onSnapshot(
+          doc(
+            db,
+            'workspaces',
+            ERP_CONSTANTS.WORKSPACE_ID,
+            FIRESTORE_COLLECTIONS.COMPANY_INFO,
+            FIRESTORE_COLLECTIONS.COMPANY_PRIMARY_DOC_ID
+          ),
+          (snap) => {
+            if (snap.exists()) {
+              setCompanyInfo({ id: snap.id, ...(snap.data() as Omit<CompanyInfo, 'id'>) });
+            } else {
+              setCompanyInfo({
+                id: FIRESTORE_COLLECTIONS.COMPANY_PRIMARY_DOC_ID,
+                ...DEFAULT_COMPANY_INFO,
+                memberUids: [u.uid],
+                createdBy: u.uid,
+              });
+            }
           }
-        })
+        )
       );
 
-      bindCollection<ConfigMasterRecord>('configMasters', setConfigMasters);
-      bindCollection<EmployeeRecord>('employees', setEmployees);
-      bindCollection<PartyRecord>('parties', setParties);
-      bindCollection<ItemRecord>('items', setItems);
-      bindCollection<PurchaseDocRecord>('purchaseDocs', setPurchaseDocs);
-      bindCollection<StoreTxnRecord>('storeTxns', setStoreTxns);
-      bindCollection<PrcRecord>('prcOrders', setPrcOrders);
-      bindCollection<ProcessLogRecord>('processLogs', setProcessLogs);
-      bindCollection<OutsourceChallanRecord>('outsourceChallans', setOutsourceChallans);
-      bindCollection<QcRecord>('qcRecords', setQcRecords);
-      bindCollection<DispatchRecord>('dispatchRecords', setDispatchRecords);
-      bindCollection<ShiftAttendanceRecord>('shiftAttendance', setShiftAttendance);
-      bindCollection<MachineDowntimeRecord>('machineDowntime', setMachineDowntime);
-      bindCollection<AuditLogRecord>('auditLogs', setAuditLogs);
-      bindCollection<TeamMessageRecord>('teamMessages', setTeamMessages);
+      bindCollection<ConfigMasterRecord>(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, setConfigMasters);
+      bindCollection<EmployeeRecord>(FIRESTORE_COLLECTIONS.EMPLOYEES, setEmployees);
+      bindCollection<PartyRecord>(FIRESTORE_COLLECTIONS.PARTIES, setParties);
+      bindCollection<ItemRecord>(FIRESTORE_COLLECTIONS.ITEMS, setItems);
+      bindCollection<PurchaseDocRecord>(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, setPurchaseDocs);
+      bindCollection<StoreTxnRecord>(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, setStoreTxns);
+      bindCollection<PrcRecord>(FIRESTORE_COLLECTIONS.PRCS, setPrcOrders);
+      bindCollection<ProcessLogRecord>(FIRESTORE_COLLECTIONS.PROCESS_LOGS, setProcessLogs);
+      bindCollection<OutsourceChallanRecord>(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, setOutsourceChallans);
+      bindCollection<QcRecord>(FIRESTORE_COLLECTIONS.QC_RECORDS, setQcRecords);
+      bindCollection<DispatchRecord>(FIRESTORE_COLLECTIONS.DISPATCHES, setDispatchRecords);
+      bindCollection<ShiftAttendanceRecord>(FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE, setShiftAttendance);
+      bindCollection<MachineDowntimeRecord>(FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME, setMachineDowntime);
+      bindCollection<AuditLogRecord>(FIRESTORE_COLLECTIONS.AUDIT_LOGS, setAuditLogs);
+      bindCollection<TeamMessageRecord>(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, setTeamMessages, (id, data) => {
+        const ts = data.createdAt as { toMillis?: () => number } | null | undefined;
+        return {
+          id,
+          ...(data as Omit<TeamMessageRecord, 'id'>),
+          createdAtMillis: typeof ts?.toMillis === 'function' ? ts.toMillis() : Number.MAX_SAFE_INTEGER,
+        };
+      });
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Failed to connect to GVPL cloud workspace.');
       setAccessStatus('SIGNED_OUT');
@@ -422,14 +457,29 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [handles]);
 
-  // Periodic online presence heartbeat
+  // Periodic & lifecycle online presence heartbeat
   useEffect(() => {
     if (!handles || !user || accessStatus !== 'ACTIVE') return;
-    const timer = window.setInterval(() => {
-      const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, 'members', user.uid);
-      updateDoc(ref, { online: true, lastSeenText: nowDisplayTime(), updatedAt: serverTimestamp() }).catch(() => {});
-    }, 60000);
-    return () => window.clearInterval(timer);
+    const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, user.uid);
+    const markOnline = (online: boolean) => {
+      updateDoc(ref, { online, lastSeenText: nowDisplayTime(), updatedAt: serverTimestamp() }).catch(() => {});
+    };
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') markOnline(true);
+    };
+    const onPageHide = () => {
+      markOnline(false);
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('pagehide', onPageHide);
+    const timer = window.setInterval(() => markOnline(true), 45000);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('pagehide', onPageHide);
+    };
   }, [handles, user, accessStatus]);
 
   const currentMember = useMemo(
@@ -464,7 +514,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     summary: string
   ) => {
     try {
-      const ref = doc(wsCol(db, 'auditLogs'), slugId('aud'));
+      const ref = doc(wsCol(db, FIRESTORE_COLLECTIONS.AUDIT_LOGS), slugId('aud'));
       await setDoc(ref, {
         logTime: nowDisplayTime(),
         actorEmail: u.email || 'user@gvpl.in',
@@ -505,7 +555,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!handles) return;
     if (user) {
       try {
-        await updateDoc(doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, 'members', user.uid), {
+        await updateDoc(doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, user.uid), {
           online: false,
           lastSeenText: nowDisplayTime(),
           updatedAt: serverTimestamp(),
@@ -527,22 +577,34 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const saveCompanyInfo = async (info: Omit<CompanyInfo, 'id' | 'memberUids' | 'createdBy'>) => {
     if (!handles || !user) return;
-    const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, 'companyInfo', 'primary');
-    const existingSnap = await getDoc(ref);
-    const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
-    if (existingSnap.exists()) {
-      await updateDoc(ref, { ...info, memberUids: membersList, updatedAt: serverTimestamp() });
-    } else {
-      await setDoc(ref, {
-        ...info,
-        memberUids: membersList,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    try {
+      const ref = doc(
+        handles.db,
+        'workspaces',
+        ERP_CONSTANTS.WORKSPACE_ID,
+        FIRESTORE_COLLECTIONS.COMPANY_INFO,
+        FIRESTORE_COLLECTIONS.COMPANY_PRIMARY_DOC_ID
+      );
+      const existingSnap = await getDoc(ref);
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      if (existingSnap.exists()) {
+        await updateDoc(ref, { ...info, memberUids: membersList, updatedAt: serverTimestamp() });
+      } else {
+        await setDoc(ref, {
+          ...info,
+          memberUids: membersList,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await writeAudit(handles.db, user, 'Configuration', 'UPDATE', 'Company Info', `Updated company profile for ${info.companyName}`);
+      notify('Company Info saved to GVPL Cloud.', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save Company Info.';
+      notify(msg, 'error');
+      throw err;
     }
-    await writeAudit(handles.db, user, 'Configuration', 'UPDATE', 'Company Info', `Updated company profile for ${info.companyName}`);
-    notify('Company Info saved to GVPL Cloud.', 'success');
   };
 
   const saveRecord = async <T extends Record<string, unknown>>(
@@ -553,42 +615,53 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     docRefLabel: string
   ) => {
     if (!handles || !user) return;
-    const clean: Record<string, unknown> = { ...payload };
-    delete clean.id;
-    delete clean.createdAt;
-    delete clean.updatedAt;
-    delete clean.createdBy;
-    const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+    try {
+      const clean: Record<string, unknown> = { ...payload };
+      delete clean.id;
+      delete clean.createdAt;
+      delete clean.updatedAt;
+      delete clean.createdBy;
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
 
-    if (id) {
-      const ref = doc(wsCol(handles.db, collectionName), id);
-      await updateDoc(ref, {
-        ...clean,
-        memberUids: membersList,
-        updatedAt: serverTimestamp(),
-      });
-      await writeAudit(handles.db, user, moduleLabel, 'UPDATE', docRefLabel, `Updated ${docRefLabel} from Desktop`);
-      notify(`${docRefLabel} updated in cloud.`, 'success');
-    } else {
-      const newId = slugId(collectionName.slice(0, 4));
-      const ref = doc(wsCol(handles.db, collectionName), newId);
-      await setDoc(ref, {
-        ...clean,
-        memberUids: membersList,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      await writeAudit(handles.db, user, moduleLabel, 'CREATE', docRefLabel, `Created ${docRefLabel} from Desktop`);
-      notify(`${docRefLabel} saved to cloud.`, 'success');
+      if (id) {
+        const ref = doc(wsCol(handles.db, collectionName), id);
+        await updateDoc(ref, {
+          ...clean,
+          memberUids: membersList,
+          updatedAt: serverTimestamp(),
+        });
+        await writeAudit(handles.db, user, moduleLabel, 'UPDATE', docRefLabel, `Updated ${docRefLabel} from Desktop`);
+        notify(`${docRefLabel} updated in cloud.`, 'success');
+      } else {
+        const newId = slugId(collectionName.replace(/_/g, '').slice(0, 4));
+        const ref = doc(wsCol(handles.db, collectionName), newId);
+        await setDoc(ref, {
+          ...clean,
+          memberUids: membersList,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await writeAudit(handles.db, user, moduleLabel, 'CREATE', docRefLabel, `Created ${docRefLabel} from Desktop`);
+        notify(`${docRefLabel} saved to cloud.`, 'success');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Failed to save ${docRefLabel}.`;
+      notify(msg, 'error');
+      throw err;
     }
   };
 
   const deleteRecord = async (collectionName: string, id: string, moduleLabel: string, docRefLabel: string) => {
     if (!handles || !user) return;
-    await deleteDoc(doc(wsCol(handles.db, collectionName), id));
-    await writeAudit(handles.db, user, moduleLabel, 'DELETE', docRefLabel, `Deleted ${docRefLabel} from Desktop`);
-    notify(`${docRefLabel} deleted.`, 'info');
+    try {
+      await deleteDoc(doc(wsCol(handles.db, collectionName), id));
+      await writeAudit(handles.db, user, moduleLabel, 'DELETE', docRefLabel, `Deleted ${docRefLabel} from Desktop`);
+      notify(`${docRefLabel} deleted.`, 'info');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Failed to delete ${docRefLabel}.`;
+      notify(msg, 'error');
+    }
   };
 
   const approveOrUpdateMember = async (
@@ -598,31 +671,36 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     permissions?: Record<string, string>
   ) => {
     if (!handles || !user || !isAdmin) return;
-    const updatedUids = Array.from(new Set([...activeMemberUids, member.uid])).slice(0, 95);
-    const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, 'members', member.id);
-    await updateDoc(ref, {
-      role,
-      active,
-      permissions: permissions ?? member.permissions ?? {},
-      memberUids: updatedUids,
-      updatedAt: serverTimestamp(),
-    });
-    if (active) {
-      try {
-        await updateDoc(wsDoc(handles.db), { memberUids: updatedUids, updatedAt: serverTimestamp() });
-      } catch {
-        // ignore
+    try {
+      const updatedUids = Array.from(new Set([...activeMemberUids, member.uid])).slice(0, 95);
+      const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, member.id);
+      await updateDoc(ref, {
+        role,
+        active,
+        permissions: permissions ?? member.permissions ?? {},
+        memberUids: updatedUids,
+        updatedAt: serverTimestamp(),
+      });
+      if (active) {
+        try {
+          await updateDoc(wsDoc(handles.db), { memberUids: updatedUids, updatedAt: serverTimestamp() });
+        } catch {
+          // ignore
+        }
       }
+      await writeAudit(
+        handles.db,
+        user,
+        'User Master',
+        'APPROVE',
+        member.email,
+        `Set ${member.displayName} (${member.email}) -> ${role.toUpperCase()} (${active ? 'ACTIVE' : 'INACTIVE'})`
+      );
+      notify(`Updated access for ${member.displayName}.`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update user permissions.';
+      notify(msg, 'error');
     }
-    await writeAudit(
-      handles.db,
-      user,
-      'User Master',
-      'APPROVE',
-      member.email,
-      `Set ${member.displayName} (${member.email}) -> ${role.toUpperCase()} (${active ? 'ACTIVE' : 'INACTIVE'})`
-    );
-    notify(`Updated access for ${member.displayName}.`, 'success');
   };
 
   const sendTeamMessage = async (
@@ -631,80 +709,110 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     recipientUid = 'ALL',
     recipientName = 'All Staff',
     priority: 'NORMAL' | 'URGENT' = 'NORMAL'
-  ) => {
-    if (!handles || !user || !text.trim()) return;
-    const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
-    const ref = doc(wsCol(handles.db, 'teamMessages'), slugId('msg'));
-    await setDoc(ref, {
-      senderUid: user.uid,
-      senderName: currentMember?.displayName || user.displayName || 'GVPL User',
-      senderEmail: user.email || 'user@gvpl.in',
-      senderRole: currentMember?.role || (isAdmin ? 'admin' : 'staff'),
-      recipientUid,
-      recipientName,
-      channel,
-      messageText: text.trim().slice(0, 1200),
-      sentTimeText: nowDisplayTime(),
-      priority,
-      memberUids: membersList,
-      createdBy: user.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  ): Promise<boolean> => {
+    if (!handles || !user || !text.trim()) return false;
+    try {
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      const ref = doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.TEAM_MESSAGES), slugId('msg'));
+      await setDoc(ref, {
+        senderUid: user.uid,
+        senderName: currentMember?.displayName || user.displayName || 'GVPL User',
+        senderEmail: user.email || 'user@gvpl.in',
+        senderRole: currentMember?.role || (isAdmin ? 'admin' : 'staff'),
+        recipientUid,
+        recipientName,
+        channel,
+        messageText: text.trim().slice(0, 1200),
+        sentTimeText: nowDisplayTime(),
+        priority,
+        memberUids: membersList,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send message.';
+      notify(`Chat send error: ${msg}`, 'error');
+      return false;
+    }
+  };
+
+  const deleteTeamMessage = async (id: string) => {
+    if (!handles || !user || !id) return;
+    try {
+      await deleteDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.TEAM_MESSAGES), id));
+      notify('Message deleted.', 'info');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete message.';
+      notify(msg, 'error');
+    }
   };
 
   const seedConfigDefaults = async (): Promise<number> => {
     if (!handles || !user || !canWrite) return 0;
-    const defaults = authenticConfigDefaults();
-    const existingKeys = new Set(configMasters.map((c) => `${c.masterType}::${c.name.toLowerCase()}`));
-    const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
-    let added = 0;
-    for (const item of defaults) {
-      const k = `${item.masterType}::${item.name.toLowerCase()}`;
-      if (!existingKeys.has(k)) {
-        await setDoc(doc(wsCol(handles.db, 'configMasters'), slugId('cfg')), {
-          ...item,
-          memberUids: membersList,
-          createdBy: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        added++;
+    try {
+      const defaults = authenticConfigDefaults();
+      const existingKeys = new Set(configMasters.map((c) => `${c.masterType}::${c.name.toLowerCase()}`));
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      let added = 0;
+      for (const item of defaults) {
+        const k = `${item.masterType}::${item.name.toLowerCase()}`;
+        if (!existingKeys.has(k)) {
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS), slugId('cfg')), {
+            ...item,
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added++;
+        }
       }
+      if (added > 0) {
+        notify(`Loaded ${added} GVPL Configuration records to cloud.`, 'success');
+      } else {
+        notify('All GVPL Configuration defaults are already present.', 'info');
+      }
+      return added;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load configuration defaults.';
+      notify(msg, 'error');
+      return 0;
     }
-    if (added > 0) {
-      notify(`Loaded ${added} GVPL Configuration records to cloud.`, 'success');
-    } else {
-      notify('All GVPL Configuration defaults are already present.', 'info');
-    }
-    return added;
   };
 
   const seedAccountDefaults = async (): Promise<number> => {
     if (!handles || !user || !canWrite) return 0;
-    const defaults = authenticGvplParties();
-    const existingKeys = new Set(parties.map((p) => `${p.partyType}::${p.companyName.toLowerCase()}`));
-    const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
-    let added = 0;
-    for (const p of defaults) {
-      const k = `${p.partyType}::${p.companyName.toLowerCase()}`;
-      if (!existingKeys.has(k)) {
-        await setDoc(doc(wsCol(handles.db, 'parties'), slugId('pty')), {
-          ...p,
-          memberUids: membersList,
-          createdBy: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        added++;
+    try {
+      const defaults = authenticGvplParties();
+      const existingKeys = new Set(parties.map((p) => `${p.partyType}::${p.companyName.toLowerCase()}`));
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      let added = 0;
+      for (const p of defaults) {
+        const k = `${p.partyType}::${p.companyName.toLowerCase()}`;
+        if (!existingKeys.has(k)) {
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.PARTIES), slugId('pty')), {
+            ...p,
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          added++;
+        }
       }
+      if (added > 0) {
+        notify(`Loaded ${added} authentic GVPL accounts to cloud.`, 'success');
+      } else {
+        notify('All 26 GVPL accounts are already loaded.', 'info');
+      }
+      return added;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load account defaults.';
+      notify(msg, 'error');
+      return 0;
     }
-    if (added > 0) {
-      notify(`Loaded ${added} authentic GVPL accounts to cloud.`, 'success');
-    } else {
-      notify('All 26 GVPL accounts are already loaded.', 'info');
-    }
-    return added;
   };
 
   const smartAlerts = useMemo<ErpSmartAlert[]>(() => {
@@ -812,6 +920,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deleteRecord,
     approveOrUpdateMember,
     sendTeamMessage,
+    deleteTeamMessage,
     seedConfigDefaults,
     seedAccountDefaults,
   };

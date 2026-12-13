@@ -3,7 +3,7 @@ import { Check, Edit2, Shield, Trash2, UserCheck, UserX } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, Modal, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
-import type { EmployeeRecord, ItemRecord, PurchaseDocRecord, StoreTxnRecord, WorkspaceMember } from '../types/erp';
+import { FIRESTORE_COLLECTIONS, type EmployeeRecord, type ItemRecord, type PurchaseDocRecord, type StoreTxnRecord, type WorkspaceMember } from '../types/erp';
 
 // ---------------- ITEM MASTER & BOMs ----------------
 export const ItemMasterView: React.FC = () => {
@@ -106,7 +106,7 @@ export const ItemMasterView: React.FC = () => {
                 type="button"
                 onClick={() => {
                   if (window.confirm(`Delete item "${row.itemName}"?`)) {
-                    void deleteRecord('items', row.id, 'Item Master', row.itemName);
+                    void deleteRecord(FIRESTORE_COLLECTIONS.ITEMS, row.id, 'Item Master', row.itemName);
                   }
                 }}
                 className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300"
@@ -135,7 +135,7 @@ export const ItemMasterView: React.FC = () => {
                   return;
                 }
                 await saveRecord(
-                  'items',
+                  FIRESTORE_COLLECTIONS.ITEMS,
                   editing?.id || null,
                   {
                     itemType: editing?.itemType || tab,
@@ -343,7 +343,7 @@ export const UserMasterView: React.FC = () => {
                       type="button"
                       onClick={() => {
                         if (window.confirm(`Delete employee "${row.name}"?`)) {
-                          void deleteRecord('employees', row.id, 'User Master', row.name);
+                          void deleteRecord(FIRESTORE_COLLECTIONS.EMPLOYEES, row.id, 'User Master', row.name);
                         }
                       }}
                       className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
@@ -374,7 +374,7 @@ export const UserMasterView: React.FC = () => {
                   return;
                 }
                 await saveRecord(
-                  'employees',
+                  FIRESTORE_COLLECTIONS.EMPLOYEES,
                   editingEmp?.id || null,
                   {
                     empCode: empCode.trim(),
@@ -493,7 +493,7 @@ export const PurchaseView: React.FC = () => {
               </button>
             )}
             {isAdmin && (
-              <button type="button" onClick={() => window.confirm(`Delete ${row.docNo}?`) && void deleteRecord('purchaseDocs', row.id, 'Purchase', row.docNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
+              <button type="button" onClick={() => window.confirm(`Delete ${row.docNo}?`) && void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.id, 'Purchase', row.docNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
@@ -520,7 +520,7 @@ export const PurchaseView: React.FC = () => {
                 const sub = qty * rt;
                 const net = sub * 1.18;
                 await saveRecord(
-                  'purchaseDocs',
+                  FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
                   editing?.id || null,
                   {
                     docType: editing?.docType || tab,
@@ -659,7 +659,7 @@ export const StoreView: React.FC = () => {
               </button>
             )}
             {isAdmin && (
-              <button type="button" onClick={() => window.confirm(`Delete ${row.docNo}?`) && void deleteRecord('storeTxns', row.id, 'Store', row.docNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
+              <button type="button" onClick={() => window.confirm(`Delete ${row.docNo}?`) && void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, row.id, 'Store', row.docNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
@@ -682,7 +682,7 @@ export const StoreView: React.FC = () => {
                   return;
                 }
                 await saveRecord(
-                  'storeTxns',
+                  FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
                   editing?.id || null,
                   {
                     txnType: editing?.txnType || tab,

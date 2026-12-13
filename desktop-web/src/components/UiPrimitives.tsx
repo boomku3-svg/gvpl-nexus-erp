@@ -426,7 +426,8 @@ export const UpdateModal: React.FC<{
   error?: string | null;
   onClose: () => void;
   onRecheck: () => void;
-}> = ({ open, checking, hasUpdate, manifest, error, onClose, onRecheck }) => {
+  onSkip?: () => void;
+}> = ({ open, checking, hasUpdate, manifest, error, onClose, onRecheck, onSkip }) => {
   const platform = detectPlatform();
   const rec = manifest ? recommendedDownloadForPlatform(manifest, platform) : null;
 
@@ -439,6 +440,15 @@ export const UpdateModal: React.FC<{
       maxWidthClass="max-w-lg"
       footer={
         <>
+          {hasUpdate && manifest && onSkip && (
+            <button
+              type="button"
+              onClick={onSkip}
+              className="mr-auto px-3 py-2 text-xs font-medium rounded-md border border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)] hover:border-amber-500 hover:text-amber-600"
+            >
+              Skip This Version
+            </button>
+          )}
           <button
             type="button"
             onClick={onRecheck}
@@ -469,7 +479,7 @@ export const UpdateModal: React.FC<{
           <div className="flex items-center justify-between">
             <StatusBadge label={hasUpdate ? 'NEW VERSION AVAILABLE' : 'UP TO DATE'} />
             <span className="font-mono text-xs text-[var(--gvpl-text-sec)]">
-              Latest: v{manifest.version} (Build {manifest.buildCode})
+              Latest: v{manifest.version}{manifest.buildCode > 0 ? ` (Build ${manifest.buildCode})` : ''}
             </span>
           </div>
           <div className="p-3 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] text-xs text-[var(--gvpl-text-sec)] whitespace-pre-wrap">

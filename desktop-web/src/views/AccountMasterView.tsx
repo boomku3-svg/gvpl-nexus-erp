@@ -31,7 +31,7 @@ import {
   type PartyGstBranchItem,
   type VendorProcessRateItem,
 } from '../data/gvplCatalogs';
-import { ERP_CONSTANTS, type PartyRecord } from '../types/erp';
+import { ERP_CONSTANTS, FIRESTORE_COLLECTIONS, type PartyRecord } from '../types/erp';
 import { exportToCsv } from '../lib/csv';
 
 type PrimaryTab = 'CUSTOMER' | 'SUPPLIER' | 'VENDOR';
@@ -173,13 +173,13 @@ export const AccountMasterView: React.FC = () => {
       vendorProcesses: editing?.vendorProcesses || '',
       active: editing?.active ?? true,
     };
-    await saveRecord('parties', editing?.id || null, payload, 'Account Master', `${payload.partyType}: ${payload.companyName}`);
+    await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, editing?.id || null, payload, 'Account Master', `${payload.partyType}: ${payload.companyName}`);
     setFormOpen(false);
   };
 
   const convertLead = async (lead: PartyRecord) => {
     const { id, memberUids: _m, createdBy: _c, ...rest } = lead;
-    await saveRecord('parties', id, { ...rest, partyType: 'CUSTOMER' }, 'Account Master', `Converted Lead -> Customer: ${lead.companyName}`);
+    await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, id, { ...rest, partyType: 'CUSTOMER' }, 'Account Master', `Converted Lead -> Customer: ${lead.companyName}`);
     setCustomerSubTab('CUSTOMER');
   };
 
@@ -365,7 +365,7 @@ export const AccountMasterView: React.FC = () => {
                 title="Delete Account"
                 onClick={() => {
                   if (window.confirm(`Delete "${row.companyName}" from Account Master?`)) {
-                    void deleteRecord('parties', row.id, 'Account Master', row.companyName);
+                    void deleteRecord(FIRESTORE_COLLECTIONS.PARTIES, row.id, 'Account Master', row.companyName);
                   }
                 }}
                 className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 hover:bg-rose-500/25"
@@ -498,7 +498,7 @@ export const AccountMasterView: React.FC = () => {
                 type="button"
                 onClick={async () => {
                   const { id, memberUids: _m, createdBy: _c, ...rest } = contactsParty;
-                  await saveRecord('parties', id, { ...rest, extraContacts: serializeExtraContacts(contactItems) }, 'Account Master', `Contacts: ${contactsParty.companyName}`);
+                  await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, id, { ...rest, extraContacts: serializeExtraContacts(contactItems) }, 'Account Master', `Contacts: ${contactsParty.companyName}`);
                   setContactsParty(null);
                 }}
                 className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
@@ -596,7 +596,7 @@ export const AccountMasterView: React.FC = () => {
                 type="button"
                 onClick={async () => {
                   const { id, memberUids: _m, createdBy: _c, ...rest } = gstParty;
-                  await saveRecord('parties', id, { ...rest, gstDetails: serializeGstBranches(gstBranches) }, 'Account Master', `GST Branches: ${gstParty.companyName}`);
+                  await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, id, { ...rest, gstDetails: serializeGstBranches(gstBranches) }, 'Account Master', `GST Branches: ${gstParty.companyName}`);
                   setGstParty(null);
                 }}
                 className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
@@ -672,7 +672,7 @@ export const AccountMasterView: React.FC = () => {
                 type="button"
                 onClick={async () => {
                   const { id, memberUids: _m, createdBy: _c, ...rest } = procParty;
-                  await saveRecord('parties', id, { ...rest, vendorProcesses: serializeVendorProcesses(procItems) }, 'Account Master', `Processes: ${procParty.companyName}`);
+                  await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, id, { ...rest, vendorProcesses: serializeVendorProcesses(procItems) }, 'Account Master', `Processes: ${procParty.companyName}`);
                   setProcParty(null);
                 }}
                 className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"

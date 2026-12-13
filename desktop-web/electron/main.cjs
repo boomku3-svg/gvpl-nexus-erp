@@ -137,9 +137,47 @@ async function createWindow() {
   });
 }
 
+function isAllowedGithubUpdateUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return (
+      host === 'github.com' ||
+      host === 'api.github.com' ||
+      host.endsWith('.githubusercontent.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 ipcMain.on('gvpl:open-external', (_event, url) => {
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
     shell.openExternal(url).catch(() => {});
+  }
+});
+
+ipcMain.handle('gvpl:fetch-json', async (_event, url) => {
+  if (typeof url !== 'string' || !isAllowedGithubUpdateUrl(url)) {
+    return { ok: false, status: 400, error: 'Unsupported update URL.' };
+  }
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      headers: {
+        Accept: 'application/json, application/vnd.github+json',
+        'User-Agent': 'GVPL-Nexus-ERP-Desktop',
+        'Cache-Control': 'no-cache',
+      },
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    }
+    const data = await res.json();
+    return { ok: true, status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 0, error: err instanceof Error ? err.message : 'Network error' };
   }
 });
 

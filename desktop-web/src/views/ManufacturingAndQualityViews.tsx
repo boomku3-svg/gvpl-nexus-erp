@@ -5,6 +5,7 @@ import { DataGrid, Field, Modal, SelectField, StatusBadge, TextAreaField, type C
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import {
   ERP_CONSTANTS,
+  FIRESTORE_COLLECTIONS,
   type DispatchRecord,
   type OutsourceChallanRecord,
   type PrcRecord,
@@ -99,7 +100,7 @@ export const ProductionView: React.FC = () => {
                 </button>
               )}
               {isAdmin && (
-                <button type="button" onClick={() => window.confirm(`Delete ${row.prcNo}?`) && void deleteRecord('prcOrders', row.id, 'Production', row.prcNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
+                <button type="button" onClick={() => window.confirm(`Delete ${row.prcNo}?`) && void deleteRecord(FIRESTORE_COLLECTIONS.PRCS, row.id, 'Production', row.prcNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               )}
@@ -136,7 +137,7 @@ export const ProductionView: React.FC = () => {
                   return;
                 }
                 await saveRecord(
-                  'prcOrders',
+                  FIRESTORE_COLLECTIONS.PRCS,
                   editing?.id || null,
                   {
                     prcNo: prcNo.trim(),
@@ -246,7 +247,7 @@ export const OutsourceView: React.FC = () => {
               </button>
             )}
             {isAdmin && (
-              <button type="button" onClick={() => window.confirm(`Delete ${row.challanNo}?`) && void deleteRecord('outsourceChallans', row.id, 'Outsource', row.challanNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
+              <button type="button" onClick={() => window.confirm(`Delete ${row.challanNo}?`) && void deleteRecord(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, row.id, 'Outsource', row.challanNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
@@ -264,14 +265,14 @@ export const OutsourceView: React.FC = () => {
             <button
               type="button"
               onClick={async () => {
-                if (!challanNo.trim() || !vendorName.trim()) {
-                  notify('Challan No and Vendor Name are required.', 'error');
+                if (!challanNo.trim() || !vendorName.trim() || !prcNo.trim()) {
+                  notify('Challan No, Vendor Name, and PRC No are required.', 'error');
                   return;
                 }
                 const sent = Number(challanQty) || 0;
                 const ok = Number(okQty) || 0;
                 await saveRecord(
-                  'outsourceChallans',
+                  FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
                   editing?.id || null,
                   {
                     challanNo: challanNo.trim(),
@@ -313,12 +314,12 @@ export const OutsourceView: React.FC = () => {
           <Field label="Challan No. *" value={challanNo} onChange={setChallanNo} mono />
           <Field label="Challan Date *" value={challanDate} onChange={setChallanDate} type="date" />
           <Field label="Vendor Name *" value={vendorName} onChange={setVendorName} />
-          <Field label="PRC No." value={prcNo} onChange={setPrcNo} mono />
+          <Field label="PRC No. *" value={prcNo} onChange={setPrcNo} mono />
           <Field label="Product / Component" value={productName} onChange={setProductName} />
           <SelectField label="Process" value={processName} options={[...ERP_CONSTANTS.PROCESS_STAGES]} onChange={setProcessName} />
           <Field label="Sent Qty" value={challanQty} onChange={setChallanQty} type="number" />
           <Field label="Received OK Qty" value={okQty} onChange={setOkQty} type="number" />
-          <SelectField label="Status" value={status} options={['PENDING', 'PARTIAL', 'COMPLETED', 'CANCELLED']} onChange={(v) => setStatus(v as OutsourceChallanRecord['status'])} />
+          <SelectField label="Status" value={status === 'COMPLETED' ? 'COMPLETED' : 'PENDING'} options={['PENDING', 'COMPLETED']} onChange={(v) => setStatus(v as OutsourceChallanRecord['status'])} />
         </div>
       </Modal>
     </div>
@@ -385,7 +386,7 @@ export const QualityNdtView: React.FC = () => {
               </button>
             )}
             {isAdmin && (
-              <button type="button" onClick={() => window.confirm(`Delete ${row.reportNo}?`) && void deleteRecord('qcRecords', row.id, 'Quality & NDT', row.reportNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
+              <button type="button" onClick={() => window.confirm(`Delete ${row.reportNo}?`) && void deleteRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality & NDT', row.reportNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
@@ -403,14 +404,14 @@ export const QualityNdtView: React.FC = () => {
             <button
               type="button"
               onClick={async () => {
-                if (!reportNo.trim() || !productName.trim()) {
-                  notify('Report No and Product Name are required.', 'error');
+                if (!reportNo.trim() || !prcNo.trim() || !productName.trim()) {
+                  notify('Report No, PRC No, and Product Name are required.', 'error');
                   return;
                 }
                 const insp = Number(inspectedQty) || 0;
                 const acc = Number(acceptedQty) || 0;
                 await saveRecord(
-                  'qcRecords',
+                  FIRESTORE_COLLECTIONS.QC_RECORDS,
                   editing?.id || null,
                   {
                     reportNo: reportNo.trim(),
@@ -449,7 +450,7 @@ export const QualityNdtView: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Report No. *" value={reportNo} onChange={setReportNo} mono />
           <Field label="Inspection Date *" value={inspectionDate} onChange={setInspectionDate} type="date" />
-          <Field label="PRC No." value={prcNo} onChange={setPrcNo} mono />
+          <Field label="PRC No. *" value={prcNo} onChange={setPrcNo} mono />
           <Field label="Valve / Product *" value={productName} onChange={setProductName} />
           <SelectField label="Test Category" value={testCategory} options={['HYDRO_PNEUMATIC', 'NDT', 'LINE_INSPECTION', 'FINAL_INSPECTION']} onChange={setTestCategory} />
           <SelectField label="Result" value={result} options={['PASS', 'HOLD', 'FAIL']} onChange={(v) => setResult(v as QcRecord['result'])} />
@@ -522,7 +523,7 @@ export const DispatchView: React.FC = () => {
               </button>
             )}
             {isAdmin && (
-              <button type="button" onClick={() => window.confirm(`Delete ${row.dispatchNo}?`) && void deleteRecord('dispatchRecords', row.id, 'Dispatch', row.dispatchNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
+              <button type="button" onClick={() => window.confirm(`Delete ${row.dispatchNo}?`) && void deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, row.id, 'Dispatch', row.dispatchNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
@@ -546,7 +547,7 @@ export const DispatchView: React.FC = () => {
                 }
                 const gross = Number(grossWeightKg) || 0;
                 await saveRecord(
-                  'dispatchRecords',
+                  FIRESTORE_COLLECTIONS.DISPATCHES,
                   editing?.id || null,
                   {
                     dispatchNo: dispatchNo.trim(),

@@ -33,7 +33,14 @@ import { AccountMasterView } from './views/AccountMasterView';
 import { ItemMasterView, PurchaseView, StoreView, UserMasterView } from './views/MastersAndSupplyViews';
 import { DispatchView, OutsourceView, ProductionView, QualityNdtView } from './views/ManufacturingAndQualityViews';
 import { AppSettingsView, EngineeringToolsView, OperationsLogView } from './views/OperationsToolsAndSettingsViews';
-import { APP_VERSION, checkDesktopUpdate, type DesktopReleaseManifest } from './lib/updater';
+import {
+  APP_VERSION,
+  checkDesktopUpdate,
+  clearSkippedDesktopUpdate,
+  isDesktopUpdateSkipped,
+  skipDesktopUpdate,
+  type DesktopReleaseManifest,
+} from './lib/updater';
 import { ERP_CONSTANTS, NAV_ITEMS, type ErpDestination } from './types/erp';
 
 function navIcon(id: ErpDestination) {
@@ -76,6 +83,7 @@ const ErpWorkspaceShell: React.FC = () => {
     items,
     prcOrders,
     toasts,
+    notify,
   } = useErp();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -94,10 +102,17 @@ const ErpWorkspaceShell: React.FC = () => {
     setUpdateError(null);
     const res = await checkDesktopUpdate();
     setCheckingUpdate(false);
-    setHasUpdate(res.hasUpdate);
+    const isSkipped =
+      res.hasUpdate && res.manifest
+        ? isDesktopUpdateSkipped(res.manifest.version, res.manifest.buildCode)
+        : false;
+    setHasUpdate(res.hasUpdate && !isSkipped);
     setUpdateManifest(res.manifest);
-    setUpdateError(res.error || null);
-    if (!openIfAvailableOnly || res.hasUpdate) {
+    setUpdateError(openIfAvailableOnly ? null : res.error || null);
+    if (!openIfAvailableOnly) {
+      if (isSkipped) clearSkippedDesktopUpdate();
+      setUpdateOpen(true);
+    } else if (res.hasUpdate && !isSkipped) {
       setUpdateOpen(true);
     }
   };
@@ -369,6 +384,14 @@ const ErpWorkspaceShell: React.FC = () => {
         error={updateError}
         onClose={() => setUpdateOpen(false)}
         onRecheck={() => void runUpdateCheck(false)}
+        onSkip={() => {
+          if (updateManifest) {
+            skipDesktopUpdate(updateManifest.version, updateManifest.buildCode);
+            setHasUpdate(false);
+            setUpdateOpen(false);
+            notify(`Skipped update reminder for v${updateManifest.version}.`, 'info');
+          }
+        }}
       />
 
       {/* Toasts */}

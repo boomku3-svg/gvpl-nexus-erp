@@ -4,7 +4,7 @@ import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, Modal, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import { COUNTRIES, DEFAULT_COMPANY_INFO, INDIAN_STATES } from '../data/gvplCatalogs';
 import { exportToCsv } from '../lib/csv';
-import type { ConfigMasterRecord } from '../types/erp';
+import { FIRESTORE_COLLECTIONS, type ConfigMasterRecord } from '../types/erp';
 
 type ConfigTab =
   | 'COMPANY_INFO'
@@ -142,7 +142,7 @@ export const ConfigurationView: React.FC = () => {
       expenseNames: expenseNames.trim(),
       symbol: symbol.trim(),
     };
-    await saveRecord('configMasters', editing?.id || null, payload, 'Configuration', `${tab}: ${payload.name}`);
+    await saveRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, editing?.id || null, payload, 'Configuration', `${tab}: ${payload.name}`);
     setModalOpen(false);
   };
 
@@ -388,7 +388,7 @@ export const ConfigurationView: React.FC = () => {
                   title="Delete"
                   onClick={() => {
                     if (window.confirm(`Delete "${row.name}"?`)) {
-                      void deleteRecord('configMasters', row.id, 'Configuration', row.name);
+                      void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Configuration', row.name);
                     }
                   }}
                   className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 hover:bg-rose-500/25"

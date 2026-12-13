@@ -118,7 +118,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           COMMIT_MSG=$(git log -1 --pretty=%s)
-          NOTES="GVPL Nexus ERP v${{ steps.build_apk.outputs.version_name }} (Build ${{ steps.build_apk.outputs.version_code }}) — ${COMMIT_MSG}. Signing SHA-1: ${{ steps.keystore.outputs.sha1 }} (${{ steps.keystore.outputs.status }})."
+          NOTES="GVPL Nexus ERP Android APK v${{ steps.build_apk.outputs.version_name }} (Build ${{ steps.build_apk.outputs.version_code }}) — ${COMMIT_MSG}. Signing SHA-1: ${{ steps.keystore.outputs.sha1 }} (${{ steps.keystore.outputs.status }}). Desktop/Web builds are on tag 'desktop-latest'."
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest GVPL-Nexus-ERP.apk update-manifest.json --clobber
             gh release edit latest --title "GVPL Nexus ERP v${{ steps.build_apk.outputs.version_name }}" --notes "$NOTES"

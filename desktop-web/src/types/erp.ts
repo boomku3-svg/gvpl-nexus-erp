@@ -40,6 +40,27 @@ export const ERP_CONSTANTS = {
   ],
 } as const;
 
+export const FIRESTORE_COLLECTIONS = {
+  COMPANY_INFO: 'company_info',
+  COMPANY_PRIMARY_DOC_ID: 'main',
+  CONFIG_MASTERS: 'config_masters',
+  MEMBERS: 'members',
+  EMPLOYEES: 'employees',
+  PARTIES: 'parties',
+  ITEMS: 'items',
+  PURCHASE_ORDERS: 'purchase_orders',
+  STORE_TRANSACTIONS: 'store_transactions',
+  PRCS: 'prcs',
+  PROCESS_LOGS: 'process_logs',
+  OUTSOURCE_CHALLANS: 'outsource_challans',
+  QC_RECORDS: 'qc_records',
+  DISPATCHES: 'dispatches',
+  SHIFT_ATTENDANCE: 'shift_attendance',
+  MACHINE_DOWNTIME: 'machine_downtime',
+  AUDIT_LOGS: 'audit_logs',
+  TEAM_MESSAGES: 'team_messages',
+} as const;
+
 export type ErpDestination =
   | 'DASHBOARD'
   | 'TEAM_CHAT'
@@ -387,7 +408,7 @@ export interface OutsourceChallanRecord {
   materialValue: number;
   transportName: string;
   vehicleNo: string;
-  status: 'PENDING' | 'PARTIAL' | 'COMPLETED' | 'CANCELLED';
+  status: 'PENDING' | 'COMPLETED';
   remark: string;
   memberUids: string[];
   createdBy: string;
@@ -505,6 +526,7 @@ export interface TeamMessageRecord {
   priority: 'NORMAL' | 'URGENT';
   memberUids: string[];
   createdBy: string;
+  createdAtMillis?: number;
 }
 
 export interface ErpSmartAlert {

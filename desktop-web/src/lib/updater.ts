@@ -20,9 +20,22 @@ export const APP_VERSION = (import.meta.env.VITE_APP_VERSION || '2.4.0').trim();
 export const APP_BUILD_CODE = Number(import.meta.env.VITE_APP_BUILD || '240') || 240;
 export const GITHUB_OWNER = (import.meta.env.VITE_GITHUB_REPO_OWNER || 'boomku3-svg').trim();
 export const GITHUB_REPO = (import.meta.env.VITE_GITHUB_REPO_NAME || 'gvpl-nexus-erp').trim();
+export const DESKTOP_RELEASE_TAG = 'desktop-latest';
+
+const SKIPPED_UPDATE_STORAGE_KEY = 'gvpl_skipped_desktop_update_v1';
+
+interface ElectronDesktopBridge {
+  platform?: string;
+  openExternal?: (u: string) => void;
+  fetchJson?: (url: string) => Promise<{ ok: boolean; status: number; data?: unknown; error?: string }>;
+}
+
+function getElectronBridge(): ElectronDesktopBridge | undefined {
+  return (window as unknown as { gvplDesktop?: ElectronDesktopBridge }).gvplDesktop;
+}
 
 export function detectPlatform(): DesktopPlatform {
-  const bridge = (window as unknown as { gvplDesktop?: { platform?: string } }).gvplDesktop;
+  const bridge = getElectronBridge();
   if (bridge?.platform) {
     if (bridge.platform === 'win32') return 'windows';
     if (bridge.platform === 'darwin') return 'mac';
@@ -36,11 +49,11 @@ export function detectPlatform(): DesktopPlatform {
 }
 
 export function isElectronApp(): boolean {
-  return Boolean((window as unknown as { gvplDesktop?: unknown }).gvplDesktop);
+  return Boolean(getElectronBridge());
 }
 
 export function openExternalUrl(url: string): void {
-  const bridge = (window as unknown as { gvplDesktop?: { openExternal?: (u: string) => void } }).gvplDesktop;
+  const bridge = getElectronBridge();
   if (bridge?.openExternal) {
     bridge.openExternal(url);
   } else {
@@ -58,6 +71,59 @@ export function compareVersions(latest: string, current: string): number {
   return 0;
 }
 
+function isNewerDesktopRelease(remoteVersion: string, remoteBuildCode: number): boolean {
+  const cmp = compareVersions(remoteVersion, APP_VERSION);
+  if (cmp > 0) return true;
+  if (cmp < 0) return false;
+  return remoteBuildCode > 0 && remoteBuildCode > APP_BUILD_CODE;
+}
+
+export function skipDesktopUpdate(version: string, buildCode: number): void {
+  try {
+    localStorage.setItem(SKIPPED_UPDATE_STORAGE_KEY, `${version.trim()}::${buildCode}`);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearSkippedDesktopUpdate(): void {
+  try {
+    localStorage.removeItem(SKIPPED_UPDATE_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isDesktopUpdateSkipped(version: string, buildCode: number): boolean {
+  try {
+    const saved = localStorage.getItem(SKIPPED_UPDATE_STORAGE_KEY);
+    return saved === `${version.trim()}::${buildCode}`;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchJsonCrossPlatform<T>(url: string): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
+  const bridge = getElectronBridge();
+  if (bridge?.fetchJson) {
+    const res = await bridge.fetchJson(url);
+    return { ok: res.ok, status: res.status, data: res.data as T | undefined, error: res.error };
+  }
+  try {
+    const res = await fetch(url, {
+      cache: 'no-store',
+      headers: { Accept: 'application/json, application/vnd.github+json' },
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as T;
+    return { ok: true, status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 0, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
 export async function checkDesktopUpdate(
   owner: string = GITHUB_OWNER,
   repo: string = GITHUB_REPO
@@ -66,18 +132,20 @@ export async function checkDesktopUpdate(
   manifest: DesktopReleaseManifest | null;
   error?: string;
 }> {
-  const releasePageUrl = `https://github.com/${owner}/${repo}/releases/tag/latest`;
-  const manifestUrl = `https://github.com/${owner}/${repo}/releases/download/latest/desktop-update-manifest.json`;
+  const releasePageUrl = `https://github.com/${owner}/${repo}/releases/tag/${DESKTOP_RELEASE_TAG}`;
+  const manifestUrl = `https://github.com/${owner}/${repo}/releases/download/${DESKTOP_RELEASE_TAG}/desktop-update-manifest.json`;
+  const apiTagUrl = `https://api.github.com/repos/${owner}/${repo}/releases/tags/${DESKTOP_RELEASE_TAG}`;
 
-  try {
-    const res = await fetch(manifestUrl, { cache: 'no-store' });
-    if (res.ok) {
-      const json = (await res.json()) as Partial<DesktopReleaseManifest>;
+  // 1. In Electron (CORS-free via main-process IPC), try static desktop-update-manifest.json first
+  if (getElectronBridge()?.fetchJson) {
+    const manifestRes = await fetchJsonCrossPlatform<Partial<DesktopReleaseManifest>>(manifestUrl);
+    if (manifestRes.ok && manifestRes.data && manifestRes.data.version) {
+      const json = manifestRes.data;
       const manifest: DesktopReleaseManifest = {
         version: json.version || APP_VERSION,
         buildCode: Number(json.buildCode || 0),
         publishedAt: json.publishedAt || '',
-        releaseNotes: json.releaseNotes || 'Latest GVPL Nexus ERP release.',
+        releaseNotes: json.releaseNotes || 'Latest GVPL Nexus ERP Desktop & Web release.',
         releasePageUrl: json.releasePageUrl || releasePageUrl,
         windowsInstallerUrl: json.windowsInstallerUrl,
         windowsPortableUrl: json.windowsPortableUrl,
@@ -88,63 +156,68 @@ export async function checkDesktopUpdate(
         webZipUrl: json.webZipUrl,
         androidApkUrl: json.androidApkUrl,
       };
-      const hasUpdate =
-        manifest.buildCode > APP_BUILD_CODE || compareVersions(manifest.version, APP_VERSION) > 0;
-      return { hasUpdate, manifest };
+      return {
+        hasUpdate: isNewerDesktopRelease(manifest.version, manifest.buildCode),
+        manifest,
+      };
     }
-  } catch {
-    // Fallback to GitHub Releases REST API below
   }
 
-  try {
-    const apiRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/tags/latest`, {
-      headers: { Accept: 'application/vnd.github+json' },
-      cache: 'no-store',
-    });
-    if (!apiRes.ok) {
+  // 2. GitHub Releases API for the dedicated `desktop-latest` tag (CORS-friendly on Web & fallback for Desktop)
+  const apiRes = await fetchJsonCrossPlatform<{
+    name?: string;
+    tag_name?: string;
+    body?: string;
+    published_at?: string;
+    html_url?: string;
+    assets?: Array<{ name: string; browser_download_url: string }>;
+  }>(apiTagUrl);
+
+  if (!apiRes.ok || !apiRes.data) {
+    if (apiRes.status === 404) {
       return {
         hasUpdate: false,
         manifest: null,
-        error: `Could not reach GitHub Releases (${apiRes.status}). Check internet or repository visibility.`,
+        error: `Desktop release feed (${DESKTOP_RELEASE_TAG}) has not been published yet. Run "Build GVPL Nexus ERP Desktop & Web" on GitHub Actions.`,
       };
     }
-    const rel = (await apiRes.json()) as {
-      name?: string;
-      body?: string;
-      published_at?: string;
-      html_url?: string;
-      assets?: Array<{ name: string; browser_download_url: string }>;
-    };
-    const assets = rel.assets || [];
-    const findAsset = (pred: (name: string) => boolean) =>
-      assets.find((a) => pred(a.name.toLowerCase()))?.browser_download_url;
-    const versionMatch = (rel.name || '').match(/v?(\d+\.\d+\.\d+)/);
-    const version = versionMatch ? versionMatch[1] : APP_VERSION;
-
-    const manifest: DesktopReleaseManifest = {
-      version,
-      buildCode: APP_BUILD_CODE,
-      publishedAt: rel.published_at || '',
-      releaseNotes: rel.body || 'Latest GVPL Nexus ERP release.',
-      releasePageUrl: rel.html_url || releasePageUrl,
-      windowsInstallerUrl: findAsset((n) => n.endsWith('.exe') && n.includes('setup')),
-      windowsPortableUrl: findAsset((n) => n.endsWith('.exe') && n.includes('portable')),
-      macArm64Url: findAsset((n) => n.endsWith('.dmg') && n.includes('arm64')),
-      macX64Url: findAsset((n) => n.endsWith('.dmg') && n.includes('x64')),
-      linuxAppImageUrl: findAsset((n) => n.endsWith('.appimage')),
-      linuxDebUrl: findAsset((n) => n.endsWith('.deb')),
-      webZipUrl: findAsset((n) => n.endsWith('.zip') && n.includes('web')),
-      androidApkUrl: findAsset((n) => n.endsWith('.apk')),
-    };
-    const hasUpdate = compareVersions(manifest.version, APP_VERSION) > 0;
-    return { hasUpdate, manifest };
-  } catch (err) {
     return {
       hasUpdate: false,
       manifest: null,
-      error: err instanceof Error ? err.message : 'Unable to check GitHub updates.',
+      error: `Could not reach GitHub Releases (${apiRes.error || apiRes.status}). Check internet connection.`,
     };
   }
+
+  const rel = apiRes.data;
+  const assets = rel.assets || [];
+  const findAsset = (pred: (name: string) => boolean) =>
+    assets.find((a) => pred(a.name.toLowerCase()))?.browser_download_url;
+
+  const versionMatch = (rel.name || rel.tag_name || '').match(/v?(\d+\.\d+\.\d+)/);
+  const buildMatch = (rel.body || '').match(/Build\s+(\d+)/i);
+  const version = versionMatch ? versionMatch[1] : APP_VERSION;
+  const parsedBuildCode = buildMatch ? parseInt(buildMatch[1], 10) || 0 : 0;
+
+  const manifest: DesktopReleaseManifest = {
+    version,
+    buildCode: parsedBuildCode,
+    publishedAt: rel.published_at || '',
+    releaseNotes: rel.body || 'Latest GVPL Nexus ERP Desktop & Web release.',
+    releasePageUrl: rel.html_url || releasePageUrl,
+    windowsInstallerUrl: findAsset((n) => n.endsWith('.exe') && n.includes('setup')),
+    windowsPortableUrl: findAsset((n) => n.endsWith('.exe') && n.includes('portable')),
+    macArm64Url: findAsset((n) => n.endsWith('.dmg') && n.includes('arm64')),
+    macX64Url: findAsset((n) => n.endsWith('.dmg') && n.includes('x64')),
+    linuxAppImageUrl: findAsset((n) => n.endsWith('.appimage')),
+    linuxDebUrl: findAsset((n) => n.endsWith('.deb')),
+    webZipUrl: findAsset((n) => n.endsWith('.zip') && n.includes('web')),
+    androidApkUrl: `https://github.com/${owner}/${repo}/releases/download/latest/GVPL-Nexus-ERP.apk`,
+  };
+
+  return {
+    hasUpdate: isNewerDesktopRelease(manifest.version, manifest.buildCode),
+    manifest,
+  };
 }
 
 export function recommendedDownloadForPlatform(

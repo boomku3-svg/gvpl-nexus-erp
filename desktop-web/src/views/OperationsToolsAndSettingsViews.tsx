@@ -5,7 +5,7 @@ import { DataGrid, Field, Modal, SelectField, StatusBadge, type ColumnDef } from
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { APP_BUILD_CODE, APP_VERSION, detectPlatform, GITHUB_OWNER, GITHUB_REPO } from '../lib/updater';
 import { clearStoredFirebaseConfig } from '../lib/firebase';
-import type { AccentPalette, AuditLogRecord, MachineDowntimeRecord, ShiftAttendanceRecord, ThemeMode } from '../types/erp';
+import { FIRESTORE_COLLECTIONS, type AccentPalette, type AuditLogRecord, type MachineDowntimeRecord, type ShiftAttendanceRecord, type ThemeMode } from '../types/erp';
 
 // ---------------- SHIFT, DOWNTIME & AUDIT ----------------
 export const OperationsLogView: React.FC = () => {
@@ -120,7 +120,7 @@ export const OperationsLogView: React.FC = () => {
                   return;
                 }
                 await saveRecord(
-                  'shiftAttendance',
+                  FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE,
                   null,
                   {
                     attendanceDate: todayIsoDate(),
@@ -173,7 +173,7 @@ export const OperationsLogView: React.FC = () => {
                 }
                 const logNo = `DT-${String(machineDowntime.length + 1).padStart(3, '0')}`;
                 await saveRecord(
-                  'machineDowntime',
+                  FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
                   null,
                   {
                     logNo,
