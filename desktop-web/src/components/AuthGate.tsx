@@ -1,12 +1,30 @@
 import React, { useState } from 'react';
-import { Clock, ExternalLink, KeyRound, LogOut, RefreshCw, ShieldCheck, Wrench } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  Wrench,
+} from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { ERP_CONSTANTS } from '../types/erp';
 import { isElectronApp, openExternalUrl } from '../lib/updater';
-import { clearStoredFirebaseConfig, type FirebaseWebConfig } from '../lib/firebase';
+import { clearStoredFirebaseConfig, getEnvFirebaseConfig, type FirebaseWebConfig } from '../lib/firebase';
 
 export const FirebaseConfigSetup: React.FC<{ onDone?: () => void }> = ({ onDone }) => {
   const { firebaseConfig, configureFirebase } = useErp();
+  const hasActiveConfig = Boolean(firebaseConfig?.apiKey && firebaseConfig?.projectId);
+  const isFromBuildSecret = Boolean(getEnvFirebaseConfig()?.apiKey);
+
+  const [showAdvanced, setShowAdvanced] = useState(!hasActiveConfig);
   const [jsonPaste, setJsonPaste] = useState('');
   const [apiKey, setApiKey] = useState(firebaseConfig?.apiKey || '');
   const [authDomain, setAuthDomain] = useState(
@@ -36,7 +54,6 @@ export const FirebaseConfigSetup: React.FC<{ onDone?: () => void }> = ({ onDone 
       if (parsed.databaseId) setDatabaseId(parsed.databaseId);
       return;
     } catch {
-      // Try extracting JS object fields from Firebase Console snippet
       const grab = (k: string) => {
         const m = raw.match(new RegExp(`${k}\\s*[:=]\\s*["']([^"']+)["']`));
         return m ? m[1] : '';
@@ -82,93 +99,129 @@ export const FirebaseConfigSetup: React.FC<{ onDone?: () => void }> = ({ onDone 
         <div className="px-6 py-4 bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] flex items-center gap-3">
           <img src="./icon.png" alt="GVPL" className="w-10 h-10 rounded-lg border border-[var(--gvpl-border)]" />
           <div>
-            <h1 className="text-base font-bold text-[var(--gvpl-text)]">Connect GVPL Nexus ERP Cloud</h1>
+            <h1 className="text-base font-bold text-[var(--gvpl-text)]">GVPL Nexus ERP Cloud Configuration</h1>
             <p className="text-xs text-[var(--gvpl-text-sec)]">
-              One-time setup to link this Desktop / Web app with your Android app&apos;s live Firebase database
+              Links this Desktop / Web app with your Android app&apos;s live Firebase database
             </p>
           </div>
         </div>
 
         <div className="p-6 space-y-4 text-xs">
-          <div className="p-3.5 rounded-lg bg-[var(--gvpl-accent-soft)] border border-[var(--gvpl-accent-border)] text-[var(--gvpl-text)] space-y-1">
-            <div className="font-semibold flex items-center gap-1.5 text-[var(--gvpl-accent)]">
-              <KeyRound className="w-3.5 h-3.5" />
-              Where to get these values (takes 30 seconds):
+          {hasActiveConfig && (
+            <div className="p-4 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300 text-sm">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  Connected to GVPL Cloud
+                </div>
+                <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-emerald-600 text-white">
+                  {isFromBuildSecret ? 'Built-in GitHub Secret' : 'Saved Locally'}
+                </span>
+              </div>
+              <p className="text-[var(--gvpl-text-sec)] leading-relaxed">
+                Your Firebase Web Config is already active — you do <strong>not</strong> need to paste anything here.
+                If Google Sign-In showed <span className="font-mono font-semibold">auth/unauthorized-domain</span>, return to Sign-In and add{' '}
+                <span className="font-mono font-semibold">localhost</span> under Firebase Authentication → Authorized domains.
+              </p>
+              <div className="pt-1 grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] font-mono text-[var(--gvpl-text)]">
+                <div>Project: {firebaseConfig?.projectId}</div>
+                <div className="truncate">Database: {firebaseConfig?.databaseId}</div>
+              </div>
             </div>
-            <p className="text-[var(--gvpl-text-sec)] leading-relaxed">
-              Open Firebase Console → Project <span className="font-mono font-semibold">{ERP_CONSTANTS.DEFAULT_PROJECT_ID}</span> → Project Settings →
-              Your apps → Add Web App (<span className="font-mono">&lt;/&gt;</span>) → copy the <span className="font-mono">firebaseConfig</span> block and paste below.
-              To bake it automatically into every GitHub `.exe`/`.dmg`/`.AppImage` build, add the same JSON as GitHub Repository Secret{' '}
-              <span className="font-mono font-semibold">FIREBASE_WEB_CONFIG_JSON</span>.
-            </p>
-          </div>
+          )}
 
-          <div className="space-y-1.5">
-            <label className="font-medium text-[var(--gvpl-text-sec)]">Quick Paste Firebase Config Snippet (Optional)</label>
-            <div className="flex gap-2">
-              <textarea
-                rows={3}
-                value={jsonPaste}
-                onChange={(e) => setJsonPaste(e.target.value)}
-                placeholder='{ "apiKey": "AIza...", "authDomain": "...", "projectId": "gen-lang-client-0238064153", "appId": "1:..." }'
-                className="flex-1 px-3 py-2 font-mono text-[11px] rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
-              />
-              <button
-                type="button"
-                onClick={parseSnippet}
-                className="px-3 py-2 rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] font-semibold hover:bg-[var(--gvpl-accent-soft)] self-start"
-              >
-                Auto-Fill
-              </button>
+          {hasActiveConfig && (
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] text-xs font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+            >
+              <span>Advanced — Edit or Override Firebase Web Config</span>
+              {showAdvanced ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+            </button>
+          )}
+
+          {showAdvanced && (
+            <div className="space-y-4">
+              <div className="p-3.5 rounded-lg bg-[var(--gvpl-accent-soft)] border border-[var(--gvpl-accent-border)] text-[var(--gvpl-text)] space-y-1">
+                <div className="font-semibold flex items-center gap-1.5 text-[var(--gvpl-accent)]">
+                  <KeyRound className="w-3.5 h-3.5" />
+                  Where to get these values (only needed for a new/different Firebase project):
+                </div>
+                <p className="text-[var(--gvpl-text-sec)] leading-relaxed">
+                  Open Firebase Console → Project <span className="font-mono font-semibold">{ERP_CONSTANTS.DEFAULT_PROJECT_ID}</span> → Project Settings →
+                  Your apps → Web app (<span className="font-mono">&lt;/&gt;</span>) → copy the <span className="font-mono">firebaseConfig</span> block and paste below.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="font-medium text-[var(--gvpl-text-sec)]">Quick Paste Firebase Config Snippet (Optional)</label>
+                <div className="flex gap-2">
+                  <textarea
+                    rows={3}
+                    value={jsonPaste}
+                    onChange={(e) => setJsonPaste(e.target.value)}
+                    placeholder='{ "apiKey": "AIza...", "authDomain": "...", "projectId": "gen-lang-client-0238064153", "appId": "1:..." }'
+                    className="flex-1 px-3 py-2 font-mono text-[11px] rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={parseSnippet}
+                    className="px-3 py-2 rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] font-semibold hover:bg-[var(--gvpl-accent-soft)] self-start"
+                  >
+                    Auto-Fill
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="font-medium text-[var(--gvpl-text-sec)]">Web API Key *</span>
+                  <input
+                    required
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="AIzaSy..."
+                    className="w-full px-3 py-2 font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-[var(--gvpl-text-sec)]">Web App ID</span>
+                  <input
+                    value={appId}
+                    onChange={(e) => setAppId(e.target.value)}
+                    placeholder="1:843610939284:web:..."
+                    className="w-full px-3 py-2 font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-[var(--gvpl-text-sec)]">Project ID *</span>
+                  <input
+                    required
+                    value={projectId}
+                    onChange={(e) => setProjectId(e.target.value)}
+                    className="w-full px-3 py-2 font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-[var(--gvpl-text-sec)]">Auth Domain</span>
+                  <input
+                    value={authDomain}
+                    onChange={(e) => setAuthDomain(e.target.value)}
+                    className="w-full px-3 py-2 font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                  />
+                </label>
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="font-medium text-[var(--gvpl-text-sec)]">Named Firestore Database ID (Synced with Android)</span>
+                  <input
+                    value={databaseId}
+                    onChange={(e) => setDatabaseId(e.target.value)}
+                    className="w-full px-3 py-2 font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                  />
+                </label>
+              </div>
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="font-medium text-[var(--gvpl-text-sec)]">Web API Key *</span>
-              <input
-                required
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder="AIzaSy..."
-                className="w-full px-3 py-2 font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="font-medium text-[var(--gvpl-text-sec)]">Web App ID</span>
-              <input
-                value={appId}
-                onChange={(e) => setAppId(e.target.value)}
-                placeholder="1:843610939284:web:..."
-                className="w-full px-3 py-2 font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="font-medium text-[var(--gvpl-text-sec)]">Project ID *</span>
-              <input
-                required
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="w-full px-3 py-2 font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="font-medium text-[var(--gvpl-text-sec)]">Auth Domain</span>
-              <input
-                value={authDomain}
-                onChange={(e) => setAuthDomain(e.target.value)}
-                className="w-full px-3 py-2 font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-              />
-            </label>
-            <label className="space-y-1 sm:col-span-2">
-              <span className="font-medium text-[var(--gvpl-text-sec)]">Named Firestore Database ID (Synced with Android)</span>
-              <input
-                value={databaseId}
-                onChange={(e) => setDatabaseId(e.target.value)}
-                className="w-full px-3 py-2 font-mono rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-              />
-            </label>
-          </div>
+          )}
 
           {err && (
             <div className="p-3 rounded-md bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300">
@@ -176,21 +229,34 @@ export const FirebaseConfigSetup: React.FC<{ onDone?: () => void }> = ({ onDone 
             </div>
           )}
 
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--gvpl-border)]">
             <button
               type="button"
-              onClick={() => openExternalUrl(`https://console.firebase.google.com/project/${projectId}/settings/general`)}
+              onClick={() => openExternalUrl(`https://console.firebase.google.com/project/${projectId}/authentication/settings`)}
               className="inline-flex items-center gap-1.5 text-[var(--gvpl-accent)] font-medium hover:underline"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              Open Firebase Console
+              Open Firebase Auth Settings
             </button>
-            <button
-              type="submit"
-              className="px-5 py-2.5 rounded-md bg-[var(--gvpl-accent)] text-white font-semibold hover:opacity-95"
-            >
-              Save &amp; Connect Cloud
-            </button>
+            <div className="flex items-center gap-2">
+              {onDone && (
+                <button
+                  type="button"
+                  onClick={onDone}
+                  className="px-4 py-2 rounded-md border border-[var(--gvpl-border)] text-[var(--gvpl-text)] font-semibold hover:border-[var(--gvpl-accent)]"
+                >
+                  Back to Sign-In
+                </button>
+              )}
+              {showAdvanced && (
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-md bg-[var(--gvpl-accent)] text-white font-semibold hover:opacity-95"
+                >
+                  Save &amp; Connect Cloud
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </form>
@@ -198,12 +264,49 @@ export const FirebaseConfigSetup: React.FC<{ onDone?: () => void }> = ({ onDone 
   );
 };
 
+function friendlyAuthError(raw: string | null): { kind: 'UNAUTHORIZED_DOMAIN' | 'GENERIC'; message: string } | null {
+  if (!raw) return null;
+  if (raw.includes('auth/unauthorized-domain')) {
+    return { kind: 'UNAUTHORIZED_DOMAIN', message: raw };
+  }
+  if (raw.includes('auth/popup-closed-by-user')) {
+    return {
+      kind: 'GENERIC',
+      message: 'Google Sign-In popup was closed before completing login. Click "Sign in with Google" to try again.',
+    };
+  }
+  if (raw.includes('auth/popup-blocked')) {
+    return {
+      kind: 'GENERIC',
+      message: 'Sign-In popup was blocked. Allow popups or retry Google Sign-In.',
+    };
+  }
+  if (raw.includes('auth/network-request-failed')) {
+    return {
+      kind: 'GENERIC',
+      message: 'Network error reaching Google/Firebase Sign-In. Check your internet connection and retry.',
+    };
+  }
+  return { kind: 'GENERIC', message: raw };
+}
+
 export const AuthGate: React.FC = () => {
-  const { accessStatus, user, authError, signIn, signOutUser, refreshAccess } = useErp();
+  const { accessStatus, user, authError, firebaseConfig, signIn, signOutUser, refreshAccess } = useErp();
   const [showConfigEdit, setShowConfigEdit] = useState(false);
+  const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
+
+  const copyDomain = async (domain: string) => {
+    try {
+      await navigator.clipboard.writeText(domain);
+      setCopiedDomain(domain);
+      setTimeout(() => setCopiedDomain(null), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   if (accessStatus === 'CONFIG_REQUIRED' || showConfigEdit) {
-    return <FirebaseConfigSetup onDone={() => setShowConfigEdit(false)} />;
+    return <FirebaseConfigSetup onDone={firebaseConfig ? () => setShowConfigEdit(false) : undefined} />;
   }
 
   if (accessStatus === 'LOADING') {
@@ -271,6 +374,10 @@ export const AuthGate: React.FC = () => {
     );
   }
 
+  const parsedError = friendlyAuthError(authError);
+  const projectId = firebaseConfig?.projectId || ERP_CONSTANTS.DEFAULT_PROJECT_ID;
+  const activeHost = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'localhost';
+
   return (
     <div className="min-h-screen flex items-center justify-center p-4 bg-[var(--gvpl-bg)]">
       <div className="w-full max-w-md rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl overflow-hidden">
@@ -295,9 +402,53 @@ export const AuthGate: React.FC = () => {
             </span>
           </div>
 
-          {authError && (
+          {parsedError?.kind === 'UNAUTHORIZED_DOMAIN' && (
+            <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-xs space-y-2.5">
+              <div className="flex items-center gap-2 font-bold text-amber-800 dark:text-amber-300">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                One-Time Step: Authorize &quot;{activeHost}&quot; in Firebase
+              </div>
+              <p className="text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                Your Firebase config is already connected — nothing needs to be pasted in Firebase Config. Just add{' '}
+                <span className="font-mono font-bold">localhost</span> to Firebase Authentication once:
+              </p>
+              <ol className="list-decimal list-inside space-y-1 text-amber-900 dark:text-amber-200">
+                <li>Click <strong>Open Authorized Domains</strong> below (Authentication → Settings → Authorized domains).</li>
+                <li>Click <strong>Add domain</strong> and paste <span className="font-mono font-semibold">{activeHost}</span> (and <span className="font-mono font-semibold">127.0.0.1</span>).</li>
+                <li>Come back and click <strong>Sign in with Google</strong>.</li>
+              </ol>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => openExternalUrl(`https://console.firebase.google.com/project/${projectId}/authentication/settings`)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-600 text-white font-semibold hover:bg-amber-700"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open Authorized Domains
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void copyDomain(activeHost)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-amber-400 bg-white dark:bg-amber-950 text-amber-900 dark:text-amber-200 font-mono font-semibold"
+                >
+                  {copiedDomain === activeHost ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                  {copiedDomain === activeHost ? 'Copied!' : `Copy ${activeHost}`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void copyDomain('127.0.0.1')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-amber-400 bg-white dark:bg-amber-950 text-amber-900 dark:text-amber-200 font-mono font-semibold"
+                >
+                  {copiedDomain === '127.0.0.1' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                  {copiedDomain === '127.0.0.1' ? 'Copied!' : 'Copy 127.0.0.1'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {parsedError?.kind === 'GENERIC' && (
             <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
-              {authError}
+              {parsedError.message}
             </div>
           )}
 
@@ -306,7 +457,7 @@ export const AuthGate: React.FC = () => {
             onClick={signIn}
             className="w-full flex items-center justify-center gap-2.5 px-4 py-3 rounded-lg bg-[var(--gvpl-accent)] text-white font-semibold text-sm hover:opacity-95 shadow-sm"
           >
-            Sign in with Google
+            {parsedError?.kind === 'UNAUTHORIZED_DOMAIN' ? 'Retry Sign in with Google' : 'Sign in with Google'}
           </button>
 
           {isElectronApp() && (
@@ -327,7 +478,7 @@ export const AuthGate: React.FC = () => {
               className="inline-flex items-center gap-1 hover:text-[var(--gvpl-accent)]"
             >
               <Wrench className="w-3 h-3" />
-              Edit Firebase Web Config
+              Cloud Config Status
             </button>
             <button
               type="button"

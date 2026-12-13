@@ -68,7 +68,10 @@ function isAllowedPopupOrigin(rawUrl) {
       host === 'localhost' ||
       host === '127.0.0.1' ||
       host === 'accounts.google.com' ||
+      host === 'accounts.youtube.com' ||
       host.endsWith('.google.com') ||
+      host.endsWith('.googleusercontent.com') ||
+      host.endsWith('.gstatic.com') ||
       host.endsWith('.firebaseapp.com') ||
       host.endsWith('.web.app') ||
       host.endsWith('.googleapis.com')
@@ -108,6 +111,7 @@ async function createWindow() {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
+          parent: mainWindow,
           width: 520,
           height: 680,
           autoHideMenuBar: true,
