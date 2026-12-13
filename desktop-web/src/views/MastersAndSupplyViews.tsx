@@ -622,7 +622,9 @@ export const StoreView: React.FC = () => {
     ['RM_ISSUE', 'RM Issue'],
     ['TOOL_ISSUE', 'Tool Issue'],
     ['OUT_CHALLAN', 'Out Challan'],
+    ['MANUAL_REJECTION', 'Manual Rejection'],
     ['OPENING_STOCK', 'Opening Stock'],
+    ['STOCK_VERIFICATION', 'Stock Verification'],
     ['STORE_LOCATION', 'Locations'],
   ];
 

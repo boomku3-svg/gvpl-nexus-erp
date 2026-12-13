@@ -113,7 +113,6 @@ jobs:
           retention-days: 30
 
       - name: Publish direct-install APK to GitHub Releases
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

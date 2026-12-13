@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Moon,
   Package,
+  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
@@ -84,6 +85,11 @@ const ErpWorkspaceShell: React.FC = () => {
     prcOrders,
     toasts,
     notify,
+    syncStatus,
+    syncErrors,
+    lastSyncedAt,
+    resyncAll,
+    unreadChatCount,
   } = useErp();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -106,13 +112,16 @@ const ErpWorkspaceShell: React.FC = () => {
       res.hasUpdate && res.manifest
         ? isDesktopUpdateSkipped(res.manifest.version, res.manifest.buildCode)
         : false;
-    setHasUpdate(res.hasUpdate && !isSkipped);
+    if (!openIfAvailableOnly && isSkipped) {
+      clearSkippedDesktopUpdate();
+    }
+    const effectiveHasUpdate = openIfAvailableOnly ? res.hasUpdate && !isSkipped : res.hasUpdate;
+    setHasUpdate(effectiveHasUpdate);
     setUpdateManifest(res.manifest);
     setUpdateError(openIfAvailableOnly ? null : res.error || null);
     if (!openIfAvailableOnly) {
-      if (isSkipped) clearSkippedDesktopUpdate();
       setUpdateOpen(true);
-    } else if (res.hasUpdate && !isSkipped) {
+    } else if (effectiveHasUpdate) {
       setUpdateOpen(true);
     }
   };
@@ -207,6 +216,11 @@ const ErpWorkspaceShell: React.FC = () => {
                   >
                     {navIcon(item.id)}
                     {sidebarOpen && <span className="truncate flex-1 text-left">{item.title}</span>}
+                    {sidebarOpen && item.id === 'TEAM_CHAT' && unreadChatCount > 0 && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-600 text-white">
+                        {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                      </span>
+                    )}
                     {sidebarOpen && item.id === 'ALERTS_CENTER' && smartAlerts.length > 0 && (
                       <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-500 text-white">
                         {smartAlerts.length}
@@ -249,8 +263,21 @@ const ErpWorkspaceShell: React.FC = () => {
               <h1 className="text-sm font-bold text-[var(--gvpl-text)] truncate">{currentNav?.title || 'GVPL Nexus ERP'}</h1>
               <div className="text-[11px] text-[var(--gvpl-text-meta)] flex items-center gap-2">
                 <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                  Cloud Live • {onlineCount} Online
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      syncStatus === 'ERROR'
+                        ? 'bg-rose-500'
+                        : syncStatus === 'LIVE'
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-500 animate-pulse'
+                    }`}
+                  />
+                  {syncStatus === 'ERROR'
+                    ? `Sync Warning (${Object.keys(syncErrors).length})`
+                    : syncStatus === 'LIVE'
+                    ? `Cloud Live • ${onlineCount} Online`
+                    : 'Syncing Cloud...'}
+                  {lastSyncedAt && syncStatus === 'LIVE' ? ` • ${lastSyncedAt}` : ''}
                 </span>
               </div>
             </div>
@@ -267,6 +294,15 @@ const ErpWorkspaceShell: React.FC = () => {
               <kbd className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
                 Ctrl+K
               </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void resyncAll()}
+              title="Force Re-Sync Live Cloud Data"
+              className="p-2 rounded-md border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)]"
+            >
+              <RefreshCw className="w-4 h-4" />
             </button>
 
             <select
@@ -314,6 +350,25 @@ const ErpWorkspaceShell: React.FC = () => {
             </div>
           </div>
         </header>
+
+        {Object.keys(syncErrors).length > 0 && (
+          <div className="px-4 py-2 bg-rose-50 dark:bg-rose-950/70 border-b border-rose-300 dark:border-rose-800 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                Cloud sync issue on <strong>{Object.keys(syncErrors).join(', ')}</strong>:{' '}
+                {Object.values(syncErrors)[0]}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void resyncAll()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 text-white text-[11px] font-semibold shrink-0"
+            >
+              <RefreshCw className="w-3 h-3" /> Force Re-Sync
+            </button>
+          </div>
+        )}
 
         {/* Active Module Viewport */}
         <main className="flex-1 overflow-y-auto p-4 lg:p-5">

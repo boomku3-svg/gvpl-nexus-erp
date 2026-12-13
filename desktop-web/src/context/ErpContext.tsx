@@ -84,6 +84,15 @@ interface ErpContextValue {
   toasts: ToastMessage[];
   notify: (text: string, tone?: 'info' | 'success' | 'error') => void;
 
+  // Live Sync Diagnostics & Chat Unread State
+  syncStatus: 'SYNCING' | 'LIVE' | 'ERROR';
+  syncErrors: Record<string, string>;
+  lastSyncedAt: string | null;
+  resyncAll: () => Promise<void>;
+  unreadChatCount: number;
+  unreadByThread: Record<string, number>;
+  markChatThreadRead: (threadKey: string) => void;
+
   // Live ERP Data
   workspace: WorkspaceMeta | null;
   members: WorkspaceMember[];
@@ -125,6 +134,25 @@ interface ErpContextValue {
 const ErpContext = createContext<ErpContextValue | null>(null);
 
 const PREFS_KEY = 'gvpl_desktop_prefs_v1';
+const CHAT_READ_KEY = 'gvpl_chat_last_read_v1';
+const STRICT_INT_FIELDS = ['creditDays', 'leadTimeDays', 'holdTimeSec', 'boxCount', 'downtimeMinutes'] as const;
+
+function loadChatReadMap(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(CHAT_READ_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const out: Record<string, number> = {};
+      Object.entries(parsed).forEach(([k, v]) => {
+        if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+      });
+      return out;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
 
 function loadPrefs(): { themeMode: ThemeMode; accentPalette: AccentPalette; financialYear: string } {
   try {
@@ -158,6 +186,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialPrefs.themeMode);
   const [accentPalette, setAccentPalette] = useState<AccentPalette>(initialPrefs.accentPalette);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [chatReadMap, setChatReadMap] = useState<Record<string, number>>(loadChatReadMap);
 
   const [workspace, setWorkspace] = useState<WorkspaceMeta | null>(null);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
@@ -339,13 +371,35 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
+      setSyncErrors({});
       setAccessStatus('ACTIVE');
+
+      const recordSyncOk = (key: string) => {
+        setLastSyncedAt(nowDisplayTime());
+        setSyncErrors((prev) => {
+          if (!(key in prev)) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      };
+
+      const recordSyncErr = (key: string, err: { message?: string }) => {
+        const msg = err?.message || 'Firestore listener error';
+        console.warn(`[GVPL Sync] ${key}:`, msg);
+        setSyncErrors((prev) => ({ ...prev, [key]: msg }));
+      };
 
       // Subscribe to workspace meta
       unsubsRef.current.push(
-        onSnapshot(wsDoc(db), (snap) => {
-          if (snap.exists()) setWorkspace({ id: snap.id, ...(snap.data() as Omit<WorkspaceMeta, 'id'>) });
-        })
+        onSnapshot(
+          wsDoc(db),
+          (snap) => {
+            if (snap.exists()) setWorkspace({ id: snap.id, ...(snap.data() as Omit<WorkspaceMeta, 'id'>) });
+            recordSyncOk('workspace');
+          },
+          (err) => recordSyncErr('workspace', err)
+        )
       );
 
       // Members subscription (all active workspace members are permitted to list workspace members)
@@ -355,10 +409,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (snap) => {
             const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WorkspaceMember, 'id'>) }));
             setMembers(list);
+            recordSyncOk(FIRESTORE_COLLECTIONS.MEMBERS);
           },
-          (err) => {
-            console.warn('[GVPL Sync] members:', err.message);
-          }
+          (err) => recordSyncErr(FIRESTORE_COLLECTIONS.MEMBERS, err)
         )
       );
 
@@ -378,27 +431,22 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   return mapper ? mapper(d.id, data) : ({ id: d.id, ...(data as Omit<T, 'id'>) } as T);
                 })
               );
+              recordSyncOk(colName);
             },
-            (err) => {
-              console.warn(`[GVPL Sync] ${colName}:`, err.message);
-            }
+            (err) => recordSyncErr(colName, err)
           )
         );
       };
 
-      // Company Info (primary doc "main", matching Android ErpViewModel)
+      // Company Info (observe whole collection like Android observeCompanyInfo, preferring doc "main")
       unsubsRef.current.push(
         onSnapshot(
-          doc(
-            db,
-            'workspaces',
-            ERP_CONSTANTS.WORKSPACE_ID,
-            FIRESTORE_COLLECTIONS.COMPANY_INFO,
-            FIRESTORE_COLLECTIONS.COMPANY_PRIMARY_DOC_ID
-          ),
+          wsCol(db, FIRESTORE_COLLECTIONS.COMPANY_INFO),
           (snap) => {
-            if (snap.exists()) {
-              setCompanyInfo({ id: snap.id, ...(snap.data() as Omit<CompanyInfo, 'id'>) });
+            const preferred =
+              snap.docs.find((d) => d.id === FIRESTORE_COLLECTIONS.COMPANY_PRIMARY_DOC_ID) || snap.docs[0];
+            if (preferred) {
+              setCompanyInfo({ id: preferred.id, ...(preferred.data() as Omit<CompanyInfo, 'id'>) });
             } else {
               setCompanyInfo({
                 id: FIRESTORE_COLLECTIONS.COMPANY_PRIMARY_DOC_ID,
@@ -407,7 +455,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 createdBy: u.uid,
               });
             }
-          }
+            recordSyncOk(FIRESTORE_COLLECTIONS.COMPANY_INFO);
+          },
+          (err) => recordSyncErr(FIRESTORE_COLLECTIONS.COMPANY_INFO, err)
         )
       );
 
@@ -430,7 +480,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return {
           id,
           ...(data as Omit<TeamMessageRecord, 'id'>),
-          createdAtMillis: typeof ts?.toMillis === 'function' ? ts.toMillis() : Number.MAX_SAFE_INTEGER,
+          createdAtMillis: typeof ts?.toMillis === 'function' ? ts.toMillis() : Date.now(),
         };
       });
     } catch (err) {
@@ -575,23 +625,85 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const resyncAll = async () => {
+    if (!handles || !user) return;
+    notify('Re-syncing live GVPL Cloud workspace...', 'info');
+    await bootstrapAndSubscribe(handles, user);
+    notify('Live Cloud listeners refreshed.', 'success');
+  };
+
+  const markChatThreadRead = (threadKey: string) => {
+    const now = Date.now();
+    setChatReadMap((prev) => {
+      const next = { ...prev, [threadKey]: now };
+      try {
+        localStorage.setItem(CHAT_READ_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const unreadByThread = useMemo(() => {
+    const counts: Record<string, number> = {};
+    if (!user?.uid) return counts;
+    teamMessages.forEach((msg) => {
+      if (msg.senderUid === user.uid) return;
+      let key: string | null = null;
+      if (msg.channel === 'DIRECT') {
+        if (msg.recipientUid === user.uid) {
+          key = `DM:${msg.senderUid}`;
+        }
+      } else {
+        key = msg.channel;
+      }
+      if (!key) return;
+      const lastRead = chatReadMap[key] || 0;
+      const msgTime = msg.createdAtMillis ?? 0;
+      if (msgTime > lastRead) {
+        counts[key] = (counts[key] || 0) + 1;
+      }
+    });
+    return counts;
+  }, [teamMessages, chatReadMap, user]);
+
+  const unreadChatCount = useMemo(
+    () => Object.values(unreadByThread).reduce((sum, n) => sum + n, 0),
+    [unreadByThread]
+  );
+
+  const syncStatus: 'SYNCING' | 'LIVE' | 'ERROR' = useMemo(() => {
+    if (Object.keys(syncErrors).length > 0) return 'ERROR';
+    if (lastSyncedAt) return 'LIVE';
+    return 'SYNCING';
+  }, [syncErrors, lastSyncedAt]);
+
   const saveCompanyInfo = async (info: Omit<CompanyInfo, 'id' | 'memberUids' | 'createdBy'>) => {
     if (!handles || !user) return;
     try {
+      const targetId = companyInfo?.id || FIRESTORE_COLLECTIONS.COMPANY_PRIMARY_DOC_ID;
       const ref = doc(
         handles.db,
         'workspaces',
         ERP_CONSTANTS.WORKSPACE_ID,
         FIRESTORE_COLLECTIONS.COMPANY_INFO,
-        FIRESTORE_COLLECTIONS.COMPANY_PRIMARY_DOC_ID
+        targetId
       );
+      const cleanInfo: Record<string, unknown> = { ...(info as Record<string, unknown>) };
+      delete cleanInfo.id;
+      delete cleanInfo.createdAt;
+      delete cleanInfo.updatedAt;
+      delete cleanInfo.createdBy;
+      delete cleanInfo.memberUids;
+
       const existingSnap = await getDoc(ref);
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
       if (existingSnap.exists()) {
-        await updateDoc(ref, { ...info, memberUids: membersList, updatedAt: serverTimestamp() });
+        await updateDoc(ref, { ...cleanInfo, memberUids: membersList, updatedAt: serverTimestamp() });
       } else {
         await setDoc(ref, {
-          ...info,
+          ...cleanInfo,
           memberUids: membersList,
           createdBy: user.uid,
           createdAt: serverTimestamp(),
@@ -621,6 +733,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       delete clean.createdAt;
       delete clean.updatedAt;
       delete clean.createdBy;
+      delete clean.createdAtMillis;
+      STRICT_INT_FIELDS.forEach((field) => {
+        if (field in clean && clean[field] !== undefined && clean[field] !== null) {
+          const parsed = Number(clean[field]);
+          clean[field] = Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
+        }
+      });
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
 
       if (id) {
@@ -896,6 +1015,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAccentPalette,
     toasts,
     notify,
+    syncStatus,
+    syncErrors,
+    lastSyncedAt,
+    resyncAll,
+    unreadChatCount,
+    unreadByThread,
+    markChatThreadRead,
     workspace,
     members,
     companyInfo,

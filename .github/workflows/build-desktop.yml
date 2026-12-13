@@ -9,6 +9,8 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 jobs:
   build-web:
@@ -29,8 +31,8 @@ jobs:
       - name: Compute release version
         id: ver
         run: |
-          VER="2.4.${GITHUB_RUN_NUMBER}"
-          CODE=$((240 + GITHUB_RUN_NUMBER))
+          VER="2.5.${GITHUB_RUN_NUMBER}"
+          CODE=$((250 + GITHUB_RUN_NUMBER))
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "build_code=${CODE}" >> "$GITHUB_OUTPUT"
 
@@ -100,6 +102,11 @@ jobs:
           name: GVPL-Nexus-ERP-Web
           path: desktop-web/GVPL-Nexus-ERP-Web.zip
           retention-days: 30
+
+      - name: Upload GitHub Pages bundle
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: desktop-web/dist
 
   build-desktop:
     name: Build ${{ matrix.label }}
@@ -267,7 +274,6 @@ jobs:
           EOF
 
       - name: Upload Desktop & Web files to GitHub Release (desktop-latest)
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VER: ${{ needs.build-web.outputs.version }}
@@ -275,8 +281,8 @@ jobs:
         run: |
           FILES=$(ls publish-files/GVPL-Nexus-ERP-* publish-files/desktop-update-manifest.json 2>/dev/null || true)
           if [ -z "$FILES" ]; then
-            echo "No desktop files found to upload."
-            exit 0
+            echo "::error::No desktop files found to upload."
+            exit 1
           fi
           COMMIT_MSG=$(git log -1 --pretty=%s)
           NOTES="GVPL Nexus ERP Desktop & Web v${APP_VER} (Build ${APP_BUILD}) — ${COMMIT_MSG}"
@@ -288,3 +294,52 @@ jobs:
               --title "GVPL Nexus ERP Desktop v${APP_VER}" \
               --notes "$NOTES"
           fi
+
+      - name: Bridge legacy v2.4.1 installer aliases on latest release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view latest >/dev/null 2>&1; then
+            echo "Legacy 'latest' release does not exist yet; skipping alias bridge."
+            exit 0
+          fi
+          # Remove stale versioned 2.4.1 desktop files left in 'latest' so old clients never re-download v2.4.1
+          STALE_ASSETS=$(gh release view latest --json assets --jq '.assets[].name | select(test("2\\.4\\.1"))' 2>/dev/null || true)
+          for ASSET in $STALE_ASSETS; do
+            gh release delete-asset latest "$ASSET" --yes 2>/dev/null || true
+          done
+          # Overwrite stable desktop installer aliases on 'latest' so existing v2.4.1 apps upgrade straight to v2.5.x
+          BRIDGE_FILES=""
+          for F in \
+            publish-files/GVPL-Nexus-ERP-Setup-win-x64.exe \
+            publish-files/GVPL-Nexus-ERP-Portable-win-x64.exe \
+            publish-files/GVPL-Nexus-ERP-mac-arm64.dmg \
+            publish-files/GVPL-Nexus-ERP-mac-x64.dmg \
+            publish-files/GVPL-Nexus-ERP-linux-x64.AppImage \
+            publish-files/GVPL-Nexus-ERP-linux-x64.deb \
+            publish-files/GVPL-Nexus-ERP-Web.zip \
+            publish-files/desktop-update-manifest.json; do
+            [ -f "$F" ] && BRIDGE_FILES="$BRIDGE_FILES $F"
+          done
+          if [ -n "$BRIDGE_FILES" ]; then
+            gh release upload latest $BRIDGE_FILES --clobber
+          fi
+
+  deploy-web-pages:
+    name: Deploy Live Web ERP to GitHub Pages
+    needs: build-web
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Deploy Web ERP bundle to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

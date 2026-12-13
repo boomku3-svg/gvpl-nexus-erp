@@ -410,11 +410,16 @@ export const AuthGate: React.FC = () => {
               </div>
               <p className="text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
                 Your Firebase config is already connected — nothing needs to be pasted in Firebase Config. Just add{' '}
-                <span className="font-mono font-bold">localhost</span> to Firebase Authentication once:
+                <span className="font-mono font-bold">{activeHost}</span> to Firebase Authentication once:
               </p>
               <ol className="list-decimal list-inside space-y-1 text-amber-900 dark:text-amber-200">
                 <li>Click <strong>Open Authorized Domains</strong> below (Authentication → Settings → Authorized domains).</li>
-                <li>Click <strong>Add domain</strong> and paste <span className="font-mono font-semibold">{activeHost}</span> (and <span className="font-mono font-semibold">127.0.0.1</span>).</li>
+                <li>
+                  Click <strong>Add domain</strong> and paste <span className="font-mono font-semibold">{activeHost}</span>
+                  {(activeHost === 'localhost' || activeHost === '127.0.0.1') && (
+                    <> (and <span className="font-mono font-semibold">127.0.0.1</span>)</>
+                  )}.
+                </li>
                 <li>Come back and click <strong>Sign in with Google</strong>.</li>
               </ol>
               <div className="flex flex-wrap gap-2 pt-1">
@@ -434,14 +439,16 @@ export const AuthGate: React.FC = () => {
                   {copiedDomain === activeHost ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
                   {copiedDomain === activeHost ? 'Copied!' : `Copy ${activeHost}`}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void copyDomain('127.0.0.1')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-amber-400 bg-white dark:bg-amber-950 text-amber-900 dark:text-amber-200 font-mono font-semibold"
-                >
-                  {copiedDomain === '127.0.0.1' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                  {copiedDomain === '127.0.0.1' ? 'Copied!' : 'Copy 127.0.0.1'}
-                </button>
+                {(activeHost === 'localhost' || activeHost === '127.0.0.1') && (
+                  <button
+                    type="button"
+                    onClick={() => void copyDomain('127.0.0.1')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-amber-400 bg-white dark:bg-amber-950 text-amber-900 dark:text-amber-200 font-mono font-semibold"
+                  >
+                    {copiedDomain === '127.0.0.1' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    {copiedDomain === '127.0.0.1' ? 'Copied!' : 'Copy 127.0.0.1'}
+                  </button>
+                )}
               </div>
             </div>
           )}

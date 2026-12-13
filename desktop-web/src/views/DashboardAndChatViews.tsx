@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -8,6 +8,7 @@ import {
   Factory,
   MessageSquare,
   PackageCheck,
+  RefreshCw,
   Send,
   ShieldCheck,
   Trash2,
@@ -241,12 +242,27 @@ const CHANNEL_META: Array<{ id: Exclude<TeamMessageRecord['channel'], 'DIRECT'>;
 ];
 
 export const TeamChatView: React.FC = () => {
-  const { teamMessages, members, user, isAdmin, sendTeamMessage, deleteTeamMessage, notify } = useErp();
+  const {
+    teamMessages,
+    members,
+    user,
+    isAdmin,
+    sendTeamMessage,
+    deleteTeamMessage,
+    unreadByThread,
+    markChatThreadRead,
+    syncErrors,
+    resyncAll,
+    notify,
+  } = useErp();
   const [channel, setChannel] = useState<TeamMessageRecord['channel']>('GENERAL');
   const [dmTarget, setDmTarget] = useState<{ uid: string; name: string } | null>(null);
   const [text, setText] = useState('');
   const [urgent, setUrgent] = useState(false);
   const [sending, setSending] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const activeThreadKey = channel === 'DIRECT' && dmTarget ? `DM:${dmTarget.uid}` : channel;
 
   const visibleMessages = useMemo(() => {
     return teamMessages
@@ -268,6 +284,15 @@ export const TeamChatView: React.FC = () => {
       });
   }, [teamMessages, channel, dmTarget, user]);
 
+  // Mark active thread as read & auto-scroll to newest message
+  useEffect(() => {
+    markChatThreadRead(activeThreadKey);
+  }, [activeThreadKey, visibleMessages.length]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [activeThreadKey, visibleMessages.length]);
+
   const activeMembers = useMemo(
     () =>
       members
@@ -278,6 +303,7 @@ export const TeamChatView: React.FC = () => {
 
   const onlineCount = members.filter((m) => m.active && m.online).length;
   const activeChannelInfo = CHANNEL_META.find((c) => c.id === channel);
+  const chatSyncError = syncErrors.team_messages;
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -298,6 +324,7 @@ export const TeamChatView: React.FC = () => {
       if (ok) {
         setText('');
         setUrgent(false);
+        markChatThreadRead(activeThreadKey);
       }
     } finally {
       setSending(false);
@@ -317,50 +344,75 @@ export const TeamChatView: React.FC = () => {
               {onlineCount} ONLINE
             </span>
           </div>
-          {CHANNEL_META.map((ch) => (
-            <button
-              key={ch.id}
-              type="button"
-              onClick={() => {
-                setChannel(ch.id);
-                setDmTarget(null);
-              }}
-              className={`w-full text-left px-2.5 py-2 rounded-md text-xs font-semibold flex items-center gap-2 ${
-                channel === ch.id && !dmTarget
-                  ? 'bg-[var(--gvpl-accent)] text-white'
-                  : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
-              }`}
-            >
-              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{ch.label}</span>
-            </button>
-          ))}
+          {CHANNEL_META.map((ch) => {
+            const unread = unreadByThread[ch.id] || 0;
+            const isActive = channel === ch.id && !dmTarget;
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => {
+                  setChannel(ch.id);
+                  setDmTarget(null);
+                  markChatThreadRead(ch.id);
+                }}
+                className={`w-full text-left px-2.5 py-2 rounded-md text-xs font-semibold flex items-center justify-between gap-2 ${
+                  isActive
+                    ? 'bg-[var(--gvpl-accent)] text-white'
+                    : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+                }`}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{ch.label}</span>
+                </span>
+                {unread > 0 && !isActive && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-600 text-white shrink-0">
+                    {unread > 99 ? '99+' : unread}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
         <div className="pt-2 border-t border-[var(--gvpl-border)]">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--gvpl-text-meta)] px-2 mb-1.5">
             Direct Messages ({activeMembers.length} Staff)
           </div>
-          {activeMembers.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => {
-                setChannel('DIRECT');
-                setDmTarget({ uid: m.uid, name: m.displayName });
-              }}
-              className={`w-full text-left px-2.5 py-2 rounded-md text-xs flex items-center justify-between gap-2 ${
-                channel === 'DIRECT' && dmTarget?.uid === m.uid
-                  ? 'bg-[var(--gvpl-accent)] text-white'
-                  : 'text-[var(--gvpl-text)] hover:bg-[var(--gvpl-header)]'
-              }`}
-            >
-              <span className="flex items-center gap-2 truncate">
-                <span className={`w-2 h-2 rounded-full shrink-0 ${m.online ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                <span className="truncate font-medium">{m.displayName}</span>
-              </span>
-              <span className="text-[10px] opacity-75 uppercase shrink-0">{m.role}</span>
-            </button>
-          ))}
+          {activeMembers.map((m) => {
+            const dmKey = `DM:${m.uid}`;
+            const unread = unreadByThread[dmKey] || 0;
+            const isActive = channel === 'DIRECT' && dmTarget?.uid === m.uid;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  setChannel('DIRECT');
+                  setDmTarget({ uid: m.uid, name: m.displayName });
+                  markChatThreadRead(dmKey);
+                }}
+                className={`w-full text-left px-2.5 py-2 rounded-md text-xs flex items-center justify-between gap-2 ${
+                  isActive
+                    ? 'bg-[var(--gvpl-accent)] text-white'
+                    : 'text-[var(--gvpl-text)] hover:bg-[var(--gvpl-header)]'
+                }`}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${m.online ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                  <span className="truncate font-medium">{m.displayName}</span>
+                </span>
+                <span className="flex items-center gap-1.5 shrink-0">
+                  {unread > 0 && !isActive && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-600 text-white">
+                      {unread > 99 ? '99+' : unread}
+                    </span>
+                  )}
+                  <span className="text-[10px] opacity-75 uppercase">{m.role}</span>
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -379,7 +431,22 @@ export const TeamChatView: React.FC = () => {
                 : activeChannelInfo?.desc || 'Real-time sync with GVPL Nexus ERP Android chat'}
             </p>
           </div>
+          <span className="text-[11px] font-mono text-[var(--gvpl-text-meta)] shrink-0">
+            {visibleMessages.length} msg{visibleMessages.length === 1 ? '' : 's'}
+          </span>
         </div>
+        {chatSyncError && (
+          <div className="px-4 py-2 bg-rose-50 dark:bg-rose-950/60 border-b border-rose-300 dark:border-rose-800 flex items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
+            <span className="truncate">Chat sync error: {chatSyncError}</span>
+            <button
+              type="button"
+              onClick={() => void resyncAll()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 text-white text-[11px] font-semibold shrink-0"
+            >
+              <RefreshCw className="w-3 h-3" /> Re-Sync
+            </button>
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
           {visibleMessages.length === 0 ? (
             <div className="py-12 text-center text-xs text-[var(--gvpl-text-meta)]">
@@ -430,6 +497,7 @@ export const TeamChatView: React.FC = () => {
               );
             })
           )}
+          <div ref={messagesEndRef} />
         </div>
         <form onSubmit={handleSend} className="p-3 border-t border-[var(--gvpl-border)] flex items-center gap-2">
           <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--gvpl-text-sec)] cursor-pointer select-none px-2">

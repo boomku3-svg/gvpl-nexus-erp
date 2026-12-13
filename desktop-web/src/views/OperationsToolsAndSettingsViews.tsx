@@ -1,9 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { Calculator, Download, RefreshCw, Shield, Wrench } from 'lucide-react';
+import { Calculator, Download, ExternalLink, RefreshCw, Shield, Wrench } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, Modal, SelectField, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
-import { APP_BUILD_CODE, APP_VERSION, detectPlatform, GITHUB_OWNER, GITHUB_REPO } from '../lib/updater';
+import {
+  APP_BUILD_CODE,
+  APP_VERSION,
+  DESKTOP_RELEASE_TAG,
+  detectPlatform,
+  GITHUB_OWNER,
+  GITHUB_REPO,
+  openExternalUrl,
+} from '../lib/updater';
 import { clearStoredFirebaseConfig } from '../lib/firebase';
 import { FIRESTORE_COLLECTIONS, type AccentPalette, type AuditLogRecord, type MachineDowntimeRecord, type ShiftAttendanceRecord, type ThemeMode } from '../types/erp';
 
@@ -297,7 +305,29 @@ export const EngineeringToolsView: React.FC = () => {
 
 // ---------------- APP SETTINGS & DESKTOP UPDATES ----------------
 export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onCheckUpdate }) => {
-  const { themeMode, setThemeMode, accentPalette, setAccentPalette, firebaseConfig, user, currentMember } = useErp();
+  const {
+    themeMode,
+    setThemeMode,
+    accentPalette,
+    setAccentPalette,
+    firebaseConfig,
+    user,
+    currentMember,
+    syncStatus,
+    syncErrors,
+    lastSyncedAt,
+    resyncAll,
+    configMasters,
+    parties,
+    items,
+    prcOrders,
+    storeTxns,
+    teamMessages,
+    members,
+  } = useErp();
+
+  const liveWebUrl = `https://${GITHUB_OWNER}.github.io/${GITHUB_REPO}/`;
+  const syncErrorEntries = Object.entries(syncErrors);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -348,6 +378,52 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
             ))}
           </div>
         </div>
+
+        {/* Live Cloud Sync Diagnostics */}
+        <div className="pt-4 border-t border-[var(--gvpl-border)] space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
+              Live Cloud Sync Diagnostics
+            </h4>
+            <StatusBadge label={syncStatus === 'LIVE' ? 'ACTIVE' : syncStatus === 'ERROR' ? 'FAIL' : 'PENDING'} />
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
+            {[
+              ['Config/Masters', configMasters.length],
+              ['Accounts', parties.length],
+              ['Items', items.length],
+              ['PRCs', prcOrders.length],
+              ['Store Txns', storeTxns.length],
+              ['Chat Msgs', teamMessages.length],
+            ].map(([label, count]) => (
+              <div key={String(label)} className="p-2 rounded bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+                <div className="text-[10px] text-[var(--gvpl-text-meta)]">{label}</div>
+                <div className="font-mono font-bold text-sm text-[var(--gvpl-text)]">{count}</div>
+              </div>
+            ))}
+          </div>
+          <div className="text-[11px] text-[var(--gvpl-text-sec)] flex items-center justify-between">
+            <span>Workspace Members: <strong>{members.length}</strong></span>
+            <span>Last Sync: <span className="font-mono">{lastSyncedAt || 'Connecting...'}</span></span>
+          </div>
+          {syncErrorEntries.length > 0 && (
+            <div className="p-2.5 rounded bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-200 space-y-1">
+              {syncErrorEntries.map(([col, err]) => (
+                <div key={col} className="truncate">
+                  <strong>{col}:</strong> {err}
+                </div>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => void resyncAll()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] text-xs font-semibold hover:opacity-90"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Force Re-Sync All Collections
+          </button>
+        </div>
       </div>
 
       <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5 space-y-4">
@@ -361,16 +437,31 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
         <div className="text-xs space-y-1.5 text-[var(--gvpl-text-sec)]">
           <div>Build Code: <span className="font-mono text-[var(--gvpl-text)]">{APP_BUILD_CODE}</span></div>
           <div>Platform: <span className="font-mono uppercase text-[var(--gvpl-text)]">{detectPlatform()}</span></div>
-          <div>Release Feed: <span className="font-mono text-[var(--gvpl-text)]">{GITHUB_OWNER}/{GITHUB_REPO}</span></div>
+          <div>
+            Release Feed:{' '}
+            <span className="font-mono text-[var(--gvpl-text)]">
+              {GITHUB_OWNER}/{GITHUB_REPO} ({DESKTOP_RELEASE_TAG})
+            </span>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={onCheckUpdate}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          Check GitHub for Latest .exe / .dmg / .AppImage
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={onCheckUpdate}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Check GitHub for Latest .exe / .dmg / .AppImage
+          </button>
+          <button
+            type="button"
+            onClick={() => openExternalUrl(liveWebUrl)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            Open Live Web ERP
+          </button>
+        </div>
 
         <div className="pt-3 border-t border-[var(--gvpl-border)] space-y-1.5 text-xs">
           <div className="font-semibold text-[var(--gvpl-text)] flex items-center gap-1.5">

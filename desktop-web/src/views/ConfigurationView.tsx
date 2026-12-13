@@ -16,9 +16,19 @@ type ConfigTab =
   | 'EXPENSE'
   | 'GROUP'
   | 'TEST_TYPE'
-  | 'CURRENCY';
+  | 'CURRENCY'
+  | 'ITEM_CATEGORY'
+  | 'MATERIAL_GRADE'
+  | 'SCRAP_GROUP'
+  | 'MACHINE'
+  | 'GAUGE'
+  | 'USER_CATEGORY'
+  | 'DEPARTMENT'
+  | 'DESIGNATION'
+  | 'SHIFT'
+  | 'PROCESS_STAGE';
 
-const TABS: Array<{ id: ConfigTab; label: string }> = [
+const CONFIG_TABS: Array<{ id: ConfigTab; label: string }> = [
   { id: 'COMPANY_INFO', label: 'Company Info' },
   { id: 'TERMS', label: 'Terms' },
   { id: 'TRANSPORT', label: 'Transport' },
@@ -30,6 +40,21 @@ const TABS: Array<{ id: ConfigTab; label: string }> = [
   { id: 'TEST_TYPE', label: 'Test Type' },
   { id: 'CURRENCY', label: 'Currency Master' },
 ];
+
+const PLANT_MASTER_TABS: Array<{ id: ConfigTab; label: string }> = [
+  { id: 'ITEM_CATEGORY', label: 'Item Category' },
+  { id: 'MATERIAL_GRADE', label: 'Material Grade' },
+  { id: 'SCRAP_GROUP', label: 'Scrap Group' },
+  { id: 'MACHINE', label: 'Machines' },
+  { id: 'GAUGE', label: 'Gauges & Instruments' },
+  { id: 'USER_CATEGORY', label: 'User Category' },
+  { id: 'DEPARTMENT', label: 'Department' },
+  { id: 'DESIGNATION', label: 'Designation' },
+  { id: 'SHIFT', label: 'Shift Master' },
+  { id: 'PROCESS_STAGE', label: 'Process Stage' },
+];
+
+const ALL_TABS = [...CONFIG_TABS, ...PLANT_MASTER_TABS];
 
 export const ConfigurationView: React.FC = () => {
   const {
@@ -44,6 +69,7 @@ export const ConfigurationView: React.FC = () => {
     notify,
   } = useErp();
 
+  const [section, setSection] = useState<'CONFIG' | 'PLANT'>('CONFIG');
   const [tab, setTab] = useState<ConfigTab>('COMPANY_INFO');
   const [editing, setEditing] = useState<ConfigMasterRecord | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -53,8 +79,13 @@ export const ConfigurationView: React.FC = () => {
   const [ci, setCi] = useState(DEFAULT_COMPANY_INFO);
   useEffect(() => {
     if (companyInfo) {
-      const { id: _id, memberUids: _m, createdBy: _c, ...rest } = companyInfo;
-      setCi({ ...DEFAULT_COMPANY_INFO, ...rest });
+      const cleaned: Record<string, unknown> = { ...(companyInfo as unknown as Record<string, unknown>) };
+      delete cleaned.id;
+      delete cleaned.memberUids;
+      delete cleaned.createdBy;
+      delete cleaned.createdAt;
+      delete cleaned.updatedAt;
+      setCi({ ...DEFAULT_COMPANY_INFO, ...(cleaned as unknown as typeof DEFAULT_COMPANY_INFO) });
     }
   }, [companyInfo]);
 
@@ -217,36 +248,57 @@ export const ConfigurationView: React.FC = () => {
           { key: 'symbol', label: 'Symbol', accessor: (r) => r.symbol || '-' },
           { key: 'numericA', label: 'INR Rate', align: 'right', accessor: (r) => r.numericA.toFixed(2) },
         ];
-      default:
+      case 'COMPANY_INFO':
         return [];
+      default:
+        return [
+          { key: 'code', label: 'Code', mono: true, accessor: (r) => r.code || '-' },
+          { key: 'name', label: 'Name / Title', accessor: (r) => r.name },
+          { key: 'category', label: 'Category / Dept', accessor: (r) => r.category || '-' },
+          { key: 'subtitle', label: 'Specification / Timing', accessor: (r) => r.subtitle || r.details || '-' },
+          { key: 'status', label: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge label={r.status} /> },
+        ];
     }
   }, [tab]);
 
+  const activeTabs = section === 'CONFIG' ? CONFIG_TABS : PLANT_MASTER_TABS;
+  const activeTabLabel = ALL_TABS.find((t) => t.id === tab)?.label || tab;
+
   return (
     <div className="space-y-4">
-      {/* Sub-navigation bar */}
+      {/* Section Switcher matching Android: Configuration (10) | Plant Masters (10) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap gap-1.5">
-          {TABS.map((t) => {
-            const count = t.id === 'COMPANY_INFO' ? null : configMasters.filter((c) => c.masterType === t.id).length;
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition ${
-                  active
-                    ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)] shadow-sm'
-                    : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]'
-                }`}
-              >
-                {t.label}
-                {count !== null && <span className="ml-1.5 opacity-80">({count})</span>}
-              </button>
-            );
-          })}
+        <div className="inline-flex rounded-md border border-[var(--gvpl-border)] overflow-hidden bg-[var(--gvpl-card)]">
+          <button
+            type="button"
+            onClick={() => {
+              setSection('CONFIG');
+              if (!CONFIG_TABS.some((t) => t.id === tab)) setTab('COMPANY_INFO');
+            }}
+            className={`px-4 py-1.5 text-xs font-bold transition ${
+              section === 'CONFIG'
+                ? 'bg-[var(--gvpl-accent)] text-white'
+                : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+            }`}
+          >
+            Configuration (10)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSection('PLANT');
+              if (!PLANT_MASTER_TABS.some((t) => t.id === tab)) setTab('ITEM_CATEGORY');
+            }}
+            className={`px-4 py-1.5 text-xs font-bold border-l border-[var(--gvpl-border)] transition ${
+              section === 'PLANT'
+                ? 'bg-[var(--gvpl-accent)] text-white'
+                : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+            }`}
+          >
+            Plant Masters (10)
+          </button>
         </div>
+
         {isAdmin && (
           <button
             type="button"
@@ -257,6 +309,29 @@ export const ConfigurationView: React.FC = () => {
             Load GVPL Defaults
           </button>
         )}
+      </div>
+
+      {/* Sub-navigation bar */}
+      <div className="flex flex-wrap gap-1.5">
+        {activeTabs.map((t) => {
+          const count = t.id === 'COMPANY_INFO' ? null : configMasters.filter((c) => c.masterType === t.id).length;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition ${
+                active
+                  ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)] shadow-sm'
+                  : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]'
+              }`}
+            >
+              {t.label}
+              {count !== null && <span className="ml-1.5 opacity-80">({count})</span>}
+            </button>
+          );
+        })}
       </div>
 
       {tab === 'COMPANY_INFO' ? (
@@ -361,7 +436,7 @@ export const ConfigurationView: React.FC = () => {
         <DataGrid
           rows={tabRows}
           columns={columns}
-          addLabel={canWrite ? `Add ${TABS.find((t) => t.id === tab)?.label}` : undefined}
+          addLabel={canWrite ? `Add ${activeTabLabel}` : undefined}
           onAdd={canWrite ? () => openModal(null) : undefined}
           onExport={(filtered) =>
             exportToCsv(
@@ -404,7 +479,7 @@ export const ConfigurationView: React.FC = () => {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={`${editing ? 'Update' : 'Add'} ${TABS.find((t) => t.id === tab)?.label}`}
+        title={`${editing ? 'Update' : 'Add'} ${activeTabLabel}`}
         footer={
           <>
             <button
@@ -441,7 +516,14 @@ export const ConfigurationView: React.FC = () => {
           )}
           {tab === 'CURRENCY' && <Field label="Currency Symbol" value={symbol} onChange={setSymbol} placeholder="₹ / $ / €" />}
           {tab === 'TRANSPORT' && <Field label="Transport ID / GSTIN" value={refCode} onChange={setRefCode} mono />}
-          {tab === 'TEST_TYPE' && <Field label="Standard Specification" value={subtitle} onChange={setSubtitle} placeholder="API 598 / ASME B16.34" />}
+          {(tab === 'TEST_TYPE' || section === 'PLANT') && (
+            <Field
+              label={tab === 'TEST_TYPE' ? 'Standard Specification' : 'Specification / Timing / Make'}
+              value={subtitle}
+              onChange={setSubtitle}
+              placeholder={tab === 'TEST_TYPE' ? 'API 598 / ASME B16.34' : 'Optional specification or shift timing'}
+            />
+          )}
           {(tab === 'TAX' || tab === 'TAX_CLASS' || tab === 'EXPENSE') && (
             <>
               <SelectField label="Entry Type" value={entryType} options={['Sales', 'Purchase', 'Both']} onChange={setEntryType} />
