@@ -25,6 +25,7 @@ import {
 } from '../types/erp';
 import { EmployeeFormModal, HrConfigMasterModal } from './UserMasterModals';
 import { UserPermissionMatrix } from './UserPermissionMatrix';
+import { effectiveAccessMode } from '../data/userMasterCatalog';
 
 export const UserMasterView: React.FC = () => {
   const {
@@ -385,6 +386,9 @@ export const UserMasterView: React.FC = () => {
                       <div className="flex flex-col items-end gap-1">
                         <StatusBadge label={m.active ? 'ACTIVE' : 'PENDING'} />
                         <StatusBadge label={m.role} />
+                        {m.active && m.email.toLowerCase() !== 'boomku3@gmail.com' && (
+                          <StatusBadge label={effectiveAccessMode(m.permissions, m.role)} />
+                        )}
                       </div>
                     </div>
 

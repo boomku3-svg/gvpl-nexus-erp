@@ -989,6 +989,38 @@ private fun AdaptiveErpShell(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
+                    val isReadOnly = remember(session) { viewModel.isReadOnlySession() }
+                    if (isReadOnly) {
+                        Surface(
+                            color = t.warningBg,
+                            border = BorderStroke(1.dp, t.warningInk),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("readonly_mode_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = GvplIcons.ShieldLock,
+                                    contentDescription = "Read-Only Mode",
+                                    tint = t.warningInk,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "READ-ONLY MODE — Viewing permitted only. Add, Edit, and Delete actions are blocked.",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = t.warningInk,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
                     val returnCtx = pendingReturnContext
                     if (returnCtx != null) {
                         Surface(

@@ -110,6 +110,7 @@ const ErpWorkspaceShell: React.FC = () => {
     setProductionSubSection,
     canAccessModule,
     isAdmin,
+    canWrite,
     financialYear,
     setFinancialYear,
     availableFinancialYears,
@@ -638,6 +639,20 @@ const ErpWorkspaceShell: React.FC = () => {
             </div>
           </div>
         </header>
+
+        {!canWrite && (
+          <div className="px-4 py-2 bg-amber-500/15 border-b border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs font-semibold flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                READ-ONLY ACCESS MODE — Your account is permitted to view records only. Create, Edit, and Delete actions are blocked. Contact GVPL Admin to request write permissions.
+              </span>
+            </div>
+            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-[10px] font-bold uppercase shrink-0">
+              READ ONLY
+            </span>
+          </div>
+        )}
 
         {Object.keys(syncErrors).length > 0 && (
           <div className="px-4 py-2 bg-rose-50 dark:bg-rose-950/70 border-b border-rose-300 dark:border-rose-800 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-200">

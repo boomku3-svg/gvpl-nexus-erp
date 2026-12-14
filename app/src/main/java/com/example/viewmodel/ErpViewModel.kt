@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -14,8 +15,10 @@ import com.example.data.AiTestResult
 import com.example.data.AlertSeverity
 import com.example.data.AuditLogRecord
 import com.example.data.AutoFixUndoEntry
+import com.example.data.CloudStorageManager
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
+import com.example.data.CustomFirebaseConfig
 import com.example.data.DeleteBlockerState
 import com.example.data.DiagnosticIssue
 import com.example.data.DiagnosticPatch
@@ -26,6 +29,8 @@ import com.example.data.ErpDestination
 import com.example.data.ErpDiagnostics
 import com.example.data.ErpRepository
 import com.example.data.ErpSmartAlert
+import com.example.data.StorageTransferProgress
+import com.example.data.StorageUsageReport
 import com.example.data.FinancialYearHelper
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.GvplUserCatalog
@@ -525,12 +530,24 @@ class ErpViewModel(
     private fun observeOwnApprovalChanges() {
         viewModelScope.launch {
             repository.observeMyMemberDoc().collect { liveMember ->
-                if (liveMember != null &&
-                    _session.value.status == AccessStatus.PENDING_APPROVAL &&
-                    liveMember.active &&
-                    liveMember.role != "pending"
-                ) {
+                if (liveMember == null) return@collect
+                val current = _session.value
+                val isBootstrap = liveMember.email.equals(ErpConstants.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
+                if (current.status == AccessStatus.PENDING_APPROVAL && liveMember.active && liveMember.role != "pending") {
                     refreshSession()
+                } else if (current.status == AccessStatus.AUTHORIZED) {
+                    if (!isBootstrap && (!liveMember.active || liveMember.role == "pending")) {
+                        _session.value = current.copy(
+                            status = AccessStatus.PENDING_APPROVAL,
+                            member = liveMember,
+                            isAdmin = false
+                        )
+                    } else {
+                        _session.value = current.copy(
+                            member = liveMember,
+                            isAdmin = isBootstrap || liveMember.role == "admin"
+                        )
+                    }
                 }
             }
         }
@@ -621,9 +638,39 @@ class ErpViewModel(
 
     fun canCurrentUserWrite(module: String): Boolean {
         val s = _session.value
-        if (s.isAdmin) return true
-        val flags = s.member?.permissions?.get(module) ?: return s.member?.role in listOf("manager", "staff", "operator", "qc")
-        return flags.contains("W") || flags.contains("M")
+        return GvplUserCatalog.canPerformModuleAction(s.member, s.isAdmin, module, 'W')
+    }
+
+    fun canCurrentUserModify(module: String): Boolean {
+        val s = _session.value
+        return GvplUserCatalog.canPerformModuleAction(s.member, s.isAdmin, module, 'M')
+    }
+
+    fun canCurrentUserDelete(module: String): Boolean {
+        val s = _session.value
+        return GvplUserCatalog.canPerformModuleAction(s.member, s.isAdmin, module, 'D')
+    }
+
+    fun isReadOnlySession(): Boolean {
+        val s = _session.value
+        if (s.status != AccessStatus.AUTHORIZED) return false
+        return !GvplUserCatalog.hasAnyWriteAccess(s.member, s.isAdmin)
+    }
+
+    private fun requireModuleAction(module: String, action: Char): Boolean {
+        val s = _session.value
+        val allowed = GvplUserCatalog.canPerformModuleAction(s.member, s.isAdmin, module, action)
+        if (!allowed) {
+            val verb = when (action.uppercaseChar()) {
+                'W' -> "create"
+                'M' -> "modify"
+                'D' -> "delete"
+                'A' -> "approve"
+                else -> "access"
+            }
+            showMessage("Read-Only / Access Denied: You do not have permission to $verb records in $module.")
+        }
+        return allowed
     }
 
     fun todayStr(): String = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
@@ -672,6 +719,10 @@ class ErpViewModel(
     // --- CRUD OPERATIONS ---
 
     fun saveCompanyInfo(info: CompanyInfo) {
+        if (!_session.value.isAdmin) {
+            showMessage("Access Denied: Only Workspace Administrators can modify Company Info.")
+            return
+        }
         viewModelScope.launch {
             val updateFields = mapOf(
                 "companyName" to info.companyName,
@@ -715,6 +766,15 @@ class ErpViewModel(
     }
 
     fun saveConfigMaster(record: ConfigMasterRecord) {
+        val act = if (record.id.isBlank()) 'W' else 'M'
+        val allowed = canCurrentUserWrite("Configuration") ||
+            canCurrentUserWrite("Item Master") ||
+            canCurrentUserWrite("User Master") ||
+            (act == 'M' && (canCurrentUserModify("Configuration") || canCurrentUserModify("Item Master") || canCurrentUserModify("User Master")))
+        if (!allowed) {
+            showMessage("Read-Only / Access Denied: You do not have permission to save master records.")
+            return
+        }
         viewModelScope.launch {
             val updates = mapOf(
                 "masterType" to record.masterType,
@@ -795,7 +855,17 @@ class ErpViewModel(
     }
 
     fun saveEmployee(emp: EmployeeRecord) {
+        if (!_session.value.isAdmin) {
+            showMessage("Access Denied: Only Workspace Administrators can add or modify Employees.")
+            return
+        }
         viewModelScope.launch {
+            val allMembers = members.value
+            val linkedMember = allMembers.firstOrNull { m ->
+                (emp.linkedUid.isNotBlank() && (m.uid == emp.linkedUid || m.id == emp.linkedUid)) ||
+                    (emp.email.isNotBlank() && m.email.equals(emp.email.trim(), ignoreCase = true))
+            }
+            val resolvedUid = emp.linkedUid.ifBlank { linkedMember?.uid.orEmpty() }
             val updates = mapOf(
                 "empCode" to emp.empCode,
                 "name" to emp.name,
@@ -810,13 +880,27 @@ class ErpViewModel(
                 "gender" to emp.gender,
                 "address" to emp.address,
                 "active" to emp.active,
-                "linkedUid" to emp.linkedUid,
+                "linkedUid" to resolvedUid,
                 "role" to emp.role,
                 "permissions" to emp.permissions
             )
-            repository.saveDocument("employees", emp.id.ifBlank { null }, { u, m -> emp.toCreateMap(u, m) }, updates)
+            repository.saveDocument("employees", emp.id.ifBlank { null }, { u, m -> emp.copy(linkedUid = resolvedUid).toCreateMap(u, m) }, updates)
                 .fold(
                     onSuccess = {
+                        // Sync role & active state to linked Google Sign-In member (never demote bootstrapped admin)
+                        if (linkedMember != null && !linkedMember.email.equals(ErpConstants.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)) {
+                            val syncedRole = emp.role.ifBlank { linkedMember.role.ifBlank { "staff" } }
+                            val syncedPerms = if (emp.permissions.isNotEmpty()) emp.permissions else linkedMember.permissions
+                            repository.approveOrUpdateMember(
+                                targetUid = linkedMember.uid.ifBlank { linkedMember.id },
+                                role = syncedRole,
+                                active = emp.active,
+                                permissions = syncedPerms,
+                                empCode = emp.empCode.ifBlank { linkedMember.empCode },
+                                department = emp.department.ifBlank { linkedMember.department },
+                                designation = emp.designation.ifBlank { linkedMember.designation }
+                            )
+                        }
                         showMessage("Saved employee ${emp.empCode} — ${emp.name}")
                         repository.recordAuditLog("User Master", if (emp.id.isBlank()) "CREATE" else "UPDATE", emp.empCode, "Saved employee ${emp.name}")
                     },
@@ -827,6 +911,10 @@ class ErpViewModel(
 
     fun toggleEmployeeActive(emp: EmployeeRecord) {
         if (emp.id.isBlank()) return
+        if (!_session.value.isAdmin) {
+            showMessage("Access Denied: Only Workspace Administrators can activate or deactivate Employees.")
+            return
+        }
         saveEmployee(emp.copy(active = !emp.active))
     }
 
@@ -918,13 +1006,7 @@ class ErpViewModel(
     }
 
     fun quickApproveMember(member: WorkspaceMember, role: String = "staff") {
-        val defaultFlags = when (role) {
-            "admin" -> "RWMDA"
-            "manager" -> "RWMA"
-            "viewer" -> "R"
-            else -> "RWM"
-        }
-        val defaultPerms = ErpConstants.PERMISSION_MODULES.associateWith { defaultFlags }
+        val defaultPerms = GvplUserCatalog.buildRolePreset(role)
         updateMemberAccess(
             member = member.copy(
                 empCode = if (member.empCode.isBlank() || member.empCode == "PENDING") "GVPL-${(100..999).random()}" else member.empCode,
@@ -987,6 +1069,7 @@ class ErpViewModel(
     }
 
     fun saveParty(party: PartyRecord) {
+        if (!requireModuleAction("Account Master", if (party.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
             val updates = mapOf(
                 "partyType" to party.partyType,
@@ -1060,6 +1143,13 @@ class ErpViewModel(
     }
 
     fun saveItem(item: ItemRecord) {
+        val act = if (item.id.isBlank()) 'W' else 'M'
+        val allowed = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Item Master", act) ||
+            (act == 'M' && (canCurrentUserWrite("Store") || canCurrentUserWrite("Purchase")))
+        if (!allowed) {
+            showMessage("Read-Only / Access Denied: You do not have permission to ${if (act == 'W') "create" else "modify"} items.")
+            return
+        }
         viewModelScope.launch {
             val updates = mapOf(
                 "itemType" to item.itemType,
@@ -1125,6 +1215,7 @@ class ErpViewModel(
     }
 
     fun savePurchaseDoc(doc: PurchaseDocRecord) {
+        if (!requireModuleAction("Purchase", if (doc.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
             val actorName = _session.value.member?.displayName?.ifBlank { "GVPL" } ?: "GVPL"
             val hasMultiLines = doc.lineItemsText.trim().startsWith("[")
@@ -1252,6 +1343,7 @@ class ErpViewModel(
     }
 
     fun saveStoreTxn(txn: StoreTxnRecord) {
+        if (!requireModuleAction("Store", if (txn.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
             val updates = mapOf(
                 "txnType" to txn.txnType,
@@ -1354,6 +1446,7 @@ class ErpViewModel(
 
     fun deleteStoreTxnWithReversal(txn: StoreTxnRecord) {
         if (txn.id.isBlank()) return
+        if (!requireModuleAction("Store", 'D')) return
         if (txn.txnType == "STORE_LOCATION") {
             deleteRecord("store_transactions", txn.id, txn.docNo)
             return
@@ -1528,6 +1621,7 @@ class ErpViewModel(
     }
 
     fun savePrc(prc: PrcRecord) {
+        if (!requireModuleAction("Production", if (prc.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
             val updates = mapOf(
                 "prcNo" to prc.prcNo,
@@ -1577,6 +1671,7 @@ class ErpViewModel(
         reasonText: String = "",
         stageNameOverride: String = ""
     ) {
+        if (!requireModuleAction("Production", 'W')) return
         viewModelScope.launch {
             val activeStage = stageNameOverride.ifBlank { prc.currentStage }
             val effectiveNext = if (actionType == "MOVEMENT" && nextStage.isNotBlank()) nextStage else prc.currentStage
@@ -1660,6 +1755,7 @@ class ErpViewModel(
     }
 
     fun saveOutsourceChallan(vc: OutsourceChallanRecord) {
+        if (!requireModuleAction("Production", if (vc.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
             val pending = (vc.challanQty - vc.okQty - vc.rejQty - vc.wpReturnQty).coerceAtLeast(0.0)
             val approxRate = if (vc.approxRate > 0.0) vc.approxRate else vc.challanQty * vc.rate
@@ -1759,6 +1855,7 @@ class ErpViewModel(
     }
 
     fun saveQcRecord(qc: QcRecord) {
+        if (!requireModuleAction("Quality & NDT", if (qc.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
             val updates = mapOf(
                 "reportNo" to qc.reportNo,
@@ -1791,6 +1888,7 @@ class ErpViewModel(
     }
 
     fun saveDispatch(dsp: DispatchRecord) {
+        if (!requireModuleAction("Packing & Dispatch", if (dsp.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
             val updates = mapOf(
                 "dispatchNo" to dsp.dispatchNo,
@@ -1821,6 +1919,8 @@ class ErpViewModel(
     }
 
     fun deleteRecord(collectionName: String, docId: String, label: String) {
+        val moduleKey = GvplUserCatalog.collectionToModuleKey(collectionName)
+        if (!requireModuleAction(moduleKey, 'D')) return
         val sess = _session.value
         val bypass = sess.isAdmin && legacyFlags.value.legacyAdminDeleteBypass
         if (!bypass) {
@@ -2133,6 +2233,7 @@ class ErpViewModel(
     // --- SHIFT ATTENDANCE, MACHINE DOWNTIME, AUDIT LOGS & FULL BACKUP ---
 
     fun saveShiftAttendance(record: ShiftAttendanceRecord) {
+        if (!requireModuleAction("Production", if (record.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
             val updates = mapOf(
                 "attendanceDate" to record.attendanceDate,
@@ -2165,6 +2266,7 @@ class ErpViewModel(
     }
 
     fun saveMachineDowntime(record: MachineDowntimeRecord) {
+        if (!requireModuleAction("Maintenance", if (record.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
             val updates = mapOf(
                 "logNo" to record.logNo,
@@ -2203,75 +2305,199 @@ class ErpViewModel(
         }
     }
 
-    fun exportFullWorkspaceJsonBackup(context: Context) {
+    // ==================== CLOUD STORAGE HUB, FAILOVER & AUTO DATA TRANSFER ====================
+
+    val activeStorageProfile: StateFlow<String> = repository.activeProfileName
+
+    private val _storageUsageReport = MutableStateFlow(StorageUsageReport())
+    val storageUsageReport: StateFlow<StorageUsageReport> = _storageUsageReport.asStateFlow()
+
+    private val _storageUsageLoading = MutableStateFlow(false)
+    val storageUsageLoading: StateFlow<Boolean> = _storageUsageLoading.asStateFlow()
+
+    private val _storageTransferProgress = MutableStateFlow(StorageTransferProgress())
+    val storageTransferProgress: StateFlow<StorageTransferProgress> = _storageTransferProgress.asStateFlow()
+
+    private val _customStorageTestStatus = MutableStateFlow<String?>(null)
+    val customStorageTestStatus: StateFlow<String?> = _customStorageTestStatus.asStateFlow()
+
+    fun refreshStorageUsage() {
+        viewModelScope.launch {
+            _storageUsageLoading.value = true
+            val res = CloudStorageManager.measureLiveStorageUsage(repository.getActiveFirestore())
+            _storageUsageLoading.value = false
+            res.fold(
+                onSuccess = { report -> _storageUsageReport.value = report },
+                onFailure = { showMessage("Storage usage check failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun testCustomStorageApi(context: Context, cfg: CustomFirebaseConfig) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin permission required to test or configure custom Firebase storage.")
+            return
+        }
+        viewModelScope.launch {
+            _customStorageTestStatus.value = "Testing connection to ${cfg.projectId.trim()}..."
+            val res = CloudStorageManager.testSecondaryConnection(context, cfg)
+            res.fold(
+                onSuccess = { msg ->
+                    _customStorageTestStatus.value = msg
+                    showMessage(msg)
+                },
+                onFailure = { err ->
+                    val msg = "Connection failed: ${err.localizedMessage ?: "Check Firebase credentials and Firestore rules"}"
+                    _customStorageTestStatus.value = msg
+                    showMessage(msg)
+                }
+            )
+        }
+    }
+
+    fun transferDataToCustomStorage(
+        context: Context,
+        cfg: CustomFirebaseConfig,
+        onSummarySaved: (String) -> Unit = {}
+    ) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin permission required to run Auto Data Transfer.")
+            return
+        }
+        if (!cfg.isComplete()) {
+            showMessage("Enter Project ID, API Key, and App ID before transferring data.")
+            return
+        }
         viewModelScope.launch {
             try {
-                val root = JSONObject().apply {
-                    put("app", "GVPL Nexus ERP")
-                    put("exportedAt", SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.US).format(Date()))
-                    put("company", companyInfo.value.companyName)
-                    put("financialYear", companyInfo.value.financialYear)
-                    put("counts", JSONObject().apply {
-                        put("items", items.value.size)
-                        put("parties", parties.value.size)
-                        put("purchaseDocs", purchaseDocs.value.size)
-                        put("storeTxns", storeTxns.value.size)
-                        put("prcs", prcs.value.size)
-                        put("outsourceChallans", outsourceChallans.value.size)
-                        put("qcRecords", qcRecords.value.size)
-                        put("dispatches", dispatches.value.size)
-                        put("employees", employees.value.size)
-                        put("shiftAttendance", shiftAttendance.value.size)
-                        put("machineDowntime", machineDowntime.value.size)
-                    })
-                    put("items", JSONArray().apply {
-                        items.value.forEach { i ->
-                            put(JSONObject().apply {
-                                put("code", i.itemCode); put("name", i.itemName); put("type", i.itemType)
-                                put("stockQty", i.stockQty); put("minStockQty", i.minStockQty); put("price", i.price)
-                            })
-                        }
-                    })
-                    put("prcs", JSONArray().apply {
-                        prcs.value.forEach { p ->
-                            put(JSONObject().apply {
-                                put("prcNo", p.prcNo); put("customer", p.customerName); put("product", p.productName)
-                                put("stage", p.currentStage); put("qty", p.qty); put("completed", p.completedQty); put("status", p.status)
-                            })
-                        }
-                    })
-                    put("qcRecords", JSONArray().apply {
-                        qcRecords.value.forEach { q ->
-                            put(JSONObject().apply {
-                                put("reportNo", q.reportNo); put("prcNo", q.prcNo); put("method", q.testMethod); put("result", q.result)
-                            })
-                        }
-                    })
-                    put("dispatches", JSONArray().apply {
-                        dispatches.value.forEach { d ->
-                            put(JSONObject().apply {
-                                put("dispatchNo", d.dispatchNo); put("customer", d.customerName); put("boxes", d.boxCount); put("status", d.status)
-                            })
-                        }
-                    })
+                val targetDb = CloudStorageManager.getOrCreateSecondaryFirestore(context, cfg)
+                val sourceDb = repository.getActiveFirestore()
+                val res = CloudStorageManager.transferAllWorkspaceData(sourceDb, targetDb) { progress ->
+                    _storageTransferProgress.value = progress
                 }
+                res.fold(
+                    onSuccess = { count ->
+                        val ts = SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.US).format(Date())
+                        val summary = "$count docs transferred to ${cfg.projectId.trim()} ($ts)"
+                        onSummarySaved(summary)
+                        repository.recordAuditLog("Cloud Storage", "TRANSFER", cfg.projectId.trim(), summary)
+                        showMessage("Auto Data Transfer complete: $summary")
+                    },
+                    onFailure = { err ->
+                        showMessage("Data transfer failed: ${err.localizedMessage}")
+                    }
+                )
+            } catch (e: Exception) {
+                _storageTransferProgress.value = StorageTransferProgress(
+                    running = false,
+                    phase = "Transfer failed",
+                    errorMessage = e.localizedMessage
+                )
+                showMessage("Data transfer failed: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    fun switchActiveStorageProfile(
+        context: Context,
+        targetProfile: String,
+        cfg: CustomFirebaseConfig,
+        onProfileSaved: (String) -> Unit = {}
+    ) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin permission required to switch active cloud storage.")
+            return
+        }
+        viewModelScope.launch {
+            if (targetProfile == "PRIMARY") {
+                repository.resetToDefaultFirestore()
+                onProfileSaved("PRIMARY")
+                refreshStorageUsage()
+                showMessage("Switched active storage to Primary GVPL Firebase (${CloudStorageManager.PRIMARY_PROJECT_ID}). Gemini AI Logic stays active.")
+            } else {
+                if (!cfg.isComplete()) {
+                    showMessage("Configure and test your Custom Firebase Project ID, API Key & App ID first.")
+                    return@launch
+                }
+                val probe = CloudStorageManager.testSecondaryConnection(context, cfg)
+                probe.fold(
+                    onSuccess = {
+                        val customDb = CloudStorageManager.getOrCreateSecondaryFirestore(context, cfg)
+                        repository.switchFirestore(customDb, "CUSTOM_BACKUP")
+                        onProfileSaved("CUSTOM_BACKUP")
+                        refreshStorageUsage()
+                        showMessage("Switched active database to Custom Backup Firebase (${cfg.projectId.trim()}). Google Sign-In & Gemini AI Logic remain active.")
+                    },
+                    onFailure = { err ->
+                        showMessage("Cannot switch: backup database unreachable (${err.localizedMessage}). Staying on Primary.")
+                    }
+                )
+            }
+        }
+    }
+
+    fun exportFullWorkspaceJsonBackup(
+        context: Context,
+        onBackupTimestamp: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            try {
+                val res = CloudStorageManager.exportAllCollectionsJson(
+                    sourceDb = repository.getActiveFirestore(),
+                    activeProfile = activeStorageProfile.value
+                )
+                val jsonText = res.getOrThrow()
                 val dir = File(context.cacheDir, "exports").apply { mkdirs() }
                 val ts = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                val file = File(dir, "GVPL_ERP_Backup_$ts.json")
-                file.writeText(root.toString(2))
+                val prettyTs = SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.US).format(Date())
+                val file = File(dir, "GVPL_ERP_Full_Backup_$ts.json")
+                file.writeText(jsonText)
+                onBackupTimestamp(prettyTs)
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                 val share = Intent(Intent.ACTION_SEND).apply {
                     type = "application/json"
                     putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, "GVPL Nexus ERP Full Backup ($ts)")
+                    putExtra(Intent.EXTRA_SUBJECT, "GVPL Nexus ERP Full 18-Collection Backup ($ts)")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                context.startActivity(Intent.createChooser(share, "Export GVPL ERP JSON Backup"))
-                repository.recordAuditLog("Backup", "EXPORT", file.name, "Exported full workspace JSON backup (${items.value.size} items, ${prcs.value.size} PRCs)")
-                showMessage("Exported workspace backup: ${file.name}")
+                context.startActivity(Intent.createChooser(share, "Export GVPL ERP Full JSON Backup"))
+                repository.recordAuditLog("Backup", "EXPORT", file.name, "Exported complete 18-collection workspace JSON backup")
+                showMessage("Exported full 18-collection backup: ${file.name}")
             } catch (e: Exception) {
                 showMessage("Backup export failed: ${e.localizedMessage}")
             }
         }
     }
+
+    fun restoreWorkspaceFromJsonUri(context: Context, uri: Uri) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin permission required to restore a workspace JSON backup.")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val jsonText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: throw IllegalStateException("Unable to read selected JSON file.")
+                val res = CloudStorageManager.restoreAllCollectionsFromJson(
+                    targetDb = repository.getActiveFirestore(),
+                    jsonText = jsonText
+                ) { progress ->
+                    _storageTransferProgress.value = progress
+                }
+                res.fold(
+                    onSuccess = { count ->
+                        refreshStorageUsage()
+                        repository.recordAuditLog("Backup", "RESTORE", "JSON", "Restored $count documents into ${activeStorageProfile.value}")
+                        showMessage("Restored $count documents into active cloud storage.")
+                    },
+                    onFailure = { err ->
+                        showMessage("Restore failed: ${err.localizedMessage}")
+                    }
+                )
+            } catch (e: Exception) {
+                showMessage("Restore failed: ${e.localizedMessage}")
+            }
+        }
+    }
 }
+

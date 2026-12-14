@@ -763,12 +763,14 @@ fun ErpTextField(
     singleLine: Boolean = true,
     minLines: Int = 1,
     placeholder: String = "",
-    keyboardType: KeyboardType = KeyboardType.Text
+    keyboardType: KeyboardType = KeyboardType.Text,
+    enabled: Boolean = true
 ) {
     val t = LocalGvplTheme.current
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
+        enabled = enabled,
         label = {
             Text(
                 text = label,

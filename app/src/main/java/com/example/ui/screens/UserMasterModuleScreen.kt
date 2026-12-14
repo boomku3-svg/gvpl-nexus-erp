@@ -125,7 +125,12 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                     (emp.email.isNotBlank() && m.email.equals(emp.email.trim(), ignoreCase = true))
             }
             if (matched != null) linkedIds += matched.id.ifBlank { matched.uid }
-            val merged = emp.permissions.ifEmpty { matched?.permissions.orEmpty() }
+            val merged = when {
+                GvplUserCatalog.isGranularConfigured(emp.permissions) -> emp.permissions
+                matched != null && GvplUserCatalog.isGranularConfigured(matched.permissions) -> matched.permissions
+                emp.permissions.isNotEmpty() -> emp.permissions
+                else -> matched?.permissions.orEmpty()
+            }
             out += AndroidPermissionSubject(
                 key = "emp:${emp.id}",
                 label = emp.name,
@@ -318,20 +323,37 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                     }
                 }
                 items(activeMembers, key = { "active_mem_${it.uid.ifBlank { it.id }}" }) { m ->
+                    val effMode = remember(m.permissions, m.role) {
+                        GvplUserCatalog.effectiveAccessMode(m.permissions, m.role)
+                    }
+                    val isBootstrap = m.email.equals(com.example.data.ErpConstants.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
                     GvplCard(contentPadding = PaddingValues(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StatusBadge(if (m.online) "ONLINE" else "OFFLINE", if (m.online) BadgeTone.SUCCESS else BadgeTone.NEUTRAL)
-                                    StatusBadge(m.role.uppercase(), BadgeTone.INFO)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StatusBadge(if (m.online) "ONLINE" else "OFFLINE", if (m.online) BadgeTone.SUCCESS else BadgeTone.NEUTRAL)
+                                        StatusBadge(m.role.uppercase(), BadgeTone.INFO)
+                                        if (!isBootstrap) {
+                                            StatusBadge(
+                                                label = effMode,
+                                                tone = when (effMode) {
+                                                    "READ ONLY" -> BadgeTone.WARNING
+                                                    "NO ACCESS" -> BadgeTone.DANGER
+                                                    "FULL ADMIN" -> BadgeTone.INFO
+                                                    else -> BadgeTone.SUCCESS
+                                                }
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(m.displayName.ifBlank { m.email }, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                    Text(m.email, style = MonoCodeStyle, color = t.textSecondary)
                                 }
-                                Spacer(Modifier.height(4.dp))
-                                Text(m.displayName.ifBlank { m.email }, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
-                                Text(m.email, style = MonoCodeStyle, color = t.textSecondary)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (m.uid != session.member?.uid) {
@@ -342,7 +364,13 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                         border = BorderStroke(1.dp, t.successInk)
                                     ) { Text("Chat", color = t.successInk) }
                                 }
-                                if (session.isAdmin) {
+                                if (session.isAdmin && !isBootstrap) {
+                                    OutlinedButton(
+                                        onClick = { editingMember = m },
+                                        modifier = Modifier.heightIn(min = 44.dp).testTag("edit_role_${m.uid}"),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, t.border)
+                                    ) { Text("Role", color = t.textPrimary) }
                                     OutlinedButton(
                                         onClick = {
                                             val linkedEmp = employees.firstOrNull {
@@ -351,7 +379,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                             permTargetKey = if (linkedEmp != null) "emp:${linkedEmp.id}" else "mem:${m.id.ifBlank { m.uid }}"
                                             selectedSection = UserMasterSection.USER_PERMISSION
                                         },
-                                        modifier = Modifier.heightIn(min = 44.dp),
+                                        modifier = Modifier.heightIn(min = 44.dp).testTag("open_perms_${m.uid}"),
                                         shape = RoundedCornerShape(6.dp),
                                         border = BorderStroke(1.dp, t.accentPrimary)
                                     ) { Text("Perms", color = t.accentPrimary) }
@@ -395,6 +423,9 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
             } else {
                 items(filteredEmployees, key = { it.id }) { emp ->
                     val (gCount, rCount) = remember(emp.permissions) { GvplUserCatalog.countGranted(emp.permissions) }
+                    val empEffMode = remember(emp.permissions, emp.role) {
+                        GvplUserCatalog.effectiveAccessMode(emp.permissions, emp.role)
+                    }
                     GvplCard(contentPadding = PaddingValues(14.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -405,6 +436,15 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(emp.empCode, style = MonoCodeStyle, color = t.accentPrimary)
                                     StatusBadge(if (emp.active) "ACTIVE" else "INACTIVE")
+                                    StatusBadge(
+                                        label = empEffMode,
+                                        tone = when (empEffMode) {
+                                            "READ ONLY" -> BadgeTone.WARNING
+                                            "NO ACCESS" -> BadgeTone.DANGER
+                                            "FULL ADMIN" -> BadgeTone.INFO
+                                            else -> BadgeTone.SUCCESS
+                                        }
+                                    )
                                     if (gCount + rCount > 0) {
                                         StatusBadge("${gCount}P/${rCount}R", BadgeTone.INFO)
                                     }

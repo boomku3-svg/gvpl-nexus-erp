@@ -85,6 +85,9 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val canWritePurchase = remember(session) { viewModel.canCurrentUserWrite("Purchase") }
+    val canModifyPurchase = remember(session) { viewModel.canCurrentUserModify("Purchase") }
+    val canDeletePurchase = remember(session) { viewModel.canCurrentUserDelete("Purchase") }
 
     var section by remember { mutableStateOf("PO") } // INDENT | RFQ | PO
     var indentStatusTab by remember { mutableStateOf("PENDING") }
@@ -327,8 +330,8 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                 subtitle = subtitle,
                 searchQuery = searchQuery,
                 onSearchChange = { searchQuery = it },
-                addButtonLabel = addLabel,
-                onAddClick = {
+                addButtonLabel = if (canWritePurchase) addLabel else null,
+                onAddClick = if (canWritePurchase) { {
                     conversionSourceDocs = emptyList()
                     when (section) {
                         "INDENT" -> editingIndent = PurchaseDocRecord(
@@ -351,7 +354,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                             status = "PENDING"
                         )
                     }
-                },
+                } } else null,
                 extraActionLabel = if (section == "PO") "Load Sample POs" else null,
                 extraActionIcon = if (section == "PO") GvplIcons.DownloadCloud else null,
                 onExtraAction = if (section == "PO") ({ viewModel.seedSamplePurchaseOrders() }) else null,
@@ -521,10 +524,12 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                     }
                                 }
                                 Row {
-                                    IconButton(onClick = { editingIndent = ind }, modifier = Modifier.testTag("edit_indent_${ind.id}")) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit indent", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                    if (canModifyPurchase) {
+                                        IconButton(onClick = { editingIndent = ind }, modifier = Modifier.testTag("edit_indent_${ind.id}")) {
+                                            Icon(GvplIcons.EditPen, contentDescription = "Edit indent", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                        }
                                     }
-                                    if (session.isAdmin) {
+                                    if (canDeletePurchase) {
                                         IconButton(onClick = { viewModel.deleteRecord("purchase_orders", ind.id, ind.docNo) }) {
                                             Icon(GvplIcons.TrashDelete, contentDescription = "Delete indent", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                                         }
@@ -535,26 +540,28 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                 Spacer(Modifier.height(4.dp))
                                 KeyValueLine("Remark", ind.remark)
                             }
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (ind.status == "PENDING") {
-                                    OutlinedButton(
-                                        onClick = { viewModel.savePurchaseDoc(ind.copy(status = "CLOSED")) },
-                                        modifier = Modifier.heightIn(min = 40.dp),
-                                        shape = RoundedCornerShape(6.dp)
-                                    ) {
-                                        Text("Close Indent", style = MaterialTheme.typography.labelMedium)
-                                    }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = { viewModel.savePurchaseDoc(ind.copy(status = "PENDING")) },
-                                        modifier = Modifier.heightIn(min = 40.dp),
-                                        shape = RoundedCornerShape(6.dp)
-                                    ) {
-                                        Text("Reopen", style = MaterialTheme.typography.labelMedium)
+                            if (canModifyPurchase) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (ind.status == "PENDING") {
+                                        OutlinedButton(
+                                            onClick = { viewModel.savePurchaseDoc(ind.copy(status = "CLOSED")) },
+                                            modifier = Modifier.heightIn(min = 40.dp),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text("Close Indent", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { viewModel.savePurchaseDoc(ind.copy(status = "PENDING")) },
+                                            modifier = Modifier.heightIn(min = 40.dp),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text("Reopen", style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
                                 }
                             }
@@ -608,10 +615,12 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                     )
                                 }
                                 Row {
-                                    IconButton(onClick = { editingRfq = rfq }, modifier = Modifier.testTag("edit_rfq_${rfq.id}")) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit RFQ", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                    if (canModifyPurchase) {
+                                        IconButton(onClick = { editingRfq = rfq }, modifier = Modifier.testTag("edit_rfq_${rfq.id}")) {
+                                            Icon(GvplIcons.EditPen, contentDescription = "Edit RFQ", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                        }
                                     }
-                                    if (session.isAdmin) {
+                                    if (canDeletePurchase) {
                                         IconButton(onClick = { viewModel.deleteRecord("purchase_orders", rfq.id, rfq.docNo) }) {
                                             Icon(GvplIcons.TrashDelete, contentDescription = "Delete RFQ", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                                         }
@@ -740,13 +749,15 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                     ) {
                                         Icon(GvplIcons.PrintDoc, contentDescription = "Print official PO PDF", tint = t.textPrimary, modifier = Modifier.size(18.dp))
                                     }
-                                    IconButton(
-                                        onClick = { editingPo = doc },
-                                        modifier = Modifier.testTag("edit_po_${row.key}")
-                                    ) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit PO", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                    if (canModifyPurchase) {
+                                        IconButton(
+                                            onClick = { editingPo = doc },
+                                            modifier = Modifier.testTag("edit_po_${row.key}")
+                                        ) {
+                                            Icon(GvplIcons.EditPen, contentDescription = "Edit PO", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                        }
                                     }
-                                    if (session.isAdmin) {
+                                    if (canDeletePurchase) {
                                         IconButton(onClick = { viewModel.deleteRecord("purchase_orders", doc.id, doc.docNo) }) {
                                             Icon(GvplIcons.TrashDelete, contentDescription = "Delete PO", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                                         }

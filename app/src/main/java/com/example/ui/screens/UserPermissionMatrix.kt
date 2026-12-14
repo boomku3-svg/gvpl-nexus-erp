@@ -74,10 +74,19 @@ fun UserPermissionMatrixSection(
         subjects.firstOrNull { it.key == selectedKey }
     }
 
+    val permsFingerprint = remember(activeSubject?.permissions) {
+        activeSubject?.permissions?.entries?.sortedBy { it.key }?.joinToString("|") { "${it.key}=${it.value}" }.orEmpty()
+    }
     var draft by remember(activeSubject?.key) {
         mutableStateOf(activeSubject?.permissions.orEmpty())
     }
     var dirty by remember(activeSubject?.key) { mutableStateOf(false) }
+
+    LaunchedEffect(activeSubject?.key, permsFingerprint) {
+        if (!dirty && activeSubject != null) {
+            draft = activeSubject.permissions
+        }
+    }
 
     var expandedGeneral by remember {
         mutableStateOf(setOf("configuration", "user_master"))
@@ -87,6 +96,10 @@ fun UserPermissionMatrixSection(
     }
 
     val (genCount, rptCount) = remember(draft) { GvplUserCatalog.countGranted(draft) }
+    val draftNormalized = remember(draft) { GvplUserCatalog.summarizeModulePermissions(draft) }
+    val effectiveMode = remember(draftNormalized, activeSubject?.member?.role) {
+        GvplUserCatalog.effectiveAccessMode(draftNormalized, activeSubject?.member?.role)
+    }
 
     fun toggleAction(pageKey: String, action: Char, checked: Boolean) {
         val flags = GvplUserCatalog.parsePermFlags(draft[pageKey])
@@ -192,12 +205,23 @@ fun UserPermissionMatrixSection(
             if (activeSubject != null) {
                 Spacer(Modifier.height(8.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    StatusBadge(
+                        label = "EFFECTIVE: $effectiveMode",
+                        tone = when (effectiveMode) {
+                            "READ ONLY" -> BadgeTone.WARNING
+                            "NO ACCESS" -> BadgeTone.DANGER
+                            "FULL ADMIN" -> BadgeTone.INFO
+                            else -> BadgeTone.SUCCESS
+                        }
+                    )
                     if (activeSubject.member != null) {
-                        StatusBadge(label = "SYNCED: ${activeSubject.member.role.uppercase()}", tone = BadgeTone.SUCCESS)
+                        StatusBadge(label = "CLOUD: ${activeSubject.member.role.uppercase()}", tone = BadgeTone.INFO)
                     } else {
                         StatusBadge(label = "DIRECTORY PROFILE", tone = BadgeTone.NEUTRAL)
                     }

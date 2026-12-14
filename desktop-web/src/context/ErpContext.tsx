@@ -63,6 +63,9 @@ import { authenticConfigDefaults, authenticGvplParties, authenticItemMasterDefau
 import {
   authenticUserMasterDefaults,
   canAccessDestination,
+  canPerformModuleAction,
+  collectionToModuleKey,
+  hasAnyWriteAccess,
   hasPermission,
   summarizeModulePermissions,
   type PermissionAction,
@@ -91,12 +94,16 @@ interface ToastMessage {
 interface ErpContextValue {
   // Config & Auth
   firebaseConfig: FirebaseWebConfig | null;
+  activeDb: Firestore | null;
   configureFirebase: (cfg: FirebaseWebConfig) => Promise<void>;
   accessStatus: AccessStatus;
   user: User | null;
   currentMember: WorkspaceMember | null;
   isAdmin: boolean;
   canWrite: boolean;
+  canWriteModule: (moduleKey: string) => boolean;
+  canModifyModule: (moduleKey: string) => boolean;
+  canDeleteModule: (moduleKey: string) => boolean;
   canAccess: (permKey: string, action?: PermissionAction) => boolean;
   canAccessModule: (dest: ErpDestination) => boolean;
   authError: string | null;
@@ -875,10 +882,19 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user, currentMember]
   );
 
-  const canWrite = useMemo(() => {
-    if (isAdmin) return true;
-    return Boolean(currentMember?.active && ['manager', 'staff', 'operator', 'qc'].includes(currentMember.role));
-  }, [isAdmin, currentMember]);
+  const canWrite = useMemo(
+    () => hasAnyWriteAccess(currentMember, isAdmin),
+    [isAdmin, currentMember]
+  );
+
+  const canWriteModule = (moduleKey: string) =>
+    canPerformModuleAction(currentMember, isAdmin, moduleKey, 'W');
+
+  const canModifyModule = (moduleKey: string) =>
+    canPerformModuleAction(currentMember, isAdmin, moduleKey, 'M');
+
+  const canDeleteModule = (moduleKey: string) =>
+    canPerformModuleAction(currentMember, isAdmin, moduleKey, 'D');
 
   const canAccess = (permKey: string, action: PermissionAction = 'R') =>
     hasPermission(currentMember, isAdmin, permKey, action);
@@ -1077,8 +1093,22 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify(msg, 'error');
       throw new Error(msg);
     }
-    if (!canWrite) {
-      const msg = 'Your account is currently read-only. Ask a GVPL Admin for write permission.';
+    const targetMod = collectionToModuleKey(collectionName);
+    const reqAction: PermissionAction = id ? 'M' : 'W';
+    const moduleAllowed =
+      collectionName === FIRESTORE_COLLECTIONS.CONFIG_MASTERS
+        ? canPerformModuleAction(currentMember, isAdmin, 'Configuration', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Item Master', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'User Master', reqAction)
+        : collectionName === FIRESTORE_COLLECTIONS.ITEMS && id
+        ? canPerformModuleAction(currentMember, isAdmin, 'Item Master', 'M') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Store', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'W')
+        : canPerformModuleAction(currentMember, isAdmin, targetMod, reqAction);
+
+    if (!canWrite || !moduleAllowed) {
+      const verb = id ? 'modify' : 'create';
+      const msg = `Read-Only / Access Denied: You do not have permission to ${verb} records in ${targetMod}. Contact GVPL Admin.`;
       notify(msg, 'error');
       throw new Error(msg);
     }
@@ -1107,6 +1137,38 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         await writeAudit(handles.db, user, moduleLabel, 'CREATE', docRefLabel, `Created ${docRefLabel} from Desktop`);
         notify(`${docRefLabel} saved to cloud.`, 'success');
+      }
+
+      // When saving an Employee, keep linked Cloud Member role & active status synchronized
+      if (collectionName === FIRESTORE_COLLECTIONS.EMPLOYEES && isAdmin) {
+        const linkedUid = typeof clean.linkedUid === 'string' ? clean.linkedUid.trim() : '';
+        const empEmail = typeof clean.email === 'string' ? clean.email.trim().toLowerCase() : '';
+        const matched =
+          (linkedUid ? members.find((m) => m.uid === linkedUid || m.id === linkedUid) : undefined) ||
+          (empEmail ? members.find((m) => m.email?.toLowerCase() === empEmail) : undefined);
+        if (matched && matched.email.toLowerCase() !== ERP_CONSTANTS.BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+          const syncedRole =
+            typeof clean.role === 'string' &&
+            ['admin', 'manager', 'staff', 'operator', 'qc', 'viewer', 'pending'].includes(clean.role)
+              ? (clean.role as WorkspaceMember['role'])
+              : matched.role;
+          const syncedActive = typeof clean.active === 'boolean' ? clean.active : matched.active;
+          try {
+            await updateDoc(
+              doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, matched.id),
+              {
+                role: syncedRole,
+                active: syncedActive,
+                empCode: typeof clean.empCode === 'string' ? clean.empCode : matched.empCode,
+                department: typeof clean.department === 'string' ? clean.department : matched.department,
+                designation: typeof clean.designation === 'string' ? clean.designation : matched.designation,
+                updatedAt: serverTimestamp(),
+              }
+            );
+          } catch {
+            // ignore secondary member sync error if member doc missing
+          }
+        }
       }
     } catch (err) {
       const msg = formatCloudError(err, `Failed to save ${docRefLabel}.`);
@@ -1307,6 +1369,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     docRefLabel: string
   ): Promise<boolean> => {
     if (!handles || !user) return false;
+    const targetMod = collectionToModuleKey(collectionName);
+    if (!canPerformModuleAction(currentMember, isAdmin, targetMod, 'D')) {
+      notify(`Read-Only / Access Denied: You do not have permission to delete records in ${targetMod}.`, 'error');
+      return false;
+    }
     if (!legacyFlags.legacyAdminDeleteBypass) {
       const check = findLinkedRecordsForMaster(collectionName, id, {
         configMasters,
@@ -2090,12 +2157,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const value: ErpContextValue = {
     firebaseConfig,
+    activeDb: handles?.db ?? null,
     configureFirebase,
     accessStatus,
     user,
     currentMember,
     isAdmin,
     canWrite,
+    canWriteModule,
+    canModifyModule,
+    canDeleteModule,
     canAccess,
     canAccessModule,
     authError,

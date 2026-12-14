@@ -10,9 +10,14 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
@@ -32,13 +37,32 @@ data class WorkspaceSession(
     val errorMessage: String? = null
 )
 
-class ErpRepository(private val db: FirebaseFirestore) {
+class ErpRepository(private val defaultDb: FirebaseFirestore) {
 
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
     )
+
+    private val activeDbFlow = MutableStateFlow(defaultDb)
+    private val _activeProfileName = MutableStateFlow("PRIMARY")
+    val activeProfileName: StateFlow<String> = _activeProfileName.asStateFlow()
+
+    private val db: FirebaseFirestore get() = activeDbFlow.value
+
+    fun getActiveFirestore(): FirebaseFirestore = activeDbFlow.value
+    fun getDefaultFirestore(): FirebaseFirestore = defaultDb
+
+    fun switchFirestore(target: FirebaseFirestore, profileName: String = "CUSTOM_BACKUP") {
+        activeDbFlow.value = target
+        _activeProfileName.value = profileName
+    }
+
+    fun resetToDefaultFirestore() {
+        activeDbFlow.value = defaultDb
+        _activeProfileName.value = "PRIMARY"
+    }
 
     private val auth = Firebase.auth
     private val workspaceRef get() = db.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
@@ -227,70 +251,81 @@ class ErpRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun <T : Any> observeScopedCollection(
         collectionName: String,
         clazz: Class<T>
-    ): Flow<List<T>> = flow {
-        val uid = requireUserId()
-        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName"
-        emitAll(
-            workspaceRef.collection(collectionName)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .catch { error ->
-                    val fsError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (fsError == null && error is CancellationException) throw error
-                    val toLog = fsError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(toLog, OperationType.LIST, path)
+    ): Flow<List<T>> = activeDbFlow.flatMapLatest { currentDb ->
+        flow {
+            val uid = requireUserId()
+            val path = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName"
+            emitAll(
+                currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                    .collection(collectionName)
+                    .snapshots()
+                    .map { snap ->
+                        snap.toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     }
-                    throw error
-                }
-        )
+                    .catch { error ->
+                        val fsError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fsError == null && error is CancellationException) throw error
+                        val toLog = fsError ?: (error as? Exception)
+                        if (toLog != null && auth.currentUser?.uid == uid) {
+                            handleFirestoreError(toLog, OperationType.LIST, path)
+                        }
+                        throw error
+                    }
+            )
+        }
     }
 
-    fun observeMyMemberDoc(): Flow<WorkspaceMember?> = flow {
-        val uid = requireUserId()
-        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/members/$uid"
-        emitAll(
-            workspaceRef.collection("members").document(uid).snapshots()
-                .map { snap -> snap.toObject(WorkspaceMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                .catch { error ->
-                    val fsError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (fsError == null && error is CancellationException) throw error
-                    val toLog = fsError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(toLog, OperationType.GET, path)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeMyMemberDoc(): Flow<WorkspaceMember?> = activeDbFlow.flatMapLatest { currentDb ->
+        flow {
+            val uid = requireUserId()
+            val path = "workspaces/${ErpConstants.WORKSPACE_ID}/members/$uid"
+            emitAll(
+                currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                    .collection("members").document(uid).snapshots()
+                    .map { snap -> snap.toObject(WorkspaceMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    .catch { error ->
+                        val fsError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fsError == null && error is CancellationException) throw error
+                        val toLog = fsError ?: (error as? Exception)
+                        if (toLog != null && auth.currentUser?.uid == uid) {
+                            handleFirestoreError(toLog, OperationType.GET, path)
+                        }
+                        emit(null)
                     }
-                    emit(null)
-                }
-        )
+            )
+        }
     }
 
-    fun observeWorkspaceMeta(): Flow<WorkspaceMeta?> = flow {
-        val uid = requireUserId()
-        val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
-        emitAll(
-            workspaceRef.snapshots()
-                .map { snap -> snap.toObject(WorkspaceMeta::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                .catch { error ->
-                    val fsError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (fsError == null && error is CancellationException) throw error
-                    val toLog = fsError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(toLog, OperationType.GET, path)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeWorkspaceMeta(): Flow<WorkspaceMeta?> = activeDbFlow.flatMapLatest { currentDb ->
+        flow {
+            val uid = requireUserId()
+            val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
+            emitAll(
+                currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID).snapshots()
+                    .map { snap -> snap.toObject(WorkspaceMeta::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    .catch { error ->
+                        val fsError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fsError == null && error is CancellationException) throw error
+                        val toLog = fsError ?: (error as? Exception)
+                        if (toLog != null && auth.currentUser?.uid == uid) {
+                            handleFirestoreError(toLog, OperationType.GET, path)
+                        }
+                        throw error
                     }
-                    throw error
-                }
-        )
+            )
+        }
     }
 
     fun observeCompanyInfo(): Flow<List<CompanyInfo>> = observeScopedCollection("company_info", CompanyInfo::class.java)
@@ -311,24 +346,28 @@ class ErpRepository(private val db: FirebaseFirestore) {
     fun observeAuditLogs(): Flow<List<AuditLogRecord>> = observeScopedCollection("audit_logs", AuditLogRecord::class.java)
     fun observeTeamMessages(): Flow<List<TeamMessageRecord>> = observeScopedCollection("team_messages", TeamMessageRecord::class.java)
 
-    fun observeSharedAiConfig(): Flow<SharedAiConfig?> = flow {
-        val uid = requireUserId()
-        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/main"
-        emitAll(
-            workspaceRef.collection("ai_config").document("main").snapshots()
-                .map { snap -> snap.toObject(SharedAiConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                .catch { error ->
-                    val fsError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (fsError == null && error is CancellationException) throw error
-                    val toLog = fsError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(toLog, OperationType.GET, path)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeSharedAiConfig(): Flow<SharedAiConfig?> = activeDbFlow.flatMapLatest { currentDb ->
+        flow {
+            val uid = requireUserId()
+            val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/main"
+            emitAll(
+                currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                    .collection("ai_config").document("main").snapshots()
+                    .map { snap -> snap.toObject(SharedAiConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    .catch { error ->
+                        val fsError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fsError == null && error is CancellationException) throw error
+                        val toLog = fsError ?: (error as? Exception)
+                        if (toLog != null && auth.currentUser?.uid == uid) {
+                            handleFirestoreError(toLog, OperationType.GET, path)
+                        }
+                        emit(null)
                     }
-                    emit(null)
-                }
-        )
+            )
+        }
     }
 
     suspend fun saveSharedAiConfig(config: SharedAiConfig, updatedByName: String): Result<String> {

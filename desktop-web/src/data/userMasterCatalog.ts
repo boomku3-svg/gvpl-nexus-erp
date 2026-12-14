@@ -264,25 +264,65 @@ export function serializePermFlags(flags: Set<PermissionAction>): string {
 export function summarizeModulePermissions(rawMap: Record<string, string>): Record<string, string> {
   const clean: Record<string, string> = {};
   for (const [k, v] of Object.entries(rawMap)) {
+    if (k.startsWith('_')) continue;
     const flags = serializePermFlags(parsePermFlags(v));
     if (flags) {
       clean[k] = flags;
     }
   }
 
+  let anyRead = false;
+  let anyWriteOrModify = false;
+
   for (const mod of GENERAL_PERMISSION_MODULES) {
-    if (!mod.legacySummaryKey) continue;
+    const summaryKey = mod.legacySummaryKey || (mod.id === 'maintenance' ? 'Maintenance' : mod.id === 'npd' ? 'NPD' : undefined);
     const union = new Set<PermissionAction>();
     for (const p of mod.pages) {
       parsePermFlags(clean[p.key]).forEach((f) => union.add(f));
     }
-    if (union.size > 0) {
-      clean[mod.legacySummaryKey] = ACTION_ORDER.filter((a) => union.has(a)).join(',');
-    } else {
-      delete clean[mod.legacySummaryKey];
+    if (union.has('R')) anyRead = true;
+    if (union.has('W') || union.has('M') || union.has('D') || union.has('A')) anyWriteOrModify = true;
+    if (summaryKey) {
+      if (union.size > 0) {
+        clean[summaryKey] = ACTION_ORDER.filter((a) => union.has(a)).join(',');
+      } else {
+        delete clean[summaryKey];
+      }
     }
   }
+
+  if (!anyRead) {
+    anyRead = Object.entries(clean).some(([k, v]) => k.startsWith('rpt:') && parsePermFlags(v).has('R'));
+  }
+
+  clean['_granular'] = '1';
+  clean['_mode'] = anyWriteOrModify ? 'CUSTOM' : anyRead ? 'READ_ONLY' : 'NONE';
   return clean;
+}
+
+export function isGranularConfigured(perms?: Record<string, string> | null): boolean {
+  if (!perms) return false;
+  if (perms['_granular'] === '1') return true;
+  return Object.keys(perms).some((k) => k.startsWith('gen:') || k.startsWith('rpt:'));
+}
+
+export function effectiveAccessMode(perms?: Record<string, string> | null, role?: string | null): string {
+  if (role === 'admin') return 'FULL ADMIN';
+  if (role === 'viewer') return 'READ ONLY';
+  if (!perms || Object.keys(perms).length === 0) {
+    return role && ['manager', 'staff', 'operator', 'qc'].includes(role) ? 'DEFAULT ROLE' : 'READ ONLY';
+  }
+  if (perms['_mode'] === 'NONE') return 'NO ACCESS';
+  if (perms['_mode'] === 'READ_ONLY') return 'READ ONLY';
+  const hasWrite = Object.entries(perms).some(([k, v]) => {
+    if (k.startsWith('_')) return false;
+    const f = parsePermFlags(v);
+    return f.has('W') || f.has('M') || f.has('D') || f.has('A');
+  });
+  const hasRead = Object.entries(perms).some(([k, v]) => !k.startsWith('_') && parsePermFlags(v).has('R'));
+  if (hasWrite) return 'CUSTOM WRITE';
+  if (hasRead) return 'READ ONLY';
+  return 'NO ACCESS';
 }
 
 export function countGrantedPermissions(perms?: Record<string, string>): { general: number; reports: number; total: number } {
@@ -290,7 +330,7 @@ export function countGrantedPermissions(perms?: Record<string, string>): { gener
   let general = 0;
   let reports = 0;
   for (const [k, v] of Object.entries(perms)) {
-    if (!v || !v.trim()) continue;
+    if (!v || !v.trim() || k.startsWith('_')) continue;
     if (k.startsWith('gen:')) general++;
     else if (k.startsWith('rpt:')) reports++;
   }
@@ -371,9 +411,12 @@ export function hasPermission(
   action: PermissionAction = 'R'
 ): boolean {
   if (isAdmin) return true;
-  if (!member || !member.active) return false;
+  if (!member || !member.active || member.role === 'pending') return false;
+  if (member.role === 'viewer') return action === 'R';
   const perms = member.permissions || {};
-  const hasAnyGranular = Object.keys(perms).some((k) => k.startsWith('gen:') || k.startsWith('rpt:'));
+  if (perms['_mode'] === 'NONE') return false;
+  if (perms['_mode'] === 'READ_ONLY' && action !== 'R') return false;
+  const hasAnyGranular = isGranularConfigured(perms);
 
   if (permKey in perms) {
     return parsePermFlags(perms[permKey]).has(action);
@@ -387,6 +430,91 @@ export function hasPermission(
   return ['manager', 'staff', 'operator', 'qc'].includes(member.role);
 }
 
+export function canPerformModuleAction(
+  member: WorkspaceMember | null,
+  isAdmin: boolean,
+  moduleSummaryKey: string,
+  action: PermissionAction
+): boolean {
+  if (isAdmin) return true;
+  if (!member || !member.active || member.role === 'pending') return false;
+  if (member.role === 'viewer') return action === 'R';
+  const perms = member.permissions || {};
+  if (perms['_mode'] === 'NONE') return false;
+  if (perms['_mode'] === 'READ_ONLY' && action !== 'R') return false;
+
+  const targetLower = moduleSummaryKey.toLowerCase();
+  const modDef = GENERAL_PERMISSION_MODULES.find(
+    (m) =>
+      m.legacySummaryKey?.toLowerCase() === targetLower ||
+      m.label.toLowerCase() === targetLower ||
+      m.id.toLowerCase() === targetLower
+  );
+  const resolvedKey =
+    modDef?.legacySummaryKey ||
+    (modDef?.id === 'maintenance' ? 'Maintenance' : modDef?.id === 'npd' ? 'NPD' : moduleSummaryKey);
+
+  if (isGranularConfigured(perms)) {
+    if (modDef && modDef.pages.some((p) => parsePermFlags(perms[p.key]).has(action))) {
+      return true;
+    }
+    return parsePermFlags(perms[resolvedKey]).has(action);
+  }
+  if (resolvedKey in perms) {
+    return parsePermFlags(perms[resolvedKey]).has(action);
+  }
+  if (action === 'R') return true;
+  if (action === 'D' || action === 'A') return member.role === 'manager';
+  return ['manager', 'staff', 'operator', 'qc'].includes(member.role);
+}
+
+export function hasAnyWriteAccess(member: WorkspaceMember | null, isAdmin: boolean): boolean {
+  if (isAdmin) return true;
+  if (!member || !member.active || member.role === 'pending' || member.role === 'viewer') return false;
+  const perms = member.permissions || {};
+  if (perms['_mode'] === 'NONE' || perms['_mode'] === 'READ_ONLY') return false;
+  if (isGranularConfigured(perms)) {
+    return Object.entries(perms).some(([k, v]) => {
+      if (k.startsWith('_')) return false;
+      const f = parsePermFlags(v);
+      return f.has('W') || f.has('M') || f.has('D') || f.has('A');
+    });
+  }
+  return ['manager', 'staff', 'operator', 'qc'].includes(member.role);
+}
+
+export function collectionToModuleKey(collectionName: string): string {
+  switch (collectionName) {
+    case 'company_info':
+    case 'config_masters':
+      return 'Configuration';
+    case 'employees':
+    case 'members':
+      return 'User Master';
+    case 'parties':
+      return 'Account Master';
+    case 'items':
+      return 'Item Master';
+    case 'purchase_orders':
+      return 'Purchase';
+    case 'store_transactions':
+      return 'Store';
+    case 'prcs':
+    case 'process_logs':
+    case 'outsource_challans':
+    case 'shift_attendance':
+      return 'Production';
+    case 'machine_downtime':
+      return 'Maintenance';
+    case 'qc_records':
+      return 'Quality & NDT';
+    case 'dispatches':
+      return 'Packing & Dispatch';
+    default:
+      return 'Configuration';
+  }
+}
+
 export function canAccessDestination(
   member: WorkspaceMember | null,
   isAdmin: boolean,
@@ -397,9 +525,9 @@ export function canAccessDestination(
   const mapping = DESTINATION_MODULE_PREFIX[destination];
   if (!mapping) return true;
   const perms = member.permissions || {};
+  if (perms['_mode'] === 'NONE') return false;
   const granularKeys = Object.keys(perms).filter((k) => k.startsWith('gen:') || k.startsWith('rpt:'));
-  if (granularKeys.length === 0) {
-    // Legacy member without granular permissions: check legacy summary if present, else allow
+  if (!isGranularConfigured(perms)) {
     if (mapping.legacyKey && Object.keys(perms).length > 0) {
       return parsePermFlags(perms[mapping.legacyKey]).has('R');
     }

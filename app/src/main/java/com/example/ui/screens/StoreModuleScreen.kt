@@ -79,6 +79,9 @@ fun StoreModuleScreen(
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val canWriteStore = remember(session) { viewModel.canCurrentUserWrite("Store") }
+    val canModifyStore = remember(session) { viewModel.canCurrentUserModify("Store") }
+    val canDeleteStore = remember(session) { viewModel.canCurrentUserDelete("Store") }
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
 
@@ -180,7 +183,7 @@ fun StoreModuleScreen(
                 subtitle = "Live connected with Item Master, Purchase POs & Production PRCs",
                 searchQuery = search,
                 onSearchChange = { search = it },
-                addButtonLabel = when (section) {
+                addButtonLabel = if (canWriteStore) when (section) {
                     "STORE_LOCATION" -> "Add Location"
                     "GRN" -> "Add GRN"
                     "RM_SF_ISSUE" -> "Issue RM/SF"
@@ -190,8 +193,8 @@ fun StoreModuleScreen(
                     "OPENING_STOCK" -> "Add Opening"
                     "OUT_CHALLAN" -> "Out Challan"
                     else -> "Add GRN"
-                },
-                onAddClick = {
+                } else null,
+                onAddClick = if (canWriteStore) { {
                     when (section) {
                         "STORE_LOCATION" -> { editingLoc = null; showLocDialog = true }
                         "GRN" -> { editingGrn = null; grnFromPo = null; showGrnDialog = true }
@@ -201,7 +204,7 @@ fun StoreModuleScreen(
                         "MANUAL_REJECTION", "OPENING_STOCK", "OUT_CHALLAN" -> simpleEntryType = section
                         else -> { editingGrn = null; grnFromPo = null; showGrnDialog = true }
                     }
-                },
+                } } else null,
                 extraActionLabel = "QR Scan",
                 extraActionIcon = GvplIcons.QrScan,
                 onExtraAction = onOpenQrScanner,
@@ -248,8 +251,10 @@ fun StoreModuleScreen(
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (loc.finalStore) StatusBadge("Final Store", BadgeTone.SUCCESS)
-                                    IconButton(onClick = { editingLoc = loc; showLocDialog = true }) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit location", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                                    if (canModifyStore) {
+                                        IconButton(onClick = { editingLoc = loc; showLocDialog = true }) {
+                                            Icon(GvplIcons.EditPen, contentDescription = "Edit location", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
@@ -276,12 +281,14 @@ fun StoreModuleScreen(
                                     modifier = Modifier.heightIn(min = 44.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                 ) { Text("History", style = MaterialTheme.typography.labelMedium) }
-                                Button(
-                                    onClick = { verifyItem = item },
-                                    modifier = Modifier.heightIn(min = 44.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                ) { Text("Verify", style = MaterialTheme.typography.labelMedium) }
+                                if (canModifyStore) {
+                                    Button(
+                                        onClick = { verifyItem = item },
+                                        modifier = Modifier.heightIn(min = 44.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) { Text("Verify", style = MaterialTheme.typography.labelMedium) }
+                                }
                             }
                         }
                     }
@@ -313,11 +320,13 @@ fun StoreModuleScreen(
                                         Text(po.partyName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                         Text(po.itemName, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                     }
-                                    Button(
-                                        onClick = { editingGrn = null; grnFromPo = po; showGrnDialog = true },
-                                        modifier = Modifier.heightIn(min = 48.dp).testTag("create_grn_from_po_${po.docNo}"),
-                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
-                                    ) { Text("Create GRN") }
+                                    if (canWriteStore) {
+                                        Button(
+                                            onClick = { editingGrn = null; grnFromPo = po; showGrnDialog = true },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("create_grn_from_po_${po.docNo}"),
+                                            colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                                        ) { Text("Create GRN") }
+                                    }
                                 }
                             }
                         }
@@ -333,7 +342,7 @@ fun StoreModuleScreen(
                                     Text(g.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                     Text("${g.partyName} • Batch: ${g.heatBatchNo.ifBlank { "-" }} • Qty: ${ErpFormatters.qty(g.qty)} ${g.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                 }
-                                if (session.isAdmin) {
+                                if (canDeleteStore) {
                                     IconButton(onClick = { viewModel.deleteStoreTxnWithReversal(g) }) {
                                         Icon(GvplIcons.TrashDelete, contentDescription = "Delete GRN & Reverse Stock", tint = MutedCrimson, modifier = Modifier.size(18.dp))
                                     }

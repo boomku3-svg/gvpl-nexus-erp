@@ -15,10 +15,13 @@ import { InlineFormError, StatusBadge } from '../components/UiPrimitives';
 import {
   buildRolePermissionPreset,
   countGrantedPermissions,
+  effectiveAccessMode,
   GENERAL_PERMISSION_MODULES,
+  isGranularConfigured,
   parsePermFlags,
   REPORT_PERMISSION_MODULES,
   serializePermFlags,
+  summarizeModulePermissions,
   TOTAL_GENERAL_PAGES,
   TOTAL_REPORT_PAGES,
   type PermissionAction,
@@ -67,10 +70,13 @@ export const UserPermissionMatrix: React.FC = () => {
         null;
       if (matched) linkedMemberIds.add(matched.id);
 
-      const mergedPerms =
-        emp.permissions && Object.keys(emp.permissions).length > 0
-          ? emp.permissions
-          : matched?.permissions || {};
+      const mergedPerms = isGranularConfigured(emp.permissions)
+        ? emp.permissions!
+        : isGranularConfigured(matched?.permissions)
+        ? matched!.permissions!
+        : emp.permissions && Object.keys(emp.permissions).length > 0
+        ? emp.permissions
+        : matched?.permissions || {};
 
       list.push({
         key: `emp:${emp.id}`,
@@ -112,14 +118,32 @@ export const UserPermissionMatrix: React.FC = () => {
     [subjects, selectedKey]
   );
 
-  // Sync draft whenever selected subject changes
+  const permsFingerprint = useMemo(() => {
+    const p = activeSubject?.permissions || {};
+    return Object.keys(p)
+      .sort()
+      .map((k) => `${k}=${p[k]}`)
+      .join('|');
+  }, [activeSubject?.permissions]);
+
+  // Sync draft whenever selected subject changes or external cloud update arrives while clean
   useEffect(() => {
     setDraft({ ...(activeSubject?.permissions || {}) });
     setDirty(false);
     setSaveError(null);
   }, [activeSubject?.key]);
 
+  useEffect(() => {
+    if (!dirty && activeSubject) {
+      setDraft({ ...(activeSubject.permissions || {}) });
+    }
+  }, [permsFingerprint]);
+
   const draftCounts = useMemo(() => countGrantedPermissions(draft), [draft]);
+  const draftEffectiveMode = useMemo(
+    () => effectiveAccessMode(summarizeModulePermissions(draft), activeSubject?.member?.role),
+    [draft, activeSubject?.member?.role]
+  );
 
   const toggleAction = (pageKey: string, action: PermissionAction, checked: boolean) => {
     setDraft((prev) => {
@@ -280,8 +304,19 @@ export const UserPermissionMatrix: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--gvpl-text-sec)]">
               <Shield className="w-4 h-4 text-[var(--gvpl-accent)]" />
               <span className="font-bold text-[var(--gvpl-text)]">{activeSubject.label}</span>
+              <span
+                className={`px-2 py-0.5 text-[10px] font-bold rounded ${
+                  draftEffectiveMode === 'READ ONLY'
+                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : draftEffectiveMode === 'NO ACCESS'
+                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                EFFECTIVE: {draftEffectiveMode}
+              </span>
               {activeSubject.member ? (
-                <StatusBadge label={`SYNCED: ${activeSubject.member.role}`} />
+                <StatusBadge label={`CLOUD ROLE: ${activeSubject.member.role}`} />
               ) : (
                 <span className="px-2 py-0.5 text-[10px] font-medium rounded bg-slate-100 dark:bg-slate-800 text-[var(--gvpl-text-meta)]">
                   Directory Profile (Link Google Sign-In email to enforce live)

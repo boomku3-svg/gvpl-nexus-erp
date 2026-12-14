@@ -15,6 +15,7 @@ import {
   openExternalUrl,
 } from '../lib/updater';
 import { clearStoredFirebaseConfig } from '../lib/firebase';
+import { StorageHubSection } from './StorageHubSection';
 import { FIRESTORE_COLLECTIONS, type AccentPalette, type AuditLogRecord, type MachineDowntimeRecord, type ShiftAttendanceRecord, type ThemeMode } from '../types/erp';
 
 // ---------------- SHIFT, DOWNTIME & AUDIT ----------------
@@ -438,7 +439,9 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
   const syncErrorEntries = Object.entries(syncErrors);
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div className="space-y-4">
+      <StorageHubSection />
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5 space-y-4">
         <h3 className="text-sm font-bold text-[var(--gvpl-text)]">Appearance &amp; Theme</h3>
         <div className="space-y-2">
@@ -635,6 +638,7 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
           </button>
         </div>
       </div>
+    </div>
     </div>
   );
 };

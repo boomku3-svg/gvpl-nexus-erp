@@ -153,6 +153,7 @@ fun AppSettingsScreen(
             FilterChipStrip(
                 options = listOf(
                     "DISPLAY" to "Display & PC Mode",
+                    "STORAGE" to "Storage & Plans",
                     "UPDATES" to "GitHub Updates",
                     "ALERTS" to "Smart Alerts",
                     "SECURITY" to "Security & PIN",
@@ -166,6 +167,16 @@ fun AppSettingsScreen(
         }
 
         when (activeCategory) {
+            "STORAGE" -> {
+                item {
+                    StorageAndPlansHubSection(
+                        viewModel = viewModel,
+                        settings = settings,
+                        onUpdateSettings = onUpdateSettings
+                    )
+                }
+            }
+
             "DISPLAY" -> {
                 item {
                     SettingsSectionCard(

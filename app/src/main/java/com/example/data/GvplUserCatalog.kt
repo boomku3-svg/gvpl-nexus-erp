@@ -240,6 +240,7 @@ object GvplUserCatalog {
         PermissionModuleDef(
             id = "maintenance",
             label = "Maintenance",
+            legacySummaryKey = "Maintenance",
             pages = listOf(
                 PermissionPageDef("gen:maintenance:machine_breakdown", "Machine Breakdown", hasApprove = true),
                 PermissionPageDef("gen:maintenance:preventive_activities", "Preventive Activities", hasApprove = true),
@@ -262,6 +263,7 @@ object GvplUserCatalog {
         PermissionModuleDef(
             id = "npd",
             label = "NPD",
+            legacySummaryKey = "NPD",
             pages = listOf(
                 PermissionPageDef("gen:npd:sales_enquiry", "Sales Enquiry", hasApprove = true)
             )
@@ -350,27 +352,67 @@ object GvplUserCatalog {
     fun summarizeModulePermissions(rawMap: Map<String, String>): Map<String, String> {
         val clean = linkedMapOf<String, String>()
         rawMap.forEach { (k, v) ->
+            if (k.startsWith("_")) return@forEach
             val serialized = serializePermFlags(parsePermFlags(v))
             if (serialized.isNotEmpty()) clean[k] = serialized
         }
+        var anyRead = false
+        var anyWriteOrModify = false
         GENERAL_PERMISSION_MODULES.forEach { mod ->
             val summaryKey = mod.legacySummaryKey ?: return@forEach
             val union = mutableSetOf<Char>()
             mod.pages.forEach { p -> union.addAll(parsePermFlags(clean[p.key])) }
+            if ('R' in union) anyRead = true
+            if (union.any { it == 'W' || it == 'M' || it == 'D' || it == 'A' }) anyWriteOrModify = true
             if (union.isNotEmpty()) {
                 clean[summaryKey] = ACTION_ORDER.filter { it in union }.joinToString(",")
             } else {
                 clean.remove(summaryKey)
             }
         }
+        if (!anyRead) {
+            anyRead = clean.any { (k, v) -> k.startsWith("rpt:") && 'R' in parsePermFlags(v) }
+        }
+        // Mark granular mode explicitly so Read-Only and Clear All are strictly enforced by client & Firestore rules
+        clean["_granular"] = "1"
+        clean["_mode"] = when {
+            anyWriteOrModify -> "CUSTOM"
+            anyRead -> "READ_ONLY"
+            else -> "NONE"
+        }
         return clean
+    }
+
+    fun isGranularConfigured(perms: Map<String, String>?): Boolean {
+        if (perms.isNullOrEmpty()) return false
+        return perms["_granular"] == "1" || perms.keys.any { it.startsWith("gen:") || it.startsWith("rpt:") }
+    }
+
+    fun effectiveAccessMode(perms: Map<String, String>?, role: String? = null): String {
+        if (role == "admin") return "FULL ADMIN"
+        if (role == "viewer") return "READ ONLY"
+        if (perms.isNullOrEmpty()) return if (role in setOf("manager", "staff", "operator", "qc")) "DEFAULT ROLE" else "READ ONLY"
+        val mode = perms["_mode"]
+        if (mode == "NONE") return "NO ACCESS"
+        if (mode == "READ_ONLY") return "READ ONLY"
+        val hasWrite = perms.entries.any { (k, v) ->
+            !k.startsWith("_") && parsePermFlags(v).any { it == 'W' || it == 'M' || it == 'D' || it == 'A' }
+        }
+        val hasRead = perms.entries.any { (k, v) ->
+            !k.startsWith("_") && 'R' in parsePermFlags(v)
+        }
+        return when {
+            hasWrite -> "CUSTOM WRITE"
+            hasRead -> "READ ONLY"
+            else -> "NO ACCESS"
+        }
     }
 
     fun countGranted(perms: Map<String, String>): Pair<Int, Int> {
         var gen = 0
         var rpt = 0
         perms.forEach { (k, v) ->
-            if (v.isBlank()) return@forEach
+            if (v.isBlank() || k.startsWith("_")) return@forEach
             if (k.startsWith("gen:")) gen++
             else if (k.startsWith("rpt:")) rpt++
         }
@@ -378,7 +420,7 @@ object GvplUserCatalog {
     }
 
     fun buildRolePreset(preset: String): Map<String, String> {
-        if (preset == "clear") return emptyMap()
+        if (preset == "clear") return summarizeModulePermissions(emptyMap())
         val map = linkedMapOf<String, String>()
         GENERAL_PERMISSION_MODULES.forEach { mod ->
             mod.pages.forEach { page ->
@@ -433,18 +475,88 @@ object GvplUserCatalog {
         action: Char = 'R'
     ): Boolean {
         if (isAdmin) return true
-        if (member == null || !member.active) return false
+        if (member == null || !member.active || member.role == "pending") return false
+        val act = action.uppercaseChar()
+        if (member.role == "viewer") return act == 'R'
         val perms = member.permissions
-        val hasGranular = perms.keys.any { it.startsWith("gen:") || it.startsWith("rpt:") }
+        if (perms["_mode"] == "NONE") return false
+        if (perms["_mode"] == "READ_ONLY" && act != 'R') return false
+        val hasGranular = isGranularConfigured(perms)
         if (permKey in perms) {
-            return action.uppercaseChar() in parsePermFlags(perms[permKey])
+            return act in parsePermFlags(perms[permKey])
         }
         if (hasGranular) return false
-        return when (action.uppercaseChar()) {
+        return when (act) {
             'R' -> true
             'D', 'A' -> member.role == "manager"
             else -> member.role in setOf("manager", "staff", "operator", "qc")
         }
+    }
+
+    fun canPerformModuleAction(
+        member: WorkspaceMember?,
+        isAdmin: Boolean,
+        moduleSummaryKey: String,
+        action: Char
+    ): Boolean {
+        if (isAdmin) return true
+        if (member == null || !member.active || member.role == "pending") return false
+        val act = action.uppercaseChar()
+        if (member.role == "viewer") return act == 'R'
+        val perms = member.permissions
+        if (perms["_mode"] == "NONE") return false
+        if (perms["_mode"] == "READ_ONLY" && act != 'R') return false
+
+        val modDef = GENERAL_PERMISSION_MODULES.firstOrNull {
+            it.legacySummaryKey.equals(moduleSummaryKey, ignoreCase = true) ||
+                it.label.equals(moduleSummaryKey, ignoreCase = true) ||
+                it.id.equals(moduleSummaryKey, ignoreCase = true)
+        }
+        val hasGranular = isGranularConfigured(perms)
+        if (hasGranular) {
+            if (modDef != null) {
+                val pageHit = modDef.pages.any { p -> act in parsePermFlags(perms[p.key]) }
+                if (pageHit) return true
+            }
+            val summaryRaw = perms[modDef?.legacySummaryKey ?: moduleSummaryKey]
+            return act in parsePermFlags(summaryRaw)
+        }
+        val legacyRaw = perms[modDef?.legacySummaryKey ?: moduleSummaryKey]
+        if (legacyRaw != null) {
+            return act in parsePermFlags(legacyRaw)
+        }
+        return when (act) {
+            'R' -> true
+            'D', 'A' -> member.role == "manager"
+            else -> member.role in setOf("manager", "staff", "operator", "qc")
+        }
+    }
+
+    fun hasAnyWriteAccess(member: WorkspaceMember?, isAdmin: Boolean): Boolean {
+        if (isAdmin) return true
+        if (member == null || !member.active || member.role == "pending" || member.role == "viewer") return false
+        val perms = member.permissions
+        if (perms["_mode"] == "NONE" || perms["_mode"] == "READ_ONLY") return false
+        if (isGranularConfigured(perms)) {
+            return perms.entries.any { (k, v) ->
+                !k.startsWith("_") && parsePermFlags(v).any { it == 'W' || it == 'M' || it == 'D' || it == 'A' }
+            }
+        }
+        return member.role in setOf("manager", "staff", "operator", "qc")
+    }
+
+    fun collectionToModuleKey(collectionName: String): String = when (collectionName) {
+        "company_info", "config_masters" -> "Configuration"
+        "employees", "members" -> "User Master"
+        "parties" -> "Account Master"
+        "items" -> "Item Master"
+        "purchase_orders" -> "Purchase"
+        "store_transactions" -> "Store"
+        "prcs", "process_logs", "outsource_challans", "shift_attendance" -> "Production"
+        "machine_downtime" -> "Maintenance"
+        "qc_records" -> "Quality & NDT"
+        "dispatches" -> "Packing & Dispatch"
+        else -> "Configuration"
     }
 
     fun authenticUserMasterDefaults(): List<Pair<String, ConfigMasterRecord>> {

@@ -59,12 +59,69 @@ service cloud.firestore {
       );
     }
 
+    function memberPermAllows(perms, moduleKey, actionChar) {
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let p = (perms is map && (moduleKey in perms) && perms[moduleKey] is string) ? perms[moduleKey] : '';
+      return isGranular
+        ? (!(perms.get('_mode', '') in ['READ_ONLY', 'NONE']) && p.matches('.*' + actionChar + '.*'))
+        : (p != '' ? p.matches('.*' + actionChar + '.*') : (actionChar != 'D'));
+    }
+
+    function memberDocAllowsAction(m, moduleKey, actionChar) {
+      return m.active == true && (
+        m.role == 'admin' || (
+          m.role in ['manager', 'staff', 'operator', 'qc'] &&
+          memberPermAllows(m.get('permissions', {}), moduleKey, actionChar)
+        )
+      );
+    }
+
+    function canModuleAction(workspaceId, moduleKey, actionChar) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(path) &&
+        memberDocAllowsAction(get(path).data, moduleKey, actionChar)
+      );
+    }
+
+    function memberDocAllowsAny3(m, k1, k2, k3, actionChar) {
+      let perms = m.get('permissions', {});
+      return m.active == true && (
+        m.role == 'admin' || (
+          m.role in ['manager', 'staff', 'operator', 'qc'] && (
+            memberPermAllows(perms, k1, actionChar) ||
+            memberPermAllows(perms, k2, actionChar) ||
+            memberPermAllows(perms, k3, actionChar)
+          )
+        )
+      );
+    }
+
+    function canAnyModuleAction3(workspaceId, k1, k2, k3, actionChar) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(path) &&
+        memberDocAllowsAny3(get(path).data, k1, k2, k3, actionChar)
+      );
+    }
+
+    function memberDocCanWrite(m) {
+      return m.active == true && (
+        m.role == 'admin' || (
+          m.role in ['manager', 'staff', 'operator', 'qc'] &&
+          !(m.get('permissions', {}).get('_mode', '') in ['READ_ONLY', 'NONE'])
+        )
+      );
+    }
+
     function canWriteWorkspace(workspaceId) {
       let path = memberDocPath(workspaceId);
       return isBootstrappedAdmin() || (
         isSignedIn() &&
         exists(path) &&
-        memberHasActiveRole(path, ['admin', 'manager', 'staff', 'operator', 'qc'])
+        memberDocCanWrite(get(path).data)
       );
     }
 
@@ -81,27 +138,24 @@ service cloud.firestore {
 
     function optString(data, key, maxLen) {
       let v = data.get(key, '');
-      return v == null || (v is string && v.size() <= maxLen);
+      return v is string && v.size() <= maxLen;
     }
 
     function reqString(data, key, minLen, maxLen) {
-      let v = data.get(key, null);
+      let v = data.get(key, '');
       return v is string && v.size() >= minLen && v.size() <= maxLen;
     }
 
     function optNumber(data, key) {
-      let v = data.get(key, 0);
-      return v == null || v is number;
+      return data.get(key, 0) is number;
     }
 
     function optInt(data, key) {
-      let v = data.get(key, 0);
-      return v == null || v is int;
+      return data.get(key, 0) is int;
     }
 
     function optBool(data, key) {
-      let v = data.get(key, false);
-      return v == null || v is bool;
+      return data.get(key, false) is bool;
     }
 
     // --- ENTITY VALIDATION HELPERS ---
@@ -660,18 +714,18 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
         allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
         allow create: if isSignedIn() && isValidId(docId) &&
+          canAnyModuleAction3(workspaceId, 'Configuration', 'Item Master', 'User Master', 'W') &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['masterType', 'name', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['masterType', 'code', 'name', 'subtitle', 'category', 'status', 'numericA', 'numericB', 'numericC', 'flagA', 'flagB', 'colorCode', 'refCode', 'details', 'entryType', 'calcType', 'calcOn', 'amountEffect', 'position', 'ledgerName', 'parentGroup', 'nature', 'effectIn', 'taxNames', 'expenseNames', 'symbol', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          isValidConfigMaster(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          isValidConfigMaster(incoming());
         allow update: if isSignedIn() && isValidId(docId) &&
+          canAnyModuleAction3(workspaceId, 'Configuration', 'Item Master', 'User Master', 'M') &&
           isValidConfigMaster(incoming()) &&
-          canWriteWorkspace(workspaceId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['masterType', 'code', 'name', 'subtitle', 'category', 'status', 'numericA', 'numericB', 'numericC', 'flagA', 'flagB', 'colorCode', 'refCode', 'details', 'entryType', 'calcType', 'calcOn', 'amountEffect', 'position', 'ledgerName', 'parentGroup', 'nature', 'effectIn', 'taxNames', 'expenseNames', 'symbol', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Configuration', 'D');
       }
 
       // --- EMPLOYEES ---
@@ -702,14 +756,14 @@ service cloud.firestore {
           incoming().keys().hasAll(['partyType', 'companyName', 'currency', 'active', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['partyType', 'partyCode', 'companyName', 'salesExecutive', 'contactPerson', 'designation', 'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency', 'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'extraContacts', 'gstDetails', 'vendorProcesses', 'active', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidParty(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          canModuleAction(workspaceId, 'Account Master', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidParty(incoming()) &&
-          canWriteWorkspace(workspaceId) &&
+          canModuleAction(workspaceId, 'Account Master', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['partyType', 'partyCode', 'companyName', 'salesExecutive', 'contactPerson', 'designation', 'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency', 'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'extraContacts', 'gstDetails', 'vendorProcesses', 'active', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Account Master', 'D');
       }
 
       // --- ITEMS & BOMS ---
@@ -721,14 +775,14 @@ service cloud.firestore {
           incoming().keys().hasAll(['itemType', 'itemName', 'uom', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['itemType', 'itemCode', 'itemName', 'category', 'groupName', 'materialGrade', 'uom', 'hsnCode', 'gstPercent', 'price', 'weightKg', 'minStockQty', 'stockQty', 'wipQty', 'demandQty', 'poQty', 'pendingQcQty', 'mfgStatus', 'makeBrand', 'packingType', 'customerName', 'enquiryStatus', 'imageThumb', 'bomSummary', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidItem(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          canModuleAction(workspaceId, 'Item Master', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidItem(incoming()) &&
-          canWriteWorkspace(workspaceId) &&
+          (canModuleAction(workspaceId, 'Item Master', 'M') || canModuleAction(workspaceId, 'Store', 'W') || canModuleAction(workspaceId, 'Purchase', 'W')) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['itemType', 'itemCode', 'itemName', 'category', 'groupName', 'materialGrade', 'uom', 'hsnCode', 'gstPercent', 'price', 'weightKg', 'minStockQty', 'stockQty', 'wipQty', 'demandQty', 'poQty', 'pendingQcQty', 'mfgStatus', 'makeBrand', 'packingType', 'customerName', 'enquiryStatus', 'imageThumb', 'bomSummary', 'remark', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Item Master', 'D');
       }
 
       // --- PURCHASE DOCUMENTS ---
@@ -740,15 +794,15 @@ service cloud.firestore {
           incoming().keys().hasAll(['docType', 'docNo', 'docDate', 'itemName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['docType', 'docNo', 'docDate', 'deliveryDate', 'partyName', 'gstin', 'refNo', 'refDate', 'indentRefNo', 'deliveryAddress', 'deliveryPincode', 'itemName', 'uom', 'orderQty', 'receiveQty', 'pendingQty', 'rate', 'discount', 'cgstPercent', 'sgstPercent', 'igstPercent', 'tcsPercent', 'tcsAmount', 'tdsPercent', 'tdsAmount', 'roundOff', 'subTotal', 'netAmount', 'leadTimeDays', 'moq', 'quotNo', 'quotDate', 'feasible', 'quotRemark', 'termsText', 'status', 'lineItemsText', 'remark', 'createdByName', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidPurchaseDoc(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          canModuleAction(workspaceId, 'Purchase', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidPurchaseDoc(incoming()) &&
-          canWriteWorkspace(workspaceId) &&
+          canModuleAction(workspaceId, 'Purchase', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           (isWorkspaceAdmin(workspaceId) || existing().status != 'COMPLETED') &&
           incoming().diff(existing()).affectedKeys().hasOnly(['docType', 'docNo', 'docDate', 'deliveryDate', 'partyName', 'gstin', 'refNo', 'refDate', 'indentRefNo', 'deliveryAddress', 'deliveryPincode', 'itemName', 'uom', 'orderQty', 'receiveQty', 'pendingQty', 'rate', 'discount', 'cgstPercent', 'sgstPercent', 'igstPercent', 'tcsPercent', 'tcsAmount', 'tdsPercent', 'tdsAmount', 'roundOff', 'subTotal', 'netAmount', 'leadTimeDays', 'moq', 'quotNo', 'quotDate', 'feasible', 'quotRemark', 'termsText', 'status', 'lineItemsText', 'remark', 'createdByName', 'updatedByName', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Purchase', 'D');
       }
 
       // --- STORE TRANSACTIONS ---
@@ -760,14 +814,14 @@ service cloud.firestore {
           incoming().keys().hasAll(['txnType', 'docNo', 'txnDate', 'itemName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidStoreTxn(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          canModuleAction(workspaceId, 'Store', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidStoreTxn(incoming()) &&
-          canWriteWorkspace(workspaceId) &&
+          canModuleAction(workspaceId, 'Store', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Store', 'D');
       }
 
       // --- PRCS (PROCESS ROUTE CARDS) ---
@@ -779,15 +833,15 @@ service cloud.firestore {
           incoming().keys().hasAll(['prcNo', 'prcDate', 'targetDate', 'customerName', 'productName', 'valveCategory', 'currentStage', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidPrc(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          canModuleAction(workspaceId, 'Production', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidPrc(incoming()) &&
-          canWriteWorkspace(workspaceId) &&
+          (canModuleAction(workspaceId, 'Production', 'M') || canModuleAction(workspaceId, 'Production', 'W')) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           (isWorkspaceAdmin(workspaceId) || existing().status != 'SHORT_CLOSED') &&
           incoming().diff(existing()).affectedKeys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Production', 'D');
       }
 
       // --- PROCESS LOGS ---
@@ -799,7 +853,7 @@ service cloud.firestore {
           incoming().keys().hasAll(['prcNo', 'productName', 'stageName', 'actionType', 'logDate', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['prcId', 'prcNo', 'productName', 'batchNo', 'stageName', 'processFrom', 'nextStage', 'actionType', 'logDate', 'acceptedQty', 'rejectedQty', 'pendingQty', 'operatorName', 'machineName', 'shiftName', 'reasonCode', 'reasonText', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidProcessLog(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          canModuleAction(workspaceId, 'Production', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidProcessLog(incoming()) &&
           isWorkspaceAdmin(workspaceId) &&
@@ -814,18 +868,18 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
         allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
         allow create: if isSignedIn() && isValidId(docId) &&
+          canModuleAction(workspaceId, 'Production', 'W') &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['challanNo', 'challanDate', 'vendorName', 'prcNo', 'productName', 'processName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName', 'batchNo', 'hsnCode', 'materialGrade', 'descriptionOfGoods', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'approxRate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue', 'nextProcess', 'nextProcessQty', 'netWeightBefore', 'scrapWeight', 'processLost', 'netWeightAfter', 'transportName', 'vehicleNo', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          isValidOutsourceChallan(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          isValidOutsourceChallan(incoming());
         allow update: if isSignedIn() && isValidId(docId) &&
+          canModuleAction(workspaceId, 'Production', 'M') &&
           isValidOutsourceChallan(incoming()) &&
-          canWriteWorkspace(workspaceId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName', 'batchNo', 'hsnCode', 'materialGrade', 'descriptionOfGoods', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'approxRate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue', 'nextProcess', 'nextProcessQty', 'netWeightBefore', 'scrapWeight', 'processLost', 'netWeightAfter', 'transportName', 'vehicleNo', 'status', 'remark', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Production', 'D');
       }
 
       // --- QUALITY / NDT & HYDROSTATIC TESTING ---
@@ -837,14 +891,14 @@ service cloud.firestore {
           incoming().keys().hasAll(['reportNo', 'inspectionDate', 'prcNo', 'productName', 'testCategory', 'testMethod', 'result', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidQcRecord(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          canModuleAction(workspaceId, 'Quality & NDT', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidQcRecord(incoming()) &&
-          canWriteWorkspace(workspaceId) &&
+          canModuleAction(workspaceId, 'Quality & NDT', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Quality & NDT', 'D');
       }
 
       // --- PACKING & DISPATCH ---
@@ -856,15 +910,15 @@ service cloud.firestore {
           incoming().keys().hasAll(['dispatchNo', 'dispatchDate', 'customerName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo', 'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName', 'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidDispatch(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          canModuleAction(workspaceId, 'Packing & Dispatch', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidDispatch(incoming()) &&
-          canWriteWorkspace(workspaceId) &&
+          canModuleAction(workspaceId, 'Packing & Dispatch', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           (isWorkspaceAdmin(workspaceId) || existing().status != 'DISPATCHED') &&
           incoming().diff(existing()).affectedKeys().hasOnly(['dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo', 'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName', 'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Packing & Dispatch', 'D');
       }
 
       // --- SHIFT ATTENDANCE ---
@@ -876,10 +930,10 @@ service cloud.firestore {
           incoming().keys().hasAll(['attendanceDate', 'empCode', 'employeeName', 'shift', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['attendanceDate', 'empCode', 'employeeName', 'department', 'shift', 'checkInTime', 'checkOutTime', 'overtimeHours', 'machineName', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidShiftAttendance(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          (canModuleAction(workspaceId, 'Production', 'W') || canModuleAction(workspaceId, 'User Master', 'W'));
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidShiftAttendance(incoming()) &&
-          canWriteWorkspace(workspaceId) &&
+          (canModuleAction(workspaceId, 'Production', 'M') || canModuleAction(workspaceId, 'User Master', 'M')) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['attendanceDate', 'empCode', 'employeeName', 'department', 'shift', 'checkInTime', 'checkOutTime', 'overtimeHours', 'machineName', 'status', 'remark', 'memberUids', 'updatedAt']);
@@ -895,14 +949,14 @@ service cloud.firestore {
           incoming().keys().hasAll(['logNo', 'logDate', 'machineName', 'category', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidMachineDowntime(incoming()) &&
-          canWriteWorkspace(workspaceId);
+          (canModuleAction(workspaceId, 'Maintenance', 'W') || canModuleAction(workspaceId, 'Production', 'W'));
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidMachineDowntime(incoming()) &&
-          canWriteWorkspace(workspaceId) &&
+          (canModuleAction(workspaceId, 'Maintenance', 'M') || canModuleAction(workspaceId, 'Production', 'M')) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(docId) && (isWorkspaceAdmin(workspaceId) || canModuleAction(workspaceId, 'Maintenance', 'D'));
       }
 
       // --- ERP AUDIT TRAIL ---

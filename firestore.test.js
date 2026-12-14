@@ -1493,6 +1493,117 @@ test("Item Master Quick-Add Cloud Masters (UOM, MFG_STATUS, PACKING_TYPE) and Mu
   );
 });
 
+test("Granular User Master RBAC: Staff set to Read-Only (_mode=READ_ONLY) or module R-only is strictly denied create/update/delete server-side", async () => {
+  await seedMembers();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const adminDb = adminContext().firestore();
+
+  // Seed one existing item as admin
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("item_ro_check").set({
+      itemType: "FINISH_GOODS",
+      itemName: "25MM GATE VALVE",
+      uom: "NOS",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin sets STAFF_UID to Read-Only via User Master (keeps role='qc', sets _granular='1', _mode='READ_ONLY')
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(STAFF_UID).update({
+      permissions: {
+        _granular: "1",
+        _mode: "READ_ONLY",
+        "Item Master": "R",
+        "Purchase": "R",
+        "Production": "R",
+      },
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Read-Only staff CAN read items
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").get()
+  );
+
+  // Read-Only staff MUST BE DENIED creating, updating, or deleting items
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("item_ro_create").set({
+      itemType: "FINISH_GOODS",
+      itemName: "Blocked Write Valve",
+      uom: "NOS",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("item_ro_check").update({
+      itemName: "Tampered Valve Name",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("item_ro_check").delete()
+  );
+
+  // Admin grants STAFF_UID Write+Modify on Item Master only (Purchase remains Read-Only 'R')
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(STAFF_UID).update({
+      permissions: {
+        _granular: "1",
+        _mode: "CUSTOM",
+        "Item Master": "RWM",
+        "Purchase": "R",
+      },
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Staff CAN create & update Item Master now, CANNOT delete (no 'D'), and CANNOT create Purchase Orders
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("item_rwm_ok").set({
+      itemType: "FINISH_GOODS",
+      itemName: "Authorized Item",
+      uom: "NOS",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("item_rwm_ok").update({
+      itemName: "Authorized Item Updated",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("item_rwm_ok").delete()
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("purchase_orders").doc("po_blocked_ro").set({
+      docType: "PO",
+      docNo: "PO/26-27/888",
+      docDate: "14-12-2026",
+      itemName: "Blocked PO",
+      status: "PENDING",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+
 
 
 

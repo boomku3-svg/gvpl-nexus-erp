@@ -159,6 +159,9 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
         val useTableView = manualTableOverride ?: defaultTableMode
 
         val columns = remember(effectivePartyType) { columnsForPartyType(effectivePartyType) }
+        val canWriteAccount = remember(session) { viewModel.canCurrentUserWrite("Account Master") }
+        val canModifyAccount = remember(session) { viewModel.canCurrentUserModify("Account Master") }
+        val canDeleteAccount = remember(session) { viewModel.canCurrentUserDelete("Account Master") }
 
         val rawRecords = remember(parties, effectivePartyType) {
             parties.filter { it.partyType == effectivePartyType }
@@ -283,8 +286,8 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                     onSearchChange = { searchQuery = it },
                     useTableView = useTableView,
                     onToggleView = { manualTableOverride = it },
-                    addButtonLabel = addLabel,
-                    onAddClick = { showAddParty = true },
+                    addButtonLabel = if (canWriteAccount) addLabel else null,
+                    onAddClick = if (canWriteAccount) ({ showAddParty = true }) else null,
                     onExportExcel = {
                         val exportHeaders = listOf("#") + columns.map { it.title } +
                             listOf("Sales Executive", "WhatsApp", "Email", "GSTIN", "PAN", "Registration", "Credit Days", "City", "State", "Pincode", "Address")
@@ -337,14 +340,20 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                             session.isAdmin -> "Add a new account or load all 26 authentic GVPL Customers, Suppliers & Vendors."
                             else -> "Tap $addLabel to add your first cloud-synced account."
                         },
-                        actionLabel = if (session.isAdmin && effectivePartyType != "LEAD") "Load 26 GVPL Accounts" else addLabel,
-                        onAction = {
-                            if (session.isAdmin && effectivePartyType != "LEAD") {
-                                viewModel.seedAccountDefaults()
-                            } else {
-                                showAddParty = true
+                        actionLabel = when {
+                            session.isAdmin && effectivePartyType != "LEAD" -> "Load 26 GVPL Accounts"
+                            canWriteAccount -> addLabel
+                            else -> null
+                        },
+                        onAction = if (canWriteAccount) {
+                            {
+                                if (session.isAdmin && effectivePartyType != "LEAD") {
+                                    viewModel.seedAccountDefaults()
+                                } else {
+                                    showAddParty = true
+                                }
                             }
-                        }
+                        } else null
                     )
                 }
             } else if (useTableView) {
@@ -360,7 +369,8 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                         onToggleExpandRow = { id ->
                             expandedActionRowId = if (expandedActionRowId == id) null else id
                         },
-                        canDelete = session.isAdmin,
+                        canEdit = canModifyAccount,
+                        canDelete = canDeleteAccount,
                         onContacts = { contactsParty = it },
                         onGstDetails = { gstParty = it },
                         onVendorProcesses = { vendorProcessParty = it },
@@ -382,7 +392,8 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                     AccountMobileCard(
                         rowNo = startIdx + idx + 1,
                         party = party,
-                        canDelete = session.isAdmin,
+                        canEdit = canModifyAccount,
+                        canDelete = canDeleteAccount,
                         onCall = { launchPhoneDialer(context, party.mobile.ifBlank { party.whatsapp }) },
                         onWhatsApp = { launchWhatsApp(context, party.whatsapp.ifBlank { party.mobile }) },
                         onContacts = { contactsParty = party },
@@ -561,6 +572,7 @@ private fun AccountSpreadsheetTable(
     onColumnFilterChange: (String, String) -> Unit,
     expandedRowId: String?,
     onToggleExpandRow: (String) -> Unit,
+    canEdit: Boolean,
     canDelete: Boolean,
     onContacts: (PartyRecord) -> Unit,
     onGstDetails: (PartyRecord) -> Unit,
@@ -691,14 +703,16 @@ private fun AccountSpreadsheetTable(
                                     modifier = Modifier.testTag("party_gst_${rec.id}")
                                 )
                                 // Orange: Edit
-                                CircularRowActionIcon(
-                                    icon = GvplIcons.EditPen,
-                                    contentDescription = "Edit account",
-                                    bgColor = Color(0xFFF59E0B),
-                                    iconTint = Color.White,
-                                    onClick = { onEdit(rec) },
-                                    modifier = Modifier.testTag("party_edit_${rec.id}")
-                                )
+                                if (canEdit) {
+                                    CircularRowActionIcon(
+                                        icon = GvplIcons.EditPen,
+                                        contentDescription = "Edit account",
+                                        bgColor = Color(0xFFF59E0B),
+                                        iconTint = Color.White,
+                                        onClick = { onEdit(rec) },
+                                        modifier = Modifier.testTag("party_edit_${rec.id}")
+                                    )
+                                }
                                 // Red: Delete (Admin)
                                 if (canDelete) {
                                     CircularRowActionIcon(
@@ -791,6 +805,7 @@ private fun CircularRowActionIcon(
 private fun AccountMobileCard(
     rowNo: Int,
     party: PartyRecord,
+    canEdit: Boolean,
     canDelete: Boolean,
     onCall: () -> Unit,
     onWhatsApp: () -> Unit,
@@ -848,14 +863,16 @@ private fun AccountMobileCard(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                CircularRowActionIcon(
-                    icon = GvplIcons.EditPen,
-                    contentDescription = "Edit ${party.companyName}",
-                    bgColor = Color(0xFFF59E0B),
-                    iconTint = Color.White,
-                    onClick = onEdit,
-                    modifier = Modifier.size(34.dp).testTag("card_edit_party_${party.id}")
-                )
+                if (canEdit) {
+                    CircularRowActionIcon(
+                        icon = GvplIcons.EditPen,
+                        contentDescription = "Edit ${party.companyName}",
+                        bgColor = Color(0xFFF59E0B),
+                        iconTint = Color.White,
+                        onClick = onEdit,
+                        modifier = Modifier.size(34.dp).testTag("card_edit_party_${party.id}")
+                    )
+                }
                 if (canDelete) {
                     CircularRowActionIcon(
                         icon = GvplIcons.TrashDelete,

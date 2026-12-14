@@ -78,6 +78,9 @@ fun QualityNdtScreen(viewModel: ErpViewModel) {
     val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val canWriteQc = remember(session) { viewModel.canCurrentUserWrite("Quality & NDT") }
+    val canModifyQc = remember(session) { viewModel.canCurrentUserModify("Quality & NDT") }
+    val canDeleteQc = remember(session) { viewModel.canCurrentUserDelete("Quality & NDT") }
 
     var categoryTab by remember { mutableStateOf("ALL") }
     var searchQuery by remember { mutableStateOf("") }
@@ -147,8 +150,8 @@ fun QualityNdtScreen(viewModel: ErpViewModel) {
                 subtitle = "API 598 Shell/Seat Hydrostatic tests, RT/MPI/UT/DP/PMI logs & Printable Test Certificates",
                 searchQuery = searchQuery,
                 onSearchChange = { searchQuery = it },
-                addButtonLabel = "New QC Report",
-                onAddClick = { showAdd = true },
+                addButtonLabel = if (canWriteQc) "New QC Report" else null,
+                onAddClick = if (canWriteQc) ({ showAdd = true }) else null,
                 onExportCsv = {
                     val res = PrintAndExportService.exportCsvAndShare(
                         context = context,
@@ -167,9 +170,9 @@ fun QualityNdtScreen(viewModel: ErpViewModel) {
             item {
                 EmptyStateCard(
                     title = "No QC / NDT records found",
-                    subtitle = "Log Hydrostatic Shell/Seat pressure tests, Radiography, MPI, UT, DP, or PMI inspections.",
-                    actionLabel = "Log QC Test",
-                    onAction = { showAdd = true }
+                    subtitle = if (canWriteQc) "Log Hydrostatic Shell/Seat pressure tests, Radiography, MPI, UT, DP, or PMI inspections." else "No QC/NDT records available yet (Read-Only access).",
+                    actionLabel = if (canWriteQc) "Log QC Test" else null,
+                    onAction = if (canWriteQc) ({ showAdd = true }) else null
                 )
             }
         } else {
@@ -200,13 +203,15 @@ fun QualityNdtScreen(viewModel: ErpViewModel) {
                             ) {
                                 Icon(GvplIcons.PrintDoc, contentDescription = "Print QC Test Certificate PDF", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
                             }
-                            IconButton(
-                                onClick = { editingQc = qc },
-                                modifier = Modifier.testTag("edit_qc_${qc.id}")
-                            ) {
-                                Icon(GvplIcons.EditPen, contentDescription = "Edit QC report", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                            if (canModifyQc) {
+                                IconButton(
+                                    onClick = { editingQc = qc },
+                                    modifier = Modifier.testTag("edit_qc_${qc.id}")
+                                ) {
+                                    Icon(GvplIcons.EditPen, contentDescription = "Edit QC report", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                                }
                             }
-                            if (session.isAdmin) {
+                            if (canDeleteQc) {
                                 IconButton(onClick = { viewModel.deleteRecord("qc_records", qc.id, qc.reportNo) }) {
                                     Icon(GvplIcons.TrashDelete, contentDescription = "Delete QC report", tint = MutedCrimson, modifier = Modifier.size(18.dp))
                                 }
@@ -476,6 +481,10 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
         }
     }
 
+    val canWriteDispatch = remember(session) { viewModel.canCurrentUserWrite("Packing & Dispatch") }
+    val canModifyDispatch = remember(session) { viewModel.canCurrentUserModify("Packing & Dispatch") }
+    val canDeleteDispatch = remember(session) { viewModel.canCurrentUserDelete("Packing & Dispatch") }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -521,8 +530,8 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
                 subtitle = "Box-wise packing breakdown, Net/Gross weight, Transport/LR & Printable Gate Pass PDF",
                 searchQuery = searchQuery,
                 onSearchChange = { searchQuery = it },
-                addButtonLabel = "New Dispatch",
-                onAddClick = { showAdd = true },
+                addButtonLabel = if (canWriteDispatch) "New Dispatch" else null,
+                onAddClick = if (canWriteDispatch) ({ showAdd = true }) else null,
                 onExportCsv = {
                     val res = PrintAndExportService.exportCsvAndShare(
                         context = context,
@@ -541,9 +550,9 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
             item {
                 EmptyStateCard(
                     title = "No packing or dispatch records",
-                    subtitle = "Create a box-wise packing list and printable dispatch gate pass.",
-                    actionLabel = "Create Dispatch",
-                    onAction = { showAdd = true }
+                    subtitle = if (canWriteDispatch) "Create a box-wise packing list and printable dispatch gate pass." else "No packing or dispatch records available yet (Read-Only access).",
+                    actionLabel = if (canWriteDispatch) "Create Dispatch" else null,
+                    onAction = if (canWriteDispatch) ({ showAdd = true }) else null
                 )
             }
         } else {
@@ -573,13 +582,15 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
                             ) {
                                 Icon(GvplIcons.PrintDoc, contentDescription = "Print Packing List & Gate Pass", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
                             }
-                            IconButton(
-                                onClick = { editingDsp = dsp },
-                                modifier = Modifier.testTag("edit_dsp_${dsp.id}")
-                            ) {
-                                Icon(GvplIcons.EditPen, contentDescription = "Edit dispatch", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                            if (canModifyDispatch) {
+                                IconButton(
+                                    onClick = { editingDsp = dsp },
+                                    modifier = Modifier.testTag("edit_dsp_${dsp.id}")
+                                ) {
+                                    Icon(GvplIcons.EditPen, contentDescription = "Edit dispatch", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                                }
                             }
-                            if (session.isAdmin) {
+                            if (canDeleteDispatch) {
                                 IconButton(onClick = { viewModel.deleteRecord("dispatches", dsp.id, dsp.dispatchNo) }) {
                                     Icon(GvplIcons.TrashDelete, contentDescription = "Delete dispatch", tint = MutedCrimson, modifier = Modifier.size(18.dp))
                                 }

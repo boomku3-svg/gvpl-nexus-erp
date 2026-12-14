@@ -94,6 +94,10 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
         searchQuery = ""
     }
 
+    val canWriteItem = remember(session) { viewModel.canCurrentUserWrite("Item Master") }
+    val canModifyItem = remember(session) { viewModel.canCurrentUserModify("Item Master") }
+    val canDeleteItem = remember(session) { viewModel.canCurrentUserDelete("Item Master") }
+
     val sectionOptions = remember(itemsList, configMasters) {
         ItemMasterSection.entries.map { sec ->
             val count = if (sec.isConfigMaster) {
@@ -204,13 +208,13 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                 subtitle = activeSection.subtitle,
                 searchQuery = searchQuery,
                 onSearchChange = { searchQuery = it },
-                addButtonLabel = activeSection.addLabel,
-                onAddClick = { showAddDialog = true },
-                extraActionLabel = if (supportsDefaults) {
+                addButtonLabel = if (canWriteItem) activeSection.addLabel else null,
+                onAddClick = if (canWriteItem) ({ showAddDialog = true }) else null,
+                extraActionLabel = if (supportsDefaults && canWriteItem) {
                     if (isSeeding) "Loading..." else "Load GVPL Defaults"
                 } else null,
-                extraActionIcon = if (supportsDefaults) GvplIcons.DownloadCloud else null,
-                onExtraAction = if (supportsDefaults && !isSeeding) {
+                extraActionIcon = if (supportsDefaults && canWriteItem) GvplIcons.DownloadCloud else null,
+                onExtraAction = if (supportsDefaults && canWriteItem && !isSeeding) {
                     { viewModel.seedItemMasterDefaults() }
                 } else null,
                 onExportCsv = {
@@ -231,13 +235,15 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                 item {
                     EmptyStateCard(
                         title = "No ${activeSection.label} records",
-                        subtitle = if (supportsDefaults) {
+                        subtitle = if (!canWriteItem) {
+                            "No records available in this category yet (Read-Only access)."
+                        } else if (supportsDefaults) {
                             "Tap '${activeSection.addLabel}' or use 'Load GVPL Defaults' to populate authentic GVPL masters."
                         } else {
                             "Tap '${activeSection.addLabel}' to add your first ${activeSection.label.lowercase()} record."
                         },
-                        actionLabel = activeSection.addLabel,
-                        onAction = { showAddDialog = true }
+                        actionLabel = if (canWriteItem) activeSection.addLabel else null,
+                        onAction = if (canWriteItem) ({ showAddDialog = true }) else null
                     )
                 }
             } else {
@@ -245,7 +251,8 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                     ItemConfigMasterCard(
                         section = activeSection,
                         record = cfg,
-                        isAdmin = session.isAdmin,
+                        canModify = canModifyItem,
+                        canDelete = canDeleteItem,
                         onEdit = { editingConfig = cfg },
                         onDelete = { viewModel.deleteRecord("config_masters", cfg.id, cfg.name) }
                     )
@@ -256,9 +263,13 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                 item {
                     EmptyStateCard(
                         title = "No ${activeSection.label} found",
-                        subtitle = "Tap '${activeSection.addLabel}' to create a cloud-synced record across phone, PC & Web.",
-                        actionLabel = activeSection.addLabel,
-                        onAction = { showAddDialog = true }
+                        subtitle = if (canWriteItem) {
+                            "Tap '${activeSection.addLabel}' to create a cloud-synced record across phone, PC & Web."
+                        } else {
+                            "No records available yet (Read-Only access)."
+                        },
+                        actionLabel = if (canWriteItem) activeSection.addLabel else null,
+                        onAction = if (canWriteItem) ({ showAddDialog = true }) else null
                     )
                 }
             } else {
@@ -266,10 +277,11 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                     ItemInventoryCard(
                         section = activeSection,
                         item = item,
-                        isAdmin = session.isAdmin,
+                        canModify = canModifyItem,
+                        canDelete = canDeleteItem,
                         onEdit = { editingItem = item },
                         onDelete = { viewModel.deleteRecord("items", item.id, item.itemName) },
-                        onConvertToExisting = if (activeSection == ItemMasterSection.FINISH_GOODS && item.enquiryStatus == "NEW_ENQUIRY") {
+                        onConvertToExisting = if (canModifyItem && activeSection == ItemMasterSection.FINISH_GOODS && item.enquiryStatus == "NEW_ENQUIRY") {
                             { viewModel.saveItem(item.copy(enquiryStatus = "EXISTING")) }
                         } else null
                     )
@@ -379,7 +391,8 @@ private fun EnquiryTabPill(
 private fun ItemInventoryCard(
     section: ItemMasterSection,
     item: ItemRecord,
-    isAdmin: Boolean,
+    canModify: Boolean,
+    canDelete: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onConvertToExisting: (() -> Unit)?
@@ -464,13 +477,15 @@ private fun ItemInventoryCard(
                 }
             }
             Row {
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier.testTag("edit_item_${item.id}")
-                ) {
-                    Icon(GvplIcons.EditPen, contentDescription = "Edit ${item.itemName}", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                if (canModify) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.testTag("edit_item_${item.id}")
+                    ) {
+                        Icon(GvplIcons.EditPen, contentDescription = "Edit ${item.itemName}", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                    }
                 }
-                if (isAdmin) {
+                if (canDelete) {
                     IconButton(
                         onClick = onDelete,
                         modifier = Modifier.testTag("delete_item_${item.id}")
@@ -565,7 +580,8 @@ private fun ItemInventoryCard(
 private fun ItemConfigMasterCard(
     section: ItemMasterSection,
     record: ConfigMasterRecord,
-    isAdmin: Boolean,
+    canModify: Boolean,
+    canDelete: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -642,13 +658,15 @@ private fun ItemConfigMasterCard(
                 )
             }
             Row {
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier.testTag("edit_cfg_${record.id}")
-                ) {
-                    Icon(GvplIcons.EditPen, contentDescription = "Edit ${record.name}", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                if (canModify) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.testTag("edit_cfg_${record.id}")
+                    ) {
+                        Icon(GvplIcons.EditPen, contentDescription = "Edit ${record.name}", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                    }
                 }
-                if (isAdmin) {
+                if (canDelete) {
                     IconButton(
                         onClick = onDelete,
                         modifier = Modifier.testTag("delete_cfg_${record.id}")

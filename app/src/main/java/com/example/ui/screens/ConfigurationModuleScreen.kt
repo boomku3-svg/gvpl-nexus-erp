@@ -99,6 +99,9 @@ fun ConfigurationModuleScreen(viewModel: ErpViewModel) {
     }
 
     val activeKey = if (sectionGroup == "CONFIG") activePrimaryKey else activePlantKey
+    val canWriteConfig = remember(session) { viewModel.canCurrentUserWrite("Configuration") }
+    val canModifyConfig = remember(session) { viewModel.canCurrentUserModify("Configuration") }
+    val canDeleteConfig = remember(session) { viewModel.canCurrentUserDelete("Configuration") }
 
     var searchQuery by remember { mutableStateOf("") }
     val columnFilters = remember { mutableStateMapOf<String, String>() }
@@ -242,8 +245,8 @@ fun ConfigurationModuleScreen(viewModel: ErpViewModel) {
                             onSearchChange = { searchQuery = it },
                             useTableView = useTableView,
                             onToggleView = { manualTableOverride = it },
-                            addButtonLabel = moduleMeta.second,
-                            onAddClick = { showAddMaster = true },
+                            addButtonLabel = if (canWriteConfig) moduleMeta.second else null,
+                            onAddClick = if (canWriteConfig) ({ showAddMaster = true }) else null,
                             onExportExcel = {
                                 val headers = listOf("#") + columns.map { it.title }
                                 val rows = filteredRecords.mapIndexed { idx, rec ->
@@ -269,19 +272,27 @@ fun ConfigurationModuleScreen(viewModel: ErpViewModel) {
                         item {
                             EmptyStateCard(
                                 title = "No entries in ${moduleMeta.first}",
-                                subtitle = if (session.isAdmin && sectionGroup == "CONFIG") {
+                                subtitle = if (!canWriteConfig) {
+                                    "No entries available yet (Read-Only access)."
+                                } else if (session.isAdmin && sectionGroup == "CONFIG") {
                                     "Add a new record or load the authentic GVPL Configuration defaults (HSN, Tax, Tax Class, Expense, Groups & 109 Currencies)."
                                 } else {
                                     "Tap ${moduleMeta.second} to create your first cloud-synced record."
                                 },
-                                actionLabel = if (session.isAdmin && sectionGroup == "CONFIG") "Load GVPL Config Defaults" else moduleMeta.second,
-                                onAction = {
-                                    if (session.isAdmin && sectionGroup == "CONFIG") {
-                                        viewModel.seedConfigurationDefaults()
-                                    } else {
-                                        showAddMaster = true
+                                actionLabel = when {
+                                    session.isAdmin && sectionGroup == "CONFIG" -> "Load GVPL Config Defaults"
+                                    canWriteConfig -> moduleMeta.second
+                                    else -> null
+                                },
+                                onAction = if (canWriteConfig) {
+                                    {
+                                        if (session.isAdmin && sectionGroup == "CONFIG") {
+                                            viewModel.seedConfigurationDefaults()
+                                        } else {
+                                            showAddMaster = true
+                                        }
                                     }
-                                }
+                                } else null
                             )
                         }
                     } else if (useTableView) {
@@ -292,8 +303,8 @@ fun ConfigurationModuleScreen(viewModel: ErpViewModel) {
                                 startIndex = startIdx,
                                 columnFilters = columnFilters,
                                 onColumnFilterChange = { k, v -> columnFilters[k] = v },
-                                canEdit = true,
-                                canDelete = session.isAdmin,
+                                canEdit = canModifyConfig,
+                                canDelete = canDeleteConfig,
                                 onEdit = { editingMaster = it },
                                 onDelete = { viewModel.deleteRecord("config_masters", it.id, it.name.ifBlank { it.code }) }
                             )
@@ -312,7 +323,8 @@ fun ConfigurationModuleScreen(viewModel: ErpViewModel) {
                                 rowNo = startIdx + idx + 1,
                                 record = rec,
                                 columns = columns,
-                                canDelete = session.isAdmin,
+                                canEdit = canModifyConfig,
+                                canDelete = canDeleteConfig,
                                 onEdit = { editingMaster = rec },
                                 onDelete = { viewModel.deleteRecord("config_masters", rec.id, rec.name.ifBlank { rec.code }) }
                             )
@@ -354,6 +366,7 @@ private fun ConfigMasterMobileCard(
     rowNo: Int,
     record: ConfigMasterRecord,
     columns: List<ConfigColumnDef>,
+    canEdit: Boolean,
     canDelete: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -404,13 +417,15 @@ private fun ConfigMasterMobileCard(
                 }
             }
             Row {
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("card_edit_${record.id}")
-                ) {
-                    Icon(GvplIcons.EditPen, contentDescription = "Edit record", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                if (canEdit) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("card_edit_${record.id}")
+                    ) {
+                        Icon(GvplIcons.EditPen, contentDescription = "Edit record", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                    }
                 }
                 if (canDelete) {
                     IconButton(

@@ -119,9 +119,14 @@ class AiSettingsRepository(private val context: Context) {
         val savedPref = prefs[keyPref]?.let { raw ->
             AiKeyPreference.entries.firstOrNull { it.name == raw }
         } ?: AiKeyPreference.AUTO
+        val resolvedModel = when {
+            savedModel in ErpConstants.AI_MODELS -> savedModel
+            savedPref != AiKeyPreference.FIREBASE_AI && savedModel in ErpConstants.LEGACY_AI_MODELS -> savedModel
+            else -> ErpConstants.AI_MODELS.first()
+        }
         AiSettingsState(
             apiKey = prefs[keyApiKey] ?: "",
-            selectedModel = normalizeSupportedModel(savedModel),
+            selectedModel = resolvedModel,
             keyPreference = savedPref,
             agentEnabled = prefs[keyAgentEnabled] ?: true
         )
@@ -133,7 +138,11 @@ class AiSettingsRepository(private val context: Context) {
         keyPreference: AiKeyPreference = AiKeyPreference.AUTO,
         agentEnabled: Boolean = true
     ) {
-        val validModel = normalizeSupportedModel(model)
+        val validModel = when {
+            model in ErpConstants.AI_MODELS -> model
+            keyPreference != AiKeyPreference.FIREBASE_AI && model in ErpConstants.LEGACY_AI_MODELS -> model
+            else -> normalizeSupportedModel(model)
+        }
         context.aiSettingsDataStore.edit { prefs ->
             prefs[keyApiKey] = apiKey.trim()
             prefs[keyModel] = validModel

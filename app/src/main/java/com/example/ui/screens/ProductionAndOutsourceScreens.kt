@@ -121,8 +121,8 @@ fun ProductionScreen(
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
     val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
 
-    val canWrite = session.isAdmin || (session.member?.active == true && session.member?.role?.lowercase() != "viewer")
-    val isAdmin = session.isAdmin
+    val canWrite = remember(session) { viewModel.canCurrentUserWrite("Production") }
+    val isAdmin = remember(session) { viewModel.canCurrentUserDelete("Production") }
     val fy = selectedFy
     val today = remember { viewModel.todayStr() }
 
