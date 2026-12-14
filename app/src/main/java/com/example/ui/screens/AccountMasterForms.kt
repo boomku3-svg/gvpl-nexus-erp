@@ -755,7 +755,14 @@ fun PartyGstDetailsDialog(
             Text(msg, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpDropdownField("State", branchState, GvplConfigCatalog.INDIAN_STATES, { branchState = it }, Modifier.weight(1f))
+            ErpSearchableDropdownField(
+                label = "State",
+                selectedValue = branchState,
+                options = GvplConfigCatalog.INDIAN_STATES.map { SearchableOption(it, it) },
+                onSelect = { branchState = it },
+                modifier = Modifier.weight(1f),
+                testTag = "branch_state_picker"
+            )
             ErpTextField(branchCity, { branchCity = it }, "City", modifier = Modifier.weight(1f))
         }
         ErpTextField(branchPincode, { branchPincode = it.filter { ch -> ch.isDigit() }.take(10) }, "Pincode", keyboardType = KeyboardType.Number)

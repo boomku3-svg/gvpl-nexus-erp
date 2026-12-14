@@ -1,0 +1,1322 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  BarChart3,
+  Box,
+  CheckCircle2,
+  ClipboardList,
+  Copy,
+  Download,
+  Edit2,
+  Factory,
+  FileText,
+  Plus,
+  Printer,
+  Search,
+  ShoppingCart,
+  Trash2,
+  Truck,
+  XCircle,
+} from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import { KpiCard, StatusBadge } from '../components/UiPrimitives';
+import {
+  SalesDocumentModal,
+  SalesPackingModal,
+  DeliveryChallanModal,
+} from './SalesSuiteModals';
+import {
+  buildOrderMonitorLines,
+  effectiveDispatchType,
+  nextDispatchDocNo,
+  nextRevisionNo,
+  nextSalesDocNo,
+  parseSalesLines,
+  todayIsoDate,
+  type OrderMonitorLine,
+} from '../lib/salesHelpers';
+import {
+  openOfficialDeliveryChallanPrint,
+  openOfficialOrderMonitoringPrint,
+  openOfficialSalesOrderPrint,
+  openOfficialSalesQuotationPrint,
+} from '../lib/gvplPrintBrand';
+import {
+  FIRESTORE_COLLECTIONS,
+  type DispatchRecord,
+  type SalesDocRecord,
+} from '../types/erp';
+
+type SalesTab = 'ENQUIRY' | 'QUOTATION' | 'ORDER' | 'PACKING' | 'CHALLAN' | 'MONITOR';
+
+function exportRowsToCsv(filename: string, headers: string[], rows: (string | number)[][]) {
+  const escCsv = (v: string | number) => {
+    const s = String(v ?? '');
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csv = [headers.map(escCsv).join(','), ...rows.map((r) => r.map(escCsv).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${filename}_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export const SalesSuiteView: React.FC = () => {
+  const {
+    companyInfo,
+    financialYear,
+    salesDocs,
+    allSalesDocs,
+    dispatchRecords: dispatches,
+    items,
+    parties,
+    prcOrders: prcs,
+    purchaseDocs,
+    saveRecord,
+    deleteRecord,
+    canWriteModule,
+    canModifyModule,
+    canDeleteModule,
+    pendingSalesPrefill,
+    setPendingSalesPrefill,
+    notify,
+  } = useErp();
+
+  const canWrite = canWriteModule('Packing & Dispatch');
+  const canModify = canModifyModule('Packing & Dispatch');
+  const canDelete = canDeleteModule('Packing & Dispatch');
+
+  const [activeTab, setActiveTab] = useState<SalesTab>('ENQUIRY');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [search, setSearch] = useState('');
+  const [overdueOnly, setOverdueOnly] = useState(false);
+
+  const [docModalMode, setDocModalMode] = useState<'ENQUIRY' | 'QUOTATION' | 'SALES_ORDER' | null>(null);
+  const [editingDoc, setEditingDoc] = useState<SalesDocRecord | null>(null);
+  const [packingModalOpen, setPackingModalOpen] = useState(false);
+  const [editingPacking, setEditingPacking] = useState<DispatchRecord | null>(null);
+  const [challanModalOpen, setChallanModalOpen] = useState(false);
+  const [editingChallan, setEditingChallan] = useState<DispatchRecord | null>(null);
+
+  const fyShort = useMemo(() => {
+    const clean = (financialYear || '25-26').replace(/^20/, '').replace(/-20/, '-');
+    return clean || '25-26';
+  }, [financialYear]);
+
+  useEffect(() => {
+    if (!pendingSalesPrefill) return;
+    const src = pendingSalesPrefill.sourceEnquiry;
+    setActiveTab('QUOTATION');
+    const nextNo = nextSalesDocNo('SQ', fyShort, allSalesDocs);
+    setEditingDoc({
+      ...src,
+      id: '',
+      docType: 'QUOTATION',
+      docNo: nextNo,
+      docDate: todayIsoDate(),
+      sourceDocId: src.id,
+      sourceDocNo: src.docNo,
+      revNo: '00',
+      status: 'PENDING',
+    });
+    setDocModalMode(pendingSalesPrefill.mode);
+    setPendingSalesPrefill(null);
+  }, [pendingSalesPrefill, setPendingSalesPrefill, fyShort, allSalesDocs]);
+
+  const enquiries = useMemo(() => salesDocs.filter((d) => d.docType === 'ENQUIRY'), [salesDocs]);
+  const quotations = useMemo(() => salesDocs.filter((d) => d.docType === 'QUOTATION'), [salesDocs]);
+  const orders = useMemo(() => salesDocs.filter((d) => d.docType === 'SALES_ORDER'), [salesDocs]);
+  const packings = useMemo(
+    () => dispatches.filter((d) => effectiveDispatchType(d) === 'PACKING'),
+    [dispatches]
+  );
+  const challans = useMemo(
+    () => dispatches.filter((d) => effectiveDispatchType(d) === 'DELIVERY_CHALLAN'),
+    [dispatches]
+  );
+
+  const monitorLines = useMemo(
+    () => buildOrderMonitorLines(orders, items, prcs, dispatches),
+    [orders, items, prcs, dispatches]
+  );
+
+  const qLower = search.trim().toLowerCase();
+
+  const filteredEnquiries = useMemo(
+    () =>
+      enquiries.filter(
+        (e) =>
+          (statusFilter === 'ALL' || e.status === statusFilter) &&
+          (!qLower ||
+            e.docNo.toLowerCase().includes(qLower) ||
+            e.customerName.toLowerCase().includes(qLower) ||
+            e.itemsJson.toLowerCase().includes(qLower))
+      ),
+    [enquiries, statusFilter, qLower]
+  );
+
+  const filteredQuotations = useMemo(
+    () =>
+      quotations.filter(
+        (q) =>
+          (statusFilter === 'ALL' || q.status === statusFilter) &&
+          (!qLower ||
+            q.docNo.toLowerCase().includes(qLower) ||
+            q.customerName.toLowerCase().includes(qLower) ||
+            q.sourceDocNo.toLowerCase().includes(qLower) ||
+            q.itemsJson.toLowerCase().includes(qLower))
+      ),
+    [quotations, statusFilter, qLower]
+  );
+
+  const filteredOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          (statusFilter === 'ALL' || o.status === statusFilter) &&
+          (!qLower ||
+            o.docNo.toLowerCase().includes(qLower) ||
+            o.customerName.toLowerCase().includes(qLower) ||
+            o.refNo.toLowerCase().includes(qLower) ||
+            o.itemsJson.toLowerCase().includes(qLower))
+      ),
+    [orders, statusFilter, qLower]
+  );
+
+  const filteredPackings = useMemo(
+    () =>
+      packings.filter(
+        (p) =>
+          (statusFilter === 'ALL' || p.status === statusFilter) &&
+          (!qLower ||
+            p.dispatchNo.toLowerCase().includes(qLower) ||
+            (p.productName || '').toLowerCase().includes(qLower) ||
+            p.customerName.toLowerCase().includes(qLower) ||
+            p.soNo.toLowerCase().includes(qLower))
+      ),
+    [packings, statusFilter, qLower]
+  );
+
+  const filteredChallans = useMemo(
+    () =>
+      challans.filter(
+        (c) =>
+          (statusFilter === 'ALL' || c.status === statusFilter) &&
+          (!qLower ||
+            c.dispatchNo.toLowerCase().includes(qLower) ||
+            c.customerName.toLowerCase().includes(qLower) ||
+            c.soNo.toLowerCase().includes(qLower) ||
+            (c.poNo || '').toLowerCase().includes(qLower) ||
+            c.transportName.toLowerCase().includes(qLower))
+      ),
+    [challans, statusFilter, qLower]
+  );
+
+  const filteredMonitor = useMemo(
+    () =>
+      monitorLines.filter((m) => {
+        if (overdueOnly && !(m.dueDays !== null && m.dueDays < 0 && m.pendingQty > 0)) return false;
+        if (!qLower) return true;
+        return (
+          m.order.docNo.toLowerCase().includes(qLower) ||
+          m.order.customerName.toLowerCase().includes(qLower) ||
+          m.order.refNo.toLowerCase().includes(qLower) ||
+          m.line.itemName.toLowerCase().includes(qLower)
+        );
+      }),
+    [monitorLines, overdueOnly, qLower]
+  );
+
+  const openOrderValue = useMemo(
+    () => orders.filter((o) => o.status !== 'COMPLETED' && o.status !== 'SHORT_CLOSED').reduce((s, o) => s + (o.netAmount || 0), 0),
+    [orders]
+  );
+  const overdueCount = useMemo(
+    () => monitorLines.filter((m) => m.dueDays !== null && m.dueDays < 0 && m.pendingQty > 0).length,
+    [monitorLines]
+  );
+
+  const switchTab = (tab: SalesTab) => {
+    setActiveTab(tab);
+    setStatusFilter('ALL');
+  };
+
+  const handleSaveSalesDoc = async (
+    payload: Omit<SalesDocRecord, 'id' | 'memberUids' | 'createdBy' | 'createdAtMillis' | 'updatedAtMillis'>,
+    existingId: string | null
+  ) => {
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.SALES_DOCS,
+      existingId,
+      payload,
+      `Sales ${payload.docType}`,
+      payload.docNo
+    );
+    notify(`Saved ${payload.docNo}`, 'success');
+  };
+
+  const handleQuickStatusUpdate = async (doc: SalesDocRecord, nextStatus: SalesDocRecord['status'], label: string) => {
+    const { id, ...rest } = doc;
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.SALES_DOCS,
+      id,
+      { ...rest, status: nextStatus },
+      label,
+      doc.docNo
+    );
+    notify(`${doc.docNo} marked ${nextStatus.replace(/_/g, ' ')}`, 'success');
+  };
+
+  const handleReviseQuotation = (q: SalesDocRecord) => {
+    setEditingDoc({
+      ...q,
+      id: '',
+      revNo: nextRevisionNo(q.revNo),
+      docDate: todayIsoDate(),
+      status: 'PENDING',
+    });
+    setDocModalMode('QUOTATION');
+  };
+
+  const handleConvertEnquiryToQuotation = async (enq: SalesDocRecord) => {
+    const nextNo = nextSalesDocNo('SQ', fyShort, allSalesDocs);
+    setEditingDoc({
+      ...enq,
+      id: '',
+      docType: 'QUOTATION',
+      docNo: nextNo,
+      docDate: todayIsoDate(),
+      sourceDocId: enq.id,
+      sourceDocNo: enq.docNo,
+      revNo: '00',
+      status: 'PENDING',
+    });
+    setDocModalMode('QUOTATION');
+  };
+
+  const handleConvertQuotationToOrder = (q: SalesDocRecord) => {
+    const nextNo = nextSalesDocNo('SO', fyShort, allSalesDocs);
+    setEditingDoc({
+      ...q,
+      id: '',
+      docType: 'SALES_ORDER',
+      docNo: nextNo,
+      docDate: todayIsoDate(),
+      sourceDocId: q.id,
+      sourceDocNo: q.docNo,
+      status: 'PENDING',
+    });
+    setDocModalMode('SALES_ORDER');
+  };
+
+  const handlePlanPrcFromMonitor = async (m: OrderMonitorLine) => {
+    const qtyToBuild = Math.max(1, m.pendingQty - m.stockQty - m.wipQty);
+    const nextSeq = prcs.length + 1;
+    const prcNo = `PRC/${fyShort}/${String(nextSeq).padStart(3, '0')}`;
+    const matchedItem = items.find((i) => i.itemName.toLowerCase() === m.line.itemName.toLowerCase());
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.PRCS,
+      null,
+      {
+        prcNo,
+        prcDate: todayIsoDate(),
+        targetDate: m.effectiveDeliveryDate || todayIsoDate(),
+        customerName: m.order.customerName,
+        soNo: m.order.docNo,
+        custPoNo: m.order.refNo || '',
+        productName: m.line.itemName,
+        valveCategory: matchedItem?.category?.toLowerCase().includes('cast') ? 'CAST' : 'FORGED',
+        mfgRoute: 'REGULAR',
+        qty: qtyToBuild,
+        completedQty: 0,
+        rejectedQty: 0,
+        currentStage: 'Cutting',
+        batchNo: `B-${prcNo.split('/').pop()}`,
+        heatNo: '',
+        orderValueInr: qtyToBuild * (m.line.price || matchedItem?.price || 0),
+        status: 'PLANNING',
+        instruction: `Planned directly from Sales Order ${m.order.docNo}`,
+      },
+      'Plan PRC from Sales Order',
+      prcNo
+    );
+    notify(`Created Production PRC ${prcNo} for ${m.line.itemName} (Qty ${qtyToBuild})`, 'success');
+  };
+
+  const handleRaisePurchaseIndent = async (m: OrderMonitorLine) => {
+    const shortQty = Math.max(1, m.pendingQty - m.stockQty - m.wipQty);
+    const nextSeq = purchaseDocs.filter((p) => p.docType === 'INDENT').length + 1;
+    const docNo = `PI/${fyShort}/${String(nextSeq).padStart(3, '0')}`;
+    const matchedItem = items.find((i) => i.itemName.toLowerCase() === m.line.itemName.toLowerCase());
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+      null,
+      {
+        docType: 'INDENT',
+        docNo,
+        docDate: todayIsoDate(),
+        deliveryDate: m.effectiveDeliveryDate || todayIsoDate(),
+        partyName: m.order.customerName,
+        itemName: m.line.itemName,
+        materialGrade: m.line.materialGrade || matchedItem?.materialGrade || '',
+        uom: m.line.uom || matchedItem?.uom || 'NOS',
+        orderQty: shortQty,
+        receivedQty: 0,
+        rate: matchedItem?.price || 0,
+        gstPercent: m.line.gstPercent || 18,
+        netAmount: shortQty * (matchedItem?.price || 0),
+        status: 'PENDING',
+        refNo: m.order.docNo,
+        remark: `Auto-raised from Sales Order ${m.order.docNo} shortage`,
+      },
+      'Raise Purchase Indent from Sales',
+      docNo
+    );
+    notify(`Raised Purchase Indent ${docNo} for ${m.line.itemName} (Qty ${shortQty})`, 'success');
+  };
+
+  const handleSavePacking = async (
+    payload: Omit<DispatchRecord, 'id' | 'memberUids' | 'createdBy'>,
+    existingId: string | null
+  ) => {
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.DISPATCHES,
+      existingId,
+      payload,
+      'Sales Packing',
+      payload.dispatchNo
+    );
+    notify(`Saved Packing ${payload.dispatchNo}`, 'success');
+  };
+
+  const handleSaveChallan = async (
+    payload: Omit<DispatchRecord, 'id' | 'memberUids' | 'createdBy'>,
+    existingId: string | null,
+    syncStockAndOrder: boolean
+  ) => {
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.DISPATCHES,
+      existingId,
+      payload,
+      'Delivery Challan',
+      payload.dispatchNo
+    );
+
+    if (syncStockAndOrder) {
+      // 1. Deduct Finish Goods stock in Item Master
+      const dcLines = parseSalesLines(payload.itemsJson);
+      for (const line of dcLines) {
+        const matched = items.find(
+          (i) => (line.itemId && i.id === line.itemId) || i.itemName.toLowerCase() === line.itemName.toLowerCase()
+        );
+        if (matched && line.qty > 0) {
+          const { id: itemId, ...restItem } = matched;
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.ITEMS,
+            itemId,
+            { ...restItem, stockQty: Math.max(0, (matched.stockQty || 0) - line.qty) },
+            'DC Stock Deduction',
+            matched.itemName
+          );
+        }
+      }
+
+      // 2. Auto-complete linked Sales Order if all ordered qty is dispatched
+      if (payload.soNo) {
+        const linkedSo = orders.find((o) => o.docNo.toLowerCase() === payload.soNo.toLowerCase());
+        if (linkedSo && linkedSo.status !== 'COMPLETED' && linkedSo.status !== 'SHORT_CLOSED') {
+          const soLines = parseSalesLines(linkedSo.itemsJson);
+          const totalOrdered = soLines.reduce((s, l) => s + (l.qty || 0), 0);
+          const prevDispatched = challans
+            .filter((c) => c.soNo.toLowerCase() === linkedSo.docNo.toLowerCase())
+            .reduce((s, c) => s + (c.totalQty || 0), 0);
+          if (totalOrdered > 0 && prevDispatched + (payload.totalQty || 0) >= totalOrdered) {
+            const { id: soId, ...restSo } = linkedSo;
+            await saveRecord(
+              FIRESTORE_COLLECTIONS.SALES_DOCS,
+              soId,
+              { ...restSo, status: 'COMPLETED' },
+              'Auto-Complete Sales Order',
+              linkedSo.docNo
+            );
+          }
+        }
+      }
+    }
+
+    notify(`Saved Delivery Challan ${payload.dispatchNo}`, 'success');
+  };
+
+  const handleExportCurrentTab = () => {
+    if (activeTab === 'ENQUIRY') {
+      exportRowsToCsv(
+        'GVPL_Sales_Enquiries',
+        ['Enq No', 'Date', 'Customer', 'Items', 'Feasibility', 'Status'],
+        filteredEnquiries.map((e) => [
+          e.docNo,
+          e.docDate,
+          e.customerName,
+          parseSalesLines(e.itemsJson).map((l) => `${l.itemName} (${l.qty})`).join('; '),
+          e.feasibleStatus,
+          e.status,
+        ])
+      );
+    } else if (activeTab === 'QUOTATION') {
+      exportRowsToCsv(
+        'GVPL_Sales_Quotations',
+        ['Quo No', 'Rev', 'Date', 'Customer', 'GSTIN', 'Currency', 'Net Amount', 'Status'],
+        filteredQuotations.map((q) => [q.docNo, q.revNo, q.docDate, q.customerName, q.customerGstin, q.currency, q.netAmount, q.status])
+      );
+    } else if (activeTab === 'ORDER') {
+      exportRowsToCsv(
+        'GVPL_Sales_Orders',
+        ['SO No', 'Date', 'Customer', 'Cust PO', 'Delivery Date', 'GST Type', 'Net Amount', 'Status'],
+        filteredOrders.map((o) => [o.docNo, o.docDate, o.customerName, o.refNo, o.deliveryDate, o.gstType, o.netAmount, o.status])
+      );
+    } else if (activeTab === 'PACKING') {
+      exportRowsToCsv(
+        'GVPL_Sales_Packing',
+        ['Packing No', 'Date', 'SO No', 'Product', 'Standard', 'Qty/Box', 'Boxes', 'Total Qty', 'Status'],
+        filteredPackings.map((p) => [p.dispatchNo, p.dispatchDate, p.soNo, p.productName || '', p.packingStandard || '', p.qtyPerBox || 0, p.boxCount, p.totalQty, p.status])
+      );
+    } else if (activeTab === 'CHALLAN') {
+      exportRowsToCsv(
+        'GVPL_Delivery_Challans',
+        ['DC No', 'Date', 'SO No', 'Customer', 'PO No', 'Transport', 'Vehicle', 'Total Qty', 'Status'],
+        filteredChallans.map((c) => [c.dispatchNo, c.dispatchDate, c.soNo, c.customerName, c.poNo || '', c.transportName, c.vehicleNo, c.totalQty, c.status])
+      );
+    } else {
+      exportRowsToCsv(
+        'GVPL_Order_Monitoring',
+        ['SO No', 'Date', 'Customer', 'Cust PO', 'Finish Goods', 'Stock', 'Order Qty', 'WIP Qty', 'Dispatched', 'Pending', 'Delivery Date', 'Due Days'],
+        filteredMonitor.map((m) => [
+          m.order.docNo,
+          m.order.docDate,
+          m.order.customerName,
+          m.order.refNo,
+          m.line.itemName,
+          m.stockQty,
+          m.orderQty,
+          m.wipQty,
+          m.dispatchQty,
+          m.pendingQty,
+          m.effectiveDeliveryDate,
+          m.dueDays ?? '',
+        ])
+      );
+    }
+    notify('Exported CSV register', 'success');
+  };
+
+  const primaryAddAction = () => {
+    if (activeTab === 'ENQUIRY') {
+      setEditingDoc(null);
+      setDocModalMode('ENQUIRY');
+    } else if (activeTab === 'QUOTATION') {
+      setEditingDoc(null);
+      setDocModalMode('QUOTATION');
+    } else if (activeTab === 'ORDER' || activeTab === 'MONITOR') {
+      setEditingDoc(null);
+      setDocModalMode('SALES_ORDER');
+    } else if (activeTab === 'PACKING') {
+      setEditingPacking(null);
+      setPackingModalOpen(true);
+    } else if (activeTab === 'CHALLAN') {
+      setEditingChallan(null);
+      setChallanModalOpen(true);
+    }
+  };
+
+  const tabs: { key: SalesTab; label: string; count: number; icon: React.ReactNode }[] = [
+    { key: 'ENQUIRY', label: 'Sales Enquiry', count: enquiries.length, icon: <ClipboardList className="w-3.5 h-3.5" /> },
+    { key: 'QUOTATION', label: 'Sales Quotation', count: quotations.length, icon: <FileText className="w-3.5 h-3.5" /> },
+    { key: 'ORDER', label: 'Sales Order', count: orders.length, icon: <ShoppingCart className="w-3.5 h-3.5" /> },
+    { key: 'PACKING', label: 'Packing', count: packings.length, icon: <Box className="w-3.5 h-3.5" /> },
+    { key: 'CHALLAN', label: 'Delivery Challan', count: challans.length, icon: <Truck className="w-3.5 h-3.5" /> },
+    { key: 'MONITOR', label: 'Order Monitoring', count: monitorLines.length, icon: <BarChart3 className="w-3.5 h-3.5" /> },
+  ];
+
+  const subStatuses: { value: string; label: string }[] =
+    activeTab === 'ENQUIRY'
+      ? [
+          { value: 'ALL', label: 'All' },
+          { value: 'PENDING', label: 'Pending' },
+          { value: 'COMPLETED', label: 'Completed' },
+          { value: 'REGRETTED', label: 'Regretted' },
+        ]
+      : activeTab === 'QUOTATION'
+        ? [
+            { value: 'ALL', label: 'All' },
+            { value: 'PENDING', label: 'Pending' },
+            { value: 'APPROVED', label: 'Approved' },
+            { value: 'COMPLETED', label: 'Completed' },
+            { value: 'CANCELLED', label: 'Cancelled' },
+          ]
+        : activeTab === 'ORDER'
+          ? [
+              { value: 'ALL', label: 'All' },
+              { value: 'PENDING', label: 'Pending' },
+              { value: 'APPROVED', label: 'Approved' },
+              { value: 'COMPLETED', label: 'Completed' },
+              { value: 'SHORT_CLOSED', label: 'Short Closed' },
+            ]
+          : activeTab === 'PACKING'
+            ? [
+                { value: 'ALL', label: 'All' },
+                { value: 'PACKED', label: 'Packed' },
+                { value: 'COMPLETED', label: 'Completed' },
+              ]
+            : activeTab === 'CHALLAN'
+              ? [
+                  { value: 'ALL', label: 'All' },
+                  { value: 'DISPATCHED', label: 'Dispatched' },
+                  { value: 'READY', label: 'Ready' },
+                  { value: 'COMPLETED', label: 'Completed' },
+                ]
+              : [];
+
+  return (
+    <div className="space-y-4">
+      {/* KPI Overview */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <KpiCard
+          title="Open Enquiries & Quotations"
+          value={`${enquiries.filter((e) => e.status === 'PENDING').length} / ${quotations.filter((q) => q.status === 'PENDING').length}`}
+          subtitle="Pending feasibility & customer approval"
+          icon={<FileText className="w-4 h-4" />}
+          onClick={() => switchTab('QUOTATION')}
+        />
+        <KpiCard
+          title="Active Sales Order Book"
+          value={`INR ${(openOrderValue / 100000).toFixed(2)}L`}
+          subtitle={`${orders.filter((o) => o.status !== 'COMPLETED' && o.status !== 'SHORT_CLOSED').length} open orders in FY ${fyShort}`}
+          icon={<ShoppingCart className="w-4 h-4" />}
+          onClick={() => switchTab('ORDER')}
+        />
+        <KpiCard
+          title="Overdue Order Lines"
+          value={overdueCount}
+          subtitle="Past target delivery with pending qty"
+          icon={<BarChart3 className="w-4 h-4" />}
+          onClick={() => {
+            switchTab('MONITOR');
+            setOverdueOnly(true);
+          }}
+        />
+        <KpiCard
+          title="Packings & Delivery Challans"
+          value={`${packings.length} / ${challans.length}`}
+          subtitle="Live FG stock & order fulfillment synced"
+          icon={<Truck className="w-4 h-4" />}
+          onClick={() => switchTab('CHALLAN')}
+        />
+      </div>
+
+      {/* Main Module Navigation Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--gvpl-border)] pb-2.5">
+        {tabs.map((t) => {
+          const active = activeTab === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => switchTab(t.key)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition border ${
+                active
+                  ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)] shadow-sm'
+                  : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)] hover:text-[var(--gvpl-text)]'
+              }`}
+            >
+              {t.icon}
+              <span>{t.label}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                  active ? 'bg-white/20 text-white' : 'bg-[var(--gvpl-header)] text-[var(--gvpl-text-meta)]'
+                }`}
+              >
+                {t.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Toolbar: Status Sub-Tabs + Search + Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {subStatuses.map((s) => (
+            <button
+              key={s.value}
+              type="button"
+              onClick={() => setStatusFilter(s.value)}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition ${
+                statusFilter === s.value
+                  ? 'bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] border-[var(--gvpl-accent)]'
+                  : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
+          {activeTab === 'MONITOR' && (
+            <button
+              type="button"
+              onClick={() => setOverdueOnly((v) => !v)}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition ${
+                overdueOnly
+                  ? 'bg-rose-600 text-white border-rose-600'
+                  : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+              }`}
+            >
+              {overdueOnly ? 'Showing Overdue Only' : 'Filter Overdue Only'}
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--gvpl-text-meta)]" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search doc no, customer, item..."
+              className="pl-8 pr-3 py-1.5 w-56 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs text-[var(--gvpl-text)]"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleExportCurrentTab}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:bg-[var(--gvpl-header)]"
+          >
+            <Download className="w-3.5 h-3.5" /> CSV
+          </button>
+          {activeTab === 'MONITOR' && (
+            <button
+              type="button"
+              onClick={() => openOfficialOrderMonitoringPrint(filteredMonitor, fyShort, companyInfo)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:bg-[var(--gvpl-header)]"
+            >
+              <Printer className="w-3.5 h-3.5" /> Print Register
+            </button>
+          )}
+          {canWrite && (
+            <button
+              type="button"
+              onClick={primaryAddAction}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold bg-[var(--gvpl-accent)] text-white hover:opacity-95"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {activeTab === 'ENQUIRY'
+                ? 'New Enquiry'
+                : activeTab === 'QUOTATION'
+                  ? 'New Quotation'
+                  : activeTab === 'PACKING'
+                    ? 'New Packing'
+                    : activeTab === 'CHALLAN'
+                      ? 'New Delivery Challan'
+                      : 'New Sales Order'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* TAB 1: SALES ENQUIRY */}
+      {activeTab === 'ENQUIRY' && (
+        <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
+              <tr>
+                <th className="px-3 py-2.5 text-left">Enquiry No.</th>
+                <th className="px-3 py-2.5 text-left">Date</th>
+                <th className="px-3 py-2.5 text-left">Customer</th>
+                <th className="px-3 py-2.5 text-left">Finish Goods &amp; MOQ</th>
+                <th className="px-3 py-2.5 text-center">Feasibility</th>
+                <th className="px-3 py-2.5 text-center">Status</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--gvpl-border)]">
+              {filteredEnquiries.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-[var(--gvpl-text-meta)]">
+                    No Sales Enquiries found. Click "+ New Enquiry" to log a customer RFQ.
+                  </td>
+                </tr>
+              ) : (
+                filteredEnquiries.map((e) => {
+                  const lines = parseSalesLines(e.itemsJson);
+                  return (
+                    <tr key={e.id} className="hover:bg-[var(--gvpl-header)]/50">
+                      <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{e.docNo}</td>
+                      <td className="px-3 py-2.5 font-mono">{e.docDate}</td>
+                      <td className="px-3 py-2.5 font-semibold">{e.customerName}</td>
+                      <td className="px-3 py-2.5">
+                        {lines.slice(0, 2).map((l, i) => (
+                          <div key={i} className="truncate max-w-xs">
+                            {l.itemName} <span className="font-mono text-[var(--gvpl-text-meta)]">({l.qty} {l.uom})</span>
+                          </div>
+                        ))}
+                        {lines.length > 2 && <span className="text-[11px] text-[var(--gvpl-accent)]">+{lines.length - 2} more</span>}
+                      </td>
+                      <td className="px-3 py-2.5 text-center"><StatusBadge label={e.feasibleStatus} /></td>
+                      <td className="px-3 py-2.5 text-center"><StatusBadge label={e.status} /></td>
+                      <td className="px-3 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {canWrite && (
+                            <button
+                              type="button"
+                              onClick={() => handleConvertEnquiryToQuotation(e)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+                              title="Convert Enquiry to Sales Quotation"
+                            >
+                              Quote <ArrowRight className="w-3 h-3" />
+                            </button>
+                          )}
+                          {canModify && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDoc(e);
+                                setDocModalMode('ENQUIRY');
+                              }}
+                              className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => deleteRecord(FIRESTORE_COLLECTIONS.SALES_DOCS, e.id, 'Sales Enquiry', e.docNo)}
+                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 2: SALES QUOTATION */}
+      {activeTab === 'QUOTATION' && (
+        <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
+              <tr>
+                <th className="px-3 py-2.5 text-left">Quotation No.</th>
+                <th className="px-3 py-2.5 text-center">Rev.</th>
+                <th className="px-3 py-2.5 text-left">Date</th>
+                <th className="px-3 py-2.5 text-left">Customer</th>
+                <th className="px-3 py-2.5 text-left">Items</th>
+                <th className="px-3 py-2.5 text-right">Net Amount</th>
+                <th className="px-3 py-2.5 text-center">Status</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--gvpl-border)]">
+              {filteredQuotations.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-10 text-center text-[var(--gvpl-text-meta)]">
+                    No Sales Quotations found. Create a new quotation or convert an enquiry.
+                  </td>
+                </tr>
+              ) : (
+                filteredQuotations.map((q) => {
+                  const lines = parseSalesLines(q.itemsJson);
+                  const customer = parties.find((p) => p.companyName.toLowerCase() === q.customerName.toLowerCase()) || null;
+                  return (
+                    <tr key={q.id} className="hover:bg-[var(--gvpl-header)]/50">
+                      <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{q.docNo}</td>
+                      <td className="px-3 py-2.5 text-center font-mono">{q.revNo || '00'}</td>
+                      <td className="px-3 py-2.5 font-mono">{q.docDate}</td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-semibold">{q.customerName}</div>
+                        {q.customerGstin && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{q.customerGstin}</div>}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {lines[0]?.itemName || '-'} {lines.length > 1 ? `(+${lines.length - 1})` : ''}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-bold">
+                        {q.currency} {Number(q.netAmount || 0).toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2.5 text-center"><StatusBadge label={q.status} /></td>
+                      <td className="px-3 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {canModify && q.status === 'PENDING' && (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickStatusUpdate(q, 'APPROVED', 'Approve Quotation')}
+                              className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                              title="Approve Quotation"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canWrite && (
+                            <button
+                              type="button"
+                              onClick={() => handleReviseQuotation(q)}
+                              className="p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                              title="Create Next Revision"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canWrite && q.status !== 'CANCELLED' && (
+                            <button
+                              type="button"
+                              onClick={() => handleConvertQuotationToOrder(q)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
+                              title="Convert to Sales Order"
+                            >
+                              SO <ArrowRight className="w-3 h-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openOfficialSalesQuotationPrint(q, companyInfo, customer)}
+                            className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
+                            title="Print Official GVPL Quotation PDF"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          {canModify && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDoc(q);
+                                setDocModalMode('QUOTATION');
+                              }}
+                              className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => deleteRecord(FIRESTORE_COLLECTIONS.SALES_DOCS, q.id, 'Sales Quotation', q.docNo)}
+                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 3: SALES ORDER */}
+      {activeTab === 'ORDER' && (
+        <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
+              <tr>
+                <th className="px-3 py-2.5 text-left">SO No.</th>
+                <th className="px-3 py-2.5 text-left">Date</th>
+                <th className="px-3 py-2.5 text-left">Customer &amp; PO</th>
+                <th className="px-3 py-2.5 text-left">Items</th>
+                <th className="px-3 py-2.5 text-center">Delivery</th>
+                <th className="px-3 py-2.5 text-right">Net Value</th>
+                <th className="px-3 py-2.5 text-center">Status</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--gvpl-border)]">
+              {filteredOrders.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-10 text-center text-[var(--gvpl-text-meta)]">
+                    No Sales Orders found. Click "+ New Sales Order" or import an approved Quotation.
+                  </td>
+                </tr>
+              ) : (
+                filteredOrders.map((o) => {
+                  const lines = parseSalesLines(o.itemsJson);
+                  const customer = parties.find((p) => p.companyName.toLowerCase() === o.customerName.toLowerCase()) || null;
+                  return (
+                    <tr key={o.id} className="hover:bg-[var(--gvpl-header)]/50">
+                      <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{o.docNo}</td>
+                      <td className="px-3 py-2.5 font-mono">{o.docDate}</td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-semibold">{o.customerName}</div>
+                        <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">
+                          PO: {o.refNo || '-'} {o.refDate ? `(${o.refDate})` : ''}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {lines[0]?.itemName || '-'} {lines.length > 1 ? `(+${lines.length - 1})` : ''}
+                      </td>
+                      <td className="px-3 py-2.5 text-center font-mono">{o.deliveryDate || '-'}</td>
+                      <td className="px-3 py-2.5 text-right font-mono font-bold">
+                        {o.currency} {Number(o.netAmount || 0).toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2.5 text-center"><StatusBadge label={o.status} /></td>
+                      <td className="px-3 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {canModify && o.status === 'PENDING' && (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickStatusUpdate(o, 'APPROVED', 'Approve Sales Order')}
+                              className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                              title="Approve Sales Order"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canModify && o.status !== 'COMPLETED' && o.status !== 'SHORT_CLOSED' && (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickStatusUpdate(o, 'SHORT_CLOSED', 'Short Close Order')}
+                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              title="Short Close Order"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openOfficialSalesOrderPrint(o, companyInfo, customer)}
+                            className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
+                            title="Print Official GVPL Sales Order PDF"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          {canModify && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDoc(o);
+                                setDocModalMode('SALES_ORDER');
+                              }}
+                              className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => deleteRecord(FIRESTORE_COLLECTIONS.SALES_DOCS, o.id, 'Sales Order', o.docNo)}
+                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 4: PACKING */}
+      {activeTab === 'PACKING' && (
+        <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
+              <tr>
+                <th className="px-3 py-2.5 text-left">Packing No.</th>
+                <th className="px-3 py-2.5 text-left">Date</th>
+                <th className="px-3 py-2.5 text-left">SO / Customer</th>
+                <th className="px-3 py-2.5 text-left">Finish Goods</th>
+                <th className="px-3 py-2.5 text-left">Standard</th>
+                <th className="px-3 py-2.5 text-right">Qty/Box × Boxes</th>
+                <th className="px-3 py-2.5 text-right">Total Qty</th>
+                <th className="px-3 py-2.5 text-center">Status</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--gvpl-border)]">
+              {filteredPackings.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="px-4 py-10 text-center text-[var(--gvpl-text-meta)]">
+                    No Packing entries yet. Click "+ New Packing" to pack Finish Goods from live batch stock.
+                  </td>
+                </tr>
+              ) : (
+                filteredPackings.map((p) => (
+                  <tr key={p.id} className="hover:bg-[var(--gvpl-header)]/50">
+                    <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{p.dispatchNo}</td>
+                    <td className="px-3 py-2.5 font-mono">{p.dispatchDate}</td>
+                    <td className="px-3 py-2.5">
+                      <div className="font-semibold">{p.customerName}</div>
+                      {p.soNo && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{p.soNo}</div>}
+                    </td>
+                    <td className="px-3 py-2.5 font-medium">{p.productName || p.packingMaterial || '-'}</td>
+                    <td className="px-3 py-2.5">{p.packingStandard || '-'}</td>
+                    <td className="px-3 py-2.5 text-right font-mono">
+                      {p.qtyPerBox || '-'} × {p.boxCount}
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono font-bold">{Number(p.totalQty || 0).toFixed(2)}</td>
+                    <td className="px-3 py-2.5 text-center"><StatusBadge label={p.status} /></td>
+                    <td className="px-3 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        {canModify && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingPacking(p);
+                              setPackingModalOpen(true);
+                            }}
+                            className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, p.id, 'Sales Packing', p.dispatchNo)}
+                            className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 5: DELIVERY CHALLAN */}
+      {activeTab === 'CHALLAN' && (
+        <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
+              <tr>
+                <th className="px-3 py-2.5 text-left">DC No.</th>
+                <th className="px-3 py-2.5 text-left">Date</th>
+                <th className="px-3 py-2.5 text-left">Customer &amp; SO</th>
+                <th className="px-3 py-2.5 text-left">PO No.</th>
+                <th className="px-3 py-2.5 text-left">Transport / Vehicle</th>
+                <th className="px-3 py-2.5 text-right">Dispatched Qty</th>
+                <th className="px-3 py-2.5 text-center">Status</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--gvpl-border)]">
+              {filteredChallans.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-10 text-center text-[var(--gvpl-text-meta)]">
+                    No Delivery Challans found. Click "+ New Delivery Challan" and import a Sales Order.
+                  </td>
+                </tr>
+              ) : (
+                filteredChallans.map((c) => {
+                  const customer = parties.find((p) => p.companyName.toLowerCase() === c.customerName.toLowerCase()) || null;
+                  return (
+                    <tr key={c.id} className="hover:bg-[var(--gvpl-header)]/50">
+                      <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{c.dispatchNo}</td>
+                      <td className="px-3 py-2.5 font-mono">{c.dispatchDate}</td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-semibold">{c.customerName}</div>
+                        {c.soNo && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">SO: {c.soNo}</div>}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono">{c.poNo || '-'}</td>
+                      <td className="px-3 py-2.5">
+                        <div>{c.transportName || '-'}</div>
+                        {c.vehicleNo && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{c.vehicleNo}</div>}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-bold">{Number(c.totalQty || 0).toFixed(2)}</td>
+                      <td className="px-3 py-2.5 text-center"><StatusBadge label={c.status} /></td>
+                      <td className="px-3 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openOfficialDeliveryChallanPrint(c, companyInfo, customer)}
+                            className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
+                            title="Print Official Delivery Challan PDF"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          {canModify && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingChallan(c);
+                                setChallanModalOpen(true);
+                              }}
+                              className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, c.id, 'Delivery Challan', c.dispatchNo)}
+                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 6: ORDER MONITORING REPORT */}
+      {activeTab === 'MONITOR' && (
+        <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
+              <tr>
+                <th className="px-2.5 py-2.5 text-left">SO No.</th>
+                <th className="px-2.5 py-2.5 text-left">Customer</th>
+                <th className="px-2.5 py-2.5 text-left">Finish Goods</th>
+                <th className="px-2.5 py-2.5 text-right">Stock</th>
+                <th className="px-2.5 py-2.5 text-right">Order</th>
+                <th className="px-2.5 py-2.5 text-right">WIP</th>
+                <th className="px-2.5 py-2.5 text-right">Dispatch</th>
+                <th className="px-2.5 py-2.5 text-right">Pending</th>
+                <th className="px-2.5 py-2.5 text-center">Due</th>
+                <th className="px-2.5 py-2.5 text-right">Quick Sync Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--gvpl-border)]">
+              {filteredMonitor.length === 0 ? (
+                <tr>
+                  <td colSpan={10} className="px-4 py-10 text-center text-[var(--gvpl-text-meta)]">
+                    No Sales Order lines match this filter.
+                  </td>
+                </tr>
+              ) : (
+                filteredMonitor.map((m) => {
+                  const isShort = m.pendingQty > m.stockQty + m.wipQty;
+                  const isOverdue = m.dueDays !== null && m.dueDays < 0 && m.pendingQty > 0;
+                  return (
+                    <tr key={`${m.order.id}-${m.lineIndex}`} className="hover:bg-[var(--gvpl-header)]/50">
+                      <td className="px-2.5 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{m.order.docNo}</td>
+                      <td className="px-2.5 py-2.5">
+                        <div className="font-semibold">{m.order.customerName}</div>
+                        <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{m.order.refNo || '-'}</div>
+                      </td>
+                      <td className="px-2.5 py-2.5 font-medium">{m.line.itemName}</td>
+                      <td className="px-2.5 py-2.5 text-right font-mono">{m.stockQty.toFixed(1)}</td>
+                      <td className="px-2.5 py-2.5 text-right font-mono font-bold">{m.orderQty.toFixed(1)}</td>
+                      <td className="px-2.5 py-2.5 text-right font-mono text-blue-600">{m.wipQty.toFixed(1)}</td>
+                      <td className="px-2.5 py-2.5 text-right font-mono text-emerald-600">{m.dispatchQty.toFixed(1)}</td>
+                      <td className={`px-2.5 py-2.5 text-right font-mono font-bold ${m.pendingQty > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                        {m.pendingQty.toFixed(1)}
+                      </td>
+                      <td className="px-2.5 py-2.5 text-center">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded font-mono text-[11px] font-bold ${
+                            isOverdue
+                              ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                              : 'bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)]'
+                          }`}
+                        >
+                          {m.dueDays === null ? '-' : `${m.dueDays}d`}
+                        </span>
+                      </td>
+                      <td className="px-2.5 py-2.5 text-right">
+                        {m.pendingQty > 0 && canWrite && (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handlePlanPrcFromMonitor(m)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+                              title="Create Production PRC for pending qty"
+                            >
+                              <Factory className="w-3 h-3" /> Plan PRC
+                            </button>
+                            {isShort && (
+                              <button
+                                type="button"
+                                onClick={() => handleRaisePurchaseIndent(m)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300"
+                                title="Raise Purchase Indent for shortage"
+                              >
+                                Indent
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* MODALS */}
+      <SalesDocumentModal
+        open={docModalMode !== null}
+        mode={docModalMode || 'ENQUIRY'}
+        initial={editingDoc}
+        defaultDocNo={
+          docModalMode === 'QUOTATION'
+            ? nextSalesDocNo('SQ', fyShort, allSalesDocs)
+            : docModalMode === 'SALES_ORDER'
+              ? nextSalesDocNo('SO', fyShort, allSalesDocs)
+              : nextSalesDocNo('SE', fyShort, allSalesDocs)
+        }
+        approvedQuotations={quotations.filter((q) => q.status === 'APPROVED' || q.status === 'PENDING')}
+        onClose={() => {
+          setDocModalMode(null);
+          setEditingDoc(null);
+        }}
+        onSave={handleSaveSalesDoc}
+      />
+
+      <SalesPackingModal
+        open={packingModalOpen}
+        initial={editingPacking}
+        defaultNo={nextDispatchDocNo('PP', fyShort, dispatches)}
+        salesOrders={orders.filter((o) => o.status !== 'SHORT_CLOSED')}
+        onClose={() => {
+          setPackingModalOpen(false);
+          setEditingPacking(null);
+        }}
+        onSave={handleSavePacking}
+      />
+
+      <DeliveryChallanModal
+        open={challanModalOpen}
+        initial={editingChallan}
+        defaultNo={nextDispatchDocNo('DC', fyShort, dispatches)}
+        salesOrders={orders.filter((o) => o.status !== 'COMPLETED' && o.status !== 'SHORT_CLOSED')}
+        onClose={() => {
+          setChallanModalOpen(false);
+          setEditingChallan(null);
+        }}
+        onSave={handleSaveChallan}
+      />
+    </div>
+  );
+};

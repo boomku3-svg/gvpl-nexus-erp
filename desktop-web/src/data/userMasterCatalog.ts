@@ -401,7 +401,11 @@ const DESTINATION_MODULE_PREFIX: Partial<Record<ErpDestination, { prefix: string
   PRODUCTION: { prefix: 'gen:production:', legacyKey: 'Production' },
   OUTSOURCE: { prefix: 'gen:production:', legacyKey: 'Production' },
   QUALITY_NDT: { prefix: 'gen:quality:', legacyKey: 'Quality & NDT' },
+  MAINTENANCE: { prefix: 'gen:maintenance:', legacyKey: 'Maintenance' },
+  SALES: { prefix: 'gen:sales:', legacyKey: 'Packing & Dispatch' },
+  NPD: { prefix: 'gen:npd:', legacyKey: 'NPD' },
   PACKING_DISPATCH: { prefix: 'gen:sales:', legacyKey: 'Packing & Dispatch' },
+  REPORTS: { prefix: 'rpt:' },
 };
 
 export function hasPermission(
@@ -508,6 +512,7 @@ export function collectionToModuleKey(collectionName: string): string {
       return 'Maintenance';
     case 'qc_records':
       return 'Quality & NDT';
+    case 'sales_docs':
     case 'dispatches':
       return 'Packing & Dispatch';
     default:

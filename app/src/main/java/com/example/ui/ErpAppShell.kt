@@ -122,6 +122,8 @@ import com.example.ui.screens.EngineeringToolsScreen
 import com.example.ui.screens.GlobalErpSearchDialog
 import com.example.ui.screens.InAppUpdateModalDialog
 import com.example.ui.screens.ItemMasterScreen
+import com.example.ui.screens.MaintenanceSuiteScreen
+import com.example.ui.screens.NpdScreen
 import com.example.ui.screens.OperationsLogScreen
 import com.example.ui.screens.OutsourceScreen
 import com.example.ui.screens.PackingDispatchScreen
@@ -130,6 +132,8 @@ import com.example.ui.screens.ProductionScreen
 import com.example.ui.screens.PurchaseScreen
 import com.example.ui.screens.QrScannerDialog
 import com.example.ui.screens.QualityNdtScreen
+import com.example.ui.screens.ReportHubScreen
+import com.example.ui.screens.SalesSuiteScreen
 import com.example.ui.screens.SmartAlertsScreen
 import com.example.ui.screens.StoreScreen
 import com.example.ui.screens.TeamChatScreen
@@ -1101,7 +1105,11 @@ private fun AdaptiveErpShell(
                             )
                             ErpDestination.OUTSOURCE -> OutsourceScreen(viewModel)
                             ErpDestination.QUALITY_NDT -> QualityNdtScreen(viewModel)
+                            ErpDestination.MAINTENANCE -> MaintenanceSuiteScreen(viewModel)
+                            ErpDestination.SALES -> SalesSuiteScreen(viewModel)
+                            ErpDestination.NPD -> NpdScreen(viewModel)
                             ErpDestination.PACKING_DISPATCH -> PackingDispatchScreen(viewModel)
+                            ErpDestination.REPORTS -> ReportHubScreen(viewModel)
                             ErpDestination.OPERATIONS_LOG -> OperationsLogScreen(
                                 viewModel = viewModel,
                                 appSettings = appSettings,
@@ -1143,6 +1151,7 @@ private fun AdaptiveErpShell(
                         onOpenAi = { showAiAssistant = true },
                         onSwitchFy = { fy -> viewModel.updateFinancialYear(fy) },
                         onSignOut = onSignOut,
+                        canAccessDestination = { dest -> viewModel.canAccessDestination(dest) },
                         modifier = Modifier
                             .width(sidebarWidth)
                             .fillMaxHeight()
@@ -1177,6 +1186,7 @@ private fun AdaptiveErpShell(
                             },
                             onSwitchFy = { fy -> viewModel.updateFinancialYear(fy) },
                             onSignOut = onSignOut,
+                            canAccessDestination = { dest -> viewModel.canAccessDestination(dest) },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1212,7 +1222,7 @@ private fun AdaptiveErpShell(
     if (showGlobalSearch) {
         GlobalErpSearchDialog(
             viewModel = viewModel,
-            onNavigate = { dest -> viewModel.navigateTo(dest) },
+            onNavigate = { dest, subSection -> viewModel.navigateTo(dest, subSection = subSection) },
             onDismiss = { showGlobalSearch = false }
         )
     }
@@ -1255,6 +1265,7 @@ private fun ErpSidebarContent(
     onOpenAi: () -> Unit,
     onSwitchFy: (String) -> Unit,
     onSignOut: () -> Unit,
+    canAccessDestination: (ErpDestination) -> Boolean = { true },
     modifier: Modifier = Modifier
 ) {
     val t = LocalGvplTheme.current
@@ -1351,7 +1362,7 @@ private fun ErpSidebarContent(
         HorizontalDivider(color = t.border)
         Spacer(Modifier.height(4.dp))
 
-        val grouped = ErpDestination.entries.groupBy { it.group }
+        val grouped = ErpDestination.entries.filter(canAccessDestination).groupBy { it.group }
         grouped.forEach { (groupTitle, destinations) ->
             Text(
                 text = groupTitle.uppercase(),
@@ -1472,7 +1483,11 @@ private fun iconForDestination(dest: ErpDestination): ImageVector = when (dest) 
     ErpDestination.PRODUCTION -> GvplIcons.Production
     ErpDestination.OUTSOURCE -> GvplIcons.Outsource
     ErpDestination.QUALITY_NDT -> GvplIcons.QualityNdt
+    ErpDestination.MAINTENANCE -> GvplIcons.WrenchMaintenance
+    ErpDestination.SALES -> GvplIcons.SalesOrder
+    ErpDestination.NPD -> GvplIcons.NpdSpark
     ErpDestination.PACKING_DISPATCH -> GvplIcons.PackingDispatch
+    ErpDestination.REPORTS -> GvplIcons.ReportChart
     ErpDestination.OPERATIONS_LOG -> GvplIcons.AttendanceLog
     ErpDestination.ENGINEERING_TOOLS -> GvplIcons.CalculatorTools
     ErpDestination.AI_SETTINGS -> GvplIcons.AiAssistant

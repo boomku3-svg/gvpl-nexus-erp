@@ -25,16 +25,21 @@ import {
   toIsoInputDate,
   type PurchaseLineItem,
 } from '../data/purchaseCatalog';
-import { FIRESTORE_COLLECTIONS, type PurchaseDocRecord } from '../types/erp';
+import { FIRESTORE_COLLECTIONS, type IndentPrefillDraft, type PurchaseDocRecord } from '../types/erp';
+import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
+
+export type { IndentPrefillDraft };
+
+function toQuickAddItemType(label: string): 'RAW_MATERIAL' | 'SEMI_FINISH' | 'FINISH_GOODS' | 'CONSUMABLE' | 'PACKING_MATERIAL' {
+  const up = label.toUpperCase();
+  if (up.includes('FINISH') && !up.includes('SEMI')) return 'FINISH_GOODS';
+  if (up.includes('SEMI')) return 'SEMI_FINISH';
+  if (up.includes('CONSUM')) return 'CONSUMABLE';
+  if (up.includes('PACK')) return 'PACKING_MATERIAL';
+  return 'RAW_MATERIAL';
+}
 
 // ---------------- 1. PURCHASE INDENT MODAL ----------------
-export interface IndentPrefillDraft {
-  itemType?: string;
-  itemName?: string;
-  qty?: number;
-  uom?: string;
-  remark?: string;
-}
 
 export const PurchaseIndentModal: React.FC<{
   open: boolean;
@@ -42,9 +47,10 @@ export const PurchaseIndentModal: React.FC<{
   prefill?: IndentPrefillDraft | null;
   onClose: () => void;
 }> = ({ open, editing, prefill, onClose }) => {
-  const { allPurchaseDocs, items, financialYear, currentMember, user, saveRecord, navigateToMasterCreator, notify } = useErp();
+  const { allPurchaseDocs, items, financialYear, currentMember, user, saveRecord, notify } = useErp();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
 
   const [docNo, setDocNo] = useState('');
   const [docDate, setDocDate] = useState(todayIsoDate());
@@ -170,7 +176,8 @@ export const PurchaseIndentModal: React.FC<{
   };
 
   return (
-    <Modal
+    <>
+      <Modal
       open={open}
       onClose={() => !saving && onClose()}
       title={editing ? `Edit Purchase Indent — ${editing.docNo}` : 'Create Purchase Indent'}
@@ -208,17 +215,31 @@ export const PurchaseIndentModal: React.FC<{
           searchPlaceholder="Type item name, size, code, or grade..."
           allowCustom
           addNewLabel="+ Add Item to Master"
-          onAddNew={() => {
-            onClose();
-            navigateToMasterCreator('Purchase Indent Form', 'ITEM_MASTER', 'RAW_MATERIAL');
-          }}
+          onAddNew={(query) =>
+            setQuickAddTarget({
+              type: 'SUB_ITEM',
+              initialQuery: query,
+              defaultItemType: toQuickAddItemType(itemType),
+            })
+          }
         />
         <SelectField label="Unit *" value={uom} options={[...PURCHASE_UOM_OPTIONS]} onChange={setUom} />
         <Field label="Req. Qty *" value={reqQty} onChange={setReqQty} type="number" />
         <Field label="Required Delivery Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
       </div>
       <TextAreaField label="Remark" value={remark} onChange={setRemark} rows={2} />
-    </Modal>
+      </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue) => {
+          setItemName(createdValue);
+          const found = items.find((i) => i.itemName.toLowerCase() === createdValue.trim().toLowerCase());
+          if (found?.uom) setUom(found.uom);
+          setQuickAddTarget(null);
+        }}
+      />
+    </>
   );
 };
 
@@ -245,11 +266,11 @@ export const PurchaseRfqFormModal: React.FC<{
     currentMember,
     user,
     saveRecord,
-    navigateToMasterCreator,
     notify,
   } = useErp();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
 
   const [docNo, setDocNo] = useState('');
   const [docDate, setDocDate] = useState(todayIsoDate());
@@ -502,10 +523,9 @@ export const PurchaseRfqFormModal: React.FC<{
             searchPlaceholder="Search supplier name, city, GSTIN..."
             allowCustom
             addNewLabel="+ Add Supplier"
-            onAddNew={() => {
-              onClose();
-              navigateToMasterCreator('Purchase RFQ Form', 'ACCOUNT_MASTER');
-            }}
+            onAddNew={(query) =>
+              setQuickAddTarget({ type: 'CUSTOMER', initialQuery: query, defaultPartyType: 'SUPPLIER' })
+            }
           />
         </div>
 
@@ -613,11 +633,13 @@ export const PurchaseRfqFormModal: React.FC<{
             searchPlaceholder="Type item name, code, or grade..."
             allowCustom
             addNewLabel="+ Add Item to Master"
-            onAddNew={() => {
-              setItemOpen(false);
-              onClose();
-              navigateToMasterCreator('Purchase RFQ Item', 'ITEM_MASTER', 'RAW_MATERIAL');
-            }}
+            onAddNew={(query) =>
+              setQuickAddTarget({
+                type: 'SUB_ITEM',
+                initialQuery: query,
+                defaultItemType: toQuickAddItemType(lnType),
+              })
+            }
           />
           <SelectField label="Unit *" value={lnUom} options={[...PURCHASE_UOM_OPTIONS]} onChange={setLnUom} />
           <Field label="Quantity *" value={lnQty} onChange={setLnQty} type="number" />
@@ -650,6 +672,20 @@ export const PurchaseRfqFormModal: React.FC<{
       >
         <TextAreaField label="Conditions *" value={termsDraft} onChange={setTermsDraft} rows={7} />
       </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue, meta) => {
+          if (meta?.targetType === 'CUSTOMER') {
+            setSupplierName(createdValue);
+          } else if (meta?.targetType === 'SUB_ITEM') {
+            setLnName(createdValue);
+            const m = items.find((i) => i.itemName.toLowerCase() === createdValue.trim().toLowerCase());
+            if (m?.uom) setLnUom(m.uom);
+          }
+          setQuickAddTarget(null);
+        }}
+      />
     </>
   );
 };

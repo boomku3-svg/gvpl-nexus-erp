@@ -50,16 +50,33 @@ import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 
 sealed interface QuickAddTarget {
-    data class ItemCategory(val suggestedParent: String = "NA") : QuickAddTarget
-    data object ProductGroup : QuickAddTarget
-    data class SubItem(val defaultItemType: String = "SEMI_FINISH") : QuickAddTarget
-    data object Customer : QuickAddTarget
-    data object MaterialGrade : QuickAddTarget
-    data object Hsn : QuickAddTarget
-    data object Uom : QuickAddTarget
-    data object MfgStatus : QuickAddTarget
-    data object PackingType : QuickAddTarget
-    data object ScrapGroup : QuickAddTarget
+    val initialQuery: String
+
+    data class ItemCategory(
+        val suggestedParent: String = "NA",
+        override val initialQuery: String = ""
+    ) : QuickAddTarget
+
+    data class ProductGroup(override val initialQuery: String = "") : QuickAddTarget
+
+    data class SubItem(
+        val defaultItemType: String = "SEMI_FINISH",
+        override val initialQuery: String = ""
+    ) : QuickAddTarget
+
+    data class Customer(
+        val defaultPartyType: String = "CUSTOMER",
+        override val initialQuery: String = ""
+    ) : QuickAddTarget
+    data class MaterialGrade(override val initialQuery: String = "") : QuickAddTarget
+    data class Hsn(override val initialQuery: String = "") : QuickAddTarget
+    data class Uom(override val initialQuery: String = "") : QuickAddTarget
+    data class MfgStatus(override val initialQuery: String = "") : QuickAddTarget
+    data class PackingType(override val initialQuery: String = "") : QuickAddTarget
+    data class ScrapGroup(override val initialQuery: String = "") : QuickAddTarget
+    data class Machine(override val initialQuery: String = "") : QuickAddTarget
+    data class IdleReason(override val initialQuery: String = "") : QuickAddTarget
+    data class Transport(override val initialQuery: String = "") : QuickAddTarget
 }
 
 @Composable
@@ -75,11 +92,28 @@ fun QuickAddMasterDialog(
     onDismiss: () -> Unit
 ) {
     val t = LocalGvplTheme.current
-    var name by remember(target) { mutableStateOf("") }
+    val prefill = target.initialQuery.trim()
+    var name by remember(target) {
+        mutableStateOf(if (target is QuickAddTarget.Hsn) "" else prefill)
+    }
     var code by remember(target) {
         mutableStateOf(
             when (target) {
-                is QuickAddTarget.ItemCategory -> "CAT-${101 + allConfigs.count { it.masterType == "ITEM_CATEGORY" }}"
+                is QuickAddTarget.ItemCategory -> {
+                    val cleaned = prefill.replace(Regex("[^A-Za-z0-9]"), "").take(6).uppercase()
+                    cleaned.ifBlank { "CAT-${101 + allConfigs.count { it.masterType == "ITEM_CATEGORY" }}" }
+                }
+                is QuickAddTarget.Hsn -> prefill
+                is QuickAddTarget.Machine -> {
+                    val cleaned = prefill.replace(Regex("[^A-Za-z0-9]"), "").take(8).uppercase()
+                    cleaned.ifBlank { "MC-${101 + allConfigs.count { it.masterType == "MACHINE" }}" }
+                }
+                is QuickAddTarget.IdleReason -> {
+                    "IDL-${101 + allConfigs.count { it.masterType == "IDLE_REASON" }}"
+                }
+                is QuickAddTarget.Transport -> {
+                    "TRN-${101 + allConfigs.count { it.masterType == "TRANSPORT" }}"
+                }
                 else -> ""
             }
         )
@@ -88,8 +122,10 @@ fun QuickAddMasterDialog(
         mutableStateOf(
             when (target) {
                 is QuickAddTarget.ItemCategory -> target.suggestedParent.ifBlank { "NA" }
-                QuickAddTarget.MaterialGrade -> allConfigs.firstOrNull { it.masterType == "SCRAP_GROUP" }?.name ?: "Scrap & Waste"
-                QuickAddTarget.Customer -> "CUSTOMER"
+                is QuickAddTarget.MaterialGrade -> allConfigs.firstOrNull { it.masterType == "SCRAP_GROUP" }?.name ?: "Scrap & Waste"
+                is QuickAddTarget.Customer -> target.defaultPartyType.ifBlank { "CUSTOMER" }
+                is QuickAddTarget.Machine -> "CNC Turning"
+                is QuickAddTarget.IdleReason -> "Mechanical"
                 else -> ""
             }
         )
@@ -101,7 +137,8 @@ fun QuickAddMasterDialog(
         mutableStateOf(
             when (target) {
                 is QuickAddTarget.ItemCategory -> "No"
-                QuickAddTarget.ScrapGroup -> "KGS"
+                is QuickAddTarget.ScrapGroup -> "KGS"
+                is QuickAddTarget.Machine -> java.text.SimpleDateFormat("dd-MM-yyyy", java.util.Locale.US).format(java.util.Date())
                 else -> ""
             }
         )
@@ -114,7 +151,7 @@ fun QuickAddMasterDialog(
     var extraC by remember(target) { mutableStateOf("") }
     var gstText by remember(target) { mutableStateOf("18") }
     var priceText by remember(target) { mutableStateOf("0") }
-    var flagA by remember(target) { mutableStateOf(false) }
+    var flagA by remember(target) { mutableStateOf(target is QuickAddTarget.Machine) }
     var flagB by remember(target) { mutableStateOf(false) }
     var notes by remember(target) { mutableStateOf("") }
 
@@ -122,6 +159,12 @@ fun QuickAddMasterDialog(
         allConfigs.filter { it.masterType == "ITEM_CATEGORY" }
             .distinctBy { it.name.lowercase() }
             .sortedBy { it.name.lowercase() }
+    }
+    val parentCategoryPickerOptions = remember(categories) {
+        val base = listOf(SearchableOption("NA", "NA (Root Category)")) +
+            GvplItemCatalog.rootCategoryNames.map { SearchableOption(it, it, "Standard Root") }
+        val custom = categories.map { SearchableOption(it.name, it.name, it.parentGroup, it.code) }
+        (base + custom).distinctBy { it.value.lowercase() }
     }
     val scrapGroups = remember(allConfigs) {
         (listOf(SearchableOption("Scrap & Waste", "Scrap & Waste", "Default")) +
@@ -139,21 +182,24 @@ fun QuickAddMasterDialog(
 
     val dialogTitle = when (target) {
         is QuickAddTarget.ItemCategory -> "Quick Add Item Category"
-        QuickAddTarget.ProductGroup -> "Quick Add Product Group"
-        is QuickAddTarget.SubItem -> "Quick Add Valve Sub-Item"
-        QuickAddTarget.Customer -> "Quick Add Customer / Lead"
-        QuickAddTarget.MaterialGrade -> "Quick Add Material Grade"
-        QuickAddTarget.Hsn -> "Quick Add HSN Code"
-        QuickAddTarget.Uom -> "Quick Add UOM (Cloud)"
-        QuickAddTarget.MfgStatus -> "Quick Add MFG Status (Cloud)"
-        QuickAddTarget.PackingType -> "Quick Add Packing Type (Cloud)"
-        QuickAddTarget.ScrapGroup -> "Quick Add Scrap Group"
+        is QuickAddTarget.ProductGroup -> "Quick Add Product Group"
+        is QuickAddTarget.SubItem -> "Quick Add Item (Item Master)"
+        is QuickAddTarget.Customer -> if (target.defaultPartyType in listOf("SUPPLIER", "VENDOR")) "Quick Add Supplier / Vendor" else "Quick Add Customer / Party"
+        is QuickAddTarget.MaterialGrade -> "Quick Add Material Grade"
+        is QuickAddTarget.Hsn -> "Quick Add HSN Code"
+        is QuickAddTarget.Uom -> "Quick Add UOM (Cloud)"
+        is QuickAddTarget.MfgStatus -> "Quick Add MFG Status (Cloud)"
+        is QuickAddTarget.PackingType -> "Quick Add Packing Type (Cloud)"
+        is QuickAddTarget.ScrapGroup -> "Quick Add Scrap Group"
+        is QuickAddTarget.Machine -> "Quick Add Machine (Machineries)"
+        is QuickAddTarget.IdleReason -> "Quick Add Idle / Breakdown Reason"
+        is QuickAddTarget.Transport -> "Quick Add Transport Master"
     }
 
     val canConfirm = when (target) {
         is QuickAddTarget.ItemCategory -> name.isNotBlank() && code.isNotBlank()
-        QuickAddTarget.Hsn -> code.isNotBlank()
-        QuickAddTarget.MaterialGrade -> name.isNotBlank() && secondary.isNotBlank()
+        is QuickAddTarget.Hsn -> code.isNotBlank()
+        is QuickAddTarget.MaterialGrade -> name.isNotBlank() && secondary.isNotBlank()
         else -> name.isNotBlank()
     }
 
@@ -186,7 +232,7 @@ fun QuickAddMasterDialog(
                         onCreated(clean, null)
                     }
                 }
-                QuickAddTarget.ProductGroup -> {
+                is QuickAddTarget.ProductGroup -> {
                     val clean = name.trim()
                     val existing = allItems.firstOrNull { it.itemType == "PRODUCT_GROUP" && it.itemName.equals(clean, true) }
                     if (existing != null) {
@@ -212,6 +258,7 @@ fun QuickAddMasterDialog(
                         onCreated(existing.itemName, null)
                     } else {
                         val fallbackCat = when (subItemType) {
+                            "FINISH_GOODS" -> "Finish Goods"
                             "RAW_MATERIAL" -> "Raw Material"
                             "CONSUMABLE" -> "Consumable"
                             "PACKING_MATERIAL" -> "Packing Material"
@@ -229,13 +276,14 @@ fun QuickAddMasterDialog(
                                 gstPercent = gstText.toDoubleOrNull() ?: 18.0,
                                 price = priceText.toDoubleOrNull() ?: 0.0,
                                 mfgStatus = if (subItemType == "SEMI_FINISH") "Regular" else "",
+                                packingType = "No",
                                 remark = notes.trim()
                             )
                         )
                         onCreated(clean, null)
                     }
                 }
-                QuickAddTarget.Customer -> {
+                is QuickAddTarget.Customer -> {
                     val clean = name.trim()
                     val existing = allParties.firstOrNull { it.companyName.equals(clean, true) }
                     if (existing != null) {
@@ -243,7 +291,7 @@ fun QuickAddMasterDialog(
                     } else {
                         onSaveParty(
                             PartyRecord(
-                                partyType = if (secondary == "LEAD") "LEAD" else "CUSTOMER",
+                                partyType = secondary.ifBlank { target.defaultPartyType }.ifBlank { "CUSTOMER" },
                                 companyName = clean,
                                 city = extraA.trim().ifBlank { "Rajkot" },
                                 mobile = extraB.trim(),
@@ -257,7 +305,7 @@ fun QuickAddMasterDialog(
                         onCreated(clean, null)
                     }
                 }
-                QuickAddTarget.MaterialGrade -> {
+                is QuickAddTarget.MaterialGrade -> {
                     val clean = name.trim()
                     onSaveConfig(
                         ConfigMasterRecord(
@@ -271,7 +319,7 @@ fun QuickAddMasterDialog(
                     )
                     onCreated(clean, null)
                 }
-                QuickAddTarget.Hsn -> {
+                is QuickAddTarget.Hsn -> {
                     val cleanCode = code.trim()
                     val gstVal = gstText.toDoubleOrNull() ?: 18.0
                     val existing = hsnList.firstOrNull { it.code.equals(cleanCode, true) }
@@ -294,7 +342,7 @@ fun QuickAddMasterDialog(
                         onCreated(cleanCode, gstVal)
                     }
                 }
-                QuickAddTarget.ScrapGroup -> {
+                is QuickAddTarget.ScrapGroup -> {
                     val clean = name.trim()
                     onSaveConfig(
                         ConfigMasterRecord(
@@ -307,24 +355,88 @@ fun QuickAddMasterDialog(
                     )
                     onCreated(clean, null)
                 }
-                QuickAddTarget.Uom, QuickAddTarget.MfgStatus, QuickAddTarget.PackingType -> {
+                is QuickAddTarget.Uom, is QuickAddTarget.MfgStatus, is QuickAddTarget.PackingType -> {
                     val mType = when (target) {
-                        QuickAddTarget.Uom -> "UOM"
-                        QuickAddTarget.MfgStatus -> "MFG_STATUS"
+                        is QuickAddTarget.Uom -> "UOM"
+                        is QuickAddTarget.MfgStatus -> "MFG_STATUS"
                         else -> "PACKING_TYPE"
                     }
-                    val finalVal = if (target == QuickAddTarget.Uom) name.trim().uppercase() else name.trim()
+                    val finalVal = if (target is QuickAddTarget.Uom) name.trim().uppercase() else name.trim()
                     onSaveConfig(
                         ConfigMasterRecord(
                             masterType = mType,
                             code = finalVal.replace(Regex("[^A-Za-z0-9_-]"), "").take(20).uppercase().ifBlank { "OPT" },
                             name = finalVal,
                             category = "Item Master",
-                            symbol = if (target == QuickAddTarget.Uom) finalVal else "",
+                            symbol = if (target is QuickAddTarget.Uom) finalVal else "",
                             status = "ACTIVE"
                         )
                     )
                     onCreated(finalVal, null)
+                }
+                is QuickAddTarget.Machine -> {
+                    val clean = name.trim()
+                    val existing = allConfigs.firstOrNull { it.masterType == "MACHINE" && it.name.equals(clean, true) }
+                    if (existing != null) {
+                        onCreated(existing.name, null)
+                    } else {
+                        val detailsStr = listOfNotNull(
+                            extraA.trim().takeIf { it.isNotBlank() }?.let { "Install: $it" },
+                            notes.trim().takeIf { it.isNotBlank() }
+                        ).joinToString(" | ")
+                        onSaveConfig(
+                            ConfigMasterRecord(
+                                masterType = "MACHINE",
+                                code = code.trim().uppercase().ifBlank { "MC-${101 + allConfigs.count { it.masterType == "MACHINE" }}" },
+                                name = clean,
+                                category = "Machineries",
+                                refCode = secondary.trim().ifBlank { "CNC Turning" },
+                                flagA = flagA,
+                                details = detailsStr,
+                                status = "ACTIVE"
+                            )
+                        )
+                        onCreated(clean, null)
+                    }
+                }
+                is QuickAddTarget.IdleReason -> {
+                    val clean = name.trim()
+                    val existing = allConfigs.firstOrNull { it.masterType == "IDLE_REASON" && it.name.equals(clean, true) }
+                    if (existing != null) {
+                        onCreated(existing.name, null)
+                    } else {
+                        onSaveConfig(
+                            ConfigMasterRecord(
+                                masterType = "IDLE_REASON",
+                                code = code.trim().uppercase().ifBlank { "IDL-${101 + allConfigs.count { it.masterType == "IDLE_REASON" }}" },
+                                name = clean,
+                                category = secondary.trim().ifBlank { "Mechanical" },
+                                details = notes.trim(),
+                                status = "ACTIVE"
+                            )
+                        )
+                        onCreated(clean, null)
+                    }
+                }
+                is QuickAddTarget.Transport -> {
+                    val clean = name.trim()
+                    val existing = allConfigs.firstOrNull { it.masterType == "TRANSPORT" && it.name.equals(clean, true) }
+                    if (existing != null) {
+                        onCreated(existing.name, null)
+                    } else {
+                        onSaveConfig(
+                            ConfigMasterRecord(
+                                masterType = "TRANSPORT",
+                                code = code.trim().uppercase().ifBlank { "TRN-${101 + allConfigs.count { it.masterType == "TRANSPORT" }}" },
+                                name = clean,
+                                subtitle = extraA.trim(), // Transport ID / GSTIN
+                                category = "Transport",
+                                details = notes.trim(),
+                                status = "ACTIVE"
+                            )
+                        )
+                        onCreated(clean, null)
+                    }
                 }
             }
             onDismiss()
@@ -337,8 +449,7 @@ fun QuickAddMasterDialog(
                     ErpSearchableDropdownField(
                         label = "Parent Category *",
                         selectedValue = secondary,
-                        options = listOf(SearchableOption("NA", "NA (Root Category)")) +
-                            categories.map { SearchableOption(it.name, it.name, it.parentGroup, it.code) },
+                        options = parentCategoryPickerOptions,
                         onSelect = { secondary = it },
                         allowCustom = true,
                         modifier = Modifier.weight(1.25f),
@@ -346,38 +457,45 @@ fun QuickAddMasterDialog(
                     )
                 }
                 ErpTextField(name, { name = it }, "Category Name *", placeholder = "e.g. CHECK VALVE")
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { flagA = !flagA }) {
-                        Checkbox(checked = flagA, onCheckedChange = { flagA = it })
-                        Text("Final Category", style = MaterialTheme.typography.bodyMedium, color = t.textPrimary)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { flagB = !flagB }) {
-                        Checkbox(checked = flagB, onCheckedChange = { flagB = it })
-                        Text("Returnable", style = MaterialTheme.typography.bodyMedium, color = t.textPrimary)
-                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpDropdownField(
+                        label = "Final Category",
+                        selectedValue = if (flagA) "Yes" else "No",
+                        options = listOf("No", "Yes"),
+                        onSelect = { flagA = it == "Yes" },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ErpDropdownField(
+                        label = "Is Returnable?",
+                        selectedValue = if (flagB) "Yes" else "No",
+                        options = listOf("No", "Yes"),
+                        onSelect = { flagB = it == "Yes" },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 ErpDropdownField("Dimensional Inspection", extraA, listOf("No", "Yes"), { extraA = it })
                 ErpTextField(notes, { notes = it }, "Remark", singleLine = false, minLines = 2)
             }
 
-            QuickAddTarget.ProductGroup -> {
+            is QuickAddTarget.ProductGroup -> {
                 ErpTextField(name, { name = it }, "Product Group Name *", placeholder = "e.g. 15MM RB GATE TRIM-SS316+")
                 ErpTextField(notes, { notes = it }, "Kit Notes (Optional)", singleLine = false, minLines = 2)
             }
 
             is QuickAddTarget.SubItem -> {
                 val typeLabels = mapOf(
-                    "SEMI_FINISH" to "Semi Finish (Body / Bonnet / Plug)",
                     "RAW_MATERIAL" to "Raw Material (Bar / Casting)",
+                    "SEMI_FINISH" to "Semi Finish (Body / Bonnet / Plug)",
+                    "FINISH_GOODS" to "Finish Goods (Valve)",
                     "CONSUMABLE" to "Consumable (Bolt / Gasket / Stem)",
                     "PACKING_MATERIAL" to "Packing Material (Box / Crate)"
                 )
                 ErpDropdownField(
-                    label = "Sub-Item Module *",
-                    selectedValue = typeLabels[subItemType] ?: "Semi Finish",
+                    label = "Item Module *",
+                    selectedValue = typeLabels[subItemType] ?: "Raw Material (Bar / Casting)",
                     options = typeLabels.values.toList(),
                     onSelect = { chosen ->
-                        subItemType = typeLabels.entries.firstOrNull { it.value == chosen }?.key ?: "SEMI_FINISH"
+                        subItemType = typeLabels.entries.firstOrNull { it.value == chosen }?.key ?: "RAW_MATERIAL"
                     }
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -400,7 +518,7 @@ fun QuickAddMasterDialog(
                 ErpSearchableDropdownField(
                     label = "HSN Code",
                     selectedValue = extraC,
-                    options = hsnList.map { SearchableOption(it.code, it.code, it.name, "${it.numericA.toInt()}%") },
+                    options = hsnList.map { SearchableOption(it.code, "${it.code} - ${it.name}", it.details, "${it.numericA.toInt()}%") },
                     onSelect = { chosen ->
                         extraC = chosen
                         hsnList.firstOrNull { it.code.equals(chosen, true) }?.let { gstText = it.numericA.toString() }
@@ -410,10 +528,10 @@ fun QuickAddMasterDialog(
                 )
             }
 
-            QuickAddTarget.Customer -> {
-                ErpTextField(name, { name = it }, "Customer Company Name *")
+            is QuickAddTarget.Customer -> {
+                ErpTextField(name, { name = it }, "Party / Company Name *")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ErpDropdownField("Party Type", secondary, listOf("CUSTOMER", "LEAD"), { secondary = it }, modifier = Modifier.weight(0.9f))
+                    ErpDropdownField("Party Type", secondary, listOf("CUSTOMER", "SUPPLIER", "VENDOR", "BOTH", "LEAD"), { secondary = it }, modifier = Modifier.weight(0.9f))
                     ErpTextField(extraA, { extraA = it }, "City", placeholder = "Rajkot", modifier = Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -422,7 +540,7 @@ fun QuickAddMasterDialog(
                 }
             }
 
-            QuickAddTarget.MaterialGrade -> {
+            is QuickAddTarget.MaterialGrade -> {
                 ErpTextField(name, { name = it }, "Material Grade *", placeholder = "e.g. ASTM A 182 Gr. F-321")
                 ErpSearchableDropdownField(
                     label = "Scrap Group *",
@@ -435,7 +553,7 @@ fun QuickAddMasterDialog(
                 ErpDropdownField("Colour Code", extraA, GvplItemCatalog.colourCodeOptions, { extraA = it })
             }
 
-            QuickAddTarget.Hsn -> {
+            is QuickAddTarget.Hsn -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ErpTextField(code, { code = it }, "HSN Code *", placeholder = "84818030", modifier = Modifier.weight(1.1f))
                     ErpTextField(gstText, { gstText = it }, "GST % *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.75f))
@@ -443,21 +561,75 @@ fun QuickAddMasterDialog(
                 ErpTextField(name, { name = it }, "Description", placeholder = "Industrial Valves")
             }
 
-            QuickAddTarget.ScrapGroup -> {
+            is QuickAddTarget.ScrapGroup -> {
                 ErpTextField(name, { name = it }, "Scrap Group Name *", placeholder = "e.g. Brass Scrap")
                 ErpDropdownField("Unit *", extraA, uomList, { extraA = it })
             }
 
-            QuickAddTarget.Uom -> {
+            is QuickAddTarget.Uom -> {
                 ErpTextField(name, { name = it }, "UOM Code / Symbol *", placeholder = "e.g. FT, INCH, ROLL")
             }
 
-            QuickAddTarget.MfgStatus -> {
+            is QuickAddTarget.MfgStatus -> {
                 ErpTextField(name, { name = it }, "MFG Status Name *", placeholder = "e.g. Export Priority")
             }
 
-            QuickAddTarget.PackingType -> {
+            is QuickAddTarget.PackingType -> {
                 ErpTextField(name, { name = it }, "Packing Type Name *", placeholder = "e.g. Seaworthy Crate")
+            }
+
+            is QuickAddTarget.Machine -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpTextField(code, { code = it }, "Machine Code *", placeholder = "e.g. CNC1", modifier = Modifier.weight(0.85f))
+                    ErpTextField(name, { name = it }, "Machine Name *", placeholder = "e.g. CNC Turning 01", modifier = Modifier.weight(1.35f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpDropdownField(
+                        label = "Process Stage",
+                        selectedValue = secondary,
+                        options = com.example.data.ErpConstants.PROCESS_STAGES,
+                        onSelect = { secondary = it },
+                        modifier = Modifier.weight(1.1f)
+                    )
+                    ErpTextField(
+                        value = extraA,
+                        onValueChange = { extraA = it },
+                        label = "Install Date",
+                        placeholder = "dd-MM-yyyy",
+                        modifier = Modifier.weight(0.9f)
+                    )
+                }
+                ErpDropdownField(
+                    label = "Preventive Maintenance Required?",
+                    selectedValue = if (flagA) "Yes" else "No",
+                    options = listOf("Yes", "No"),
+                    onSelect = { flagA = it == "Yes" }
+                )
+                ErpTextField(notes, { notes = it }, "Location / Notes", singleLine = false, minLines = 2)
+            }
+
+            is QuickAddTarget.IdleReason -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpTextField(code, { code = it }, "Reason Code", modifier = Modifier.weight(0.75f))
+                    ErpDropdownField(
+                        label = "Category",
+                        selectedValue = secondary,
+                        options = com.example.data.GvplMaintenanceCatalog.BREAKDOWN_CATEGORIES,
+                        onSelect = { secondary = it },
+                        modifier = Modifier.weight(1.15f)
+                    )
+                }
+                ErpTextField(name, { name = it }, "Idle / Breakdown Reason *", placeholder = "e.g. Spindle Vibration / Chuck Jam")
+                ErpTextField(notes, { notes = it }, "Notes (Optional)", singleLine = false, minLines = 2)
+            }
+
+            is QuickAddTarget.Transport -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpTextField(code, { code = it }, "Transport Code", modifier = Modifier.weight(0.8f))
+                    ErpTextField(extraA, { extraA = it }, "Transporter ID / GSTIN", modifier = Modifier.weight(1.2f))
+                }
+                ErpTextField(name, { name = it }, "Transport Name *", placeholder = "e.g. CHAUDHARY PARCEL")
+                ErpTextField(notes, { notes = it }, "Branch / Contact / Address", singleLine = false, minLines = 2)
             }
         }
     }
@@ -484,8 +656,10 @@ fun GroupKitEditorDialog(
     var pickItem by remember { mutableStateOf("") }
     var pickQty by remember { mutableStateOf("1") }
     var editingIdx by remember { mutableStateOf<Int?>(null) }
+    var editingItemName by remember { mutableStateOf("") }
     var editingQty by remember { mutableStateOf("1") }
-    var showQuickSubItem by remember { mutableStateOf(false) }
+    var quickSubItemQuery by remember { mutableStateOf<String?>(null) }
+    var quickSubItemTargetIsEditRow by remember { mutableStateOf(false) }
 
     val candidateItems = remember(allItems) {
         allItems.filter { it.itemType != "PRODUCT_GROUP" && it.itemType != "FINISH_GOODS" }
@@ -502,33 +676,44 @@ fun GroupKitEditorDialog(
     }
 
     ErpFormDialog(
-        title = "Kit: $groupName",
+        title = "Kit BOM: $groupName",
         confirmLabel = "Save Kit BOM",
         onDismiss = onDismiss,
         onConfirm = {
+            val pendingClean = pickItem.trim()
+            val pendingQty = pickQty.toDoubleOrNull() ?: 1.0
+            val finalLines = if (pendingClean.isNotBlank() && pendingQty > 0.0) {
+                val idx = bomLines.indexOfFirst { it.itemName.equals(pendingClean, true) }
+                if (idx >= 0) bomLines.mapIndexed { i, r -> if (i == idx) r.copy(qty = pendingQty) else r }
+                else bomLines + BomLine(pendingClean, pendingQty)
+            } else bomLines
             val payload = (existingGroup ?: ItemRecord(
                 itemType = "PRODUCT_GROUP",
                 itemCode = "PG-${101 + allItems.count { it.itemType == "PRODUCT_GROUP" }}",
                 itemName = groupName,
                 category = "Product Group",
                 uom = "SET"
-            )).copy(bomSummary = BomSerializer.serialize(bomLines))
+            )).copy(bomSummary = BomSerializer.serialize(finalLines))
             onSaveItem(payload)
             onDismiss()
         }
     ) {
         ErpSearchableDropdownField(
-            label = "Add Sub-Item / Component",
+            label = "Item Name *",
             selectedValue = pickItem,
+            placeholder = "Select Item or tap + to add directly...",
             options = candidateItems,
             onSelect = { pickItem = it },
             allowCustom = true,
             addNewLabel = "+ Create New Sub-Item",
-            onAddNew = { showQuickSubItem = true },
+            onAddNewWithQuery = { q ->
+                quickSubItemTargetIsEditRow = false
+                quickSubItemQuery = q
+            },
             testTag = "kit_editor_item_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ErpTextField(pickQty, { pickQty = it }, "Qty", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            ErpTextField(pickQty, { pickQty = it }, "Qty *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
             Button(
                 onClick = {
                     val qtyVal = pickQty.toDoubleOrNull() ?: 1.0
@@ -547,7 +732,7 @@ fun GroupKitEditorDialog(
                 enabled = pickItem.isNotBlank(),
                 modifier = Modifier.heightIn(min = 48.dp).testTag("kit_editor_add_btn"),
                 shape = RoundedCornerShape(6.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
             ) {
                 Icon(GvplIcons.Plus, contentDescription = "Add part", modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
@@ -556,82 +741,120 @@ fun GroupKitEditorDialog(
         }
         HorizontalDivider(color = t.border)
         if (bomLines.isEmpty()) {
-            Text("No parts inside this group yet.", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+            Text("No parts inside this group yet. Select an item above and tap + Add.", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
         } else {
-            bomLines.forEachIndexed { idx, line ->
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = t.headerSurface,
-                    border = BorderStroke(1.dp, t.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${idx + 1}. ${line.itemName}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = t.textPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (editingIdx == idx) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.cardSurface,
+                border = BorderStroke(1.dp, t.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Surface(color = t.headerSurface, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("#", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textSecondary, modifier = Modifier.width(24.dp))
+                            Text("Item Name", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textSecondary, modifier = Modifier.weight(1f))
+                            Text("Qty.", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textSecondary, modifier = Modifier.width(58.dp))
+                            Text("Action", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textSecondary, modifier = Modifier.width(80.dp))
+                        }
+                    }
+                    HorizontalDivider(color = t.border)
+                    bomLines.forEachIndexed { idx, line ->
+                        if (editingIdx == idx) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ErpSearchableDropdownField(
+                                    label = "Edit Item #${idx + 1}",
+                                    selectedValue = editingItemName,
+                                    options = candidateItems,
+                                    onSelect = { editingItemName = it },
+                                    allowCustom = true,
+                                    addNewLabel = "+ Create New Sub-Item",
+                                    onAddNewWithQuery = { q ->
+                                        quickSubItemTargetIsEditRow = true
+                                        quickSubItemQuery = q
+                                    },
+                                    testTag = "kit_line_item_edit_$idx"
+                                )
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(top = 4.dp)
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     ErpTextField(
                                         value = editingQty,
                                         onValueChange = { editingQty = it },
-                                        label = "Qty",
+                                        label = "Qty *",
                                         keyboardType = KeyboardType.Decimal,
-                                        modifier = Modifier.width(100.dp)
+                                        modifier = Modifier.weight(1f)
                                     )
                                     IconButton(
                                         onClick = {
                                             val q = editingQty.toDoubleOrNull()
-                                            if (q != null && q > 0.0) {
-                                                bomLines = bomLines.mapIndexed { i, r -> if (i == idx) r.copy(qty = q) else r }
+                                            val nm = editingItemName.trim()
+                                            if (nm.isNotBlank() && q != null && q > 0.0) {
+                                                bomLines = bomLines.mapIndexed { i, r -> if (i == idx) r.copy(itemName = nm, qty = q) else r }
                                                 editingIdx = null
                                             }
                                         },
                                         modifier = Modifier.testTag("kit_line_save_$idx")
                                     ) {
-                                        Icon(GvplIcons.Check, contentDescription = "Save qty", tint = t.successInk, modifier = Modifier.size(18.dp))
+                                        Icon(GvplIcons.Check, contentDescription = "Save BOM row", tint = t.successInk, modifier = Modifier.size(18.dp))
                                     }
                                     IconButton(onClick = { editingIdx = null }) {
                                         Icon(GvplIcons.CloseX, contentDescription = "Cancel edit", tint = t.textSecondary, modifier = Modifier.size(16.dp))
                                     }
                                 }
-                            } else {
-                                Text("Qty: ${ErpFormatters.qty(line.qty)}", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
                             }
-                        }
-                        Row {
-                            if (editingIdx != idx) {
-                                IconButton(
-                                    onClick = {
-                                        editingIdx = idx
-                                        editingQty = ErpFormatters.qty(line.qty)
-                                    },
-                                    modifier = Modifier.testTag("kit_line_edit_$idx")
-                                ) {
-                                    Icon(GvplIcons.EditPen, contentDescription = "Edit qty", tint = t.accentPrimary, modifier = Modifier.size(17.dp))
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${idx + 1}", style = MaterialTheme.typography.labelMedium, color = t.textMeta, modifier = Modifier.width(24.dp))
+                                Text(
+                                    text = line.itemName,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = t.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 6.dp)
+                                )
+                                Text(
+                                    text = GvplItemCatalog.formatBomQty(line.qty),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = t.accentPrimary,
+                                    modifier = Modifier.width(58.dp)
+                                )
+                                Row(modifier = Modifier.width(80.dp), horizontalArrangement = Arrangement.End) {
+                                    IconButton(
+                                        onClick = {
+                                            editingIdx = idx
+                                            editingItemName = line.itemName
+                                            editingQty = ErpFormatters.qty(line.qty)
+                                        },
+                                        modifier = Modifier.size(40.dp).testTag("kit_line_edit_$idx")
+                                    ) {
+                                        Icon(GvplIcons.EditPen, contentDescription = "Edit BOM row", tint = t.warningInk, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (editingIdx == idx) editingIdx = null
+                                            bomLines = bomLines.filterIndexed { i, _ -> i != idx }
+                                        },
+                                        modifier = Modifier.size(40.dp).testTag("kit_line_del_$idx")
+                                    ) {
+                                        Icon(GvplIcons.TrashDelete, contentDescription = "Remove part", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
-                            IconButton(
-                                onClick = {
-                                    if (editingIdx == idx) editingIdx = null
-                                    bomLines = bomLines.filterIndexed { i, _ -> i != idx }
-                                },
-                                modifier = Modifier.testTag("kit_line_del_$idx")
-                            ) {
-                                Icon(GvplIcons.TrashDelete, contentDescription = "Remove part", tint = t.dangerInk, modifier = Modifier.size(17.dp))
-                            }
+                        }
+                        if (idx < bomLines.lastIndex) {
+                            HorizontalDivider(color = t.border.copy(alpha = 0.6f))
                         }
                     }
                 }
@@ -639,17 +862,19 @@ fun GroupKitEditorDialog(
         }
     }
 
-    if (showQuickSubItem) {
+    quickSubItemQuery?.let { q ->
         QuickAddMasterDialog(
-            target = QuickAddTarget.SubItem("SEMI_FINISH"),
+            target = QuickAddTarget.SubItem("SEMI_FINISH", initialQuery = q),
             allConfigs = allConfigs,
             allItems = allItems,
             allParties = allParties,
             onSaveConfig = onSaveConfig,
             onSaveItem = onSaveItem,
             onSaveParty = onSaveParty,
-            onCreated = { created, _ -> pickItem = created },
-            onDismiss = { showQuickSubItem = false }
+            onCreated = { created, _ ->
+                if (quickSubItemTargetIsEditRow) editingItemName = created else pickItem = created
+            },
+            onDismiss = { quickSubItemQuery = null }
         )
     }
 }

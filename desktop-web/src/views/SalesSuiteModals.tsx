@@ -1,0 +1,1663 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Download,
+  Edit2,
+  FileText,
+  Layers,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import {
+  Field,
+  InlineFormError,
+  Modal,
+  SaveActionButton,
+  SelectField,
+  TextAreaField,
+} from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
+import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
+import {
+  DEFAULT_GVPL_QUOTATION_TERMS,
+  GST_RATE_OPTIONS,
+  calculateSalesTaxSummary,
+  lineTaxableAmount,
+  parseChallanBatches,
+  parsePackingBatches,
+  parseSalesLines,
+  serializeChallanBatches,
+  serializePackingBatches,
+  serializeSalesLines,
+  todayIsoDate,
+  type ChallanBatchRow,
+  type PackingBatchRow,
+  type SalesLineItem,
+} from '../lib/salesHelpers';
+import type { DispatchRecord, SalesDocRecord } from '../types/erp';
+
+type SalesDocMode = 'ENQUIRY' | 'QUOTATION' | 'SALES_ORDER';
+type SalesDocPayload = Omit<SalesDocRecord, 'id' | 'memberUids' | 'createdBy' | 'createdAtMillis' | 'updatedAtMillis'>;
+type DispatchPayload = Omit<DispatchRecord, 'id' | 'memberUids' | 'createdBy'>;
+
+// ---------------------------------------------------------------------------
+// 1. RIGHT SLIDE-OVER LINE ITEM DRAWER (Enquiry / Quotation / Order / Challan)
+// ---------------------------------------------------------------------------
+export const SalesLineItemDrawer: React.FC<{
+  open: boolean;
+  mode: SalesDocMode | 'CHALLAN';
+  initial: SalesLineItem | null;
+  onClose: () => void;
+  onSave: (line: SalesLineItem) => void;
+}> = ({ open, mode, initial, onClose, onSave }) => {
+  const { items } = useErp();
+
+  const [itemId, setItemId] = useState('');
+  const [itemCode, setItemCode] = useState('');
+  const [itemName, setItemName] = useState('');
+  const [partDrgNo, setPartDrgNo] = useState('');
+  const [materialGrade, setMaterialGrade] = useState('');
+  const [hsnCode, setHsnCode] = useState('84818030');
+  const [uom, setUom] = useState('NOS');
+  const [fgWeightKg, setFgWeightKg] = useState('0');
+  const [annualVol, setAnnualVol] = useState('0');
+  const [moqQty, setMoqQty] = useState('1');
+  const [qty, setQty] = useState('1');
+  const [price, setPrice] = useState('0');
+  const [toolCost, setToolCost] = useState('0');
+  const [discPercent, setDiscPercent] = useState('0');
+  const [gstPercent, setGstPercent] = useState('18');
+  const [revisionNo, setRevisionNo] = useState('00');
+  const [drawingReceipt, setDrawingReceipt] = useState<'YES' | 'NO'>('NO');
+  const [deliveryDate, setDeliveryDate] = useState(todayIsoDate());
+  const [remark, setRemark] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
+
+  const fgItems = useMemo(() => {
+    const fg = items.filter((i) => i.itemType === 'FINISH_GOODS');
+    const rest = items.filter((i) => i.itemType !== 'FINISH_GOODS' && i.itemType !== 'PRODUCT_GROUP');
+    return [...fg, ...rest];
+  }, [items]);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    if (initial) {
+      setItemId(initial.itemId);
+      setItemCode(initial.itemCode);
+      setItemName(initial.itemName);
+      setPartDrgNo(initial.partDrgNo);
+      setMaterialGrade(initial.materialGrade);
+      setHsnCode(initial.hsnCode || '84818030');
+      setUom(initial.uom || 'NOS');
+      setFgWeightKg(String(initial.fgWeightKg || 0));
+      setAnnualVol(String(initial.annualVol || 0));
+      setMoqQty(String(initial.moqQty || initial.qty || 1));
+      setQty(String(initial.qty || 1));
+      setPrice(String(initial.price || 0));
+      setToolCost(String(initial.toolCost || 0));
+      setDiscPercent(String(initial.discPercent || 0));
+      setGstPercent(String(initial.gstPercent ?? 18));
+      setRevisionNo(initial.revisionNo || '00');
+      setDrawingReceipt(initial.drawingReceipt || 'NO');
+      setDeliveryDate(initial.deliveryDate || todayIsoDate());
+      setRemark(initial.remark || '');
+    } else {
+      setItemId('');
+      setItemCode('');
+      setItemName('');
+      setPartDrgNo('');
+      setMaterialGrade('');
+      setHsnCode('84818030');
+      setUom('NOS');
+      setFgWeightKg('0');
+      setAnnualVol('0');
+      setMoqQty('1');
+      setQty('1');
+      setPrice('0');
+      setToolCost('0');
+      setDiscPercent('0');
+      setGstPercent('18');
+      setRevisionNo('00');
+      setDrawingReceipt('NO');
+      setDeliveryDate(todayIsoDate());
+      setRemark('');
+    }
+  }, [open, initial]);
+
+  if (!open) return null;
+
+  const applyItemSelection = (selectedName: string) => {
+    setItemName(selectedName);
+    const matched = items.find((i) => i.itemName.toLowerCase() === selectedName.trim().toLowerCase());
+    if (matched) {
+      setItemId(matched.id);
+      setItemCode(matched.itemCode || '');
+      if (matched.materialGrade) setMaterialGrade(matched.materialGrade);
+      if (matched.hsnCode) setHsnCode(matched.hsnCode);
+      if (matched.uom) setUom(matched.uom);
+      if (matched.weightKg > 0) setFgWeightKg(String(matched.weightKg));
+      if (matched.price > 0) setPrice(String(matched.price));
+      if (matched.gstPercent >= 0) setGstPercent(String(matched.gstPercent));
+    }
+  };
+
+  const handleConfirm = () => {
+    if (!itemName.trim()) {
+      setError('Select or add a Finish Goods item.');
+      return;
+    }
+    const q = mode === 'ENQUIRY' ? Number(moqQty) || Number(qty) || 1 : Number(qty) || 0;
+    if (q <= 0) {
+      setError('Quantity must be greater than zero.');
+      return;
+    }
+    onSave({
+      itemId,
+      itemCode: itemCode.trim(),
+      itemName: itemName.trim(),
+      partDrgNo: partDrgNo.trim(),
+      materialGrade: materialGrade.trim(),
+      hsnCode: hsnCode.trim() || '84818030',
+      uom: uom.trim() || 'NOS',
+      fgWeightKg: Number(fgWeightKg) || 0,
+      annualVol: Number(annualVol) || 0,
+      moqQty: Number(moqQty) || q,
+      qty: q,
+      price: Number(price) || 0,
+      toolCost: Number(toolCost) || 0,
+      discPercent: Number(discPercent) || 0,
+      gstPercent: Number(gstPercent) || 0,
+      revisionNo: revisionNo.trim() || '00',
+      drawingReceipt,
+      deliveryDate: deliveryDate.trim(),
+      remark: remark.trim(),
+    });
+  };
+
+  const previewTaxable = lineTaxableAmount({
+    itemId,
+    itemCode,
+    itemName,
+    partDrgNo,
+    materialGrade,
+    hsnCode,
+    uom,
+    fgWeightKg: Number(fgWeightKg) || 0,
+    annualVol: Number(annualVol) || 0,
+    moqQty: Number(moqQty) || 1,
+    qty: mode === 'ENQUIRY' ? Number(moqQty) || Number(qty) || 1 : Number(qty) || 0,
+    price: Number(price) || 0,
+    toolCost: Number(toolCost) || 0,
+    discPercent: Number(discPercent) || 0,
+    gstPercent: Number(gstPercent) || 0,
+    revisionNo,
+    drawingReceipt,
+    deliveryDate,
+    remark,
+  });
+
+  return (
+    <>
+      <div className="fixed inset-0 z-[65] flex justify-end bg-slate-950/50 backdrop-blur-[1px]">
+        <div className="w-full max-w-lg h-full bg-[var(--gvpl-card)] border-l border-[var(--gvpl-border)] shadow-2xl flex flex-col">
+          <div className="flex items-center justify-between px-5 py-3.5 bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)]">
+            <div>
+              <h3 className="text-sm font-bold text-[var(--gvpl-text)]">
+                {initial ? 'Edit Line Item' : 'Add Finish Goods Item'}
+              </h3>
+              <p className="text-xs text-[var(--gvpl-text-sec)]">
+                Auto-fills HSN, GST %, UOM, Grade, Weight &amp; Price from Item Master
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-md text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-border)]/40"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-5 space-y-3.5">
+            <InlineFormError message={error} />
+
+            <SearchableSelect
+              label="Finish Goods / Valve Item *"
+              value={itemName}
+              options={fgItems.map((i) => ({
+                value: i.itemName,
+                label: i.itemName,
+                sublabel: `${i.itemCode || '-'} • ${i.materialGrade || i.itemType} • Stock: ${i.stockQty} ${i.uom}`,
+                badge: i.itemType === 'FINISH_GOODS' ? 'FG' : i.itemType.slice(0, 4),
+              }))}
+              onChange={applyItemSelection}
+              placeholder="Search valve / finish goods..."
+              allowCustom
+              addNewLabel="+ Add Finish Goods"
+              onAddNew={(q) => setQuickAdd({ type: 'SUB_ITEM', initialQuery: q, defaultItemType: 'FINISH_GOODS' })}
+            />
+
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Part / Drg No." value={partDrgNo} onChange={setPartDrgNo} mono placeholder="e.g. DRG-GV-105" />
+              <Field label="Material Grade" value={materialGrade} onChange={setMaterialGrade} placeholder="ASTM A105 / CF8M" />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <Field label="HSN Code" value={hsnCode} onChange={setHsnCode} mono />
+              <Field label="UOM" value={uom} onChange={setUom} />
+              <Field label="FG Weight (kg)" value={fgWeightKg} onChange={setFgWeightKg} type="number" />
+            </div>
+
+            {mode === 'ENQUIRY' ? (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="MOQ / Lot Qty *" value={moqQty} onChange={setMoqQty} type="number" />
+                  <Field label="Annual Volume" value={annualVol} onChange={setAnnualVol} type="number" />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <SelectField
+                    label="Drawing Receipt"
+                    value={drawingReceipt}
+                    onChange={(v) => setDrawingReceipt(v as 'YES' | 'NO')}
+                    options={[
+                      { value: 'YES', label: 'YES — Drawing Received' },
+                      { value: 'NO', label: 'NO — Pending Drawing' },
+                    ]}
+                  />
+                  <Field label="Revision No." value={revisionNo} onChange={setRevisionNo} mono />
+                </div>
+              </>
+            ) : mode === 'CHALLAN' ? (
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Dispatched Qty *" value={qty} onChange={setQty} type="number" />
+                <Field label="Delivery Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <Field label="Qty *" value={qty} onChange={setQty} type="number" />
+                  <Field label="Unit Price *" value={price} onChange={setPrice} type="number" />
+                  <Field label="Disc (%)" value={discPercent} onChange={setDiscPercent} type="number" />
+                </div>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <SelectField
+                    label="GST (%)"
+                    value={gstPercent}
+                    onChange={setGstPercent}
+                    options={GST_RATE_OPTIONS.map((r) => ({ value: String(r), label: `${r}%` }))}
+                  />
+                  {mode === 'QUOTATION' ? (
+                    <Field label="Tool Cost" value={toolCost} onChange={setToolCost} type="number" />
+                  ) : (
+                    <Field label="Delivery Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
+                  )}
+                  <Field label="Annual Vol" value={annualVol} onChange={setAnnualVol} type="number" />
+                </div>
+                <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] px-3.5 py-2.5 flex items-center justify-between text-xs">
+                  <span className="text-[var(--gvpl-text-sec)] font-medium">Line Taxable Amount</span>
+                  <span className="font-mono font-bold text-sm text-[var(--gvpl-accent)]">
+                    {previewTaxable.toFixed(2)}
+                  </span>
+                </div>
+              </>
+            )}
+
+            <TextAreaField label="Line Item Remark / Specification" value={remark} onChange={setRemark} rows={2} />
+          </div>
+
+          <div className="px-5 py-3.5 bg-[var(--gvpl-header)] border-t border-[var(--gvpl-border)] flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs rounded-md border border-[var(--gvpl-border)] text-[var(--gvpl-text)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirm}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white hover:opacity-95"
+            >
+              <Check className="w-3.5 h-3.5" />
+              {initial ? 'Update Line' : 'Add Line'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <ItemQuickAddModal
+        target={quickAdd}
+        onClose={() => setQuickAdd(null)}
+        onCreated={(created) => applyItemSelection(created)}
+      />
+    </>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// 2. SALES DOCUMENT MODAL (ENQUIRY / QUOTATION / SALES ORDER)
+// ---------------------------------------------------------------------------
+export const SalesDocumentModal: React.FC<{
+  open: boolean;
+  mode: SalesDocMode;
+  initial: SalesDocRecord | null;
+  defaultDocNo: string;
+  approvedQuotations: SalesDocRecord[];
+  onClose: () => void;
+  onSave: (payload: SalesDocPayload, existingId: string | null) => Promise<void>;
+}> = ({ open, mode, initial, defaultDocNo, approvedQuotations, onClose, onSave }) => {
+  const { parties, currentMember } = useErp();
+
+  const [docNo, setDocNo] = useState(defaultDocNo);
+  const [docDate, setDocDate] = useState(todayIsoDate());
+  const [customerId, setCustomerId] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [customerGstin, setCustomerGstin] = useState('');
+  const [currency, setCurrency] = useState('INR');
+  const [gstType, setGstType] = useState<'LOCAL' | 'INTERSTATE' | 'WITHOUT_GST'>('LOCAL');
+  const [revisionNo, setRevisionNo] = useState('00');
+  const [refDocNo, setRefDocNo] = useState('');
+  const [customerPoNo, setCustomerPoNo] = useState('');
+  const [customerPoDate, setCustomerPoDate] = useState('');
+  const [deliveryDate, setDeliveryDate] = useState(todayIsoDate());
+  const [salesExecutive, setSalesExecutive] = useState('');
+  const [feasibleStatus, setFeasibleStatus] = useState<'PENDING' | 'FEASIBLE' | 'NOT_FEASIBLE'>('PENDING');
+  const [status, setStatus] = useState<SalesDocRecord['status']>('PENDING');
+  const [freightAmount, setFreightAmount] = useState('0');
+  const [packingAmount, setPackingAmount] = useState('0');
+  const [termsText, setTermsText] = useState(DEFAULT_GVPL_QUOTATION_TERMS);
+  const [remark, setRemark] = useState('');
+  const [lines, setLines] = useState<SalesLineItem[]>([]);
+
+  const [showTerms, setShowTerms] = useState(false);
+  const [showImportQuo, setShowImportQuo] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editingLineIdx, setEditingLineIdx] = useState<number | null>(null);
+  const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const customers = useMemo(
+    () => parties.filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD'),
+    [parties]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setSaving(false);
+    setShowTerms(false);
+    setShowImportQuo(false);
+    if (initial) {
+      setDocNo(initial.docNo || defaultDocNo);
+      setDocDate(initial.docDate || todayIsoDate());
+      setCustomerId(initial.sourceDocId || '');
+      setCustomerName(initial.customerName || '');
+      setCustomerGstin(initial.customerGstin || '');
+      setCurrency(initial.currency || 'INR');
+      setGstType(initial.gstType || 'LOCAL');
+      setRevisionNo(initial.revNo || '00');
+      setRefDocNo(initial.sourceDocNo || '');
+      setCustomerPoNo(initial.refNo || '');
+      setCustomerPoDate(initial.refDate || '');
+      setDeliveryDate(initial.deliveryDate || todayIsoDate());
+      setSalesExecutive(initial.createdByName || currentMember?.displayName || '');
+      setFeasibleStatus(initial.feasibleStatus || 'PENDING');
+      setStatus(initial.status || 'PENDING');
+      setFreightAmount(String(initial.freightAmount || 0));
+      setPackingAmount(String(initial.packingAmount || 0));
+      setTermsText(initial.termsAndConditions || DEFAULT_GVPL_QUOTATION_TERMS);
+      setRemark(initial.remark || '');
+      setLines(parseSalesLines(initial.itemsJson));
+    } else {
+      setDocNo(defaultDocNo);
+      setDocDate(todayIsoDate());
+      setCustomerId('');
+      setCustomerName('');
+      setCustomerGstin('');
+      setCurrency('INR');
+      setGstType('LOCAL');
+      setRevisionNo('00');
+      setRefDocNo('');
+      setCustomerPoNo('');
+      setCustomerPoDate('');
+      setDeliveryDate(todayIsoDate());
+      setSalesExecutive(currentMember?.displayName || '');
+      setFeasibleStatus('PENDING');
+      setStatus('PENDING');
+      setFreightAmount('0');
+      setPackingAmount('0');
+      setTermsText(mode === 'QUOTATION' ? DEFAULT_GVPL_QUOTATION_TERMS : '');
+      setRemark('');
+      setLines([]);
+    }
+  }, [open, initial, defaultDocNo, mode, currentMember]);
+
+  const taxSummary = useMemo(
+    () => calculateSalesTaxSummary(lines, Number(freightAmount) || 0, Number(packingAmount) || 0, gstType),
+    [lines, freightAmount, packingAmount, gstType]
+  );
+
+  if (!open) return null;
+
+  const applyCustomer = (name: string) => {
+    setCustomerName(name);
+    const matched = parties.find((p) => p.companyName.toLowerCase() === name.trim().toLowerCase());
+    if (matched) {
+      if (matched.gstin) {
+        setCustomerGstin(matched.gstin);
+        setGstType(matched.gstin.startsWith('24') ? 'LOCAL' : 'INTERSTATE');
+      }
+      if (matched.currency) setCurrency(matched.currency);
+      if (matched.salesExecutive && !salesExecutive) setSalesExecutive(matched.salesExecutive);
+    }
+  };
+
+  const handleImportQuotation = (q: SalesDocRecord) => {
+    setCustomerId(q.id || '');
+    setRefDocNo(q.docNo);
+    setCustomerName(q.customerName || '');
+    setCustomerGstin(q.customerGstin || '');
+    setCurrency(q.currency || 'INR');
+    setGstType(q.gstType || 'LOCAL');
+    setFreightAmount(String(q.freightAmount || 0));
+    setPackingAmount(String(q.packingAmount || 0));
+    setTermsText(q.termsAndConditions || '');
+    setLines(parseSalesLines(q.itemsJson));
+    setShowImportQuo(false);
+  };
+
+  const handleSubmit = async () => {
+    if (saving) return;
+    if (!docNo.trim()) {
+      setError('Document No. is required.');
+      return;
+    }
+    if (!customerName.trim()) {
+      setError('Customer Name is required.');
+      return;
+    }
+    if (lines.length === 0) {
+      setError('Add at least one Finish Goods item.');
+      return;
+    }
+    setError(null);
+    setSaving(true);
+    try {
+      await onSave(
+        {
+          docType: mode,
+          docNo: docNo.trim(),
+          docDate: docDate.trim() || todayIsoDate(),
+          revNo: revisionNo.trim() || '00',
+          customerName: customerName.trim(),
+          customerGstin: customerGstin.trim().toUpperCase(),
+          currency: currency.trim().toUpperCase() || 'INR',
+          gstType,
+          refNo: customerPoNo.trim(),
+          refDate: customerPoDate.trim(),
+          deliveryDate: deliveryDate.trim(),
+          sourceDocId: customerId.trim(),
+          sourceDocNo: refDocNo.trim(),
+          feasibleStatus,
+          status,
+          itemsJson: serializeSalesLines(lines),
+          subTotal: taxSummary.subTotal,
+          freightAmount: taxSummary.freightAmount,
+          packingAmount: taxSummary.packingAmount,
+          cgstAmount: taxSummary.cgstAmount,
+          sgstAmount: taxSummary.sgstAmount,
+          igstAmount: taxSummary.igstAmount,
+          roundOffAmount: taxSummary.roundOffAmount,
+          netAmount: taxSummary.netAmount,
+          termsAndConditions: termsText.trim(),
+          approvedBy: initial?.approvedBy || '',
+          approvedDate: initial?.approvedDate || '',
+          createdByName: salesExecutive.trim() || currentMember?.displayName || '',
+          updatedByName: currentMember?.displayName || salesExecutive.trim() || '',
+          remark: remark.trim(),
+        },
+        initial?.id || null
+      );
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save sales document.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const statusOptions =
+    mode === 'ENQUIRY'
+      ? [
+          { value: 'PENDING', label: 'Pending' },
+          { value: 'COMPLETED', label: 'Completed' },
+          { value: 'REGRETTED', label: 'Regretted' },
+        ]
+      : mode === 'QUOTATION'
+        ? [
+            { value: 'PENDING', label: 'Pending' },
+            { value: 'APPROVED', label: 'Approved' },
+            { value: 'COMPLETED', label: 'Completed' },
+            { value: 'CANCELLED', label: 'Cancelled' },
+          ]
+        : [
+            { value: 'PENDING', label: 'Pending' },
+            { value: 'APPROVED', label: 'Approved' },
+            { value: 'COMPLETED', label: 'Completed' },
+            { value: 'SHORT_CLOSED', label: 'Short Closed' },
+          ];
+
+  const titleLabel =
+    mode === 'ENQUIRY' ? 'Sales Enquiry' : mode === 'QUOTATION' ? 'Sales Quotation' : 'Sales Order';
+
+  return (
+    <>
+      <Modal
+        open={open}
+        onClose={() => !saving && onClose()}
+        title={initial?.id ? `Edit ${titleLabel} — ${initial.docNo}` : `Create ${titleLabel}`}
+        subtitle="Connected live to Account Master, Item Master, Production PRCs & Dispatch"
+        maxWidthClass="max-w-5xl"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={onClose}
+              className="px-4 py-2 text-xs rounded-md border border-[var(--gvpl-border)]"
+            >
+              Cancel
+            </button>
+            <SaveActionButton saving={saving} label={`Save ${titleLabel}`} onClick={handleSubmit} />
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <InlineFormError message={error} />
+
+          {mode === 'SALES_ORDER' && approvedQuotations.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 dark:border-blue-900 dark:bg-blue-950/30 px-3.5 py-2.5">
+              <div className="text-xs text-[var(--gvpl-text)]">
+                Import items, pricing, GST &amp; customer directly from an approved Sales Quotation.
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowImportQuo((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+              >
+                <Download className="w-3.5 h-3.5" /> + Sales Quotation ({approvedQuotations.length})
+              </button>
+            </div>
+          )}
+
+          {showImportQuo && (
+            <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-3 space-y-2 max-h-48 overflow-y-auto">
+              <div className="text-xs font-semibold text-[var(--gvpl-text)]">Select Quotation to Import:</div>
+              {approvedQuotations.map((q) => (
+                <button
+                  key={q.id}
+                  type="button"
+                  onClick={() => handleImportQuotation(q)}
+                  className="w-full text-left px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:border-[var(--gvpl-accent)] flex items-center justify-between text-xs"
+                >
+                  <div>
+                    <span className="font-mono font-bold text-[var(--gvpl-accent)]">{q.docNo}</span>
+                    <span className="mx-2 font-medium text-[var(--gvpl-text)]">{q.customerName}</span>
+                    <span className="text-[var(--gvpl-text-meta)]">({parseSalesLines(q.itemsJson).length} items)</span>
+                  </div>
+                  <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                    {q.currency} {Number(q.netAmount || 0).toFixed(2)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Field label={`${titleLabel} No. *`} value={docNo} onChange={setDocNo} mono />
+            <Field label="Date *" value={docDate} onChange={setDocDate} type="date" />
+            <SelectField label="Status" value={status} onChange={(v) => setStatus(v as SalesDocRecord['status'])} options={statusOptions} />
+            {mode === 'QUOTATION' ? (
+              <Field label="Revision No." value={revisionNo} onChange={setRevisionNo} mono />
+            ) : mode === 'ENQUIRY' ? (
+              <SelectField
+                label="Feasible Status"
+                value={feasibleStatus}
+                onChange={(v) => setFeasibleStatus(v as SalesDocRecord['feasibleStatus'])}
+                options={[
+                  { value: 'PENDING', label: 'Pending Review' },
+                  { value: 'FEASIBLE', label: 'Feasible' },
+                  { value: 'NOT_FEASIBLE', label: 'Not Feasible' },
+                ]}
+              />
+            ) : (
+              <SelectField
+                label="GST Type"
+                value={gstType}
+                onChange={(v) => setGstType(v as 'LOCAL' | 'INTERSTATE' | 'WITHOUT_GST')}
+                options={[
+                  { value: 'LOCAL', label: 'Local (CGST + SGST)' },
+                  { value: 'INTERSTATE', label: 'Interstate (IGST)' },
+                  { value: 'WITHOUT_GST', label: 'Without GST / Export' },
+                ]}
+              />
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-6">
+              <SearchableSelect
+                label="Customer Name *"
+                value={customerName}
+                options={customers.map((c) => ({
+                  value: c.companyName,
+                  label: c.companyName,
+                  sublabel: [c.city, c.gstin].filter(Boolean).join(' • '),
+                  badge: c.currency || 'INR',
+                }))}
+                onChange={applyCustomer}
+                placeholder="Search customer..."
+                allowCustom
+                addNewLabel="+ Add Customer"
+                onAddNew={(q) => setQuickAdd({ type: 'CUSTOMER', initialQuery: q, defaultPartyType: 'CUSTOMER' })}
+              />
+            </div>
+            <div className="sm:col-span-4">
+              <Field label="Customer GSTIN" value={customerGstin} onChange={setCustomerGstin} mono placeholder="24XXXXXXXXXX1Z5" />
+            </div>
+            <div className="sm:col-span-2">
+              <SelectField
+                label="Currency"
+                value={currency}
+                onChange={setCurrency}
+                options={[
+                  { value: 'INR', label: 'INR' },
+                  { value: 'USD', label: 'USD' },
+                  { value: 'EUR', label: 'EUR' },
+                  { value: 'GBP', label: 'GBP' },
+                ]}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Field label="Ref. Doc No." value={refDocNo} onChange={setRefDocNo} mono placeholder={mode === 'SALES_ORDER' ? 'SQ/25-26/...' : 'SE/25-26/...'} />
+            {mode === 'SALES_ORDER' ? (
+              <>
+                <Field label="Cust. PO No." value={customerPoNo} onChange={setCustomerPoNo} mono />
+                <Field label="Cust. PO Date" value={customerPoDate} onChange={setCustomerPoDate} type="date" />
+              </>
+            ) : (
+              <>
+                <Field label="Sales Executive" value={salesExecutive} onChange={setSalesExecutive} />
+                {mode === 'QUOTATION' ? (
+                  <SelectField
+                    label="GST Type"
+                    value={gstType}
+                    onChange={(v) => setGstType(v as 'LOCAL' | 'INTERSTATE' | 'WITHOUT_GST')}
+                    options={[
+                      { value: 'LOCAL', label: 'Local (CGST+SGST)' },
+                      { value: 'INTERSTATE', label: 'Interstate (IGST)' },
+                      { value: 'WITHOUT_GST', label: 'Without GST' },
+                    ]}
+                  />
+                ) : (
+                  <Field label="Expected Delivery" value={deliveryDate} onChange={setDeliveryDate} type="date" />
+                )}
+              </>
+            )}
+            <Field label="Delivery / Valid Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
+          </div>
+
+          {/* Line Items Table */}
+          <div className="rounded-lg border border-[var(--gvpl-border)] overflow-hidden">
+            <div className="flex items-center justify-between px-3.5 py-2.5 bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)]">
+              <div className="text-xs font-bold text-[var(--gvpl-text)]">
+                Finish Goods Line Items ({lines.length})
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingLineIdx(null);
+                  setDrawerOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Item
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-800 text-white">
+                  <tr>
+                    <th className="px-2.5 py-2 text-left w-8">#</th>
+                    <th className="px-2.5 py-2 text-left">Item Description</th>
+                    <th className="px-2.5 py-2 text-left">HSN / Drg</th>
+                    <th className="px-2.5 py-2 text-right">{mode === 'ENQUIRY' ? 'MOQ' : 'Qty'}</th>
+                    {mode === 'ENQUIRY' ? (
+                      <>
+                        <th className="px-2.5 py-2 text-right">Annual Vol</th>
+                        <th className="px-2.5 py-2 text-center">Drg Rcvd</th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="px-2.5 py-2 text-right">Price</th>
+                        <th className="px-2.5 py-2 text-right">GST %</th>
+                        <th className="px-2.5 py-2 text-right">Taxable</th>
+                      </>
+                    )}
+                    <th className="px-2.5 py-2 text-center w-20">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--gvpl-border)]">
+                  {lines.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-6 text-center text-[var(--gvpl-text-meta)]">
+                        Click "+ Add Item" to add Finish Goods valves with searchable picker.
+                      </td>
+                    </tr>
+                  ) : (
+                    lines.map((l, idx) => (
+                      <tr key={`${l.itemName}-${idx}`} className="bg-[var(--gvpl-card)]">
+                        <td className="px-2.5 py-2 font-mono">{idx + 1}</td>
+                        <td className="px-2.5 py-2">
+                          <div className="font-semibold text-[var(--gvpl-text)]">{l.itemName}</div>
+                          {l.materialGrade && <div className="text-[11px] text-[var(--gvpl-text-meta)]">{l.materialGrade}</div>}
+                        </td>
+                        <td className="px-2.5 py-2 font-mono text-[11px]">
+                          {l.hsnCode} {l.partDrgNo ? `/ ${l.partDrgNo}` : ''}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono">
+                          {l.qty} {l.uom}
+                        </td>
+                        {mode === 'ENQUIRY' ? (
+                          <>
+                            <td className="px-2.5 py-2 text-right font-mono">{l.annualVol}</td>
+                            <td className="px-2.5 py-2 text-center font-semibold">{l.drawingReceipt}</td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="px-2.5 py-2 text-right font-mono">{l.price.toFixed(2)}</td>
+                            <td className="px-2.5 py-2 text-right font-mono">{l.gstPercent}%</td>
+                            <td className="px-2.5 py-2 text-right font-mono font-semibold">
+                              {lineTaxableAmount(l).toFixed(2)}
+                            </td>
+                          </>
+                        )}
+                        <td className="px-2.5 py-2 text-center">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingLineIdx(idx);
+                                setDrawerOpen(true);
+                              }}
+                              className="p-1 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/50"
+                              title="Edit item"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                              className="p-1 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                              title="Remove item"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Commercial Totals & Terms */}
+          {mode !== 'ENQUIRY' && (
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+              <div className="md:col-span-7 space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Freight Charges" value={freightAmount} onChange={setFreightAmount} type="number" />
+                  <Field label="Packing & Forwarding" value={packingAmount} onChange={setPackingAmount} type="number" />
+                </div>
+                <TextAreaField label="Notes / Commercial Remark" value={remark} onChange={setRemark} rows={2} />
+                {mode === 'QUOTATION' && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowTerms((v) => !v)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--gvpl-accent)] hover:underline"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      {showTerms ? 'Hide GVPL 14-Clause Terms & Conditions' : 'Edit GVPL 14-Clause Terms & Conditions'}
+                    </button>
+                    {showTerms && (
+                      <div className="mt-2">
+                        <TextAreaField label="Terms & Conditions (Printed on Official Quotation PDF)" value={termsText} onChange={setTermsText} rows={7} />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="md:col-span-5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-3.5 space-y-1.5 text-xs">
+                <div className="font-bold text-[var(--gvpl-text)] pb-1 border-b border-[var(--gvpl-border)]">
+                  Tax &amp; Net Value Summary ({currency})
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--gvpl-text-sec)]">Sub Total</span>
+                  <span className="font-mono font-medium">{taxSummary.subTotal.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--gvpl-text-sec)]">Freight + Packing</span>
+                  <span className="font-mono">{(taxSummary.freightAmount + taxSummary.packingAmount).toFixed(2)}</span>
+                </div>
+                {gstType === 'LOCAL' && (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--gvpl-text-sec)]">CGST</span>
+                      <span className="font-mono">{taxSummary.cgstAmount.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--gvpl-text-sec)]">SGST</span>
+                      <span className="font-mono">{taxSummary.sgstAmount.toFixed(2)}</span>
+                    </div>
+                  </>
+                )}
+                {gstType === 'INTERSTATE' && (
+                  <div className="flex justify-between">
+                    <span className="text-[var(--gvpl-text-sec)]">IGST</span>
+                    <span className="font-mono">{taxSummary.igstAmount.toFixed(2)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span className="text-[var(--gvpl-text-sec)]">Round Off</span>
+                  <span className="font-mono">{taxSummary.roundOffAmount.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between pt-2 border-t border-[var(--gvpl-border)] text-sm font-bold text-[var(--gvpl-accent)]">
+                  <span>Net Payable</span>
+                  <span className="font-mono">{currency} {taxSummary.netAmount.toFixed(2)}</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {mode === 'ENQUIRY' && (
+            <TextAreaField label="Enquiry Notes / Feasibility Remark" value={remark} onChange={setRemark} rows={2} />
+          )}
+        </div>
+      </Modal>
+
+      <SalesLineItemDrawer
+        open={drawerOpen}
+        mode={mode}
+        initial={editingLineIdx !== null ? lines[editingLineIdx] || null : null}
+        onClose={() => setDrawerOpen(false)}
+        onSave={(savedLine) => {
+          setLines((prev) =>
+            editingLineIdx !== null ? prev.map((l, i) => (i === editingLineIdx ? savedLine : l)) : [...prev, savedLine]
+          );
+          setDrawerOpen(false);
+        }}
+      />
+
+      <ItemQuickAddModal
+        target={quickAdd}
+        onClose={() => setQuickAdd(null)}
+        onCreated={(created) => applyCustomer(created)}
+      />
+    </>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// 3. PACKING MODAL (PP/FY/N + Load Batch Stock + Auto Qty/Box × Total Box)
+// ---------------------------------------------------------------------------
+export const SalesPackingModal: React.FC<{
+  open: boolean;
+  initial: DispatchRecord | null;
+  defaultNo: string;
+  salesOrders: SalesDocRecord[];
+  onClose: () => void;
+  onSave: (payload: DispatchPayload, existingId: string | null) => Promise<void>;
+}> = ({ open, initial, defaultNo, salesOrders, onClose, onSave }) => {
+  const { items, prcOrders: prcs } = useErp();
+
+  const [dispatchNo, setDispatchNo] = useState(defaultNo);
+  const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
+  const [soNo, setSoNo] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [productName, setProductName] = useState('');
+  const [packingStandard, setPackingStandard] = useState('Export Wooden Box');
+  const [packingMaterial, setPackingMaterial] = useState('');
+  const [qtyPerBox, setQtyPerBox] = useState('10');
+  const [boxCount, setBoxCount] = useState('1');
+  const [netWeightKg, setNetWeightKg] = useState('0');
+  const [grossWeightKg, setGrossWeightKg] = useState('0');
+  const [status, setStatus] = useState<DispatchRecord['status']>('PACKED');
+  const [batches, setBatches] = useState<PackingBatchRow[]>([]);
+  const [remark, setRemark] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
+
+  const fgItems = useMemo(
+    () => items.filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH'),
+    [items]
+  );
+  const packingMaterials = useMemo(() => items.filter((i) => i.itemType === 'PACKING_MATERIAL'), [items]);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setSaving(false);
+    if (initial) {
+      setDispatchNo(initial.dispatchNo || defaultNo);
+      setDispatchDate(initial.dispatchDate || todayIsoDate());
+      setSoNo(initial.soNo || '');
+      setCustomerName(initial.customerName || '');
+      setProductName(initial.productName || '');
+      setPackingStandard(initial.packingStandard || 'Export Wooden Box');
+      setPackingMaterial(initial.packingMaterial || '');
+      setQtyPerBox(String(initial.qtyPerBox || 10));
+      setBoxCount(String(initial.boxCount || 1));
+      setNetWeightKg(String(initial.netWeightKg || 0));
+      setGrossWeightKg(String(initial.grossWeightKg || 0));
+      setStatus(initial.status || 'PACKED');
+      setBatches(parsePackingBatches(initial.batchDetailsJson));
+      setRemark(initial.remark || '');
+    } else {
+      setDispatchNo(defaultNo);
+      setDispatchDate(todayIsoDate());
+      setSoNo('');
+      setCustomerName('');
+      setProductName('');
+      setPackingStandard('Export Wooden Box');
+      setPackingMaterial('');
+      setQtyPerBox('10');
+      setBoxCount('1');
+      setNetWeightKg('0');
+      setGrossWeightKg('0');
+      setStatus('PACKED');
+      setBatches([]);
+      setRemark('');
+    }
+  }, [open, initial, defaultNo]);
+
+  if (!open) return null;
+
+  const totalQty = (Number(qtyPerBox) || 0) * (Number(boxCount) || 0);
+
+  const handleLoadBatchStock = () => {
+    const prod = productName.trim().toLowerCase();
+    const matchedItem = items.find((i) => i.itemName.toLowerCase() === prod);
+    const prcMatches = prcs.filter((p) => p.productName.toLowerCase() === prod);
+    const loaded: PackingBatchRow[] = [];
+    prcMatches.forEach((p) => {
+      const avail = Math.max(p.completedQty || 0, p.qty || 0);
+      if (avail > 0) {
+        loaded.push({
+          batchNo: p.batchNo || p.prcNo,
+          currentStock: avail,
+          packingQty: Math.min(avail, totalQty || avail),
+        });
+      }
+    });
+    if (loaded.length === 0 && matchedItem) {
+      loaded.push({
+        batchNo: `FG-${matchedItem.itemCode || 'STOCK'}`,
+        currentStock: matchedItem.stockQty || 0,
+        packingQty: Math.min(matchedItem.stockQty || 0, totalQty || 0),
+      });
+    }
+    if (loaded.length === 0) {
+      loaded.push({ batchNo: 'GENERAL-LOT', currentStock: 0, packingQty: totalQty });
+    }
+    setBatches(loaded);
+  };
+
+  const handleSubmit = async () => {
+    if (saving) return;
+    if (!dispatchNo.trim() || !productName.trim()) {
+      setError('Packing No. and Finish Goods Product are required.');
+      return;
+    }
+    if (totalQty <= 0) {
+      setError('Qty Per Box and Total Boxes must produce a positive Total Qty.');
+      return;
+    }
+    setError(null);
+    setSaving(true);
+    try {
+      await onSave(
+        {
+          recordType: 'PACKING',
+          dispatchNo: dispatchNo.trim(),
+          dispatchDate: dispatchDate.trim() || todayIsoDate(),
+          targetDate: dispatchDate.trim() || todayIsoDate(),
+          soNo: soNo.trim(),
+          prcNo: batches[0]?.batchNo || '',
+          customerName: customerName.trim() || 'SELF STOCK',
+          invoiceNo: '',
+          productName: productName.trim(),
+          packingStandard: packingStandard.trim(),
+          packingMaterial: packingMaterial.trim(),
+          qtyPerBox: Number(qtyPerBox) || 0,
+          boxCount: Math.max(1, Math.round(Number(boxCount) || 1)),
+          totalQty,
+          netWeightKg: Number(netWeightKg) || 0,
+          grossWeightKg: Number(grossWeightKg) || 0,
+          transportName: '',
+          vehicleNo: '',
+          lrNo: '',
+          boxDetailsText: `${boxCount} Box x ${qtyPerBox} = ${totalQty} (${packingStandard})`,
+          batchDetailsJson: serializePackingBatches(batches),
+          status,
+          remark: remark.trim(),
+        },
+        initial?.id || null
+      );
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save packing entry.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <Modal
+        open={open}
+        onClose={() => !saving && onClose()}
+        title={initial?.id ? `Edit Packing — ${initial.dispatchNo}` : 'Create Packing Entry'}
+        subtitle="Load live batch stock from PRCs/FG Store and calculate box totals automatically"
+        maxWidthClass="max-w-3xl"
+        footer={
+          <>
+            <button type="button" onClick={onClose} className="px-4 py-2 text-xs rounded-md border border-[var(--gvpl-border)]">
+              Cancel
+            </button>
+            <SaveActionButton saving={saving} label="Save Packing" onClick={handleSubmit} />
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <InlineFormError message={error} />
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <Field label="Packing No. *" value={dispatchNo} onChange={setDispatchNo} mono />
+            <Field label="Packing Date *" value={dispatchDate} onChange={setDispatchDate} type="date" />
+            <SelectField
+              label="Status"
+              value={status}
+              onChange={(v) => setStatus(v as DispatchRecord['status'])}
+              options={[
+                { value: 'PACKED', label: 'Packed' },
+                { value: 'COMPLETED', label: 'Completed' },
+              ]}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <SearchableSelect
+              label="Sales Order Ref. (Optional)"
+              value={soNo}
+              options={salesOrders.map((o) => ({
+                value: o.docNo,
+                label: `${o.docNo} — ${o.customerName}`,
+                sublabel: `Status: ${o.status} • Net ${o.netAmount}`,
+              }))}
+              onChange={(val) => {
+                setSoNo(val);
+                const so = salesOrders.find((o) => o.docNo === val);
+                if (so) {
+                  setCustomerName(so.customerName);
+                  const first = parseSalesLines(so.itemsJson)[0];
+                  if (first && !productName) setProductName(first.itemName);
+                }
+              }}
+              placeholder="Link Sales Order..."
+              allowCustom
+            />
+            <Field label="Customer Name" value={customerName} onChange={setCustomerName} placeholder="Auto-filled from SO or enter" />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <div className="sm:col-span-9">
+              <SearchableSelect
+                label="Finish Goods Product *"
+                value={productName}
+                options={fgItems.map((i) => ({
+                  value: i.itemName,
+                  label: i.itemName,
+                  sublabel: `Stock: ${i.stockQty} ${i.uom} • ${i.materialGrade || '-'}`,
+                  badge: i.itemCode || 'FG',
+                }))}
+                onChange={setProductName}
+                placeholder="Search Finish Goods..."
+                allowCustom
+                addNewLabel="+ Add Finish Goods"
+                onAddNew={(q) => setQuickAdd({ type: 'SUB_ITEM', initialQuery: q, defaultItemType: 'FINISH_GOODS' })}
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <button
+                type="button"
+                onClick={handleLoadBatchStock}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+              >
+                <Layers className="w-3.5 h-3.5" /> Load Stock
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Packing Standard" value={packingStandard} onChange={setPackingStandard} placeholder="Export Wooden Box / Carton" />
+            <SearchableSelect
+              label="Packing Material"
+              value={packingMaterial}
+              options={packingMaterials.map((m) => ({
+                value: m.itemName,
+                label: m.itemName,
+                sublabel: `Stock: ${m.stockQty} ${m.uom}`,
+              }))}
+              onChange={setPackingMaterial}
+              placeholder="Select box / crate..."
+              allowCustom
+              addNewLabel="+ Add Packing Material"
+              onAddNew={(q) => setQuickAdd({ type: 'SUB_ITEM', initialQuery: q, defaultItemType: 'PACKING_MATERIAL' })}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <Field label="Qty Per Box *" value={qtyPerBox} onChange={setQtyPerBox} type="number" />
+            <Field label="Total Boxes *" value={boxCount} onChange={setBoxCount} type="number" />
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)] mb-1">Total Qty</label>
+              <div className="h-[34px] px-2.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] flex items-center font-mono text-xs font-bold text-[var(--gvpl-accent)]">
+                {totalQty.toFixed(2)}
+              </div>
+            </div>
+            <Field label="Net Wt (kg)" value={netWeightKg} onChange={setNetWeightKg} type="number" />
+            <Field label="Gross Wt (kg)" value={grossWeightKg} onChange={setGrossWeightKg} type="number" />
+          </div>
+
+          {batches.length > 0 && (
+            <div className="rounded-lg border border-[var(--gvpl-border)] overflow-hidden">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-800 text-white">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Batch / PRC No.</th>
+                    <th className="px-3 py-2 text-right">Available Stock</th>
+                    <th className="px-3 py-2 text-right w-32">Packing Qty</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--gvpl-border)]">
+                  {batches.map((b, idx) => (
+                    <tr key={`${b.batchNo}-${idx}`} className="bg-[var(--gvpl-card)]">
+                      <td className="px-3 py-2 font-mono font-semibold">{b.batchNo}</td>
+                      <td className="px-3 py-2 text-right font-mono">{b.currentStock.toFixed(2)}</td>
+                      <td className="px-3 py-1.5 text-right">
+                        <input
+                          type="number"
+                          value={b.packingQty}
+                          onChange={(e) => {
+                            const val = Number(e.target.value) || 0;
+                            setBatches((prev) => prev.map((row, i) => (i === idx ? { ...row, packingQty: val } : row)));
+                          }}
+                          className="w-24 px-2 py-1 text-right font-mono text-xs rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <TextAreaField label="Packing Remark" value={remark} onChange={setRemark} rows={2} />
+        </div>
+      </Modal>
+
+      <ItemQuickAddModal
+        target={quickAdd}
+        onClose={() => setQuickAdd(null)}
+        onCreated={(created, meta) => {
+          if (meta?.targetType === 'SUB_ITEM') {
+            if (quickAdd?.type === 'SUB_ITEM' && quickAdd.defaultItemType === 'PACKING_MATERIAL') {
+              setPackingMaterial(created);
+            } else {
+              setProductName(created);
+            }
+          }
+        }}
+      />
+    </>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// 4. DELIVERY CHALLAN MODAL (DC/FY/N + Import SO + Transport Quick-Add + Batches)
+// ---------------------------------------------------------------------------
+export const DeliveryChallanModal: React.FC<{
+  open: boolean;
+  initial: DispatchRecord | null;
+  defaultNo: string;
+  salesOrders: SalesDocRecord[];
+  onClose: () => void;
+  onSave: (
+    payload: DispatchPayload,
+    existingId: string | null,
+    syncStockAndOrder: boolean
+  ) => Promise<void>;
+}> = ({ open, initial, defaultNo, salesOrders, onClose, onSave }) => {
+  const { parties, configMasters } = useErp();
+
+  const [dispatchNo, setDispatchNo] = useState(defaultNo);
+  const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
+  const [soNo, setSoNo] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [customerGstin, setCustomerGstin] = useState('');
+  const [poNo, setPoNo] = useState('');
+  const [poDate, setPoDate] = useState('');
+  const [transportName, setTransportName] = useState('');
+  const [vehicleNo, setVehicleNo] = useState('');
+  const [lrNo, setLrNo] = useState('');
+  const [shipTo, setShipTo] = useState('');
+  const [boxCount, setBoxCount] = useState('1');
+  const [netWeightKg, setNetWeightKg] = useState('0');
+  const [grossWeightKg, setGrossWeightKg] = useState('0');
+  const [status, setStatus] = useState<DispatchRecord['status']>('DISPATCHED');
+  const [lines, setLines] = useState<SalesLineItem[]>([]);
+  const [batches, setBatches] = useState<ChallanBatchRow[]>([]);
+  const [remark, setRemark] = useState('');
+
+  const [showImportSo, setShowImportSo] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editingLineIdx, setEditingLineIdx] = useState<number | null>(null);
+  const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const customers = useMemo(
+    () => parties.filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD'),
+    [parties]
+  );
+  const transports = useMemo(
+    () => configMasters.filter((c) => c.masterType === 'TRANSPORT' && c.status !== 'INACTIVE'),
+    [configMasters]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setSaving(false);
+    setShowImportSo(false);
+    if (initial) {
+      setDispatchNo(initial.dispatchNo || defaultNo);
+      setDispatchDate(initial.dispatchDate || todayIsoDate());
+      setSoNo(initial.soNo || '');
+      setCustomerName(initial.customerName || '');
+      setCustomerGstin(initial.customerGstin || '');
+      setPoNo(initial.poNo || '');
+      setPoDate(initial.poDate || '');
+      setTransportName(initial.transportName || '');
+      setVehicleNo(initial.vehicleNo || '');
+      setLrNo(initial.lrNo || '');
+      setShipTo(initial.shipTo || '');
+      setBoxCount(String(initial.boxCount || 1));
+      setNetWeightKg(String(initial.netWeightKg || 0));
+      setGrossWeightKg(String(initial.grossWeightKg || 0));
+      setStatus(initial.status || 'DISPATCHED');
+      setLines(parseSalesLines(initial.itemsJson));
+      setBatches(parseChallanBatches(initial.batchDetailsJson));
+      setRemark(initial.remark || '');
+    } else {
+      setDispatchNo(defaultNo);
+      setDispatchDate(todayIsoDate());
+      setSoNo('');
+      setCustomerName('');
+      setCustomerGstin('');
+      setPoNo('');
+      setPoDate('');
+      setTransportName('');
+      setVehicleNo('');
+      setLrNo('');
+      setShipTo('');
+      setBoxCount('1');
+      setNetWeightKg('0');
+      setGrossWeightKg('0');
+      setStatus('DISPATCHED');
+      setLines([]);
+      setBatches([]);
+      setRemark('');
+    }
+  }, [open, initial, defaultNo]);
+
+  if (!open) return null;
+
+  const applyCustomer = (name: string) => {
+    setCustomerName(name);
+    const p = parties.find((x) => x.companyName.toLowerCase() === name.trim().toLowerCase());
+    if (p) {
+      if (p.gstin) setCustomerGstin(p.gstin);
+      if (p.address && !shipTo) setShipTo(`${p.address}${p.city ? `, ${p.city}` : ''}`);
+    }
+  };
+
+  const handleImportSalesOrder = (so: SalesDocRecord) => {
+    setSoNo(so.docNo);
+    setCustomerName(so.customerName);
+    setCustomerGstin(so.customerGstin || '');
+    setPoNo(so.refNo || '');
+    setPoDate(so.refDate || '');
+    const p = parties.find((x) => x.companyName.toLowerCase() === so.customerName.toLowerCase());
+    if (p?.address) setShipTo(`${p.address}${p.city ? `, ${p.city}` : ''}`);
+    const parsed = parseSalesLines(so.itemsJson);
+    setLines(parsed);
+    setBatches(
+      parsed.map((l) => ({
+        location: 'FG Store',
+        batchNo: l.itemCode || `SO-${so.docNo.split('/').pop()}`,
+        stock: l.qty,
+        boxQty: l.qty,
+      }))
+    );
+    setShowImportSo(false);
+  };
+
+  const totalQty = lines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
+
+  const handleSubmit = async () => {
+    if (saving) return;
+    if (!dispatchNo.trim() || !customerName.trim()) {
+      setError('Challan No. and Customer Name are required.');
+      return;
+    }
+    if (lines.length === 0) {
+      setError('Import a Sales Order or add at least one dispatched Finish Goods item.');
+      return;
+    }
+    setError(null);
+    setSaving(true);
+    try {
+      await onSave(
+        {
+          recordType: 'DELIVERY_CHALLAN',
+          dispatchNo: dispatchNo.trim(),
+          dispatchDate: dispatchDate.trim() || todayIsoDate(),
+          targetDate: dispatchDate.trim() || todayIsoDate(),
+          soNo: soNo.trim(),
+          prcNo: batches[0]?.batchNo || '',
+          customerName: customerName.trim(),
+          customerGstin: customerGstin.trim().toUpperCase(),
+          poNo: poNo.trim(),
+          poDate: poDate.trim(),
+          shipTo: shipTo.trim(),
+          invoiceNo: '',
+          productName: lines[0]?.itemName || '',
+          packingMaterial: '',
+          boxCount: Math.max(1, Math.round(Number(boxCount) || 1)),
+          totalQty,
+          netWeightKg: Number(netWeightKg) || 0,
+          grossWeightKg: Number(grossWeightKg) || 0,
+          transportName: transportName.trim(),
+          vehicleNo: vehicleNo.trim().toUpperCase(),
+          lrNo: lrNo.trim(),
+          boxDetailsText: lines.map((l) => `${l.itemName} x ${l.qty} ${l.uom}`).join('; '),
+          itemsJson: serializeSalesLines(lines),
+          batchDetailsJson: serializeChallanBatches(batches),
+          status,
+          remark: remark.trim(),
+        },
+        initial?.id || null,
+        !initial?.id
+      );
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save Delivery Challan.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <Modal
+        open={open}
+        onClose={() => !saving && onClose()}
+        title={initial?.id ? `Edit Delivery Challan — ${initial.dispatchNo}` : 'Create Delivery Challan'}
+        subtitle="Auto-deducts Finish Goods stock & updates linked Sales Order dispatch status"
+        maxWidthClass="max-w-5xl"
+        footer={
+          <>
+            <button type="button" onClick={onClose} className="px-4 py-2 text-xs rounded-md border border-[var(--gvpl-border)]">
+              Cancel
+            </button>
+            <SaveActionButton saving={saving} label="Save Delivery Challan" onClick={handleSubmit} />
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <InlineFormError message={error} />
+
+          {salesOrders.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 dark:border-emerald-900 dark:bg-emerald-950/30 px-3.5 py-2.5">
+              <div className="text-xs text-[var(--gvpl-text)]">
+                Import customer, PO details &amp; Finish Goods directly from an open Sales Order.
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowImportSo((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white"
+              >
+                <Download className="w-3.5 h-3.5" /> + Sales Order ({salesOrders.length})
+              </button>
+            </div>
+          )}
+
+          {showImportSo && (
+            <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-3 space-y-2 max-h-48 overflow-y-auto">
+              {salesOrders.map((so) => (
+                <button
+                  key={so.id}
+                  type="button"
+                  onClick={() => handleImportSalesOrder(so)}
+                  className="w-full text-left px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:border-emerald-500 flex items-center justify-between text-xs"
+                >
+                  <div>
+                    <span className="font-mono font-bold text-[var(--gvpl-accent)]">{so.docNo}</span>
+                    <span className="mx-2 font-medium">{so.customerName}</span>
+                    <span className="text-[var(--gvpl-text-meta)]">PO: {so.refNo || '-'}</span>
+                  </div>
+                  <span className="font-mono text-xs">{parseSalesLines(so.itemsJson).length} items</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Field label="DC No. *" value={dispatchNo} onChange={setDispatchNo} mono />
+            <Field label="DC Date *" value={dispatchDate} onChange={setDispatchDate} type="date" />
+            <Field label="Sales Order No." value={soNo} onChange={setSoNo} mono />
+            <SelectField
+              label="Status"
+              value={status}
+              onChange={(v) => setStatus(v as DispatchRecord['status'])}
+              options={[
+                { value: 'DISPATCHED', label: 'Dispatched' },
+                { value: 'READY', label: 'Ready' },
+                { value: 'COMPLETED', label: 'Completed' },
+                { value: 'DELAYED', label: 'Delayed' },
+              ]}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-5">
+              <SearchableSelect
+                label="Customer Name *"
+                value={customerName}
+                options={customers.map((c) => ({
+                  value: c.companyName,
+                  label: c.companyName,
+                  sublabel: [c.city, c.gstin].filter(Boolean).join(' • '),
+                }))}
+                onChange={applyCustomer}
+                placeholder="Search customer..."
+                allowCustom
+                addNewLabel="+ Add Customer"
+                onAddNew={(q) => setQuickAdd({ type: 'CUSTOMER', initialQuery: q, defaultPartyType: 'CUSTOMER' })}
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <Field label="Customer GSTIN" value={customerGstin} onChange={setCustomerGstin} mono />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="PO No." value={poNo} onChange={setPoNo} mono />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="PO Date" value={poDate} onChange={setPoDate} type="date" />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-4">
+              <SearchableSelect
+                label="Transport Name"
+                value={transportName}
+                options={transports.map((t) => ({
+                  value: t.name,
+                  label: t.name,
+                  sublabel: [t.code, t.subtitle].filter(Boolean).join(' • '),
+                }))}
+                onChange={setTransportName}
+                placeholder="Search transporter..."
+                allowCustom
+                addNewLabel="+ Add Transport"
+                onAddNew={(q) => setQuickAdd({ type: 'TRANSPORT', initialQuery: q })}
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <Field label="Vehicle No." value={vehicleNo} onChange={setVehicleNo} mono placeholder="GJ-03-XX-0000" />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="LR No." value={lrNo} onChange={setLrNo} mono />
+            </div>
+            <div className="sm:col-span-3">
+              <Field label="Ship To" value={shipTo} onChange={setShipTo} placeholder="Delivery site / address" />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <Field label="Total Boxes" value={boxCount} onChange={setBoxCount} type="number" />
+            <Field label="Net Weight (kg)" value={netWeightKg} onChange={setNetWeightKg} type="number" />
+            <Field label="Gross Weight (kg)" value={grossWeightKg} onChange={setGrossWeightKg} type="number" />
+          </div>
+
+          {/* Dispatched Items */}
+          <div className="rounded-lg border border-[var(--gvpl-border)] overflow-hidden">
+            <div className="flex items-center justify-between px-3.5 py-2.5 bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)]">
+              <div className="text-xs font-bold text-[var(--gvpl-text)]">
+                Dispatched Items ({lines.length}) • Total Qty: <span className="font-mono text-[var(--gvpl-accent)]">{totalQty.toFixed(2)}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingLineIdx(null);
+                  setDrawerOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Item
+              </button>
+            </div>
+            <table className="w-full text-xs">
+              <thead className="bg-slate-800 text-white">
+                <tr>
+                  <th className="px-2.5 py-2 text-left w-8">#</th>
+                  <th className="px-2.5 py-2 text-left">Finish Goods Item</th>
+                  <th className="px-2.5 py-2 text-left">HSN</th>
+                  <th className="px-2.5 py-2 text-right">Qty</th>
+                  <th className="px-2.5 py-2 text-center w-20">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--gvpl-border)]">
+                {lines.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-5 text-center text-[var(--gvpl-text-meta)]">
+                      Import a Sales Order above or add items manually.
+                    </td>
+                  </tr>
+                ) : (
+                  lines.map((l, idx) => (
+                    <tr key={`${l.itemName}-${idx}`} className="bg-[var(--gvpl-card)]">
+                      <td className="px-2.5 py-2 font-mono">{idx + 1}</td>
+                      <td className="px-2.5 py-2 font-semibold">{l.itemName}</td>
+                      <td className="px-2.5 py-2 font-mono">{l.hsnCode}</td>
+                      <td className="px-2.5 py-2 text-right font-mono font-bold">{l.qty} {l.uom}</td>
+                      <td className="px-2.5 py-2 text-center">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingLineIdx(idx);
+                              setDrawerOpen(true);
+                            }}
+                            className="p-1 text-amber-600"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                            className="p-1 text-rose-600"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <TextAreaField label="Delivery Challan Remark" value={remark} onChange={setRemark} rows={2} />
+        </div>
+      </Modal>
+
+      <SalesLineItemDrawer
+        open={drawerOpen}
+        mode="CHALLAN"
+        initial={editingLineIdx !== null ? lines[editingLineIdx] || null : null}
+        onClose={() => setDrawerOpen(false)}
+        onSave={(savedLine) => {
+          setLines((prev) =>
+            editingLineIdx !== null ? prev.map((l, i) => (i === editingLineIdx ? savedLine : l)) : [...prev, savedLine]
+          );
+          setDrawerOpen(false);
+        }}
+      />
+
+      <ItemQuickAddModal
+        target={quickAdd}
+        onClose={() => setQuickAdd(null)}
+        onCreated={(created, meta) => {
+          if (meta?.targetType === 'CUSTOMER') applyCustomer(created);
+          if (meta?.targetType === 'TRANSPORT') setTransportName(created);
+        }}
+      />
+    </>
+  );
+};

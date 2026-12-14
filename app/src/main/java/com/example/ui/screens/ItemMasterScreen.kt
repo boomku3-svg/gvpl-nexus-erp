@@ -50,10 +50,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BomSerializer
 import com.example.data.ConfigMasterRecord
+import com.example.data.ErpDestination
 import com.example.data.GvplItemCatalog
 import com.example.data.ImageThumbHelper
 import com.example.data.ItemMasterSection
 import com.example.data.ItemRecord
+import com.example.data.PrcRecord
+import com.example.data.PurchaseDocRecord
+import com.example.data.SalesDocRecord
+import com.example.data.StoreTxnRecord
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
@@ -76,6 +81,10 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
+    val purchaseDocs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
+    val prcs by viewModel.prcs.collectAsStateWithLifecycle()
+    val salesDocs by viewModel.salesDocs.collectAsStateWithLifecycle()
+    val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
@@ -86,6 +95,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<ItemRecord?>(null) }
     var editingConfig by remember { mutableStateOf<ConfigMasterRecord?>(null) }
+    var inspectingItem by remember { mutableStateOf<ItemRecord?>(null) }
 
     LaunchedEffect(pendingSubSection) {
         val sub = pendingSubSection ?: return@LaunchedEffect
@@ -281,6 +291,10 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                         canDelete = canDeleteItem,
                         onEdit = { editingItem = item },
                         onDelete = { viewModel.deleteRecord("items", item.id, item.itemName) },
+                        onInspectConnections = { inspectingItem = item },
+                        onBuyIndent = if (activeSection != ItemMasterSection.PRODUCT_GROUP) {
+                            { viewModel.requestPurchaseIndentForItem(item, sourceLabel = "Item Master") }
+                        } else null,
                         onConvertToExisting = if (canModifyItem && activeSection == ItemMasterSection.FINISH_GOODS && item.enquiryStatus == "NEW_ENQUIRY") {
                             { viewModel.saveItem(item.copy(enquiryStatus = "EXISTING")) }
                         } else null
@@ -345,9 +359,36 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                     viewModel.saveItem(it)
                     showAddDialog = false
                     editingItem = null
+                },
+                onRequestIndentAfterSave = { saved, qty ->
+                    viewModel.requestPurchaseIndentForItem(saved, qtyOverride = qty, sourceLabel = "Item Master")
                 }
             )
         }
+    }
+
+    inspectingItem?.let { target ->
+        ItemConnectionsDialog(
+            item = target,
+            allItems = itemsList,
+            purchaseDocs = purchaseDocs,
+            prcs = prcs,
+            salesDocs = salesDocs,
+            storeTxns = storeTxns,
+            onRaisePurchaseIndent = {
+                inspectingItem = null
+                viewModel.requestPurchaseIndentForItem(target, sourceLabel = "Item Connections")
+            },
+            onOpenStoreStock = {
+                inspectingItem = null
+                viewModel.navigateTo(ErpDestination.STORE, "STOCK_REGISTER")
+            },
+            onOpenBomReport = {
+                inspectingItem = null
+                viewModel.navigateTo(ErpDestination.REPORTS, "rpt:store:bill_of_material")
+            },
+            onDismiss = { inspectingItem = null }
+        )
     }
 }
 
@@ -395,6 +436,8 @@ private fun ItemInventoryCard(
     canDelete: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onInspectConnections: () -> Unit,
+    onBuyIndent: (() -> Unit)?,
     onConvertToExisting: (() -> Unit)?
 ) {
     val t = LocalGvplTheme.current
@@ -547,16 +590,46 @@ private fun ItemInventoryCard(
         }
 
         Spacer(Modifier.height(6.dp))
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = "Updated ${GvplItemCatalog.formatTimestamp(item.updatedAt ?: item.createdAt)}",
                 style = MaterialTheme.typography.labelSmall,
-                color = t.textMeta
+                color = t.textMeta,
+                modifier = Modifier.align(Alignment.CenterVertically)
             )
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(
+                onClick = onInspectConnections,
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .testTag("inspect_item_${item.id}"),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, t.border),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Icon(GvplIcons.Search, contentDescription = "Where used links", tint = t.textSecondary, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Links", style = MaterialTheme.typography.labelSmall, color = t.textPrimary)
+            }
+            if (onBuyIndent != null) {
+                OutlinedButton(
+                    onClick = onBuyIndent,
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .testTag("buy_item_${item.id}"),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, t.accentBorder),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(GvplIcons.Purchase, contentDescription = "Buy item / Raise Purchase Indent", tint = t.accentPrimary, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Buy / Indent", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = t.accentPrimary)
+                }
+            }
             if (onConvertToExisting != null) {
                 OutlinedButton(
                     onClick = onConvertToExisting,
@@ -571,6 +644,98 @@ private fun ItemInventoryCard(
                     Spacer(Modifier.width(4.dp))
                     Text("Move to Existing", style = MaterialTheme.typography.labelSmall, color = t.successInk)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ItemConnectionsDialog(
+    item: ItemRecord,
+    allItems: List<ItemRecord>,
+    purchaseDocs: List<PurchaseDocRecord>,
+    prcs: List<PrcRecord>,
+    salesDocs: List<SalesDocRecord>,
+    storeTxns: List<StoreTxnRecord>,
+    onRaisePurchaseIndent: () -> Unit,
+    onOpenStoreStock: () -> Unit,
+    onOpenBomReport: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    val parentBoms = remember(item, allItems) {
+        allItems.filter { other ->
+            other.id != item.id && (
+                BomSerializer.parse(other.bomSummary).any { it.itemName.equals(item.itemName, true) } ||
+                    (item.itemType == "PRODUCT_GROUP" && BomSerializer.parseGroups(other.groupName).any { it.equals(item.itemName, true) })
+                )
+        }
+    }
+    val linkedPurchase = remember(item, purchaseDocs) {
+        purchaseDocs.filter {
+            it.itemName.equals(item.itemName, true) || it.lineItemsText.contains(item.itemName, true)
+        }
+    }
+    val linkedPrcs = remember(item, prcs) {
+        prcs.filter { it.productName.equals(item.itemName, true) }
+    }
+    val linkedSales = remember(item, salesDocs) {
+        salesDocs.filter { it.itemsJson.contains(item.itemName, true) }
+    }
+    val linkedStore = remember(item, storeTxns) {
+        storeTxns.filter { it.itemName.equals(item.itemName, true) }
+    }
+
+    com.example.ui.components.ErpFormDialog(
+        title = "Where Used & Connections",
+        onDismiss = onDismiss,
+        confirmLabel = "Done",
+        onConfirm = onDismiss
+    ) {
+        Text(
+            text = "${item.itemCode.ifBlank { item.itemType }} — ${item.itemName}",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = t.textPrimary
+        )
+        Text(
+            text = "Stock: ${ErpFormatters.qty(item.stockQty)} ${item.uom} | Min: ${ErpFormatters.qty(item.minStockQty)} | Rate: ${ErpFormatters.inr(item.price)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = t.textSecondary
+        )
+        HorizontalDivider(color = t.border)
+
+        KeyValueLine("Parent BOMs / Kits", if (parentBoms.isEmpty()) "None" else parentBoms.joinToString(", ") { it.itemName })
+        KeyValueLine("Purchase Indents / RFQ / PO", if (linkedPurchase.isEmpty()) "None" else "${linkedPurchase.size} docs (${linkedPurchase.take(3).joinToString { "${it.docType} ${it.docNo}" }})")
+        KeyValueLine("Production PRCs", if (linkedPrcs.isEmpty()) "None" else "${linkedPrcs.size} PRCs (${linkedPrcs.take(3).joinToString { it.prcNo }})")
+        KeyValueLine("Sales SE / SQ / SO", if (linkedSales.isEmpty()) "None" else "${linkedSales.size} docs (${linkedSales.take(3).joinToString { it.docNo }})")
+        KeyValueLine("Store Movements", if (linkedStore.isEmpty()) "None" else "${linkedStore.size} transactions")
+
+        HorizontalDivider(color = t.border)
+        if (item.itemType != "PRODUCT_GROUP") {
+            androidx.compose.material3.Button(
+                onClick = onRaisePurchaseIndent,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("item_conn_raise_indent"),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Icon(GvplIcons.Purchase, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Need to Buy -> Raise Purchase Indent")
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onOpenStoreStock,
+                modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("item_conn_store_stock"),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text("Stock Ledger", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(
+                onClick = onOpenBomReport,
+                modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("item_conn_bom_report"),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text("BOM Cost Report", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

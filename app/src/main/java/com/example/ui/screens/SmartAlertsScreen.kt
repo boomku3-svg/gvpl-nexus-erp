@@ -51,6 +51,7 @@ fun SmartAlertsScreen(
 ) {
     val t = LocalGvplTheme.current
     val allAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
+    val itemsList by viewModel.items.collectAsStateWithLifecycle()
     var filterCat by remember { mutableStateOf("ALL") }
 
     val enabledAlerts = remember(allAlerts, appSettings) {
@@ -192,21 +193,55 @@ fun SmartAlertsScreen(
                         color = t.textSecondary
                     )
                     Spacer(Modifier.height(8.dp))
+                    val matchedLowStockItem = remember(alert, itemsList) {
+                        if (alert.category == "Inventory") {
+                            itemsList.firstOrNull {
+                                (alert.badgeCode.isNotBlank() && it.itemCode.equals(alert.badgeCode, true)) ||
+                                    alert.title.contains(it.itemName, true)
+                            }
+                        } else null
+                    }
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Open ${alert.targetDestination.title}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = t.accentPrimary
-                        )
-                        Icon(
-                            imageVector = GvplIcons.ChevronRight,
-                            contentDescription = null,
-                            tint = t.accentPrimary,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Open ${alert.targetDestination.title}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = t.accentPrimary
+                            )
+                            Icon(
+                                imageVector = GvplIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = t.accentPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        if (matchedLowStockItem != null) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    viewModel.requestPurchaseIndentForItem(
+                                        item = matchedLowStockItem,
+                                        sourceLabel = "Low Stock Alert"
+                                    )
+                                },
+                                modifier = Modifier.testTag("alert_raise_indent_${matchedLowStockItem.id}"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.accentBorder),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Raise Purchase Indent",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = t.accentPrimary
+                                )
+                            }
+                        }
                     }
                 }
             }

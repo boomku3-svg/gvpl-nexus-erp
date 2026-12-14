@@ -1,5 +1,6 @@
 import { parsePurchaseLineItems } from '../data/purchaseCatalog';
 import { parseGroupNames } from './imageThumb';
+import { parseSalesLines } from './salesHelpers';
 import {
   FIRESTORE_COLLECTIONS,
   type ConfigMasterRecord,
@@ -14,6 +15,7 @@ import {
   type ProcessLogRecord,
   type PurchaseDocRecord,
   type QcRecord,
+  type SalesDocRecord,
   type ShiftAttendanceRecord,
   type StoreTxnRecord,
 } from '../types/erp';
@@ -29,6 +31,7 @@ export interface WorkspaceIntegritySnapshot {
   processLogs: ProcessLogRecord[];
   outsourceChallans: OutsourceChallanRecord[];
   qcRecords: QcRecord[];
+  salesDocs?: SalesDocRecord[];
   dispatchRecords: DispatchRecord[];
   shiftAttendance: ShiftAttendanceRecord[];
   machineDowntime: MachineDowntimeRecord[];
@@ -336,6 +339,18 @@ export function findLinkedRecordsForMaster(
           });
         }
       });
+      (snapshot.salesDocs || []).forEach((sd) => {
+        if (sd.termsAndConditions && norm(sd.termsAndConditions).includes(norm(name))) {
+          push({
+            module: 'Sales',
+            collectionName: FIRESTORE_COLLECTIONS.SALES_DOCS,
+            recordId: sd.id,
+            docRef: sd.docNo,
+            summary: `Sales ${sd.docType} ${sd.docNo} includes Terms "${name}"`,
+            targetDestination: 'SALES',
+          });
+        }
+      });
     }
 
     if (mt === 'REJECTION_REASON' || mt === 'IDLE_REASON' || mt === 'REWORK_REASON' || mt === 'NON_FEASIBILITY_REASON') {
@@ -364,6 +379,51 @@ export function findLinkedRecordsForMaster(
             docRef: q.reportNo,
             summary: `QC Report ${q.reportNo} uses test "${q.testMethod}"`,
             targetDestination: 'QUALITY_NDT',
+          });
+        }
+      });
+    }
+
+    if (mt === 'MACHINE') {
+      snapshot.machineDowntime.forEach((d) => {
+        if (eq(d.machineName, name) || eq(d.machineName, code)) {
+          push({
+            module: 'Maintenance',
+            collectionName: FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+            recordId: d.id,
+            docRef: d.logNo,
+            summary: `Maintenance ${d.logNo} on machine "${name}"`,
+            targetDestination: 'MAINTENANCE',
+          });
+        }
+      });
+    }
+
+    if (mt === 'MAINTENANCE_ACTIVITY') {
+      snapshot.machineDowntime.forEach((d) => {
+        if (eq(d.activityName, name)) {
+          push({
+            module: 'Maintenance Plan',
+            collectionName: FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+            recordId: d.id,
+            docRef: d.logNo,
+            summary: `PM Plan ${d.logNo} uses activity "${name}"`,
+            targetDestination: 'MAINTENANCE',
+          });
+        }
+      });
+    }
+
+    if (mt === 'IDLE_REASON') {
+      snapshot.machineDowntime.forEach((d) => {
+        if (eq(d.idleReason, name)) {
+          push({
+            module: 'Machine Breakdown',
+            collectionName: FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+            recordId: d.id,
+            docRef: d.logNo,
+            summary: `Breakdown ${d.logNo} uses idle reason "${name}"`,
+            targetDestination: 'MAINTENANCE',
           });
         }
       });
@@ -476,14 +536,28 @@ export function findLinkedRecordsForMaster(
     });
 
     snapshot.dispatchRecords.forEach((dsp) => {
-      if (eq(dsp.packingMaterial, name)) {
+      if (eq(dsp.packingMaterial, name) || eq(dsp.productName, name)) {
         push({
-          module: 'Packing & Dispatch',
+          module: 'Sales / Dispatch',
           collectionName: FIRESTORE_COLLECTIONS.DISPATCHES,
           recordId: dsp.id,
           docRef: dsp.dispatchNo,
-          summary: `Dispatch ${dsp.dispatchNo} uses packing material "${name}"`,
-          targetDestination: 'PACKING_DISPATCH',
+          summary: `${dsp.recordType === 'PACKING' ? 'Packing' : 'Dispatch'} ${dsp.dispatchNo} uses "${name}"`,
+          targetDestination: 'SALES',
+        });
+      }
+    });
+
+    (snapshot.salesDocs || []).forEach((sd) => {
+      const lines = parseSalesLines(sd.itemsJson);
+      if (lines.some((l) => eq(l.itemName, name))) {
+        push({
+          module: 'Sales',
+          collectionName: FIRESTORE_COLLECTIONS.SALES_DOCS,
+          recordId: sd.id,
+          docRef: sd.docNo,
+          summary: `Sales ${sd.docType} ${sd.docNo} (${sd.customerName}) includes "${name}"`,
+          targetDestination: 'SALES',
         });
       }
     });
@@ -561,12 +635,24 @@ export function findLinkedRecordsForMaster(
     snapshot.dispatchRecords.forEach((dsp) => {
       if (eq(dsp.customerName, name)) {
         push({
-          module: 'Packing & Dispatch',
+          module: 'Sales / Dispatch',
           collectionName: FIRESTORE_COLLECTIONS.DISPATCHES,
           recordId: dsp.id,
           docRef: dsp.dispatchNo,
           summary: `Dispatch ${dsp.dispatchNo} to customer "${name}"`,
-          targetDestination: 'PACKING_DISPATCH',
+          targetDestination: 'SALES',
+        });
+      }
+    });
+    (snapshot.salesDocs || []).forEach((sd) => {
+      if (eq(sd.customerName, name)) {
+        push({
+          module: 'Sales',
+          collectionName: FIRESTORE_COLLECTIONS.SALES_DOCS,
+          recordId: sd.id,
+          docRef: sd.docNo,
+          summary: `Sales ${sd.docType} ${sd.docNo} for customer "${name}"`,
+          targetDestination: 'SALES',
         });
       }
     });
@@ -614,14 +700,14 @@ export function findLinkedRecordsForMaster(
       }
     });
     snapshot.machineDowntime.forEach((d) => {
-      if (eq(d.reportedBy, emp.name)) {
+      if (eq(d.reportedBy, emp.name) || eq(d.assignedTo, emp.name)) {
         push({
-          module: 'Machine Downtime',
+          module: 'Maintenance',
           collectionName: FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
           recordId: d.id,
           docRef: d.logNo,
-          summary: `Downtime ${d.logNo} reported by ${emp.name}`,
-          targetDestination: 'OPERATIONS_LOG',
+          summary: `Maintenance ${d.logNo} (${d.machineName}) involves ${emp.name}`,
+          targetDestination: 'MAINTENANCE',
         });
       }
     });
@@ -677,6 +763,18 @@ export function findLinkedRecordsForMaster(
           docRef: d.dispatchNo,
           summary: `Dispatch ${d.dispatchNo} (${d.status})`,
           targetDestination: 'PACKING_DISPATCH',
+        });
+      }
+    });
+    snapshot.machineDowntime.forEach((d) => {
+      if (eq(d.prcNo, prc.prcNo)) {
+        push({
+          module: 'Maintenance',
+          collectionName: FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+          recordId: d.id,
+          docRef: d.logNo,
+          summary: `Breakdown ${d.logNo} on ${d.machineName} linked to ${prc.prcNo}`,
+          targetDestination: 'MAINTENANCE',
         });
       }
     });

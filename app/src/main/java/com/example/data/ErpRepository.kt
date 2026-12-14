@@ -340,6 +340,7 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
     fun observeProcessLogs(): Flow<List<ProcessLogRecord>> = observeScopedCollection("process_logs", ProcessLogRecord::class.java)
     fun observeOutsourceChallans(): Flow<List<OutsourceChallanRecord>> = observeScopedCollection("outsource_challans", OutsourceChallanRecord::class.java)
     fun observeQcRecords(): Flow<List<QcRecord>> = observeScopedCollection("qc_records", QcRecord::class.java)
+    fun observeSalesDocs(): Flow<List<SalesDocRecord>> = observeScopedCollection("sales_docs", SalesDocRecord::class.java)
     fun observeDispatches(): Flow<List<DispatchRecord>> = observeScopedCollection("dispatches", DispatchRecord::class.java)
     fun observeShiftAttendance(): Flow<List<ShiftAttendanceRecord>> = observeScopedCollection("shift_attendance", ShiftAttendanceRecord::class.java)
     fun observeMachineDowntime(): Flow<List<MachineDowntimeRecord>> = observeScopedCollection("machine_downtime", MachineDowntimeRecord::class.java)
@@ -371,16 +372,43 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
     }
 
     suspend fun saveSharedAiConfig(config: SharedAiConfig, updatedByName: String): Result<String> {
-        val merged = config.copy(updatedByName = updatedByName.take(120))
-        val updates = mapOf(
-            "sharedApiKey" to merged.sharedApiKey.take(256),
-            "defaultModel" to merged.defaultModel.ifBlank { ErpConstants.AI_MODELS.first() },
-            "workspaceKeyEnabled" to merged.workspaceKeyEnabled,
-            "aiAgentEnabled" to merged.aiAgentEnabled,
-            "legacyFeatureFlags" to merged.legacyFeatureFlags.toMap(),
-            "updatedByName" to merged.updatedByName
-        )
-        return saveDocument("ai_config", "main", { u, m -> merged.toCreateMap(u, m) }, updates)
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/main"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids().ifEmpty { listOf(uid) }
+            val merged = config.copy(
+                sharedApiKey = config.sharedApiKey.trim().take(256),
+                defaultModel = config.defaultModel.trim().ifBlank { ErpConstants.AI_MODELS.first() }.take(80),
+                updatedByName = updatedByName.trim().ifBlank { "Admin" }.take(120)
+            )
+            val docRef = workspaceRef.collection("ai_config").document("main")
+            val existingSnap = docRef.get().await()
+            val hasAudit = existingSnap.exists() &&
+                !existingSnap.getString("createdBy").isNullOrBlank() &&
+                existingSnap.getTimestamp("createdAt") != null
+            if (hasAudit) {
+                docRef.update(
+                    mapOf(
+                        "sharedApiKey" to merged.sharedApiKey,
+                        "defaultModel" to merged.defaultModel,
+                        "workspaceKeyEnabled" to merged.workspaceKeyEnabled,
+                        "aiAgentEnabled" to merged.aiAgentEnabled,
+                        "legacyFeatureFlags" to merged.legacyFeatureFlags.toMap(),
+                        "updatedByName" to merged.updatedByName,
+                        "memberUids" to members,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(merged.toCreateMap(uid, members)).await()
+            }
+            Result.success("main")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun applyDiagnosticPatchesBatch(patches: List<DiagnosticPatch>): Result<Int> {

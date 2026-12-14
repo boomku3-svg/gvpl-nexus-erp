@@ -243,6 +243,55 @@ object PrintAndExportService {
         append(baseFooter())
     }
 
+    fun buildQualitySuiteReportHtml(company: CompanyInfo, qc: QcRecord): String = buildString {
+        val mod = com.example.data.GvplQualityCatalog.effectiveModule(qc)
+        val details = com.example.data.GvplQualityCatalog.parseDetails(qc.detailsJson)
+        val title = when (mod) {
+            "INWARD_QC" -> "INWARD QUALITY INSPECTION REPORT"
+            "TP_QC" -> "THIRD-PARTY QC TEST CHALLAN"
+            "REJECTION_REVIEW" -> "REJECTION / REWORK REVIEW REPORT"
+            "SAR" -> "FIRST PIECE INSPECTION REPORT (SAR)"
+            "IPR" -> "IN-PROCESS LINE INSPECTION REPORT (IPR)"
+            "VENDOR_INSPECTION" -> "VENDOR / JOBWORK INSPECTION REPORT"
+            "PDI" -> "PRE-DISPATCH INSPECTION (PDI) REPORT"
+            "FINAL_INSPECTION" -> "FINAL INSPECTION REPORT (FIR)"
+            "QC_CHALLAN" -> "QUALITY CONTROL CHALLAN"
+            else -> "QUALITY INSPECTION REPORT"
+        }
+        append(baseHeader(company, title, qc.reportNo, qc.inspectionDate))
+        val cls = if (qc.result == "PASS") "badge-pass" else "badge-fail"
+        append("""
+            <table>
+              <tr><th>Document / Ref No.</th><td>${escapeHtml(qc.refDocNo.ifBlank { qc.reportNo })}</td><th>PRC / Batch No.</th><td>${escapeHtml(qc.prcNo.ifBlank { "-" })} / ${escapeHtml(qc.batchNo.ifBlank { "-" })}</td></tr>
+              <tr><th>Item / Product</th><td colspan="3"><b>${escapeHtml(qc.productName)}</b></td></tr>
+              <tr><th>Party / Agency</th><td>${escapeHtml(qc.partyName.ifBlank { qc.customerName.ifBlank { "-" } })}</td><th>Process / Stage</th><td>${escapeHtml(qc.processName.ifBlank { details.processFrom.ifBlank { "-" } })}</td></tr>
+              <tr><th>Machine</th><td>${escapeHtml(qc.machineName.ifBlank { "-" })}</td><th>Operator / Inspector</th><td>${escapeHtml(qc.operatorName.ifBlank { qc.inspectorName.ifBlank { "-" } })}</td></tr>
+              <tr><th>Inspected / Sample Qty</th><td>${numFmt.format(if (qc.samplingQty > 0) qc.samplingQty else qc.inspectedQty)}</td><th>Accepted / Rejected</th><td>${numFmt.format(qc.acceptedQty)} / ${numFmt.format(qc.rejectedQty)} <span class="$cls">${escapeHtml(qc.result)}</span></td></tr>
+            </table>
+        """.trimIndent())
+        if (details.parameters.isNotEmpty()) {
+            val paramRows = details.parameters.mapIndexed { idx, p ->
+                val obs = listOf(p.reading, p.s1, p.s2, p.s3, p.s4, p.s5).filter { it.isNotBlank() }.joinToString(" | ").ifBlank { "-" }
+                "<tr><td class=\"num\">${idx + 1}</td><td>${escapeHtml(p.parameter)}</td><td>${escapeHtml(p.specification)}</td><td>${escapeHtml(p.tolMin)} / ${escapeHtml(p.tolMax)}</td><td>${escapeHtml(p.instrument)}</td><td>${escapeHtml(obs)}</td><td><b>${escapeHtml(p.result)}</b></td></tr>"
+            }.joinToString("")
+            append("""
+                <table>
+                  <tr><th>#</th><th>Parameter</th><th>Specification</th><th>Tolerance (Min/Max)</th><th>Instrument</th><th>Readings / Samples</th><th>Result</th></tr>
+                  $paramRows
+                </table>
+            """.trimIndent())
+        }
+        if (qc.decision.isNotBlank() || qc.remarks.isNotBlank()) {
+            append("""
+                <table>
+                  ${if (qc.decision.isNotBlank()) "<tr><th>Disposition / Decision</th><td><b>${escapeHtml(qc.decision)}</b></td><th>Belongs To</th><td>${escapeHtml(details.rejBelongsTo)}</td></tr>" else ""}
+                  <tr><th>Remarks / Notes</th><td colspan="3">${escapeHtml(qc.remarks.ifBlank { "-" })}</td></tr>
+                </table>
+            """.trimIndent())
+        }
+        append(baseFooter())
+    }
+
     fun buildPurchaseOrderHtml(
         company: CompanyInfo,
         po: PurchaseDocRecord,
@@ -813,5 +862,506 @@ object PrintAndExportService {
             append("""<table><tr><th>#</th><th>Item Description</th><th class="num">Qty</th><th>Type</th><th>Remark</th></tr>$rows</table>""")
             append(baseFooter())
         }
+    }
+
+    fun buildMaintenanceReportHtml(
+        company: CompanyInfo,
+        reportTitle: String,
+        subtitle: String,
+        headers: List<String>,
+        rows: List<List<String>>,
+        docNo: String = "MNT-RPT"
+    ): String {
+        val headerHtml = headers.joinToString("") { "<th>${escapeHtml(it)}</th>" }
+        val bodyHtml = if (rows.isEmpty()) {
+            """<tr><td colspan="${headers.size.coerceAtLeast(1)}" style="text-align:center;color:#64748B;padding:14px;">No maintenance records found for this report filter.</td></tr>"""
+        } else {
+            rows.joinToString("") { cols ->
+                "<tr>" + cols.joinToString("") { "<td>${escapeHtml(it.ifBlank { "-" })}</td>" } + "</tr>"
+            }
+        }
+        val todayStr = java.text.SimpleDateFormat("dd-MM-yyyy", java.util.Locale.US).format(java.util.Date())
+        return """
+            <!DOCTYPE html><html><head><meta charset="utf-8"/>
+            <style>
+              @page { size: A4 landscape; margin: 10mm; }
+              * { box-sizing: border-box; }
+              body { font-family: Arial, Helvetica, sans-serif; color: #111827; font-size: 10px; margin: 0; background: #FFFFFF; }
+              .sheet { border: 1.5px solid #1e293b; background: #FFFFFF; }
+              .gvpl-lh { width: 100%; background: #FFFFFF; padding: 4px 6px 2px 6px; border-bottom: 1.5px solid #1e293b; }
+              .gvpl-lh img { width: 100%; height: auto; display: block; object-fit: contain; }
+              .title { text-align: center; font-size: 13px; font-weight: 800; letter-spacing: 0.6px; padding: 6px; background: #F1F5F9; border-bottom: 1.5px solid #1e293b; }
+              .subbar { display: flex; justify-content: space-between; padding: 5px 10px; background: #F8FAFC; border-bottom: 1px solid #334155; font-size: 10px; }
+              .items-wrap { position: relative; overflow: hidden; min-height: 110mm; }
+              .gvpl-wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }
+              .gvpl-wm img { width: 55%; max-width: 420px; height: auto; opacity: 0.08; transform: rotate(-18deg); object-fit: contain; }
+              table { width: 100%; border-collapse: collapse; position: relative; z-index: 1; }
+              th, td { border: 1px solid #334155; padding: 4.5px 6px; vertical-align: top; text-align: left; }
+              th { background: rgba(241, 245, 249, 0.94); font-weight: 700; font-size: 9.5px; }
+              .sig { display: flex; justify-content: space-between; padding: 26px 20px 10px 20px; border-top: 1px solid #334155; font-size: 10px; font-weight: 700; }
+            </style></head><body>
+            <div class="sheet">
+              <div class="gvpl-lh"><img src="$TOKEN_LETTERHEAD_URI" alt="Ghanshyam Valves Pvt. Ltd." /></div>
+              <div class="title">${escapeHtml(reportTitle.uppercase())}</div>
+              <div class="subbar">
+                <span><b>Scope:</b> ${escapeHtml(subtitle)}</span>
+                <span><b>Ref:</b> ${escapeHtml(docNo)} &nbsp;|&nbsp; <b>Date:</b> $todayStr &nbsp;|&nbsp; <b>Total Rows:</b> ${rows.size}</span>
+              </div>
+              <div class="items-wrap">
+                <div class="gvpl-wm"><img src="$TOKEN_WATERMARK_URI" alt="" /></div>
+                <table>
+                  <thead><tr>$headerHtml</tr></thead>
+                  <tbody>$bodyHtml</tbody>
+                </table>
+              </div>
+              <div class="sig">
+                <span>Prepared By (Maintenance)</span>
+                <span>Verified By (Production Head)</span>
+                <span>Approved By (${escapeHtml(company.companyName.ifBlank { "GVPL" })})</span>
+              </div>
+            </div></body></html>
+        """.trimIndent()
+    }
+
+    fun buildBreakdownSlipHtml(
+        company: CompanyInfo,
+        record: com.example.data.MachineDowntimeRecord
+    ): String {
+        val isPm = com.example.data.GvplMaintenanceCatalog.effectiveRecordType(record) == "PM_PLAN"
+        val spares = com.example.data.GvplMaintenanceCatalog.parseSpares(record.sparesJson)
+        val sparesRows = if (spares.isEmpty()) {
+            """<tr><td colspan="5" style="text-align:center;color:#64748B;">No spare parts recorded.</td></tr>"""
+        } else {
+            spares.mapIndexed { idx, sp ->
+                """<tr>
+                  <td>${idx + 1}</td>
+                  <td><b>${escapeHtml(sp.itemName)}</b></td>
+                  <td>${escapeHtml(sp.itemCode.ifBlank { "-" })}</td>
+                  <td class="num">${String.format(java.util.Locale.US, "%.2f", sp.qty)} ${escapeHtml(sp.uom)}</td>
+                  <td>${escapeHtml(sp.source)}</td>
+                </tr>""".trimIndent()
+            }.joinToString("")
+        }
+        val title = if (isPm) "PREVENTIVE MAINTENANCE WORK SHEET" else "MACHINE BREAKDOWN MAINTENANCE SLIP"
+        return buildString {
+            append(baseHeader(company, title, record.logNo.ifBlank { "MNT" }, record.logDate))
+            append(
+                """
+                <table>
+                  <tr><th>Machine</th><td><b>${escapeHtml(record.machineName)}</b></td><th>Department / Process</th><td>${escapeHtml(record.department.ifBlank { "-" })}</td></tr>
+                  <tr><th>${if (isPm) "Preventive Activity" else "Idle / Breakdown Reason"}</th><td>${escapeHtml(if (isPm) record.activityName.ifBlank { "-" } else record.idleReason.ifBlank { record.category })}</td><th>${if (isPm) "Frequency" else "PRC No."}</th><td>${escapeHtml(if (isPm) record.frequency.ifBlank { "-" } else record.prcNo.ifBlank { "-" })}</td></tr>
+                  <tr><th>${if (isPm) "Last / Due Date" else "Breakdown Time"}</th><td>${escapeHtml(if (isPm) "${record.lastMaintenanceDate.ifBlank { "-" }} / ${record.dueDate.ifBlank { "-" }}" else record.startTime.ifBlank { record.logDate })}</td><th>${if (isPm) "Schedule Date" else "End Time / Downtime"}</th><td>${escapeHtml(if (isPm) record.scheduleDate.ifBlank { "-" } else "${record.endTime.ifBlank { "Open" }} (${record.downtimeMinutes} min)")}</td></tr>
+                  <tr><th>Assigned Technician / Agency</th><td>${escapeHtml(listOf(record.assignedTo, record.vendorName).filter { it.isNotBlank() }.joinToString(" / ").ifBlank { record.reportedBy.ifBlank { "-" } })}</td><th>Status / Stage</th><td><b>${escapeHtml(record.status)}${if (record.workflowStage.isNotBlank()) " (${escapeHtml(record.workflowStage)})" else ""}</b></td></tr>
+                </table>
+                <table>
+                  <tr><th style="width:24%;">Root Cause / Observation</th><td>${escapeHtml(record.rootCause.ifBlank { record.remark.ifBlank { "-" } })}</td></tr>
+                  <tr><th>Corrective Action Taken</th><td>${escapeHtml(record.actionTaken.ifBlank { "-" })}</td></tr>
+                  <tr><th>Remarks</th><td>${escapeHtml(record.remark.ifBlank { "-" })}</td></tr>
+                </table>
+                <table>
+                  <thead><tr><th>#</th><th>Spare Part Used</th><th>Item Code</th><th class="num">Qty</th><th>Fulfillment</th></tr></thead>
+                  <tbody>$sparesRows</tbody>
+                </table>
+                """.trimIndent()
+            )
+            append(baseFooter())
+        }
+    }
+
+    fun buildSalesQuotationHtml(
+        company: CompanyInfo,
+        doc: com.example.data.SalesDocRecord,
+        customer: com.example.data.PartyRecord?
+    ): String {
+        val lines = com.example.data.GvplSalesCatalog.parseSalesLines(doc.itemsJson)
+        val currency = doc.currency.ifBlank { "INR" }
+        val rowsHtml = if (lines.isEmpty()) {
+            """<tr><td colspan="9" style="text-align:center;color:#64748B;">No line items added.</td></tr>"""
+        } else {
+            lines.mapIndexed { idx, l ->
+                """<tr>
+                  <td style="text-align:center;">${idx + 1}</td>
+                  <td>${escapeHtml(l.partDrgNo.ifBlank { l.itemCode.ifBlank { "-" } })}</td>
+                  <td><b>${escapeHtml(l.itemName)}</b></td>
+                  <td class="num">${String.format(java.util.Locale.US, "%.2f", l.annualVol)}</td>
+                  <td class="num">${String.format(java.util.Locale.US, "%.2f", l.qty)} (${escapeHtml(l.uom)})</td>
+                  <td>${escapeHtml(l.materialGrade.ifBlank { "-" })}</td>
+                  <td class="num">${String.format(java.util.Locale.US, "%.2f", l.price)} ($currency)</td>
+                  <td class="num">${String.format(java.util.Locale.US, "%.2f", l.toolCost)} ($currency)</td>
+                  <td>${escapeHtml(l.remark.ifBlank { "-" })}</td>
+                </tr>""".trimIndent()
+            }.joinToString("")
+        }
+        val termsLines = doc.termsAndConditions.ifBlank { com.example.data.GvplSalesCatalog.DEFAULT_QUOTATION_TERMS }
+            .lines().filter { it.isNotBlank() }
+            .joinToString("<br/>") { escapeHtml(it) }
+        val custAddr = listOfNotNull(
+            customer?.address?.takeIf { it.isNotBlank() },
+            listOfNotNull(customer?.city?.takeIf { it.isNotBlank() }, customer?.state?.takeIf { it.isNotBlank() }, customer?.pincode?.takeIf { it.isNotBlank() }).joinToString(", ").takeIf { it.isNotBlank() }
+        ).joinToString("<br/>")
+        val custGstin = doc.customerGstin.ifBlank { customer?.gstin.orEmpty() }
+        return """
+            <!DOCTYPE html><html><head><meta charset="utf-8"/><style>
+              @page { size: A4 portrait; margin: 8mm; }
+              body { font-family: Arial, Helvetica, sans-serif; color: #0F172A; margin: 0; font-size: 10.5px; }
+              .sheet { border: 1.5px solid #1E293B; }
+              .gvpl-lh { width: 100%; border-bottom: 1.5px solid #1E293B; }
+              .gvpl-lh img { width: 100%; height: auto; display: block; }
+              .banner { text-align: center; font-size: 14px; font-weight: 800; letter-spacing: 0.8px; padding: 6px; border-bottom: 1px solid #334155; background: #F8FAFC; }
+              .meta-grid { display: flex; border-bottom: 1px solid #334155; }
+              .meta-left { flex: 1.3; padding: 8px 10px; border-right: 1px solid #334155; line-height: 1.45; }
+              .meta-right { flex: 0.9; padding: 0; }
+              .meta-right table { width: 100%; border-collapse: collapse; }
+              .meta-right td { padding: 4px 8px; border-bottom: 1px solid #CBD5E1; font-size: 10px; }
+              .items-wrap { position: relative; min-height: 220px; }
+              .gvpl-wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }
+              .gvpl-wm img { width: 44%; opacity: 0.08; }
+              table.grid { width: 100%; border-collapse: collapse; position: relative; z-index: 1; }
+              table.grid th, table.grid td { border: 1px solid #334155; padding: 5px 6px; vertical-align: top; }
+              table.grid th { background: #F1F5F9; font-size: 9.5px; font-weight: 700; text-align: left; }
+              .num { text-align: right; white-space: nowrap; }
+              .totals { display: flex; border-top: 1px solid #334155; }
+              .terms { flex: 1.4; padding: 8px 10px; border-right: 1px solid #334155; font-size: 9.5px; line-height: 1.45; }
+              .ledger { flex: 0.8; }
+              .ledger table { width: 100%; border-collapse: collapse; }
+              .ledger td { padding: 4px 8px; border-bottom: 1px solid #CBD5E1; font-size: 10px; }
+              .sig { display: flex; justify-content: space-between; padding: 28px 16px 10px 16px; border-top: 1px solid #334155; font-size: 10px; font-weight: 700; }
+            </style></head><body>
+            <div class="sheet">
+              <div class="gvpl-lh"><img src="$TOKEN_LETTERHEAD_URI" alt="Ghanshyam Valves Pvt. Ltd." /></div>
+              <div class="banner">QUOTATION</div>
+              <div class="meta-grid">
+                <div class="meta-left">
+                  <div><b>M/S. ${escapeHtml(doc.customerName)}</b></div>
+                  ${if (custAddr.isNotBlank()) "<div>$custAddr</div>" else ""}
+                  ${if (custGstin.isNotBlank()) "<div><b>GSTIN:</b> ${escapeHtml(custGstin)}</div>" else ""}
+                  ${if (!customer?.contactPerson.isNullOrBlank()) "<div><b>Kind. Attn.:</b> ${escapeHtml(customer?.contactPerson.orEmpty())}</div>" else ""}
+                </div>
+                <div class="meta-right">
+                  <table>
+                    <tr><td><b>Qtn. No.</b></td><td><b>${escapeHtml(doc.docNo)}</b> (Rev ${escapeHtml(doc.revNo.ifBlank { "00" })})</td></tr>
+                    <tr><td><b>Qtn. Date</b></td><td>${escapeHtml(doc.docDate)}</td></tr>
+                    <tr><td><b>Your Reference</b></td><td>${escapeHtml(doc.refNo.ifBlank { doc.sourceDocNo.ifBlank { "-" } })}</td></tr>
+                    <tr><td><b>Reference Date</b></td><td>${escapeHtml(doc.refDate.ifBlank { doc.docDate })}</td></tr>
+                  </table>
+                </div>
+              </div>
+              <div class="items-wrap">
+                <div class="gvpl-wm"><img src="$TOKEN_WATERMARK_URI" alt="" /></div>
+                <table class="grid">
+                  <thead>
+                    <tr>
+                      <th style="width:28px;">Sr.</th>
+                      <th>Part/Drg No.</th>
+                      <th>Part Description</th>
+                      <th class="num">Annual Vol</th>
+                      <th class="num">MOQ/Lot</th>
+                      <th>Material Grade</th>
+                      <th class="num">Quote Rate/Pc</th>
+                      <th class="num">Tool Cost</th>
+                      <th>Remark</th>
+                    </tr>
+                  </thead>
+                  <tbody>$rowsHtml</tbody>
+                </table>
+              </div>
+              <div class="totals">
+                <div class="terms">
+                  ${if (doc.remark.isNotBlank()) "<div><b>Note:</b> ${escapeHtml(doc.remark)}</div><br/>" else ""}
+                  <div><b>Terms &amp; Conditions:</b></div>
+                  <div>$termsLines</div>
+                </div>
+                <div class="ledger">
+                  <table>
+                    <tr><td>Sub Total</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.subTotal)}</td></tr>
+                    <tr><td>Freight</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.freightAmount)}</td></tr>
+                    <tr><td>Packing &amp; Forwarding</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.packingAmount)}</td></tr>
+                    <tr><td>CGST</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.cgstAmount)}</td></tr>
+                    <tr><td>SGST</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.sgstAmount)}</td></tr>
+                    <tr><td>IGST</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.igstAmount)}</td></tr>
+                    <tr><td>Round Off</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.roundOffAmount)}</td></tr>
+                    <tr style="background:#0F172A;color:#FFFFFF;font-weight:800;"><td>Net Amount ($currency)</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.netAmount)}</td></tr>
+                  </table>
+                </div>
+              </div>
+              <div class="sig">
+                <span>Prepared By: ${escapeHtml(doc.createdByName.ifBlank { "GVPL" })}</span>
+                <span>Approved By: ${escapeHtml(doc.approvedBy.ifBlank { "-" })}</span>
+                <span>For, ${escapeHtml(company.companyName.ifBlank { "Ghanshyam Valves Private Limited" })}</span>
+              </div>
+            </div></body></html>
+        """.trimIndent()
+    }
+
+    fun buildSalesOrderHtml(
+        company: CompanyInfo,
+        doc: com.example.data.SalesDocRecord,
+        customer: com.example.data.PartyRecord?
+    ): String {
+        val lines = com.example.data.GvplSalesCatalog.parseSalesLines(doc.itemsJson)
+        val currency = doc.currency.ifBlank { "INR" }
+        val totalQty = lines.sumOf { it.qty }
+        val rowsHtml = if (lines.isEmpty()) {
+            """<tr><td colspan="10" style="text-align:center;color:#64748B;">No line items added.</td></tr>"""
+        } else {
+            lines.mapIndexed { idx, l ->
+                """<tr>
+                  <td style="text-align:center;">${idx + 1}</td>
+                  <td>${escapeHtml(l.itemCode.ifBlank { l.partDrgNo.ifBlank { "-" } })}</td>
+                  <td><b>${escapeHtml(l.itemName)}</b>${if (l.deliveryDate.isNotBlank()) "<br/><span style='font-size:9px;color:#475569;'>Del: ${escapeHtml(l.deliveryDate)}</span>" else ""}</td>
+                  <td>${escapeHtml(l.materialGrade.ifBlank { "-" })}</td>
+                  <td>${escapeHtml(l.hsnCode)}</td>
+                  <td class="num">${String.format(java.util.Locale.US, "%.3f", l.fgWeightKg)}</td>
+                  <td class="num">${String.format(java.util.Locale.US, "%.2f", l.qty)}</td>
+                  <td class="num">${String.format(java.util.Locale.US, "%.2f", l.price)}</td>
+                  <td class="num">${String.format(java.util.Locale.US, "%.2f", l.discPercent)}%</td>
+                  <td class="num"><b>${String.format(java.util.Locale.US, "%.2f", l.taxableAmount)}</b></td>
+                </tr>""".trimIndent()
+            }.joinToString("")
+        }
+        val words = com.example.data.GvplSalesCatalog.amountToInrWords(doc.netAmount)
+        val custAddr = listOfNotNull(
+            customer?.address?.takeIf { it.isNotBlank() },
+            listOfNotNull(customer?.city?.takeIf { it.isNotBlank() }, customer?.state?.takeIf { it.isNotBlank() }, customer?.pincode?.takeIf { it.isNotBlank() }).joinToString(", ").takeIf { it.isNotBlank() }
+        ).joinToString("<br/>")
+        val custGstin = doc.customerGstin.ifBlank { customer?.gstin.orEmpty() }
+        return """
+            <!DOCTYPE html><html><head><meta charset="utf-8"/><style>
+              @page { size: A4 portrait; margin: 8mm; }
+              body { font-family: Arial, Helvetica, sans-serif; color: #0F172A; margin: 0; font-size: 10.5px; }
+              .sheet { border: 1.5px solid #1E293B; }
+              .gvpl-lh { width: 100%; border-bottom: 1.5px solid #1E293B; }
+              .gvpl-lh img { width: 100%; height: auto; display: block; }
+              .banner { text-align: center; font-size: 14px; font-weight: 800; letter-spacing: 0.8px; padding: 6px; border-bottom: 1px solid #334155; background: #F8FAFC; }
+              .meta-grid { display: flex; border-bottom: 1px solid #334155; }
+              .meta-left { flex: 1.3; padding: 8px 10px; border-right: 1px solid #334155; line-height: 1.45; }
+              .meta-right { flex: 0.9; }
+              .meta-right table { width: 100%; border-collapse: collapse; }
+              .meta-right td { padding: 4px 8px; border-bottom: 1px solid #CBD5E1; font-size: 10px; }
+              .items-wrap { position: relative; min-height: 220px; }
+              .gvpl-wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }
+              .gvpl-wm img { width: 44%; opacity: 0.08; }
+              table.grid { width: 100%; border-collapse: collapse; position: relative; z-index: 1; }
+              table.grid th, table.grid td { border: 1px solid #334155; padding: 5px 5px; vertical-align: top; }
+              table.grid th { background: #F1F5F9; font-size: 9.5px; font-weight: 700; text-align: left; }
+              .num { text-align: right; white-space: nowrap; }
+              .totals { display: flex; border-top: 1px solid #334155; }
+              .words { flex: 1.3; padding: 8px 10px; border-right: 1px solid #334155; line-height: 1.5; }
+              .ledger { flex: 0.9; }
+              .ledger table { width: 100%; border-collapse: collapse; }
+              .ledger td { padding: 4px 8px; border-bottom: 1px solid #CBD5E1; font-size: 10px; }
+              .sig { display: flex; justify-content: space-between; padding: 28px 16px 10px 16px; border-top: 1px solid #334155; font-size: 10px; font-weight: 700; }
+            </style></head><body>
+            <div class="sheet">
+              <div class="gvpl-lh"><img src="$TOKEN_LETTERHEAD_URI" alt="Ghanshyam Valves Pvt. Ltd." /></div>
+              <div class="banner">SALES ORDER</div>
+              <div class="meta-grid">
+                <div class="meta-left">
+                  <div><b>M/S. ${escapeHtml(doc.customerName)}</b></div>
+                  ${if (custAddr.isNotBlank()) "<div>$custAddr</div>" else ""}
+                  ${if (custGstin.isNotBlank()) "<div><b>GSTIN:</b> ${escapeHtml(custGstin)}</div>" else ""}
+                  ${if (!customer?.contactPerson.isNullOrBlank()) "<div><b>Kind. Attn.:</b> ${escapeHtml(customer?.contactPerson.orEmpty())}</div>" else ""}
+                </div>
+                <div class="meta-right">
+                  <table>
+                    <tr><td><b>SO No.</b></td><td><b>${escapeHtml(doc.docNo)}</b></td></tr>
+                    <tr><td><b>SO Date</b></td><td>${escapeHtml(doc.docDate)}</td></tr>
+                    <tr><td><b>Cust. PO. No.</b></td><td>${escapeHtml(doc.refNo.ifBlank { "-" })}</td></tr>
+                    <tr><td><b>Cust. PO. Date</b></td><td>${escapeHtml(doc.refDate.ifBlank { "-" })}</td></tr>
+                  </table>
+                </div>
+              </div>
+              <div class="items-wrap">
+                <div class="gvpl-wm"><img src="$TOKEN_WATERMARK_URI" alt="" /></div>
+                <table class="grid">
+                  <thead>
+                    <tr>
+                      <th style="width:26px;">Sr.</th>
+                      <th>Item Code</th>
+                      <th>Item Description</th>
+                      <th>Material</th>
+                      <th>HSN/SAC</th>
+                      <th class="num">Net Wt</th>
+                      <th class="num">Quantity</th>
+                      <th class="num">Rate ($currency)</th>
+                      <th class="num">Disc</th>
+                      <th class="num">Taxable Amt</th>
+                    </tr>
+                  </thead>
+                  <tbody>$rowsHtml</tbody>
+                  <tfoot>
+                    <tr style="background:#F8FAFC;font-weight:700;">
+                      <td colspan="6" style="text-align:right;">Total Qty:</td>
+                      <td class="num">${String.format(java.util.Locale.US, "%.2f", totalQty)}</td>
+                      <td colspan="2" style="text-align:right;">Sub Total:</td>
+                      <td class="num">${String.format(java.util.Locale.US, "%.2f", doc.subTotal)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+              <div class="totals">
+                <div class="words">
+                  <div><b>Amount in Words ($currency):</b></div>
+                  <div style="font-weight:700;font-size:11px;margin-top:2px;">${escapeHtml(words)}</div>
+                  ${if (doc.remark.isNotBlank()) "<div style='margin-top:8px;'><b>Note:</b> ${escapeHtml(doc.remark)}</div>" else ""}
+                  ${if (doc.termsAndConditions.isNotBlank()) "<div style='margin-top:8px;font-size:9.5px;'><b>Terms &amp; Conditions:</b><br/>${escapeHtml(doc.termsAndConditions).replace("\n", "<br/>")}</div>" else ""}
+                </div>
+                <div class="ledger">
+                  <table>
+                    <tr><td>Freight</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.freightAmount)}</td></tr>
+                    <tr><td>Packing &amp; Forwarding</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.packingAmount)}</td></tr>
+                    <tr><td>CGST</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.cgstAmount)}</td></tr>
+                    <tr><td>SGST</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.sgstAmount)}</td></tr>
+                    <tr><td>IGST</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.igstAmount)}</td></tr>
+                    <tr><td>Round Off</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.roundOffAmount)}</td></tr>
+                    <tr style="background:#0F172A;color:#FFFFFF;font-weight:800;"><td>Grand Total ($currency)</td><td class="num">${String.format(java.util.Locale.US, "%.2f", doc.netAmount)}</td></tr>
+                  </table>
+                </div>
+              </div>
+              <div class="sig">
+                <span>Prepared By: ${escapeHtml(doc.createdByName.ifBlank { "GVPL" })}</span>
+                <span>For, ${escapeHtml(company.companyName.ifBlank { "Ghanshyam Valves Private Limited" })}</span>
+                <span>Authorised Signatory</span>
+              </div>
+            </div></body></html>
+        """.trimIndent()
+    }
+
+    fun buildDeliveryChallanHtml(
+        company: CompanyInfo,
+        dc: DispatchRecord,
+        customer: com.example.data.PartyRecord?
+    ): String {
+        val lines = com.example.data.GvplSalesCatalog.parseSalesLines(dc.itemsJson)
+        val totalQty = if (lines.isNotEmpty()) lines.sumOf { it.qty } else dc.totalQty
+        val rowsHtml = if (lines.isNotEmpty()) {
+            lines.mapIndexed { idx, l ->
+                """<tr>
+                  <td style="text-align:center;">${idx + 1}</td>
+                  <td><b>${escapeHtml(l.itemName)}</b>${if (l.remark.isNotBlank()) "<br/><span style='font-size:9px;color:#475569;'>${escapeHtml(l.remark)}</span>" else ""}</td>
+                  <td>${escapeHtml(dc.poNo.ifBlank { dc.soNo.ifBlank { "-" } })}</td>
+                  <td>${escapeHtml(l.hsnCode.ifBlank { "84818030" })}</td>
+                  <td class="num"><b>${String.format(java.util.Locale.US, "%.2f", l.qty)}</b></td>
+                  <td style="text-align:center;">${escapeHtml(l.uom.ifBlank { "NOS" })}</td>
+                </tr>""".trimIndent()
+            }.joinToString("")
+        } else {
+            """<tr>
+              <td style="text-align:center;">1</td>
+              <td><b>${escapeHtml(dc.productName.ifBlank { dc.boxDetailsText.ifBlank { "Finished Industrial Valves" } })}</b></td>
+              <td>${escapeHtml(dc.poNo.ifBlank { dc.soNo.ifBlank { "-" } })}</td>
+              <td>84818030</td>
+              <td class="num"><b>${String.format(java.util.Locale.US, "%.2f", dc.totalQty)}</b></td>
+              <td style="text-align:center;">NOS</td>
+            </tr>""".trimIndent()
+        }
+        val custAddr = dc.shipTo.ifBlank {
+            listOfNotNull(customer?.address?.takeIf { it.isNotBlank() }, customer?.city?.takeIf { it.isNotBlank() }, customer?.state?.takeIf { it.isNotBlank() }).joinToString(", ")
+        }
+        val custGstin = dc.customerGstin.ifBlank { customer?.gstin.orEmpty() }
+        return """
+            <!DOCTYPE html><html><head><meta charset="utf-8"/><style>
+              @page { size: A4 portrait; margin: 8mm; }
+              body { font-family: Arial, Helvetica, sans-serif; color: #0F172A; margin: 0; font-size: 10.5px; }
+              .sheet { border: 1.5px solid #1E293B; }
+              .gvpl-lh { width: 100%; border-bottom: 1.5px solid #1E293B; }
+              .gvpl-lh img { width: 100%; height: auto; display: block; }
+              .banner { text-align: center; font-size: 14px; font-weight: 800; letter-spacing: 0.8px; padding: 6px; border-bottom: 1px solid #334155; background: #F8FAFC; }
+              .meta-grid { display: flex; border-bottom: 1px solid #334155; }
+              .meta-left { flex: 1.3; padding: 8px 10px; border-right: 1px solid #334155; line-height: 1.45; }
+              .meta-right { flex: 0.9; }
+              .meta-right table { width: 100%; border-collapse: collapse; }
+              .meta-right td { padding: 4px 8px; border-bottom: 1px solid #CBD5E1; font-size: 10px; }
+              .items-wrap { position: relative; min-height: 240px; }
+              .gvpl-wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }
+              .gvpl-wm img { width: 44%; opacity: 0.08; }
+              table.grid { width: 100%; border-collapse: collapse; position: relative; z-index: 1; }
+              table.grid th, table.grid td { border: 1px solid #334155; padding: 6px; vertical-align: top; }
+              table.grid th { background: #F1F5F9; font-size: 10px; font-weight: 700; text-align: left; }
+              .num { text-align: right; white-space: nowrap; }
+              .sig { display: flex; justify-content: space-between; padding: 34px 18px 12px 18px; border-top: 1px solid #334155; font-size: 10px; font-weight: 700; }
+            </style></head><body>
+            <div class="sheet">
+              <div class="gvpl-lh"><img src="$TOKEN_LETTERHEAD_URI" alt="Ghanshyam Valves Pvt. Ltd." /></div>
+              <div class="banner">DELIVERY CHALLAN</div>
+              <div class="meta-grid">
+                <div class="meta-left">
+                  <div><b>M/S. ${escapeHtml(dc.customerName)}</b></div>
+                  ${if (custAddr.isNotBlank()) "<div>${escapeHtml(custAddr)}</div>" else ""}
+                  ${if (custGstin.isNotBlank()) "<div><b>GSTIN:</b> ${escapeHtml(custGstin)}</div>" else ""}
+                  ${if (dc.transportName.isNotBlank()) "<div><b>Transport:</b> ${escapeHtml(dc.transportName)}${if (dc.vehicleNo.isNotBlank()) " | Veh: ${escapeHtml(dc.vehicleNo)}" else ""}</div>" else ""}
+                </div>
+                <div class="meta-right">
+                  <table>
+                    <tr><td><b>DC No.</b></td><td><b>${escapeHtml(dc.dispatchNo)}</b></td></tr>
+                    <tr><td><b>DC Date</b></td><td>${escapeHtml(dc.dispatchDate)}</td></tr>
+                    <tr><td><b>Sales Order</b></td><td>${escapeHtml(dc.soNo.ifBlank { "-" })}</td></tr>
+                    <tr><td><b>Cust. PO / Boxes</b></td><td>${escapeHtml(dc.poNo.ifBlank { "-" })} (${dc.boxCount} Box)</td></tr>
+                  </table>
+                </div>
+              </div>
+              <div class="items-wrap">
+                <div class="gvpl-wm"><img src="$TOKEN_WATERMARK_URI" alt="" /></div>
+                <table class="grid">
+                  <thead>
+                    <tr>
+                      <th style="width:32px;">Sr.</th>
+                      <th>Item Description</th>
+                      <th>Cust. PO No.</th>
+                      <th>HSN/SAC</th>
+                      <th class="num">Qty</th>
+                      <th style="text-align:center;">UOM</th>
+                    </tr>
+                  </thead>
+                  <tbody>$rowsHtml</tbody>
+                  <tfoot>
+                    <tr style="background:#F8FAFC;font-weight:700;">
+                      <td colspan="4" style="text-align:right;">Total Qty</td>
+                      <td class="num">${String.format(java.util.Locale.US, "%.2f", totalQty)}</td>
+                      <td></td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+              ${if (dc.remark.isNotBlank()) "<div style='padding:8px 10px;border-top:1px solid #334155;'><b>Remarks:</b> ${escapeHtml(dc.remark)}</div>" else ""}
+              <div class="sig">
+                <span>Prepared By (GVPL)</span>
+                <span>Receiver's Signature</span>
+                <span>Authorised By (${escapeHtml(company.companyName.ifBlank { "GVPL" })})</span>
+              </div>
+            </div></body></html>
+        """.trimIndent()
+    }
+
+    fun buildOrderMonitoringHtml(
+        company: CompanyInfo,
+        rows: List<com.example.data.OrderMonitorLine>,
+        financialYear: String
+    ): String {
+        val headers = listOf("SO No.", "SO Date", "Cust. PO", "Customer", "Item Name", "Del. Date", "Stock", "Order", "WIP", "Dispatch", "Pending", "Due Days")
+        val tableRows = rows.map { r ->
+            listOf(
+                r.order.docNo,
+                r.order.docDate,
+                r.order.refNo.ifBlank { "-" },
+                r.order.customerName,
+                r.line.itemName,
+                r.effectiveDeliveryDate.ifBlank { "-" },
+                String.format(java.util.Locale.US, "%.0f", r.stockQty),
+                String.format(java.util.Locale.US, "%.0f", r.orderQty),
+                String.format(java.util.Locale.US, "%.0f", r.wipQty),
+                String.format(java.util.Locale.US, "%.0f", r.dispatchQty),
+                String.format(java.util.Locale.US, "%.0f", r.pendingQty),
+                r.dueDays?.let { if (it < 0) "OVERDUE ${-it}d" else "${it}d" } ?: "-"
+            )
+        }
+        return buildMaintenanceReportHtml(
+            company = company,
+            reportTitle = "SALES ORDER MONITORING REGISTER",
+            subtitle = "Financial Year $financialYear | Live Stock, WIP, Dispatch & Pending Status",
+            docNo = "RPT-SO-$financialYear",
+            headers = headers,
+            rows = tableRows
+        )
     }
 }

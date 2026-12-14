@@ -84,7 +84,8 @@ fun ItemInventoryFormDialog(
     onSaveQuickItem: (ItemRecord) -> Unit,
     onSaveQuickParty: (PartyRecord) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (ItemRecord) -> Unit
+    onSave: (ItemRecord) -> Unit,
+    onRequestIndentAfterSave: ((ItemRecord, Double) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -97,20 +98,53 @@ fun ItemInventoryFormDialog(
     var enquiryStatus by remember { mutableStateOf(initial.enquiryStatus.ifBlank { "EXISTING" }) }
     var materialGrade by remember { mutableStateOf(initial.materialGrade) }
     var category by remember { mutableStateOf(initial.category) }
-    var uom by remember { mutableStateOf(initial.uom.ifBlank { "NOS" }) }
+    var uom by remember {
+        mutableStateOf(
+            initial.uom.ifBlank {
+                when (section) {
+                    ItemMasterSection.RAW_MATERIAL -> "KGS"
+                    ItemMasterSection.PRODUCT_GROUP -> "SET"
+                    else -> "NOS"
+                }
+            }
+        )
+    }
     var hsnCode by remember { mutableStateOf(initial.hsnCode) }
-    var gstPercent by remember { mutableStateOf(initial.gstPercent.toString()) }
+    var gstPercent by remember {
+        mutableStateOf(
+            if (initial.id.isBlank()) {
+                if (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.RAW_MATERIAL) "18" else "0"
+            } else {
+                val g = initial.gstPercent
+                if (g == g.toLong().toDouble()) g.toLong().toString() else g.toString()
+            }
+        )
+    }
     var price by remember { mutableStateOf(initial.price.toString()) }
     var weightKg by remember { mutableStateOf(initial.weightKg.toString()) }
     var minStockQty by remember { mutableStateOf(initial.minStockQty.toString()) }
     var stockQty by remember { mutableStateOf(initial.stockQty.toString()) }
-    var mfgStatus by remember { mutableStateOf(initial.mfgStatus.ifBlank { "Regular" }) }
+    var mfgStatus by remember {
+        mutableStateOf(
+            if (initial.id.isBlank()) {
+                if (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH) "Regular" else ""
+            } else {
+                initial.mfgStatus
+            }
+        )
+    }
     var makeBrand by remember { mutableStateOf(initial.makeBrand) }
-    var packingType by remember { mutableStateOf(initial.packingType.ifBlank { "Box" }) }
+    var packingType by remember { mutableStateOf(initial.packingType.ifBlank { "No" }) }
     var remark by remember { mutableStateOf(initial.remark) }
     var imageThumb by remember { mutableStateOf(initial.imageThumb) }
     var isCompressingImg by remember { mutableStateOf(false) }
     var imgError by remember { mutableStateOf<String?>(null) }
+    var formError by remember { mutableStateOf<String?>(null) }
+    var raiseIndentAfterSave by remember { mutableStateOf(false) }
+    var indentQtyText by remember {
+        val def = (initial.minStockQty - initial.stockQty).let { if (it > 0) it else 10.0 }
+        mutableStateOf(if (def == def.toLong().toDouble()) def.toLong().toString() else def.toString())
+    }
 
     // BOM state shared for both PRODUCT_GROUP (kit items) & FINISH_GOODS (direct valve sub-items)
     var bomLines by remember { mutableStateOf(BomSerializer.parse(initial.bomSummary)) }
@@ -159,9 +193,13 @@ fun ItemInventoryFormDialog(
     val hsnRecords = remember(allConfigs) { allConfigs.filter { it.masterType == "HSN" } }
     val hsnOptions = remember(hsnRecords) {
         hsnRecords.filter { it.code.isNotBlank() }
-            .map { SearchableOption(it.code, it.code, it.details.ifBlank { it.name }, "${it.numericA.toInt()}%") }
+            .map {
+                val desc = it.details.ifBlank { it.name }
+                val label = if (desc.isNotBlank()) "${it.code} - $desc" else it.code
+                SearchableOption(it.code, label, desc, "${it.numericA.toInt()}% GST")
+            }
             .distinctBy { it.value.lowercase() }
-            .sortedBy { it.label }
+            .sortedBy { it.value }
     }
     val parentSectionLabel = remember(section) {
         when (section) {
@@ -184,7 +222,13 @@ fun ItemInventoryFormDialog(
     val uomOptions = remember(allConfigs, uom) {
         (GvplItemCatalog.defaultUnits + allConfigs.filter { it.masterType == "UOM" }.map { it.name } + listOfNotNull(uom.takeIf { it.isNotBlank() }))
             .distinctBy { it.lowercase() }
-            .map { SearchableOption(it, it) }
+            .map { SearchableOption(it.uppercase(), GvplItemCatalog.uomDisplayLabel(it)) }
+    }
+    val gstSelectOptions = remember(gstPercent) {
+        val base = GvplItemCatalog.gstRateOptions
+        val cur = gstPercent.trim().ifBlank { "0" }
+        val extra = if (base.none { it.first == cur }) listOf(cur to GvplItemCatalog.formatGstLabel(cur)) else emptyList()
+        base + extra
     }
     val mfgStatusOptions = remember(allConfigs, mfgStatus) {
         (GvplItemCatalog.mfgStatuses + allConfigs.filter { it.masterType == "MFG_STATUS" }.map { it.name } + listOfNotNull(mfgStatus.takeIf { it.isNotBlank() }))
@@ -201,6 +245,12 @@ fun ItemInventoryFormDialog(
             .map { SearchableOption(it.itemName, it.itemName, listOf(it.itemCode, it.itemType.replace('_', ' '), it.materialGrade).filter { s -> s.isNotBlank() }.joinToString(" • "), "${ErpFormatters.qty(it.stockQty)} ${it.uom}") }
             .distinctBy { it.value.lowercase() }
             .sortedBy { it.label.lowercase() }
+    }
+    val rolledUpGroupPartsCount = remember(attachedGroups, allItems) {
+        attachedGroups.sumOf { grp ->
+            allItems.firstOrNull { it.itemType == "PRODUCT_GROUP" && it.itemName.equals(grp, true) }
+                ?.let { BomSerializer.parse(it.bomSummary).size } ?: 0
+        }
     }
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -225,45 +275,102 @@ fun ItemInventoryFormDialog(
     val decodedThumb = remember(imageThumb) { ImageThumbHelper.decodeDataUrlToBitmap(imageThumb) }
 
     ErpFormDialog(
-        title = if (initial.id.isBlank()) "Add ${section.label}" else "Edit ${section.label}",
+        title = if (initial.id.isBlank()) "Add ${section.label}" else "Update ${section.label}",
         onDismiss = onDismiss,
-        confirmEnabled = itemName.isNotBlank() && !isCompressingImg,
+        confirmEnabled = !isCompressingImg,
         onConfirm = {
-            onSave(
-                initial.copy(
-                    itemType = section.key,
-                    itemCode = itemCode.trim(),
-                    itemName = itemName.trim(),
-                    groupName = if (section == ItemMasterSection.FINISH_GOODS) BomSerializer.serializeGroups(attachedGroups) else "",
-                    customerName = customerName.trim(),
-                    enquiryStatus = if (section == ItemMasterSection.FINISH_GOODS) enquiryStatus else "EXISTING",
-                    materialGrade = materialGrade.trim(),
-                    category = category.trim(),
-                    uom = uom.trim().ifBlank { "NOS" },
-                    hsnCode = hsnCode.trim(),
-                    gstPercent = gstPercent.toDoubleOrNull() ?: 18.0,
-                    price = price.toDoubleOrNull() ?: 0.0,
-                    weightKg = weightKg.toDoubleOrNull() ?: 0.0,
-                    minStockQty = minStockQty.toDoubleOrNull() ?: 0.0,
-                    stockQty = stockQty.toDoubleOrNull() ?: 0.0,
-                    mfgStatus = mfgStatus.trim(),
-                    makeBrand = makeBrand.trim(),
-                    packingType = packingType.trim(),
-                    bomSummary = if (section == ItemMasterSection.PRODUCT_GROUP || section == ItemMasterSection.FINISH_GOODS) {
-                        BomSerializer.serialize(bomLines)
-                    } else {
-                        initial.bomSummary
-                    },
-                    imageThumb = imageThumb,
-                    remark = remark.trim()
-                )
+            val cleanName = itemName.trim()
+            val cleanCode = itemCode.trim().uppercase()
+            if (cleanName.isBlank()) {
+                formError = if (section == ItemMasterSection.PRODUCT_GROUP) "Group Name is required." else "Item Name is required."
+                return@ErpFormDialog
+            }
+            if (section != ItemMasterSection.PRODUCT_GROUP && category.trim().isBlank()) {
+                formError = "Category is required. Select one or tap + next to Category to add directly."
+                return@ErpFormDialog
+            }
+            val dupName = allItems.firstOrNull {
+                it.id != initial.id && it.itemName.trim().equals(cleanName, true)
+            }
+            if (dupName != null) {
+                formError = "An item named \"${dupName.itemName}\" already exists (${dupName.itemType.replace('_', ' ')})."
+                return@ErpFormDialog
+            }
+            if (cleanCode.isNotBlank()) {
+                val dupCode = allItems.firstOrNull {
+                    it.id != initial.id && it.itemCode.trim().equals(cleanCode, true)
+                }
+                if (dupCode != null) {
+                    formError = "Item Code \"$cleanCode\" is already used by \"${dupCode.itemName}\"."
+                    return@ErpFormDialog
+                }
+            }
+            // Auto-commit any pending picked BOM sub-item so nothing selected is accidentally lost on Save
+            val finalBomLines = if (section == ItemMasterSection.PRODUCT_GROUP || section == ItemMasterSection.FINISH_GOODS) {
+                val pendingName = selectedBomItem.trim()
+                val pendingQty = bomLineQty.toDoubleOrNull() ?: 1.0
+                if (pendingName.isNotBlank() && pendingQty > 0.0) {
+                    val idx = bomLines.indexOfFirst { it.itemName.equals(pendingName, true) }
+                    if (idx >= 0) bomLines.mapIndexed { i, r -> if (i == idx) r.copy(qty = pendingQty) else r }
+                    else bomLines + BomLine(pendingName, pendingQty)
+                } else bomLines
+            } else bomLines
+
+            formError = null
+            val builtRecord = initial.copy(
+                itemType = section.key,
+                itemCode = cleanCode,
+                itemName = cleanName,
+                groupName = if (section == ItemMasterSection.FINISH_GOODS) BomSerializer.serializeGroups(attachedGroups) else "",
+                customerName = customerName.trim(),
+                enquiryStatus = if (section == ItemMasterSection.FINISH_GOODS) enquiryStatus else "EXISTING",
+                materialGrade = materialGrade.trim(),
+                category = if (section == ItemMasterSection.PRODUCT_GROUP) "Product Group" else category.trim(),
+                uom = uom.trim().ifBlank { if (section == ItemMasterSection.RAW_MATERIAL) "KGS" else "NOS" },
+                hsnCode = hsnCode.trim(),
+                gstPercent = gstPercent.toDoubleOrNull() ?: 0.0,
+                price = price.toDoubleOrNull() ?: 0.0,
+                weightKg = if (section == ItemMasterSection.CONSUMABLE) 0.0 else (weightKg.toDoubleOrNull() ?: 0.0),
+                minStockQty = minStockQty.toDoubleOrNull() ?: 0.0,
+                stockQty = stockQty.toDoubleOrNull() ?: 0.0,
+                mfgStatus = mfgStatus.trim(),
+                makeBrand = makeBrand.trim(),
+                packingType = packingType.trim().ifBlank { "No" },
+                bomSummary = if (section == ItemMasterSection.PRODUCT_GROUP || section == ItemMasterSection.FINISH_GOODS) {
+                    BomSerializer.serialize(finalBomLines)
+                } else {
+                    initial.bomSummary
+                },
+                imageThumb = if (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH) imageThumb else "",
+                remark = remark.trim()
             )
+            onSave(builtRecord)
+            if (raiseIndentAfterSave && section != ItemMasterSection.PRODUCT_GROUP) {
+                val reqQty = indentQtyText.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 10.0
+                onRequestIndentAfterSave?.invoke(builtRecord, reqQty)
+            }
         }
     ) {
+        if (!formError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerBg,
+                border = BorderStroke(1.dp, t.dangerBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = formError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+
         if (section == ItemMasterSection.PRODUCT_GROUP) {
-            ErpTextField(itemName, { itemName = it }, "Group Name *", placeholder = "e.g. Gate Valve 2\" 800# Kit")
+            ErpTextField(itemName, { itemName = it; formError = null }, "Group Name *", placeholder = "e.g. 15MM RB GATE VALVE 800# A-105 SOCKET WELD")
             HorizontalDivider(color = t.border)
-            Text("BOM Kit Builder", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+            Text("Product Group BOM Parts (${bomLines.size})", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
             BomLineEditorSection(
                 selectedItem = selectedBomItem,
                 onSelectItem = { selectedBomItem = it },
@@ -272,12 +379,12 @@ fun ItemInventoryFormDialog(
                 candidateOptions = bomCandidateItems,
                 bomLines = bomLines,
                 onUpdateLines = { bomLines = it },
-                onQuickCreateSubItem = {
-                    openQuickAdd(QuickAddTarget.SubItem("SEMI_FINISH")) { created, _ ->
-                        selectedBomItem = created
+                onQuickCreateSubItem = { q, onCreatedName ->
+                    openQuickAdd(QuickAddTarget.SubItem("SEMI_FINISH", initialQuery = q)) { created, _ ->
+                        onCreatedName(created)
                     }
                 },
-                emptyMessage = "No items added to this BOM kit yet.",
+                emptyMessage = "No items added to this Product Group yet. Select an item above and tap + Add.",
                 testTagPrefix = "pg_bom"
             )
         } else {
@@ -290,7 +397,7 @@ fun ItemInventoryFormDialog(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ErpTextField(itemCode, { itemCode = it }, "Item Code", modifier = Modifier.weight(0.8f))
+                ErpTextField(itemCode, { itemCode = it; formError = null }, "Item Code", modifier = Modifier.weight(0.8f))
                 ErpSearchableDropdownField(
                     label = "UOM",
                     selectedValue = uom,
@@ -298,25 +405,56 @@ fun ItemInventoryFormDialog(
                     onSelect = { uom = it.uppercase() },
                     allowCustom = true,
                     addNewLabel = "+ Add New UOM",
-                    onAddNew = { openQuickAdd(QuickAddTarget.Uom) { created, _ -> uom = created } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.Uom(initialQuery = q)) { created, _ -> uom = created } },
                     modifier = Modifier.weight(1.2f),
                     testTag = "item_uom_picker"
                 )
             }
-            ErpTextField(itemName, { itemName = it }, "Item Name *")
+            ErpTextField(itemName, { itemName = it; formError = null }, "Item Name *")
 
             if (section == ItemMasterSection.FINISH_GOODS) {
                 HorizontalDivider(color = t.border)
-                Text("1. Product Groups / Sub-Assemblies (${attachedGroups.size})", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = t.accentContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, t.accentBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Complete Valve Assembly BOM",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = t.textPrimary
+                            )
+                            Text(
+                                text = "${attachedGroups.size} Product Groups ($rolledUpGroupPartsCount kit parts) + ${bomLines.size} Direct Sub-Items",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.textSecondary
+                            )
+                        }
+                        Text(
+                            text = "${rolledUpGroupPartsCount + bomLines.size} PARTS",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = t.accentPrimary
+                        )
+                    }
+                }
+
+                Text("1. Group Name / Product Groups (${attachedGroups.size})", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                 ErpSearchableDropdownField(
                     label = "Attach Product Group",
                     selectedValue = "",
-                    placeholder = "Tap to select & attach group...",
+                    placeholder = "Select Product Group or tap + to create...",
                     options = productGroupOptions,
                     onSelect = { chosen -> attachGroupName(chosen) },
                     allowCustom = true,
                     addNewLabel = "+ Create New Product Group",
-                    onAddNew = { openQuickAdd(QuickAddTarget.ProductGroup) { created, _ -> attachGroupName(created) } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.ProductGroup(initialQuery = q)) { created, _ -> attachGroupName(created) } },
                     testTag = "item_group_picker"
                 )
                 if (attachedGroups.isEmpty()) {
@@ -347,7 +485,7 @@ fun ItemInventoryFormDialog(
                                         onClick = { editingKitGroup = grp },
                                         modifier = Modifier.testTag("fg_edit_kit_$idx")
                                     ) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Inspect or edit $grp kit", tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+                                        Icon(GvplIcons.EditPen, contentDescription = "Inspect or edit $grp kit", tint = t.warningInk, modifier = Modifier.size(16.dp))
                                     }
                                     IconButton(
                                         onClick = { attachedGroups = attachedGroups.filterIndexed { i, _ -> i != idx } },
@@ -370,12 +508,12 @@ fun ItemInventoryFormDialog(
                     candidateOptions = bomCandidateItems,
                     bomLines = bomLines,
                     onUpdateLines = { bomLines = it },
-                    onQuickCreateSubItem = {
-                        openQuickAdd(QuickAddTarget.SubItem("SEMI_FINISH")) { created, _ ->
-                            selectedBomItem = created
+                    onQuickCreateSubItem = { q, onCreatedName ->
+                        openQuickAdd(QuickAddTarget.SubItem("SEMI_FINISH", initialQuery = q)) { created, _ ->
+                            onCreatedName(created)
                         }
                     },
-                    emptyMessage = "No direct sub-items linked yet.",
+                    emptyMessage = "No direct sub-items linked yet. Add individual parts here alongside Product Groups.",
                     testTagPrefix = "fg_bom"
                 )
                 HorizontalDivider(color = t.border)
@@ -385,11 +523,12 @@ fun ItemInventoryFormDialog(
                 ErpSearchableDropdownField(
                     label = "Customer Name",
                     selectedValue = customerName,
+                    placeholder = "Select Party or tap + to add...",
                     options = customerOptions,
                     onSelect = { customerName = it },
                     allowCustom = true,
                     addNewLabel = "+ Add Customer / Lead",
-                    onAddNew = { openQuickAdd(QuickAddTarget.Customer) { created, _ -> customerName = created } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.Customer(initialQuery = q)) { created, _ -> customerName = created } },
                     testTag = "item_customer_picker"
                 )
             }
@@ -398,11 +537,12 @@ fun ItemInventoryFormDialog(
                 ErpSearchableDropdownField(
                     label = "Material Grade",
                     selectedValue = materialGrade,
+                    placeholder = "Select Material Grade or tap + to add...",
                     options = gradeOptions,
                     onSelect = { materialGrade = it },
                     allowCustom = true,
                     addNewLabel = "+ Add Material Grade",
-                    onAddNew = { openQuickAdd(QuickAddTarget.MaterialGrade) { created, _ -> materialGrade = created } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.MaterialGrade(initialQuery = q)) { created, _ -> materialGrade = created } },
                     testTag = "item_grade_picker"
                 )
             }
@@ -410,11 +550,17 @@ fun ItemInventoryFormDialog(
             ErpSearchableDropdownField(
                 label = "Category *",
                 selectedValue = category,
+                placeholder = "Select Category or tap + to add...",
                 options = categoryOptions,
-                onSelect = { category = it },
+                onSelect = { category = it; formError = null },
                 allowCustom = true,
                 addNewLabel = "+ Add Item Category",
-                onAddNew = { openQuickAdd(QuickAddTarget.ItemCategory(parentSectionLabel)) { created, _ -> category = created } },
+                onAddNewWithQuery = { q ->
+                    openQuickAdd(QuickAddTarget.ItemCategory(parentSectionLabel, initialQuery = q)) { created, _ ->
+                        category = created
+                        formError = null
+                    }
+                },
                 testTag = "item_category_picker"
             )
 
@@ -422,28 +568,46 @@ fun ItemInventoryFormDialog(
                 ErpSearchableDropdownField(
                     label = "HSN Code",
                     selectedValue = hsnCode,
+                    placeholder = "Select HSN Code...",
                     options = hsnOptions,
                     onSelect = { chosen ->
                         hsnCode = chosen
-                        hsnRecords.firstOrNull { it.code == chosen }?.takeIf { it.numericA > 0.0 }?.let { gstPercent = it.numericA.toString() }
+                        hsnRecords.firstOrNull { it.code.equals(chosen, true) }?.let {
+                            val g = it.numericA
+                            gstPercent = if (g == g.toLong().toDouble()) g.toLong().toString() else g.toString()
+                        }
                     },
                     allowCustom = true,
                     addNewLabel = "+ Add HSN Code",
-                    onAddNew = {
-                        openQuickAdd(QuickAddTarget.Hsn) { created, gst ->
+                    onAddNewWithQuery = { q ->
+                        openQuickAdd(QuickAddTarget.Hsn(initialQuery = q)) { created, gst ->
                             hsnCode = created
-                            if (gst != null && gst > 0.0) gstPercent = gst.toString()
+                            if (gst != null) {
+                                gstPercent = if (gst == gst.toLong().toDouble()) gst.toLong().toString() else gst.toString()
+                            }
                         }
                     },
-                    modifier = Modifier.weight(1.3f),
+                    modifier = Modifier.weight(1.25f),
                     testTag = "item_hsn_picker"
                 )
-                ErpTextField(gstPercent, { gstPercent = it }, "GST %", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.7f))
+                ErpDropdownField(
+                    label = "GST (%)",
+                    selectedValue = GvplItemCatalog.formatGstLabel(gstPercent),
+                    options = gstSelectOptions.map { it.second },
+                    onSelect = { chosenLabel ->
+                        gstPercent = gstSelectOptions.firstOrNull { it.second == chosenLabel }?.first ?: "0"
+                    },
+                    modifier = Modifier.weight(0.75f)
+                )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ErpTextField(price, { price = it }, "Price (INR)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
-                ErpTextField(weightKg, { weightKg = it }, "Weight (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                if (section != ItemMasterSection.CONSUMABLE) {
+                    ErpTextField(weightKg, { weightKg = it }, "Weight (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                } else {
+                    ErpTextField(makeBrand, { makeBrand = it }, "Make / Brand", modifier = Modifier.weight(1f))
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -451,19 +615,16 @@ fun ItemInventoryFormDialog(
                 ErpTextField(stockQty, { stockQty = it }, "Current Stock", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
             }
 
-            if (section == ItemMasterSection.CONSUMABLE) {
-                ErpTextField(makeBrand, { makeBrand = it }, "Make / Brand")
-            }
-
             if (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH) {
                 ErpSearchableDropdownField(
                     label = "MFG Status",
                     selectedValue = mfgStatus,
+                    placeholder = "Select MFG Status...",
                     options = mfgStatusOptions,
                     onSelect = { mfgStatus = it },
                     allowCustom = true,
                     addNewLabel = "+ Add MFG Status",
-                    onAddNew = { openQuickAdd(QuickAddTarget.MfgStatus) { created, _ -> mfgStatus = created } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.MfgStatus(initialQuery = q)) { created, _ -> mfgStatus = created } },
                     testTag = "item_mfg_status_picker"
                 )
             }
@@ -472,11 +633,12 @@ fun ItemInventoryFormDialog(
                 ErpSearchableDropdownField(
                     label = "Packing Type",
                     selectedValue = packingType,
+                    placeholder = "Select Packing Type...",
                     options = packingTypeOptions,
                     onSelect = { packingType = it },
                     allowCustom = true,
                     addNewLabel = "+ Add Packing Type",
-                    onAddNew = { openQuickAdd(QuickAddTarget.PackingType) { created, _ -> packingType = created } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.PackingType(initialQuery = q)) { created, _ -> packingType = created } },
                     testTag = "item_packing_type_picker"
                 )
             }
@@ -557,6 +719,39 @@ fun ItemInventoryFormDialog(
             }
 
             ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
+            if (onRequestIndentAfterSave != null) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (raiseIndentAfterSave) t.accentContainer else t.headerSurface,
+                    border = BorderStroke(1.dp, if (raiseIndentAfterSave) t.accentBorder else t.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { raiseIndentAfterSave = !raiseIndentAfterSave }
+                        ) {
+                            Checkbox(
+                                checked = raiseIndentAfterSave,
+                                onCheckedChange = { raiseIndentAfterSave = it }
+                            )
+                            Text(
+                                text = "Need to buy? Raise Purchase Indent after saving",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = t.textPrimary
+                            )
+                        }
+                        if (raiseIndentAfterSave) {
+                            ErpTextField(
+                                value = indentQtyText,
+                                onValueChange = { indentQtyText = it },
+                                label = "Indent Qty ($uom)",
+                                keyboardType = KeyboardType.Decimal
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -597,29 +792,31 @@ private fun BomLineEditorSection(
     candidateOptions: List<SearchableOption>,
     bomLines: List<BomLine>,
     onUpdateLines: (List<BomLine>) -> Unit,
-    onQuickCreateSubItem: () -> Unit,
+    onQuickCreateSubItem: (initialQuery: String, onCreated: (String) -> Unit) -> Unit,
     emptyMessage: String,
     testTagPrefix: String
 ) {
     val t = LocalGvplTheme.current
     var editingIdx by remember { mutableStateOf<Int?>(null) }
+    var editingItemName by remember { mutableStateOf("") }
     var editingQty by remember { mutableStateOf("1") }
 
     ErpSearchableDropdownField(
-        label = "Select Sub-Item / Part",
+        label = "Item Name *",
         selectedValue = selectedItem,
+        placeholder = "Select Item or tap + to add directly...",
         options = candidateOptions,
         onSelect = onSelectItem,
         allowCustom = true,
         addNewLabel = "+ Create New Sub-Item",
-        onAddNew = onQuickCreateSubItem,
+        onAddNewWithQuery = { q -> onQuickCreateSubItem(q) { created -> onSelectItem(created) } },
         testTag = "${testTagPrefix}_item_picker"
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         ErpTextField(
             value = qtyText,
             onValueChange = onQtyChange,
-            label = "Qty",
+            label = "Qty *",
             keyboardType = KeyboardType.Decimal,
             modifier = Modifier.weight(1f)
         )
@@ -642,7 +839,7 @@ private fun BomLineEditorSection(
             enabled = selectedItem.isNotBlank(),
             modifier = Modifier.heightIn(min = 48.dp).testTag("${testTagPrefix}_add_btn"),
             shape = RoundedCornerShape(6.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+            colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
         ) {
             Icon(GvplIcons.Plus, contentDescription = "Add BOM line", modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
@@ -652,68 +849,115 @@ private fun BomLineEditorSection(
     if (bomLines.isEmpty()) {
         Text(emptyMessage, style = MaterialTheme.typography.bodySmall, color = t.textMeta)
     } else {
-        bomLines.forEachIndexed { idx, line ->
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = t.headerSurface,
-                border = BorderStroke(1.dp, t.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("${idx + 1}. ${line.itemName}", style = MaterialTheme.typography.bodyMedium, color = t.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (editingIdx == idx) {
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = t.cardSurface,
+            border = BorderStroke(1.dp, t.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Surface(color = t.headerSurface, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("#", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textSecondary, modifier = Modifier.width(24.dp))
+                        Text("Item Name", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textSecondary, modifier = Modifier.weight(1f))
+                        Text("Qty.", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textSecondary, modifier = Modifier.width(58.dp))
+                        Text("Action", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textSecondary, modifier = Modifier.width(80.dp))
+                    }
+                }
+                HorizontalDivider(color = t.border)
+                bomLines.forEachIndexed { idx, line ->
+                    if (editingIdx == idx) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ErpSearchableDropdownField(
+                                label = "Edit Item #${idx + 1}",
+                                selectedValue = editingItemName,
+                                options = candidateOptions,
+                                onSelect = { editingItemName = it },
+                                allowCustom = true,
+                                addNewLabel = "+ Create New Sub-Item",
+                                onAddNewWithQuery = { q -> onQuickCreateSubItem(q) { created -> editingItemName = created } },
+                                testTag = "${testTagPrefix}_edit_item_$idx"
+                            )
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(top = 4.dp)
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ErpTextField(editingQty, { editingQty = it }, "Qty", keyboardType = KeyboardType.Decimal, modifier = Modifier.width(100.dp))
+                                ErpTextField(
+                                    value = editingQty,
+                                    onValueChange = { editingQty = it },
+                                    label = "Qty *",
+                                    keyboardType = KeyboardType.Decimal,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 IconButton(
                                     onClick = {
                                         val q = editingQty.toDoubleOrNull()
-                                        if (q != null && q > 0.0) {
-                                            onUpdateLines(bomLines.mapIndexed { i, r -> if (i == idx) r.copy(qty = q) else r })
+                                        val nm = editingItemName.trim()
+                                        if (nm.isNotBlank() && q != null && q > 0.0) {
+                                            onUpdateLines(bomLines.mapIndexed { i, r -> if (i == idx) r.copy(itemName = nm, qty = q) else r })
                                             editingIdx = null
                                         }
                                     },
                                     modifier = Modifier.testTag("${testTagPrefix}_save_$idx")
                                 ) {
-                                    Icon(GvplIcons.Check, contentDescription = "Save BOM qty", tint = t.successInk, modifier = Modifier.size(18.dp))
+                                    Icon(GvplIcons.Check, contentDescription = "Save BOM row", tint = t.successInk, modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(onClick = { editingIdx = null }) {
-                                    Icon(GvplIcons.CloseX, contentDescription = "Cancel qty edit", tint = t.textSecondary, modifier = Modifier.size(16.dp))
+                                    Icon(GvplIcons.CloseX, contentDescription = "Cancel edit", tint = t.textSecondary, modifier = Modifier.size(16.dp))
                                 }
                             }
-                        } else {
-                            Text("Qty: ${ErpFormatters.qty(line.qty)}", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
                         }
-                    }
-                    Row {
-                        if (editingIdx != idx) {
-                            IconButton(
-                                onClick = {
-                                    editingIdx = idx
-                                    editingQty = ErpFormatters.qty(line.qty)
-                                },
-                                modifier = Modifier.testTag("${testTagPrefix}_edit_$idx")
-                            ) {
-                                Icon(GvplIcons.EditPen, contentDescription = "Edit BOM qty", tint = t.accentPrimary, modifier = Modifier.size(17.dp))
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${idx + 1}", style = MaterialTheme.typography.labelMedium, color = t.textMeta, modifier = Modifier.width(24.dp))
+                            Text(
+                                text = line.itemName,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = t.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 6.dp)
+                            )
+                            Text(
+                                text = GvplItemCatalog.formatBomQty(line.qty),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = t.accentPrimary,
+                                modifier = Modifier.width(58.dp)
+                            )
+                            Row(modifier = Modifier.width(80.dp), horizontalArrangement = Arrangement.End) {
+                                IconButton(
+                                    onClick = {
+                                        editingIdx = idx
+                                        editingItemName = line.itemName
+                                        editingQty = ErpFormatters.qty(line.qty)
+                                    },
+                                    modifier = Modifier.size(40.dp).testTag("${testTagPrefix}_edit_$idx")
+                                ) {
+                                    Icon(GvplIcons.EditPen, contentDescription = "Edit BOM row", tint = t.warningInk, modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (editingIdx == idx) editingIdx = null
+                                        onUpdateLines(bomLines.filterIndexed { i, _ -> i != idx })
+                                    },
+                                    modifier = Modifier.size(40.dp).testTag("${testTagPrefix}_del_$idx")
+                                ) {
+                                    Icon(GvplIcons.TrashDelete, contentDescription = "Remove BOM item", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
-                        IconButton(
-                            onClick = {
-                                if (editingIdx == idx) editingIdx = null
-                                onUpdateLines(bomLines.filterIndexed { i, _ -> i != idx })
-                            },
-                            modifier = Modifier.testTag("${testTagPrefix}_del_$idx")
-                        ) {
-                            Icon(GvplIcons.TrashDelete, contentDescription = "Remove BOM item", tint = t.dangerInk, modifier = Modifier.size(17.dp))
-                        }
+                    }
+                    if (idx < bomLines.lastIndex) {
+                        HorizontalDivider(color = t.border.copy(alpha = 0.6f))
                     }
                 }
             }
@@ -763,19 +1007,26 @@ fun ItemConfigFormDialog(
         quickAddCallback = onDone
     }
 
+    var configError by remember { mutableStateOf<String?>(null) }
+
     val hsnRecords = remember(allConfigs) { allConfigs.filter { it.masterType == "HSN" } }
     val hsnOptions = remember(hsnRecords) {
         hsnRecords.filter { it.code.isNotBlank() }
-            .map { SearchableOption(it.code, it.code, it.details.ifBlank { it.name }, "${it.numericA.toInt()}%") }
+            .map {
+                val desc = it.details.ifBlank { it.name }
+                val label = if (desc.isNotBlank()) "${it.code} - $desc" else it.code
+                SearchableOption(it.code, label, desc, "${it.numericA.toInt()}% GST")
+            }
             .distinctBy { it.value.lowercase() }
-            .sortedBy { it.label }
+            .sortedBy { it.value }
     }
     val parentCategoryOptions = remember(allConfigs) {
-        (listOf(SearchableOption("NA", "NA", "Top-level category")) +
-            allConfigs.filter { it.masterType == "ITEM_CATEGORY" }
-                .distinctBy { it.name.lowercase() }
-                .sortedBy { it.name.lowercase() }
-                .map { SearchableOption(it.name, it.name, it.parentGroup, it.code) })
+        val roots = listOf(SearchableOption("NA", "NA (Root Category)", "Top-level category")) +
+            GvplItemCatalog.rootCategoryNames.map { SearchableOption(it, it, "Standard Root") }
+        val custom = allConfigs.filter { it.masterType == "ITEM_CATEGORY" && it.id != initial.id }
+            .sortedBy { it.name.lowercase() }
+            .map { SearchableOption(it.name, it.name, it.parentGroup, it.code) }
+        (roots + custom).distinctBy { it.value.lowercase() }
     }
     val categoryOptions = remember(allConfigs) {
         allConfigs.filter { it.masterType == "ITEM_CATEGORY" }
@@ -794,20 +1045,29 @@ fun ItemConfigFormDialog(
     val uomOptions = remember(allConfigs, symbol) {
         (GvplItemCatalog.defaultUnits + allConfigs.filter { it.masterType == "UOM" }.map { it.name } + listOfNotNull(symbol.takeIf { it.isNotBlank() }))
             .distinctBy { it.lowercase() }
-            .map { SearchableOption(it, it) }
+            .map { SearchableOption(it.uppercase(), GvplItemCatalog.uomDisplayLabel(it)) }
     }
 
     ErpFormDialog(
-        title = if (initial.id.isBlank()) "Add ${section.label}" else "Edit ${section.label}",
+        title = if (initial.id.isBlank()) "Add ${section.label}" else "Update ${section.label}",
         onDismiss = onDismiss,
-        confirmEnabled = name.isNotBlank(),
+        confirmEnabled = true,
         onConfirm = {
+            if (name.trim().isBlank()) {
+                configError = "${section.label} Name is required."
+                return@ErpFormDialog
+            }
+            if (section == ItemMasterSection.ITEM_CATEGORY && code.trim().isBlank()) {
+                configError = "Category Code is required."
+                return@ErpFormDialog
+            }
+            configError = null
             onSave(
                 initial.copy(
                     masterType = section.key,
-                    code = code.trim(),
+                    code = code.trim().uppercase(),
                     name = name.trim(),
-                    parentGroup = parentGroup.trim(),
+                    parentGroup = parentGroup.trim().ifBlank { if (section == ItemMasterSection.ITEM_CATEGORY) "NA" else "" },
                     category = category.trim(),
                     subtitle = subtitle.trim(),
                     refCode = refCode.trim(),
@@ -827,34 +1087,64 @@ fun ItemConfigFormDialog(
             )
         }
     ) {
+        if (!configError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerBg,
+                border = BorderStroke(1.dp, t.dangerBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = configError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
         when (section) {
             ItemMasterSection.ITEM_CATEGORY -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ErpTextField(code, { code = it }, "Code *", modifier = Modifier.weight(0.7f))
+                    ErpTextField(name, { name = it; configError = null }, "Category Name *", modifier = Modifier.weight(1.3f))
+                    ErpDropdownField(
+                        label = "Final Category",
+                        selectedValue = if (flagA) "Yes" else "No",
+                        options = listOf("No", "Yes"),
+                        onSelect = { flagA = it == "Yes" },
+                        modifier = Modifier.weight(0.7f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     ErpSearchableDropdownField(
                         label = "Parent Category *",
                         selectedValue = parentGroup,
+                        placeholder = "Select Parent Category...",
                         options = parentCategoryOptions,
                         onSelect = { parentGroup = it },
                         allowCustom = true,
                         addNewLabel = "+ Add Parent Category",
-                        onAddNew = { openQuickAdd(QuickAddTarget.ItemCategory("NA")) { created, _ -> parentGroup = created } },
+                        onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.ItemCategory("NA", initialQuery = q)) { created, _ -> parentGroup = created } },
                         modifier = Modifier.weight(1.3f),
                         testTag = "cat_parent_picker"
                     )
+                    ErpTextField(code, { code = it; configError = null }, "Code *", modifier = Modifier.weight(0.7f))
                 }
-                ErpTextField(name, { name = it }, "Category Name *")
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { flagA = !flagA }) {
-                        Checkbox(checked = flagA, onCheckedChange = { flagA = it })
-                        Text("Final Category", style = MaterialTheme.typography.bodyMedium, color = t.textPrimary)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { flagB = !flagB }) {
-                        Checkbox(checked = flagB, onCheckedChange = { flagB = it })
-                        Text("Is Returnable?", style = MaterialTheme.typography.bodyMedium, color = t.textPrimary)
-                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpDropdownField(
+                        label = "Is Returnable?",
+                        selectedValue = if (flagB) "Yes" else "No",
+                        options = listOf("No", "Yes"),
+                        onSelect = { flagB = it == "Yes" },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ErpDropdownField(
+                        label = "Dimensional Inspection",
+                        selectedValue = effectIn,
+                        options = listOf("No", "Yes"),
+                        onSelect = { effectIn = it },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                ErpDropdownField("Dimensional Inspection", effectIn, listOf("No", "Yes"), { effectIn = it })
                 ErpTextField(details, { details = it }, "Remark", singleLine = false, minLines = 2)
             }
 
@@ -863,7 +1153,7 @@ fun ItemConfigFormDialog(
                     ErpTextField(code, { code = it }, "Machine Code", modifier = Modifier.weight(0.85f))
                     ErpTextField(refCode, { refCode = it }, "Serial No.", modifier = Modifier.weight(1f))
                 }
-                ErpTextField(name, { name = it }, "Machine Name *")
+                ErpTextField(name, { name = it; configError = null }, "Machine Name *")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ErpTextField(subtitle, { subtitle = it }, "Make / Brand", modifier = Modifier.weight(1f))
                     ErpTextField(entryType, { entryType = it }, "Installed On", placeholder = "DD-MM-YYYY", modifier = Modifier.weight(1f))
@@ -876,7 +1166,7 @@ fun ItemConfigFormDialog(
                     onSelect = { category = it },
                     allowCustom = true,
                     addNewLabel = "+ Add Item Category",
-                    onAddNew = { openQuickAdd(QuickAddTarget.ItemCategory("Machineries")) { created, _ -> category = created } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.ItemCategory("Machineries", initialQuery = q)) { created, _ -> category = created } },
                     testTag = "machine_category_picker"
                 )
                 ErpSearchableDropdownField(
@@ -886,7 +1176,7 @@ fun ItemConfigFormDialog(
                     onSelect = { symbol = it.uppercase() },
                     allowCustom = true,
                     addNewLabel = "+ Add New UOM",
-                    onAddNew = { openQuickAdd(QuickAddTarget.Uom) { created, _ -> symbol = created } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.Uom(initialQuery = q)) { created, _ -> symbol = created } },
                     testTag = "machine_uom_picker"
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -896,12 +1186,12 @@ fun ItemConfigFormDialog(
                         options = hsnOptions,
                         onSelect = { chosen ->
                             ledgerName = chosen
-                            hsnRecords.firstOrNull { it.code == chosen }?.takeIf { it.numericA > 0 }?.let { numericA = it.numericA.toString() }
+                            hsnRecords.firstOrNull { it.code.equals(chosen, true) }?.takeIf { it.numericA > 0 }?.let { numericA = it.numericA.toString() }
                         },
                         allowCustom = true,
                         addNewLabel = "+ Add HSN Code",
-                        onAddNew = {
-                            openQuickAdd(QuickAddTarget.Hsn) { created, gst ->
+                        onAddNewWithQuery = { q ->
+                            openQuickAdd(QuickAddTarget.Hsn(initialQuery = q)) { created, gst ->
                                 ledgerName = created
                                 if (gst != null && gst > 0.0) numericA = gst.toString()
                             }
@@ -948,7 +1238,7 @@ fun ItemConfigFormDialog(
             }
 
             ItemMasterSection.GAUGE -> {
-                ErpTextField(name, { name = it }, "Gauge / Instrument Name *")
+                ErpTextField(name, { name = it; configError = null }, "Gauge / Instrument Name *")
                 ErpSearchableDropdownField(
                     label = "Category",
                     selectedValue = category,
@@ -957,7 +1247,7 @@ fun ItemConfigFormDialog(
                     onSelect = { category = it },
                     allowCustom = true,
                     addNewLabel = "+ Add Item Category",
-                    onAddNew = { openQuickAdd(QuickAddTarget.ItemCategory("Gauges & Instruments")) { created, _ -> category = created } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.ItemCategory("Gauges & Instruments", initialQuery = q)) { created, _ -> category = created } },
                     testTag = "gauge_category_picker"
                 )
                 ErpSearchableDropdownField(
@@ -967,7 +1257,7 @@ fun ItemConfigFormDialog(
                     onSelect = { symbol = it.uppercase() },
                     allowCustom = true,
                     addNewLabel = "+ Add New UOM",
-                    onAddNew = { openQuickAdd(QuickAddTarget.Uom) { created, _ -> symbol = created } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.Uom(initialQuery = q)) { created, _ -> symbol = created } },
                     testTag = "gauge_uom_picker"
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -977,12 +1267,12 @@ fun ItemConfigFormDialog(
                         options = hsnOptions,
                         onSelect = { chosen ->
                             ledgerName = chosen
-                            hsnRecords.firstOrNull { it.code == chosen }?.takeIf { it.numericA > 0 }?.let { numericA = it.numericA.toString() }
+                            hsnRecords.firstOrNull { it.code.equals(chosen, true) }?.takeIf { it.numericA > 0 }?.let { numericA = it.numericA.toString() }
                         },
                         allowCustom = true,
                         addNewLabel = "+ Add HSN Code",
-                        onAddNew = {
-                            openQuickAdd(QuickAddTarget.Hsn) { created, gst ->
+                        onAddNewWithQuery = { q ->
+                            openQuickAdd(QuickAddTarget.Hsn(initialQuery = q)) { created, gst ->
                                 ledgerName = created
                                 if (gst != null && gst > 0.0) numericA = gst.toString()
                             }
@@ -997,7 +1287,7 @@ fun ItemConfigFormDialog(
             }
 
             ItemMasterSection.MATERIAL_GRADE -> {
-                ErpTextField(name, { name = it }, "Material Grade *", placeholder = "e.g. ASTM A 182 Gr. F-316/L")
+                ErpTextField(name, { name = it; configError = null }, "Material Grade *", placeholder = "e.g. ASTM A 182 Gr. F-316/L")
                 ErpSearchableDropdownField(
                     label = "Scrap Group *",
                     selectedValue = parentGroup.ifBlank { "Scrap & Waste" },
@@ -1005,7 +1295,7 @@ fun ItemConfigFormDialog(
                     onSelect = { parentGroup = it },
                     allowCustom = true,
                     addNewLabel = "+ Add Scrap Group",
-                    onAddNew = { openQuickAdd(QuickAddTarget.ScrapGroup) { created, _ -> parentGroup = created } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.ScrapGroup(initialQuery = q)) { created, _ -> parentGroup = created } },
                     testTag = "grade_scrap_picker"
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1030,7 +1320,7 @@ fun ItemConfigFormDialog(
             }
 
             ItemMasterSection.SCRAP_GROUP -> {
-                ErpTextField(name, { name = it }, "Scrap Group Name *", placeholder = "e.g. Scrap & Waste")
+                ErpTextField(name, { name = it; configError = null }, "Scrap Group Name *", placeholder = "e.g. Scrap & Waste")
                 ErpSearchableDropdownField(
                     label = "Unit *",
                     selectedValue = symbol,
@@ -1038,7 +1328,7 @@ fun ItemConfigFormDialog(
                     onSelect = { symbol = it.uppercase() },
                     allowCustom = true,
                     addNewLabel = "+ Add New UOM",
-                    onAddNew = { openQuickAdd(QuickAddTarget.Uom) { created, _ -> symbol = created } },
+                    onAddNewWithQuery = { q -> openQuickAdd(QuickAddTarget.Uom(initialQuery = q)) { created, _ -> symbol = created } },
                     testTag = "scrap_uom_picker"
                 )
             }

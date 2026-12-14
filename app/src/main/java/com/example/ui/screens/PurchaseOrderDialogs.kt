@@ -64,6 +64,8 @@ fun PurchaseOrderFormDialog(
     itemsList: List<ItemRecord>,
     configMasters: List<ConfigMasterRecord>,
     onQuickAddParty: (PartyRecord) -> Unit,
+    onQuickAddItem: (ItemRecord) -> Unit = {},
+    onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PurchaseDocRecord) -> Unit
@@ -235,8 +237,8 @@ fun PurchaseOrderFormDialog(
                 }
             },
             allowCustom = true,
-            addNewLabel = "+ Add Supplier in Account Master",
-            onAddNew = { onNavigateToCreator("Purchase Order", ErpDestination.ACCOUNT_MASTER, "SUPPLIER") },
+            addNewLabel = "+ Add Supplier Inline",
+            onAddNewWithQuery = { _ -> quickPartyType = "SUPPLIER" },
             testTag = "po_party_search_picker"
         )
         ErpTextField(partyName, { partyName = it }, "Party / Supplier Name *")
@@ -438,7 +440,11 @@ fun PurchaseOrderFormDialog(
                 deliveryDate = deliveryDate
             ),
             itemsList = itemsList,
+            parties = parties,
             configMasters = configMasters,
+            onQuickAddItem = onQuickAddItem,
+            onQuickAddConfig = onQuickAddConfig,
+            onQuickAddParty = onQuickAddParty,
             onNavigateToCreator = { label, dest, sub ->
                 showLineEditor = false
                 onNavigateToCreator(label, dest, sub)
@@ -491,7 +497,11 @@ fun PurchaseLineItemDialog(
     initial: PurchaseLineItem,
     itemsList: List<ItemRecord>,
     isRfqMode: Boolean = false,
+    parties: List<PartyRecord> = emptyList(),
     configMasters: List<ConfigMasterRecord> = emptyList(),
+    onQuickAddItem: (ItemRecord) -> Unit = {},
+    onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
+    onQuickAddParty: (PartyRecord) -> Unit = {},
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PurchaseLineItem) -> Unit
@@ -507,6 +517,7 @@ fun PurchaseLineItemDialog(
     var gstPct by remember { mutableStateOf(initial.gstPercent.toString()) }
     var deliveryDate by remember { mutableStateOf(initial.deliveryDate) }
     var remark by remember { mutableStateOf(initial.remark) }
+    var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val itemNames = remember(itemsList) { itemsList.map { it.itemName }.distinct().sorted() }
     val hsnOptions = remember(configMasters) {
@@ -566,11 +577,28 @@ fun PurchaseLineItemDialog(
                     if (rec.uom.isNotBlank()) uom = rec.uom
                     if (rec.gstPercent > 0.0) gstPct = rec.gstPercent.toString()
                     if (rec.price > 0.0 && rate.isBlank()) rate = rec.price.toString()
+                    itemType = when (rec.itemType) {
+                        "RAW_MATERIAL" -> "Raw Material"
+                        "SEMI_FINISH" -> "Semi Finish"
+                        "CONSUMABLE" -> "Consumables"
+                        "PACKING_MATERIAL" -> "Packing Material"
+                        "FINISH_GOODS" -> "Finish Goods"
+                        else -> itemType
+                    }
                 }
             },
             allowCustom = true,
-            addNewLabel = "+ Add Item in Item Master",
-            onAddNew = { onNavigateToCreator("Purchase Line Item", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
+            addNewLabel = "+ Add New Item to Item Master",
+            onAddNewWithQuery = { q ->
+                val defaultType = when {
+                    itemType.contains("Semi", true) -> "SEMI_FINISH"
+                    itemType.contains("Consum", true) -> "CONSUMABLE"
+                    itemType.contains("Pack", true) -> "PACKING_MATERIAL"
+                    itemType.contains("Finish", true) -> "FINISH_GOODS"
+                    else -> "RAW_MATERIAL"
+                }
+                quickTarget = QuickAddTarget.SubItem(defaultType, q)
+            },
             testTag = "po_item_search_picker"
         )
         ErpTextField(itemName, { itemName = it }, "Item Description *")
@@ -591,12 +619,12 @@ fun PurchaseLineItemDialog(
                     options = hsnOptions,
                     onSelect = { chosen ->
                         hsnCode = chosen
-                        configMasters.firstOrNull { it.masterType == "HSN" && it.name.equals(chosen, true) }
+                        configMasters.firstOrNull { it.masterType == "HSN" && (it.code.equals(chosen, true) || it.name.equals(chosen, true)) }
                             ?.takeIf { it.numericA > 0.0 }?.let { gstPct = it.numericA.toString() }
                     },
                     allowCustom = true,
                     addNewLabel = "+ Add HSN Code",
-                    onAddNew = { onNavigateToCreator("Purchase Line Item", ErpDestination.CONFIGURATION, "HSN") },
+                    onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.Hsn(q) },
                     modifier = Modifier.weight(1f),
                     testTag = "po_line_hsn_picker"
                 )
@@ -607,7 +635,7 @@ fun PurchaseLineItemDialog(
                     onSelect = { materialGrade = it },
                     allowCustom = true,
                     addNewLabel = "+ Add Material Grade",
-                    onAddNew = { onNavigateToCreator("Purchase Line Item", ErpDestination.ITEM_MASTER, "MATERIAL_GRADE") },
+                    onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.MaterialGrade(q) },
                     modifier = Modifier.weight(1f),
                     testTag = "po_line_grade_picker"
                 )
@@ -615,6 +643,30 @@ fun PurchaseLineItemDialog(
             ErpTextField(deliveryDate, { deliveryDate = it }, "Item Delivery Date (DD-MM-YYYY)")
         }
         ErpTextField(remark, { remark = it }, "Item Note / Remark")
+    }
+
+    quickTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = configMasters,
+            allItems = itemsList,
+            allParties = parties,
+            onSaveConfig = onQuickAddConfig,
+            onSaveItem = onQuickAddItem,
+            onSaveParty = onQuickAddParty,
+            onCreated = { created, createdGst ->
+                when (target) {
+                    is QuickAddTarget.SubItem -> itemName = created
+                    is QuickAddTarget.Hsn -> {
+                        hsnCode = created
+                        if (createdGst != null && createdGst > 0.0) gstPct = createdGst.toString()
+                    }
+                    is QuickAddTarget.MaterialGrade -> materialGrade = created
+                    else -> Unit
+                }
+            },
+            onDismiss = { quickTarget = null }
+        )
     }
 }
 

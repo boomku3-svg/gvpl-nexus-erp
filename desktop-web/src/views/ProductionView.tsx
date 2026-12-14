@@ -82,6 +82,8 @@ export const ProductionView: React.FC = () => {
     legacyFlags,
     agentDraftAction,
     setAgentDraftAction,
+    pendingPrcPrefill,
+    setPendingPrcPrefill,
     navigateToMasterCreator,
     currentMember,
     user,
@@ -135,6 +137,22 @@ export const ProductionView: React.FC = () => {
   const [qrReason, setQrReason] = useState('');
   const [qrRemark, setQrRemark] = useState('');
   const [qrSaving, setQrSaving] = useState(false);
+
+  useEffect(() => {
+    if (!pendingPrcPrefill) return;
+    setProductionSubSection('SOP_DESK');
+    setEditingPrc(null);
+    setPrcPrefill({
+      productName: pendingPrcPrefill.productName,
+      qty: pendingPrcPrefill.qty,
+      customerName: pendingPrcPrefill.customerName,
+      soNo: pendingPrcPrefill.soNo,
+      mfgRoute: pendingPrcPrefill.mfgRoute,
+      remark: pendingPrcPrefill.remark,
+    });
+    setPrcModalOpen(true);
+    setPendingPrcPrefill(null);
+  }, [pendingPrcPrefill, setPendingPrcPrefill, setProductionSubSection]);
 
   useEffect(() => {
     if (!agentDraftAction) return;

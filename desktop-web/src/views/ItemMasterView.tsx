@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ClipboardCheck, Database, Edit2, Layers, Trash2 } from 'lucide-react';
+import { ClipboardCheck, Database, Edit2, Layers, ShoppingCart, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
@@ -27,9 +27,17 @@ export const ItemMasterView: React.FC = () => {
   const {
     items,
     configMasters,
+    purchaseDocs,
+    prcOrders,
+    salesDocs,
+    storeTxns,
     members,
     itemSubSection,
     setItemSubSection,
+    setDestination,
+    setStoreSubSection,
+    setPermissionTargetKey,
+    requestPurchaseIndentForItem,
     isAdmin,
     canWrite,
     deleteRecord,
@@ -426,19 +434,22 @@ export const ItemMasterView: React.FC = () => {
           }
           renderActions={(row) => (
             <div className="flex items-center gap-1">
-              {(itemSubSection === 'PRODUCT_GROUP' ||
-                itemSubSection === 'FINISH_GOODS' ||
-                itemSubSection === 'SEMI_FINISH' ||
-                row.imageThumb ||
-                row.bomSummary ||
-                row.groupName) && (
+              <button
+                type="button"
+                title="Where Used & Cross-Module Connections"
+                onClick={() => setPreviewItem(row)}
+                className="p-1.5 rounded-full bg-orange-500/15 text-orange-600 dark:text-orange-300"
+              >
+                <Layers className="w-3.5 h-3.5" />
+              </button>
+              {itemSubSection !== 'PRODUCT_GROUP' && canWrite && (
                 <button
                   type="button"
-                  title="Inspect BOM / Thumbnail"
-                  onClick={() => setPreviewItem(row)}
-                  className="p-1.5 rounded-full bg-orange-500/15 text-orange-600 dark:text-orange-300"
+                  title="Need to Buy — Raise Purchase Indent"
+                  onClick={() => requestPurchaseIndentForItem(row, undefined, 'Item Master')}
+                  className="p-1.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-300"
                 >
-                  <Layers className="w-3.5 h-3.5" />
+                  <ShoppingCart className="w-3.5 h-3.5" />
                 </button>
               )}
               {canWrite && (
@@ -606,6 +617,90 @@ export const ItemMasterView: React.FC = () => {
                 </div>
               </div>
             )}
+
+            {(() => {
+              const nm = previewItem.itemName.trim().toLowerCase();
+              const parentBoms = items.filter(
+                (other) =>
+                  other.id !== previewItem.id &&
+                  (parseBomLines(other.bomSummary).some((l) => l.itemName.trim().toLowerCase() === nm) ||
+                    (previewItem.itemType === 'PRODUCT_GROUP' &&
+                      parseGroupNames(other.groupName).some((g) => g.trim().toLowerCase() === nm)))
+              );
+              const linkedPurchase = purchaseDocs.filter(
+                (p) =>
+                  p.itemName.trim().toLowerCase() === nm ||
+                  (p.lineItemsText || '').toLowerCase().includes(nm)
+              );
+              const linkedPrcs = prcOrders.filter((p) => p.productName.trim().toLowerCase() === nm);
+              const linkedSales = salesDocs.filter((s) => (s.itemsJson || '').toLowerCase().includes(nm));
+              const linkedStore = storeTxns.filter((st) => st.itemName.trim().toLowerCase() === nm);
+              return (
+                <div className="rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3 space-y-2">
+                  <div className="font-bold text-[var(--gvpl-text)]">Where Used & Cross-Module Connections</div>
+                  <div className="grid grid-cols-1 gap-1 text-[11px] text-[var(--gvpl-text-sec)]">
+                    <div>
+                      <strong>Parent BOMs / Kits:</strong>{' '}
+                      {parentBoms.length > 0 ? parentBoms.map((b) => b.itemName).join(', ') : 'None'}
+                    </div>
+                    <div>
+                      <strong>Purchase Indents / RFQs / POs:</strong>{' '}
+                      {linkedPurchase.length > 0
+                        ? `${linkedPurchase.length} (${linkedPurchase.slice(0, 3).map((d) => `${d.docType} ${d.docNo}`).join(', ')})`
+                        : 'None'}
+                    </div>
+                    <div>
+                      <strong>Production PRCs:</strong>{' '}
+                      {linkedPrcs.length > 0 ? `${linkedPrcs.length} (${linkedPrcs.slice(0, 3).map((p) => p.prcNo).join(', ')})` : 'None'}
+                    </div>
+                    <div>
+                      <strong>Sales SE / SQ / SO:</strong>{' '}
+                      {linkedSales.length > 0 ? `${linkedSales.length} (${linkedSales.slice(0, 3).map((s) => s.docNo).join(', ')})` : 'None'}
+                    </div>
+                    <div>
+                      <strong>Store Ledger Movements:</strong> {linkedStore.length} transactions
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--gvpl-border)]">
+                    {previewItem.itemType !== 'PRODUCT_GROUP' && canWrite && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = previewItem;
+                          setPreviewItem(null);
+                          requestPurchaseIndentForItem(target, undefined, 'Item Inspector');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[var(--gvpl-accent)] text-white font-semibold"
+                      >
+                        <ShoppingCart className="w-3.5 h-3.5" /> Need to Buy — Raise Indent
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewItem(null);
+                        setStoreSubSection('STOCK_REGISTER');
+                        setDestination('STORE');
+                      }}
+                      className="px-3 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] font-semibold hover:border-[var(--gvpl-accent)]"
+                    >
+                      Stock Register
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewItem(null);
+                        setPermissionTargetKey('rpt:store:bill_of_material');
+                        setDestination('REPORTS');
+                      }}
+                      className="px-3 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] font-semibold hover:border-[var(--gvpl-accent)]"
+                    >
+                      BOM Cost Report
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
       </Modal>

@@ -57,6 +57,7 @@ fun ErpSearchableDropdownField(
     allowCustom: Boolean = false,
     addNewLabel: String? = null,
     onAddNew: (() -> Unit)? = null,
+    onAddNewWithQuery: ((String) -> Unit)? = null,
     testTag: String = "searchable_picker"
 ) {
     val t = LocalGvplTheme.current
@@ -115,9 +116,10 @@ fun ErpSearchableDropdownField(
             }
         }
 
-        if (onAddNew != null) {
+        val hasAddNew = onAddNew != null || onAddNewWithQuery != null
+        if (hasAddNew) {
             Surface(
-                onClick = onAddNew,
+                onClick = { onAddNewWithQuery?.invoke("") ?: onAddNew?.invoke() },
                 shape = RoundedCornerShape(6.dp),
                 color = t.accentContainer,
                 border = BorderStroke(1.dp, t.accentBorder),
@@ -198,12 +200,19 @@ fun ErpSearchableDropdownField(
                         )
                     )
 
-                    if (!addNewLabel.isNullOrBlank() && onAddNew != null) {
+                    val canQuickAdd = !addNewLabel.isNullOrBlank() && (onAddNew != null || onAddNewWithQuery != null)
+                    if (canQuickAdd) {
+                        val trimmedQuery = query.trim()
+                        val ctaText = if (trimmedQuery.isNotBlank()) {
+                            "$addNewLabel: \"$trimmedQuery\""
+                        } else {
+                            addNewLabel.orEmpty()
+                        }
                         Spacer(Modifier.height(8.dp))
                         Surface(
                             onClick = {
                                 pickerOpen = false
-                                onAddNew()
+                                onAddNewWithQuery?.invoke(trimmedQuery) ?: onAddNew?.invoke()
                             },
                             shape = RoundedCornerShape(8.dp),
                             color = t.accentContainer,
@@ -227,12 +236,12 @@ fun ErpSearchableDropdownField(
                                 ) {
                                     Icon(
                                         imageVector = GvplIcons.Plus,
-                                        contentDescription = addNewLabel,
+                                        contentDescription = ctaText,
                                         tint = t.accentPrimary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
-                                        text = addNewLabel,
+                                        text = ctaText,
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                         color = t.accentPrimary,
                                         maxLines = 1,
@@ -335,17 +344,18 @@ fun ErpSearchableDropdownField(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = t.textMeta
                                     )
-                                    if (!addNewLabel.isNullOrBlank() && onAddNew != null) {
+                                    if (!addNewLabel.isNullOrBlank() && (onAddNew != null || onAddNewWithQuery != null)) {
+                                        val q = query.trim()
                                         TextButton(
                                             onClick = {
                                                 pickerOpen = false
-                                                onAddNew()
+                                                onAddNewWithQuery?.invoke(q) ?: onAddNew?.invoke()
                                             },
                                             modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
                                             Icon(GvplIcons.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.size(6.dp))
-                                            Text(addNewLabel)
+                                            Text(if (q.isNotBlank()) "$addNewLabel: \"$q\"" else addNewLabel)
                                         }
                                     }
                                 }

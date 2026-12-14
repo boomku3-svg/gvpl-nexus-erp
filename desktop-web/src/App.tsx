@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  BarChart3,
   Bell,
   Bot,
   Boxes,
@@ -25,7 +26,9 @@ import {
   ShieldCheck,
   ShoppingCart,
   SlidersHorizontal,
+  Sparkles,
   Sun,
+  TrendingUp,
   Truck,
   Users,
   Warehouse,
@@ -46,7 +49,12 @@ import { PurchaseView } from './views/PurchaseView';
 import { StoreView } from './views/StoreView';
 import { ProductionView } from './views/ProductionView';
 import { DispatchView, QualityNdtView } from './views/ManufacturingAndQualityViews';
+import { MaintenanceSuiteView } from './views/MaintenanceSuiteView';
+import { SalesSuiteView } from './views/SalesSuiteView';
+import { NpdView } from './views/NpdView';
+import { ReportHubView } from './views/ReportHubView';
 import { AppSettingsView, EngineeringToolsView, OperationsLogView } from './views/OperationsToolsAndSettingsViews';
+import { REPORT_PERMISSION_MODULES } from './data/userMasterCatalog';
 import {
   APP_VERSION,
   checkDesktopUpdate,
@@ -83,7 +91,11 @@ function navIcon(id: ErpDestination) {
     case 'PRODUCTION': return <Factory className={cls} />;
     case 'OUTSOURCE': return <Wrench className={cls} />;
     case 'QUALITY_NDT': return <ClipboardList className={cls} />;
+    case 'MAINTENANCE': return <Wrench className={cls} />;
+    case 'SALES': return <TrendingUp className={cls} />;
+    case 'NPD': return <Sparkles className={cls} />;
     case 'PACKING_DISPATCH': return <Truck className={cls} />;
+    case 'REPORTS': return <BarChart3 className={cls} />;
     case 'OPERATIONS_LOG': return <Package className={cls} />;
     case 'ENGINEERING_TOOLS': return <Calculator className={cls} />;
     case 'AI_SETTINGS': return <KeyRound className={cls} />;
@@ -131,6 +143,9 @@ const ErpWorkspaceShell: React.FC = () => {
     items,
     purchaseDocs,
     prcOrders,
+    machineDowntime,
+    salesDocs,
+    dispatchRecords,
     toasts,
     notify,
     syncStatus,
@@ -138,6 +153,7 @@ const ErpWorkspaceShell: React.FC = () => {
     lastSyncedAt,
     resyncAll,
     unreadChatCount,
+    setPermissionTargetKey,
   } = useErp();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -203,7 +219,7 @@ const ErpWorkspaceShell: React.FC = () => {
   const searchHits = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
-    const hits: Array<{ title: string; subtitle: string; dest: ErpDestination }> = [];
+    const hits: Array<{ title: string; subtitle: string; dest: ErpDestination; rptKey?: string }> = [];
     parties
       .filter((p) => p.companyName.toLowerCase().includes(q) || p.partyCode.toLowerCase().includes(q) || p.mobile.includes(q))
       .slice(0, 6)
@@ -220,8 +236,88 @@ const ErpWorkspaceShell: React.FC = () => {
       .filter((p) => p.docNo.toLowerCase().includes(q) || p.partyName.toLowerCase().includes(q) || p.itemName.toLowerCase().includes(q))
       .slice(0, 5)
       .forEach((p) => hits.push({ title: `${p.docNo} — ${p.partyName || p.itemName}`, subtitle: `${p.docType} • ${p.status}`, dest: 'PURCHASE' }));
+    machineDowntime
+      .filter((m) =>
+        [m.logNo, m.machineName, m.activityName, m.idleReason, m.prcNo, m.rootCause]
+          .join(' ')
+          .toLowerCase()
+          .includes(q)
+      )
+      .slice(0, 5)
+      .forEach((m) =>
+        hits.push({
+          title: `${m.logNo || 'MNT'} — ${m.machineName}${m.activityName ? ` (${m.activityName})` : ''}`,
+          subtitle: m.activityName ? `PM Plan • ${m.frequency} • Due ${m.dueDate || '-'}` : `Breakdown • ${m.idleReason || m.category} • ${m.status}`,
+          dest: 'MAINTENANCE',
+        })
+      );
+    salesDocs
+      .filter((s) =>
+        [s.docNo, s.customerName, s.refNo, s.sourceDocNo, s.docType]
+          .join(' ')
+          .toLowerCase()
+          .includes(q)
+      )
+      .slice(0, 5)
+      .forEach((s) =>
+        hits.push({
+          title: `${s.docNo} — ${s.customerName}`,
+          subtitle: `Sales ${s.docType} • ${s.status}${s.netAmount > 0 ? ` • ${s.currency} ${s.netAmount.toFixed(0)}` : ''}`,
+          dest: 'SALES',
+        })
+      );
+    dispatchRecords
+      .filter((d) =>
+        [d.dispatchNo, d.customerName, d.soNo, d.productName, d.transportName, d.invoiceNo]
+          .join(' ')
+          .toLowerCase()
+          .includes(q)
+      )
+      .slice(0, 4)
+      .forEach((d) =>
+        hits.push({
+          title: `${d.dispatchNo} — ${d.customerName}`,
+          subtitle: `${d.recordType === 'PACKING' ? 'Packing' : 'Delivery Challan'} • ${d.status}${d.soNo ? ` • SO ${d.soNo}` : ''}`,
+          dest: 'SALES',
+        })
+      );
+    salesDocs
+      .filter((s) =>
+        s.docType === 'ENQUIRY' &&
+        (q === 'npd' ||
+          [s.docNo, s.customerName, s.feasibleStatus, s.remark, s.itemsJson]
+            .join(' ')
+            .toLowerCase()
+            .includes(q))
+      )
+      .slice(0, 4)
+      .forEach((s) =>
+        hits.push({
+          title: `NPD ${s.docNo} — ${s.customerName}`,
+          subtitle: `Feasibility: ${s.feasibleStatus || 'PENDING'} • ${s.remark || 'Engineering Review'}`,
+          dest: 'NPD',
+        })
+      );
+    REPORT_PERMISSION_MODULES.forEach((mod) => {
+      mod.reports
+        .filter(
+          (r) =>
+            r.label.toLowerCase().includes(q) ||
+            mod.label.toLowerCase().includes(q) ||
+            q.includes('report')
+        )
+        .slice(0, 4)
+        .forEach((r) =>
+          hits.push({
+            title: `${r.label}`,
+            subtitle: `${mod.label} Report • Report Hub`,
+            dest: 'REPORTS',
+            rptKey: r.key,
+          })
+        );
+    });
     return hits;
-  }, [searchQuery, parties, items, prcOrders, purchaseDocs]);
+  }, [searchQuery, parties, items, prcOrders, purchaseDocs, machineDowntime, salesDocs, dispatchRecords]);
 
   if (accessStatus !== 'ACTIVE') {
     return <AuthGate />;
@@ -717,7 +813,11 @@ const ErpWorkspaceShell: React.FC = () => {
           {destination === 'PRODUCTION' && <ProductionView />}
           {destination === 'OUTSOURCE' && <ProductionView />}
           {destination === 'QUALITY_NDT' && <QualityNdtView />}
+          {destination === 'MAINTENANCE' && <MaintenanceSuiteView />}
+          {destination === 'SALES' && <SalesSuiteView />}
+          {destination === 'NPD' && <NpdView />}
           {destination === 'PACKING_DISPATCH' && <DispatchView />}
+          {destination === 'REPORTS' && <ReportHubView />}
           {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
           {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
           {destination === 'AI_SETTINGS' && <AiSettingsPanel />}
@@ -736,7 +836,7 @@ const ErpWorkspaceShell: React.FC = () => {
           autoFocus
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search customers, suppliers, vendors, items, or PRC numbers..."
+          placeholder="Search customers, items, PRCs, Sales SE/SQ/SO, NPD, Reports, or machines..."
           className="w-full px-3.5 py-2.5 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
         />
         <div className="space-y-1.5 max-h-72 overflow-y-auto">
@@ -745,6 +845,7 @@ const ErpWorkspaceShell: React.FC = () => {
               key={i}
               type="button"
               onClick={() => {
+                if (h.rptKey) setPermissionTargetKey(h.rptKey);
                 setDestination(h.dest);
                 setSearchOpen(false);
                 setSearchQuery('');

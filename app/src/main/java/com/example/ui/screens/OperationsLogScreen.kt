@@ -333,6 +333,9 @@ fun OperationsLogScreen(
                             )
                             viewModel.showMessage(res.getOrElse { "Export failed: ${it.localizedMessage}" })
                         },
+                        extraActionLabel = "Open Maintenance Suite",
+                        extraActionIcon = GvplIcons.WrenchMaintenance,
+                        onExtraAction = { viewModel.navigateTo(com.example.data.ErpDestination.MAINTENANCE) },
                         testTagPrefix = "downtime"
                     )
                 }

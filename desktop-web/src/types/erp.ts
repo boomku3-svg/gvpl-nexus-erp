@@ -62,6 +62,7 @@ export const FIRESTORE_COLLECTIONS = {
   PROCESS_LOGS: 'process_logs',
   OUTSOURCE_CHALLANS: 'outsource_challans',
   QC_RECORDS: 'qc_records',
+  SALES_DOCS: 'sales_docs',
   DISPATCHES: 'dispatches',
   SHIFT_ATTENDANCE: 'shift_attendance',
   MACHINE_DOWNTIME: 'machine_downtime',
@@ -85,7 +86,11 @@ export type ErpDestination =
   | 'PRODUCTION'
   | 'OUTSOURCE'
   | 'QUALITY_NDT'
+  | 'MAINTENANCE'
+  | 'SALES'
+  | 'NPD'
   | 'PACKING_DISPATCH'
+  | 'REPORTS'
   | 'OPERATIONS_LOG'
   | 'ENGINEERING_TOOLS'
   | 'APP_SETTINGS';
@@ -244,7 +249,11 @@ export const NAV_ITEMS: NavItemDef[] = [
   { id: 'PRODUCTION', title: 'Production (PRC)', group: 'Manufacturing' },
   { id: 'OUTSOURCE', title: 'Outsource Challans', group: 'Manufacturing' },
   { id: 'QUALITY_NDT', title: 'Quality, NDT & Testing', group: 'Quality' },
+  { id: 'MAINTENANCE', title: 'Maintenance', group: 'Maintenance' },
+  { id: 'SALES', title: 'Sales', group: 'Commercial' },
+  { id: 'NPD', title: 'NPD (Sales Enquiry)', group: 'Commercial' },
   { id: 'PACKING_DISPATCH', title: 'Packing & Dispatch', group: 'Logistics' },
+  { id: 'REPORTS', title: 'Report Hub (26)', group: 'Reports' },
   { id: 'OPERATIONS_LOG', title: 'Shift, Downtime & Audit', group: 'Operations' },
   { id: 'ENGINEERING_TOOLS', title: 'Valve Engineering Tools', group: 'Tools' },
   { id: 'AI_SETTINGS', title: 'AI Settings & Keys', group: 'System' },
@@ -632,8 +641,20 @@ export interface QcRecord {
   acceptedQty: number;
   rejectedQty: number;
   inspectorName: string;
-  result: 'PASS' | 'FAIL' | 'HOLD';
+  result: 'PASS' | 'FAIL' | 'PENDING' | 'HOLD';
   remarks: string;
+  qcModule?: string;
+  subStatus?: string;
+  refDocNo?: string;
+  partyName?: string;
+  processName?: string;
+  machineName?: string;
+  operatorName?: string;
+  inspectionTime?: string;
+  samplingQty?: number;
+  decision?: string;
+  detailsJson?: string;
+  reportImageThumb?: string;
   memberUids: string[];
   createdBy: string;
 }
@@ -656,10 +677,58 @@ export interface DispatchRecord {
   vehicleNo: string;
   lrNo: string;
   boxDetailsText: string;
-  status: 'PACKING' | 'READY' | 'DISPATCHED';
+  status: 'PACKING' | 'PACKED' | 'READY' | 'DISPATCHED' | 'COMPLETED' | 'DELAYED';
+  remark: string;
+  recordType?: 'PACKING' | 'DELIVERY_CHALLAN';
+  productName?: string;
+  qtyPerBox?: number;
+  packingStandard?: string;
+  customerGstin?: string;
+  poNo?: string;
+  poDate?: string;
+  shipTo?: string;
+  itemsJson?: string;
+  batchDetailsJson?: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface SalesDocRecord {
+  id: string;
+  docType: 'ENQUIRY' | 'QUOTATION' | 'SALES_ORDER';
+  docNo: string;
+  docDate: string;
+  revNo: string;
+  customerName: string;
+  customerGstin: string;
+  currency: string;
+  gstType: 'LOCAL' | 'INTERSTATE' | 'WITHOUT_GST';
+  refNo: string;
+  refDate: string;
+  deliveryDate: string;
+  sourceDocId: string;
+  sourceDocNo: string;
+  feasibleStatus: 'PENDING' | 'FEASIBLE' | 'NOT_FEASIBLE';
+  status: 'PENDING' | 'APPROVED' | 'COMPLETED' | 'REGRETTED' | 'CANCELLED' | 'SHORT_CLOSED';
+  itemsJson: string;
+  subTotal: number;
+  freightAmount: number;
+  packingAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  roundOffAmount: number;
+  netAmount: number;
+  termsAndConditions: string;
+  approvedBy: string;
+  approvedDate: string;
+  createdByName: string;
+  updatedByName: string;
   remark: string;
   memberUids: string[];
   createdBy: string;
+  createdAtMillis?: number;
+  updatedAtMillis?: number;
 }
 
 export interface ShiftAttendanceRecord {
@@ -693,6 +762,19 @@ export interface MachineDowntimeRecord {
   rootCause: string;
   actionTaken: string;
   status: 'OPEN' | 'IN_REPAIR' | 'RESOLVED';
+  recordType?: 'BREAKDOWN' | 'PM_PLAN';
+  prcNo?: string;
+  idleReason?: string;
+  activityName?: string;
+  frequency?: string;
+  lastMaintenanceDate?: string;
+  dueDate?: string;
+  scheduleDate?: string;
+  workflowStage?: 'DUE' | 'PLANNED' | 'PLAN_REQUEST' | 'HANDOVER' | 'ACCEPTANCE' | 'COMPLETED' | '';
+  assignedTo?: string;
+  vendorName?: string;
+  sparesJson?: string;
+  remark?: string;
   memberUids: string[];
   createdBy: string;
 }
@@ -766,6 +848,29 @@ export interface ReturnJumpContext {
   purchaseSubSection?: PurchaseSection;
   storeSubSection?: StoreSection;
   productionSubSection?: ProductionSection;
+}
+
+export interface IndentPrefillDraft {
+  itemType?: string;
+  itemName?: string;
+  qty?: number;
+  uom?: string;
+  remark?: string;
+  sourceLabel?: string;
+}
+
+export interface SalesPrefillDraft {
+  mode: 'QUOTATION' | 'SALES_ORDER';
+  sourceEnquiry: SalesDocRecord;
+}
+
+export interface PrcPrefillDraft {
+  customerName: string;
+  productName: string;
+  qty: number;
+  soNo?: string;
+  mfgRoute?: 'REGULAR' | 'NPD';
+  remark?: string;
 }
 
 export interface LinkedRecordRef {

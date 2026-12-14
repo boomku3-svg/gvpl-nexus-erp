@@ -35,6 +35,10 @@ fun PrcEditorDialog(
     itemsList: List<ItemRecord>,
     parties: List<PartyRecord>,
     stageOptions: List<String>,
+    configMasters: List<ConfigMasterRecord> = emptyList(),
+    onQuickAddItem: (ItemRecord) -> Unit = {},
+    onQuickAddParty: (PartyRecord) -> Unit = {},
+    onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PrcRecord) -> Unit
@@ -60,6 +64,7 @@ fun PrcEditorDialog(
     var revisionNo by remember { mutableStateOf(initial?.revisionNo?.ifBlank { "R0" } ?: "R0") }
     var instruction by remember { mutableStateOf(initial?.instruction ?: "") }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
+    var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val customerOptions = remember(parties) {
         buildList {
@@ -134,8 +139,8 @@ fun PrcEditorDialog(
             options = customerOptions,
             onSelect = { customerName = it },
             allowCustom = true,
-            addNewLabel = "+ Add Customer in Account Master",
-            onAddNew = { onNavigateToCreator("PRC Form", ErpDestination.ACCOUNT_MASTER, "CUSTOMER") },
+            addNewLabel = "+ Add Customer Inline",
+            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.Customer("CUSTOMER", q) },
             testTag = "prc_customer_picker"
         )
         ErpSearchableDropdownField(
@@ -148,8 +153,8 @@ fun PrcEditorDialog(
                 if (m?.category?.uppercase()?.contains("CAST") == true) valveCategory = "CAST"
             },
             allowCustom = true,
-            addNewLabel = "+ Add Item in Item Master",
-            onAddNew = { onNavigateToCreator("PRC Form", ErpDestination.ITEM_MASTER, "FINISH_GOODS") },
+            addNewLabel = "+ Add New Item to Item Master",
+            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.SubItem("FINISH_GOODS", q) },
             testTag = "prc_product_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -187,6 +192,26 @@ fun PrcEditorDialog(
         ErpTextField(instruction, { instruction = it }, "Production Instruction", singleLine = false, minLines = 2)
         ErpTextField(remark, { remark = it }, "Remark")
     }
+
+    quickTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = configMasters,
+            allItems = itemsList,
+            allParties = parties,
+            onSaveConfig = onQuickAddConfig,
+            onSaveItem = onQuickAddItem,
+            onSaveParty = onQuickAddParty,
+            onCreated = { created, _ ->
+                when (target) {
+                    is QuickAddTarget.SubItem -> productName = created
+                    is QuickAddTarget.Customer -> customerName = created
+                    else -> Unit
+                }
+            },
+            onDismiss = { quickTarget = null }
+        )
+    }
 }
 
 @Composable
@@ -200,6 +225,9 @@ fun OutsourceChallanEditorDialog(
     itemsList: List<ItemRecord>,
     configMasters: List<ConfigMasterRecord>,
     stageOptions: List<String>,
+    onQuickAddItem: (ItemRecord) -> Unit = {},
+    onQuickAddParty: (PartyRecord) -> Unit = {},
+    onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (OutsourceChallanRecord) -> Unit
@@ -235,6 +263,7 @@ fun OutsourceChallanEditorDialog(
     var transportName by remember { mutableStateOf(initial?.transportName?.ifBlank { "CHAUDHARY PARCEL" } ?: "CHAUDHARY PARCEL") }
     var vehicleNo by remember { mutableStateOf(initial?.vehicleNo ?: "") }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
+    var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val vendorOptions = remember(parties) {
         val list = parties.filter { it.partyType in listOf("VENDOR", "SUPPLIER", "BOTH") }.ifEmpty { parties }
@@ -329,8 +358,8 @@ fun OutsourceChallanEditorDialog(
             options = vendorOptions,
             onSelect = { vendorName = it },
             allowCustom = true,
-            addNewLabel = "+ Add Vendor in Account Master",
-            onAddNew = { onNavigateToCreator("Outsource Challan", ErpDestination.ACCOUNT_MASTER, "VENDOR") },
+            addNewLabel = "+ Add Vendor Inline",
+            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.Customer("VENDOR", q) },
             testTag = "challan_vendor_picker"
         )
         ErpSearchableDropdownField(
@@ -382,7 +411,7 @@ fun OutsourceChallanEditorDialog(
                 onSelect = { hsnCode = it },
                 allowCustom = true,
                 addNewLabel = "+ Add HSN Code",
-                onAddNew = { onNavigateToCreator("Outsource Challan", ErpDestination.CONFIGURATION, "HSN") },
+                onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.Hsn(q) },
                 modifier = Modifier.weight(1f),
                 testTag = "challan_hsn_picker"
             )
@@ -393,7 +422,7 @@ fun OutsourceChallanEditorDialog(
                 onSelect = { materialGrade = it },
                 allowCustom = true,
                 addNewLabel = "+ Add Material Grade",
-                onAddNew = { onNavigateToCreator("Outsource Challan", ErpDestination.ITEM_MASTER, "MATERIAL_GRADE") },
+                onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.MaterialGrade(q) },
                 modifier = Modifier.weight(1f),
                 testTag = "challan_grade_picker"
             )
@@ -418,6 +447,27 @@ fun OutsourceChallanEditorDialog(
             ErpTextField(deliveryDate, { deliveryDate = it }, "Delivery Date", modifier = Modifier.weight(1f))
         }
         ErpTextField(remark, { remark = it }, "Remark")
+    }
+
+    quickTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = configMasters,
+            allItems = itemsList,
+            allParties = parties,
+            onSaveConfig = onQuickAddConfig,
+            onSaveItem = onQuickAddItem,
+            onSaveParty = onQuickAddParty,
+            onCreated = { created, _ ->
+                when (target) {
+                    is QuickAddTarget.Customer -> vendorName = created
+                    is QuickAddTarget.Hsn -> hsnCode = created
+                    is QuickAddTarget.MaterialGrade -> materialGrade = created
+                    else -> Unit
+                }
+            },
+            onDismiss = { quickTarget = null }
+        )
     }
 }
 

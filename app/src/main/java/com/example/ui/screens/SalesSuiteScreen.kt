@@ -1,0 +1,818 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.CompanyInfo
+import com.example.data.DispatchRecord
+import com.example.data.GvplSalesCatalog
+import com.example.data.SalesDocRecord
+import com.example.services.PrintAndExportService
+import com.example.ui.components.BadgeTone
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.GvplCard
+import com.example.ui.components.StatusBadge
+import com.example.ui.icons.GvplIcons
+import com.example.ui.theme.LocalGvplTheme
+import com.example.viewmodel.ErpViewModel
+import java.util.Locale
+
+private enum class SalesSuiteTab(val label: String) {
+    ENQUIRY("Sales Enquiry"),
+    QUOTATION("Sales Quotation"),
+    ORDER("Sales Order"),
+    PACKING("Packing"),
+    CHALLAN("Delivery Challan"),
+    MONITORING("Order Monitoring")
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SalesSuiteScreen(viewModel: ErpViewModel) {
+    val t = LocalGvplTheme.current
+    val context = LocalContext.current
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val company by viewModel.companyInfo.collectAsStateWithLifecycle()
+    val salesDocs by viewModel.salesDocs.collectAsStateWithLifecycle()
+    val dispatches by viewModel.dispatches.collectAsStateWithLifecycle()
+    val allItems by viewModel.items.collectAsStateWithLifecycle()
+    val allParties by viewModel.parties.collectAsStateWithLifecycle()
+    val allPrcs by viewModel.prcs.collectAsStateWithLifecycle()
+    val allConfigs by viewModel.configMasters.collectAsStateWithLifecycle()
+    val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val pendingSalesPrefill by viewModel.pendingSalesPrefill.collectAsStateWithLifecycle()
+
+    val fyShort = remember(selectedFy) { selectedFy.takeLast(5).ifBlank { "26-27" } }
+    val canWrite = viewModel.canCurrentUserWrite("Packing & Dispatch")
+    val canModify = viewModel.canCurrentUserModify("Packing & Dispatch")
+    val canDelete = viewModel.canCurrentUserDelete("Packing & Dispatch")
+    val actorName = session.member?.displayName?.ifBlank { "GVPL Admin" } ?: "GVPL Admin"
+
+    val customers = remember(allParties) {
+        allParties.filter { it.partyType in listOf("CUSTOMER", "BOTH", "LEAD") }.sortedBy { it.companyName.lowercase() }
+    }
+    val enquiries = remember(salesDocs) { salesDocs.filter { it.docType == "ENQUIRY" } }
+    val quotations = remember(salesDocs) { salesDocs.filter { it.docType == "QUOTATION" } }
+    val orders = remember(salesDocs) { salesDocs.filter { it.docType == "SALES_ORDER" } }
+    val packingList = remember(dispatches) { dispatches.filter { GvplSalesCatalog.effectiveDispatchType(it) == "PACKING" } }
+    val challanList = remember(dispatches) { dispatches.filter { GvplSalesCatalog.effectiveDispatchType(it) == "DELIVERY_CHALLAN" } }
+
+    val monitorLines = remember(orders, allItems, allPrcs, dispatches) {
+        GvplSalesCatalog.buildOrderMonitorLines(orders, allItems, allPrcs, dispatches)
+    }
+
+    var activeTab by remember { mutableStateOf(SalesSuiteTab.ENQUIRY) }
+    var searchQuery by remember { mutableStateOf("") }
+    var enquirySubTab by remember { mutableStateOf("PENDING") }
+    var quoteSubTab by remember { mutableStateOf("PENDING") }
+    var orderSubTab by remember { mutableStateOf("PENDING") }
+    var packingSubTab by remember { mutableStateOf("PACKED") }
+    var monitorOnlyOverdue by remember { mutableStateOf(false) }
+
+    var editingDocType by remember { mutableStateOf<String?>(null) }
+    var editingSalesDoc by remember { mutableStateOf<SalesDocRecord?>(null) }
+    var prefillSourceDoc by remember { mutableStateOf<SalesDocRecord?>(null) }
+    var showPackingDialog by remember { mutableStateOf(false) }
+    var editingPacking by remember { mutableStateOf<DispatchRecord?>(null) }
+    var showChallanDialog by remember { mutableStateOf(false) }
+    var editingChallan by remember { mutableStateOf<DispatchRecord?>(null) }
+
+    val q = searchQuery.trim().lowercase()
+
+    val openSalesEditor: (String, SalesDocRecord?, SalesDocRecord?) -> Unit = { type, edit, source ->
+        editingDocType = type
+        editingSalesDoc = edit
+        prefillSourceDoc = source
+    }
+
+    androidx.compose.runtime.LaunchedEffect(pendingSalesPrefill) {
+        val src = pendingSalesPrefill ?: return@LaunchedEffect
+        viewModel.consumeSalesPrefill()
+        activeTab = SalesSuiteTab.QUOTATION
+        openSalesEditor("QUOTATION", null, src)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp)
+    ) {
+        // Header + Primary Action
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Sales & Commercial Suite",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = t.textPrimary
+                )
+                Text(
+                    "Enquiry -> Quotation -> Sales Order -> Packing -> Delivery Challan",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.textMeta
+                )
+            }
+            if (canWrite && activeTab != SalesSuiteTab.MONITORING) {
+                Button(
+                    onClick = {
+                        when (activeTab) {
+                            SalesSuiteTab.ENQUIRY -> openSalesEditor("ENQUIRY", null, null)
+                            SalesSuiteTab.QUOTATION -> openSalesEditor("QUOTATION", null, null)
+                            SalesSuiteTab.ORDER -> openSalesEditor("SALES_ORDER", null, null)
+                            SalesSuiteTab.PACKING -> { editingPacking = null; showPackingDialog = true }
+                            SalesSuiteTab.CHALLAN -> { editingChallan = null; showChallanDialog = true }
+                            else -> Unit
+                        }
+                    },
+                    modifier = Modifier.testTag("sales_primary_add_btn")
+                ) {
+                    Icon(GvplIcons.PlusAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        when (activeTab) {
+                            SalesSuiteTab.ENQUIRY -> "Add Enquiry"
+                            SalesSuiteTab.QUOTATION -> "Add Quotation"
+                            SalesSuiteTab.ORDER -> "Add Order"
+                            SalesSuiteTab.PACKING -> "Add Packing"
+                            SalesSuiteTab.CHALLAN -> "Add Challan"
+                            else -> "Add"
+                        }
+                    )
+                }
+            }
+        }
+
+        // KPI Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SalesKpiPill("Enquiries", "${enquiries.count { it.status == "PENDING" }} Open", BadgeTone.INFO)
+            SalesKpiPill("Quotations", "${quotations.count { it.status == "PENDING" }} Pending", BadgeTone.WARNING)
+            SalesKpiPill("Sales Orders", "${orders.count { it.status in listOf("PENDING", "APPROVED") }} Active", BadgeTone.INFO)
+            SalesKpiPill("Overdue", "${monitorLines.count { (it.dueDays ?: 0) < 0 && it.pendingQty > 0 }}", BadgeTone.DANGER)
+            SalesKpiPill("Challans", "${challanList.size}", BadgeTone.SUCCESS)
+        }
+
+        // 6 Module Tabs
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SalesSuiteTab.entries.forEach { tab ->
+                FilterChip(
+                    selected = activeTab == tab,
+                    onClick = { activeTab = tab; searchQuery = "" },
+                    label = { Text(tab.label, maxLines = 1) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = t.accentPrimary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier.testTag("sales_tab_${tab.name.lowercase()}")
+                )
+            }
+        }
+
+        // Search Bar
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Search doc no, customer, item, PO no...") },
+            singleLine = true,
+            leadingIcon = { Icon(GvplIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp)
+                .testTag("sales_search_input")
+        )
+
+        // Sub-status Tabs per Module
+        when (activeTab) {
+            SalesSuiteTab.ENQUIRY -> {
+                SalesSubTabBar(
+                    options = listOf("PENDING" to "Pending", "COMPLETED" to "Completed", "REGRETTED" to "Regretted"),
+                    selected = enquirySubTab,
+                    onSelect = { enquirySubTab = it }
+                )
+            }
+            SalesSuiteTab.QUOTATION -> {
+                SalesSubTabBar(
+                    options = listOf("PENDING" to "Pending", "APPROVED" to "Approved", "COMPLETED" to "Completed", "CANCELLED" to "Cancel"),
+                    selected = quoteSubTab,
+                    onSelect = { quoteSubTab = it }
+                )
+            }
+            SalesSuiteTab.ORDER -> {
+                SalesSubTabBar(
+                    options = listOf("PENDING" to "Pending", "APPROVED" to "Approved", "COMPLETED" to "Completed", "SHORT_CLOSED" to "Short Close"),
+                    selected = orderSubTab,
+                    onSelect = { orderSubTab = it }
+                )
+            }
+            SalesSuiteTab.PACKING -> {
+                SalesSubTabBar(
+                    options = listOf("PACKED" to "Packed", "COMPLETED" to "Completed"),
+                    selected = packingSubTab,
+                    onSelect = { packingSubTab = it }
+                )
+            }
+            SalesSuiteTab.MONITORING -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = !monitorOnlyOverdue,
+                        onClick = { monitorOnlyOverdue = false },
+                        label = { Text("All Lines (${monitorLines.size})") }
+                    )
+                    FilterChip(
+                        selected = monitorOnlyOverdue,
+                        onClick = { monitorOnlyOverdue = true },
+                        label = { Text("Overdue Only") }
+                    )
+                    Spacer(Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = {
+                            val html = PrintAndExportService.buildOrderMonitoringHtml(
+                                company ?: CompanyInfo(),
+                                if (monitorOnlyOverdue) monitorLines.filter { (it.dueDays ?: 0) < 0 && it.pendingQty > 0 } else monitorLines,
+                                selectedFy
+                            )
+                            PrintAndExportService.printHtmlDocument(context, "GVPL Order Monitoring $selectedFy", html)
+                        }
+                    ) {
+                        Icon(GvplIcons.PrintDoc, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("PDF")
+                    }
+                }
+            }
+            else -> Unit
+        }
+
+        // Main Content List
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            when (activeTab) {
+                SalesSuiteTab.ENQUIRY -> {
+                    val filtered = enquiries.filter {
+                        it.status.equals(enquirySubTab, true) &&
+                            (q.isBlank() || it.docNo.lowercase().contains(q) || it.customerName.lowercase().contains(q) || it.itemsJson.lowercase().contains(q))
+                    }
+                    if (filtered.isEmpty()) {
+                        item { EmptyStateCard("No Sales Enquiries in $enquirySubTab", "Tap + Add Enquiry to capture customer valve requirements.") }
+                    } else {
+                        itemsIndexed(filtered, key = { _, it -> it.id.ifBlank { it.docNo } }) { idx, se ->
+                            val lines = GvplSalesCatalog.parseSalesLines(se.itemsJson)
+                            GvplCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("${se.docNo} | ${se.docDate}", fontWeight = FontWeight.Bold, color = t.textPrimary)
+                                            Text(se.customerName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = t.accentPrimary)
+                                        }
+                                        StatusBadge(
+                                            se.feasibleStatus.ifBlank { "PENDING" },
+                                            when (se.feasibleStatus) {
+                                                "FEASIBLE" -> BadgeTone.SUCCESS
+                                                "NOT_FEASIBLE" -> BadgeTone.DANGER
+                                                else -> BadgeTone.WARNING
+                                            }
+                                        )
+                                    }
+                                    lines.take(3).forEach { ln ->
+                                        Text(
+                                            "- ${ln.itemName} (MOQ ${ln.moqQty.toInt()} | Annual ${ln.annualVol.toInt()} | Drg ${ln.drawingReceipt})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = t.textSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (lines.size > 3) {
+                                        Text("+${lines.size - 3} more item(s)", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                    }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (canWrite && se.status == "PENDING") {
+                                            Button(
+                                                onClick = { openSalesEditor("QUOTATION", null, se) },
+                                                modifier = Modifier.testTag("se_to_sq_$idx")
+                                            ) {
+                                                Text("Create Quotation")
+                                            }
+                                        }
+                                        if (canModify && se.status == "PENDING") {
+                                            OutlinedButton(onClick = {
+                                                val nextFeas = if (se.feasibleStatus == "FEASIBLE") "PENDING" else "FEASIBLE"
+                                                viewModel.saveSalesDoc(se.copy(feasibleStatus = nextFeas))
+                                            }) { Text(if (se.feasibleStatus == "FEASIBLE") "Feasible OK" else "Mark Feasible") }
+                                            OutlinedButton(onClick = { viewModel.saveSalesDoc(se.copy(status = "REGRETTED")) }) {
+                                                Text("Regret")
+                                            }
+                                        }
+                                        if (canModify) {
+                                            IconButton(onClick = { openSalesEditor("ENQUIRY", se, null) }) {
+                                                Icon(GvplIcons.EditPen, contentDescription = "Edit enquiry", tint = t.warningInk)
+                                            }
+                                        }
+                                        if (canDelete) {
+                                            IconButton(onClick = { viewModel.deleteSalesDoc(se) }) {
+                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete enquiry", tint = t.dangerInk)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SalesSuiteTab.QUOTATION -> {
+                    val filtered = quotations.filter {
+                        it.status.equals(quoteSubTab, true) &&
+                            (q.isBlank() || it.docNo.lowercase().contains(q) || it.customerName.lowercase().contains(q) || it.itemsJson.lowercase().contains(q))
+                    }
+                    if (filtered.isEmpty()) {
+                        item { EmptyStateCard("No Sales Quotations in $quoteSubTab", "Create a new quotation or convert a Sales Enquiry.") }
+                    } else {
+                        itemsIndexed(filtered, key = { _, it -> it.id.ifBlank { it.docNo } }) { idx, sq ->
+                            val lines = GvplSalesCatalog.parseSalesLines(sq.itemsJson)
+                            val matchedCust = customers.firstOrNull { it.companyName.equals(sq.customerName, true) }
+                            GvplCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(sq.docNo, fontWeight = FontWeight.Bold, color = t.textPrimary)
+                                                StatusBadge("Rev ${sq.revNo.ifBlank { "00" }}", BadgeTone.INFO)
+                                            }
+                                            Text("${sq.customerName} | ${sq.docDate}", style = MaterialTheme.typography.bodySmall, color = t.accentPrimary)
+                                        }
+                                        Text(
+                                            "${sq.currency} ${String.format(Locale.US, "%.2f", sq.netAmount)}",
+                                            fontWeight = FontWeight.Bold,
+                                            color = t.textPrimary
+                                        )
+                                    }
+                                    lines.take(3).forEach { ln ->
+                                        Text(
+                                            "- ${ln.itemName} (${ln.qty.toInt()} × ${ln.price})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = t.textSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (sq.approvedBy.isNotBlank()) {
+                                        Text("Approved by ${sq.approvedBy} (${sq.approvedDate})", style = MaterialTheme.typography.labelSmall, color = t.successInk)
+                                    }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (canModify && sq.status == "PENDING") {
+                                            Button(
+                                                onClick = {
+                                                    viewModel.saveSalesDoc(
+                                                        sq.copy(status = "APPROVED", approvedBy = actorName, approvedDate = GvplSalesCatalog.todayIso())
+                                                    )
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
+                                                modifier = Modifier.testTag("sq_approve_$idx")
+                                            ) { Text("Approve") }
+                                        }
+                                        if (canWrite && sq.status in listOf("PENDING", "APPROVED")) {
+                                            Button(
+                                                onClick = { openSalesEditor("SALES_ORDER", null, sq) },
+                                                modifier = Modifier.testTag("sq_to_so_$idx")
+                                            ) { Text("Create Order") }
+                                        }
+                                        OutlinedButton(onClick = {
+                                            val html = PrintAndExportService.buildSalesQuotationHtml(company ?: CompanyInfo(), sq, matchedCust)
+                                            PrintAndExportService.printHtmlDocument(context, "Quotation ${sq.docNo}", html)
+                                        }) {
+                                            Icon(GvplIcons.PrintDoc, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Print PDF")
+                                        }
+                                        if (canModify && sq.status != "CANCELLED") {
+                                            OutlinedButton(onClick = {
+                                                val nextRev = GvplSalesCatalog.nextRevisionNo(sq.revNo)
+                                                openSalesEditor("QUOTATION", sq.copy(revNo = nextRev, status = "PENDING"), null)
+                                            }) { Text("Revise") }
+                                        }
+                                        if (canModify) {
+                                            IconButton(onClick = { openSalesEditor("QUOTATION", sq, null) }) {
+                                                Icon(GvplIcons.EditPen, contentDescription = "Edit quotation", tint = t.warningInk)
+                                            }
+                                        }
+                                        if (canDelete) {
+                                            IconButton(onClick = { viewModel.deleteSalesDoc(sq) }) {
+                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete quotation", tint = t.dangerInk)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SalesSuiteTab.ORDER -> {
+                    val filtered = orders.filter {
+                        it.status.equals(orderSubTab, true) &&
+                            (q.isBlank() || it.docNo.lowercase().contains(q) || it.customerName.lowercase().contains(q) || it.refNo.lowercase().contains(q) || it.itemsJson.lowercase().contains(q))
+                    }
+                    if (filtered.isEmpty()) {
+                        item { EmptyStateCard("No Sales Orders in $orderSubTab", "Add a Sales Order or import from an approved Quotation.") }
+                    } else {
+                        itemsIndexed(filtered, key = { _, it -> it.id.ifBlank { it.docNo } }) { idx, so ->
+                            val soMon = monitorLines.filter { it.order.id == so.id }
+                            val matchedCust = customers.firstOrNull { it.companyName.equals(so.customerName, true) }
+                            GvplCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("${so.docNo} | ${so.docDate}", fontWeight = FontWeight.Bold, color = t.textPrimary)
+                                            Text("${so.customerName}${if (so.refNo.isNotBlank()) " | PO: ${so.refNo}" else ""}", style = MaterialTheme.typography.bodySmall, color = t.accentPrimary)
+                                        }
+                                        Text("${so.currency} ${String.format(Locale.US, "%.2f", so.netAmount)}", fontWeight = FontWeight.Bold)
+                                    }
+                                    soMon.forEach { ml ->
+                                        Surface(
+                                            color = t.headerSurface,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, t.border),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(ml.line.itemName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall, color = t.textPrimary)
+                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    StatusBadge("Stock: ${ml.stockQty.toInt()}", BadgeTone.INFO)
+                                                    StatusBadge("Order: ${ml.orderQty.toInt()}", BadgeTone.INFO)
+                                                    StatusBadge("WIP: ${ml.wipQty.toInt()}", BadgeTone.WARNING)
+                                                    StatusBadge("Disp: ${ml.dispatchQty.toInt()}", BadgeTone.SUCCESS)
+                                                    StatusBadge("Pend: ${ml.pendingQty.toInt()}", if (ml.pendingQty > 0) BadgeTone.DANGER else BadgeTone.SUCCESS)
+                                                    ml.dueDays?.let { d ->
+                                                        StatusBadge(if (d < 0) "Overdue ${-d}d" else "Due ${d}d", if (d < 0) BadgeTone.DANGER else BadgeTone.NEUTRAL)
+                                                    }
+                                                }
+                                                if (canWrite && ml.pendingQty > 0 && so.status in listOf("PENDING", "APPROVED")) {
+                                                    val shortQty = (ml.pendingQty - ml.stockQty - ml.wipQty).coerceAtLeast(0.0)
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        OutlinedButton(
+                                                            onClick = { viewModel.createPrcFromSalesOrder(so, ml.line, ml.pendingQty) },
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                        ) { Text("Plan PRC (${ml.pendingQty.toInt()})", style = MaterialTheme.typography.labelSmall) }
+                                                        if (shortQty > 0) {
+                                                            OutlinedButton(
+                                                                onClick = { viewModel.createPurchaseIndentFromSalesOrder(so, ml.line, shortQty) },
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                            ) { Text("Raise Indent (${shortQty.toInt()})", style = MaterialTheme.typography.labelSmall) }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (canModify && so.status == "PENDING") {
+                                            Button(
+                                                onClick = { viewModel.saveSalesDoc(so.copy(status = "APPROVED", approvedBy = actorName, approvedDate = GvplSalesCatalog.todayIso())) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
+                                                modifier = Modifier.testTag("so_approve_$idx")
+                                            ) { Text("Approve") }
+                                        }
+                                        OutlinedButton(onClick = {
+                                            val html = PrintAndExportService.buildSalesOrderHtml(company ?: CompanyInfo(), so, matchedCust)
+                                            PrintAndExportService.printHtmlDocument(context, "Sales Order ${so.docNo}", html)
+                                        }) {
+                                            Icon(GvplIcons.PrintDoc, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Print PDF")
+                                        }
+                                        if (canModify && so.status in listOf("PENDING", "APPROVED")) {
+                                            OutlinedButton(onClick = { viewModel.saveSalesDoc(so.copy(status = "SHORT_CLOSED")) }) {
+                                                Text("Short Close")
+                                            }
+                                        }
+                                        if (canModify) {
+                                            IconButton(onClick = { openSalesEditor("SALES_ORDER", so, null) }) {
+                                                Icon(GvplIcons.EditPen, contentDescription = "Edit order", tint = t.warningInk)
+                                            }
+                                        }
+                                        if (canDelete) {
+                                            IconButton(onClick = { viewModel.deleteSalesDoc(so) }) {
+                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete order", tint = t.dangerInk)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SalesSuiteTab.PACKING -> {
+                    val filtered = packingList.filter {
+                        val isDone = it.status.equals("COMPLETED", true) || it.status.equals("DISPATCHED", true)
+                        (if (packingSubTab == "COMPLETED") isDone else !isDone) &&
+                            (q.isBlank() || it.dispatchNo.lowercase().contains(q) || it.productName.lowercase().contains(q) || it.soNo.lowercase().contains(q))
+                    }
+                    if (filtered.isEmpty()) {
+                        item { EmptyStateCard("No Packing Lists in $packingSubTab", "Tap + Add Packing to pack finished valve stock into boxes.") }
+                    } else {
+                        itemsIndexed(filtered, key = { _, it -> it.id.ifBlank { it.dispatchNo } }) { _, pk ->
+                            GvplCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("${pk.dispatchNo} | ${pk.dispatchDate}", fontWeight = FontWeight.Bold)
+                                            Text(pk.productName.ifBlank { pk.customerName }, style = MaterialTheme.typography.bodySmall, color = t.accentPrimary)
+                                        }
+                                        StatusBadge(pk.status, if (pk.status == "COMPLETED") BadgeTone.SUCCESS else BadgeTone.INFO)
+                                    }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        StatusBadge("Qty/Box: ${pk.qtyPerBox.toInt()}", BadgeTone.NEUTRAL)
+                                        StatusBadge("Boxes: ${pk.boxCount}", BadgeTone.INFO)
+                                        StatusBadge("Total Qty: ${pk.totalQty.toInt()}", BadgeTone.SUCCESS)
+                                        if (pk.soNo.isNotBlank()) StatusBadge("SO: ${pk.soNo}", BadgeTone.INFO)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (canModify && pk.status != "COMPLETED") {
+                                            OutlinedButton(onClick = { viewModel.saveDispatch(pk.copy(status = "COMPLETED")) }) {
+                                                Text("Mark Completed")
+                                            }
+                                        }
+                                        if (canModify) {
+                                            IconButton(onClick = { editingPacking = pk; showPackingDialog = true }) {
+                                                Icon(GvplIcons.EditPen, contentDescription = "Edit packing", tint = t.warningInk)
+                                            }
+                                        }
+                                        if (canDelete) {
+                                            IconButton(onClick = { viewModel.deleteRecord("dispatches", pk.id, pk.dispatchNo) }) {
+                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete packing", tint = t.dangerInk)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SalesSuiteTab.CHALLAN -> {
+                    val filtered = challanList.filter {
+                        q.isBlank() || it.dispatchNo.lowercase().contains(q) || it.customerName.lowercase().contains(q) || it.soNo.lowercase().contains(q) || it.poNo.lowercase().contains(q)
+                    }
+                    if (filtered.isEmpty()) {
+                        item { EmptyStateCard("No Delivery Challans", "Tap + Add Challan to dispatch finished valves against a Sales Order.") }
+                    } else {
+                        itemsIndexed(filtered, key = { _, it -> it.id.ifBlank { it.dispatchNo } }) { _, dc ->
+                            val matchedCust = customers.firstOrNull { it.companyName.equals(dc.customerName, true) }
+                            val dcLines = GvplSalesCatalog.parseSalesLines(dc.itemsJson)
+                            GvplCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("${dc.dispatchNo} | ${dc.dispatchDate}", fontWeight = FontWeight.Bold)
+                                            Text(dc.customerName, style = MaterialTheme.typography.bodyMedium, color = t.accentPrimary)
+                                        }
+                                        StatusBadge("${dc.totalQty.toInt()} Qty | ${dc.boxCount} Box", BadgeTone.SUCCESS)
+                                    }
+                                    if (dc.soNo.isNotBlank() || dc.transportName.isNotBlank()) {
+                                        Text(
+                                            listOfNotNull(
+                                                dc.soNo.takeIf { it.isNotBlank() }?.let { "SO: $it" },
+                                                dc.poNo.takeIf { it.isNotBlank() }?.let { "PO: $it" },
+                                                dc.transportName.takeIf { it.isNotBlank() }?.let { "Transport: $it" }
+                                            ).joinToString(" | "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = t.textMeta
+                                        )
+                                    }
+                                    dcLines.take(2).forEach { ln ->
+                                        Text("- ${ln.itemName} (${ln.qty.toInt()} ${ln.uom})", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(onClick = {
+                                            val html = PrintAndExportService.buildDeliveryChallanHtml(company ?: CompanyInfo(), dc, matchedCust)
+                                            PrintAndExportService.printHtmlDocument(context, "Delivery Challan ${dc.dispatchNo}", html)
+                                        }) {
+                                            Icon(GvplIcons.PrintDoc, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Print PDF")
+                                        }
+                                        if (canModify) {
+                                            IconButton(onClick = { editingChallan = dc; showChallanDialog = true }) {
+                                                Icon(GvplIcons.EditPen, contentDescription = "Edit challan", tint = t.warningInk)
+                                            }
+                                        }
+                                        if (canDelete) {
+                                            IconButton(onClick = { viewModel.deleteRecord("dispatches", dc.id, dc.dispatchNo) }) {
+                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete challan", tint = t.dangerInk)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SalesSuiteTab.MONITORING -> {
+                    val filtered = monitorLines.filter { ml ->
+                        (!monitorOnlyOverdue || ((ml.dueDays ?: 0) < 0 && ml.pendingQty > 0)) &&
+                            (q.isBlank() || ml.order.docNo.lowercase().contains(q) || ml.order.customerName.lowercase().contains(q) || ml.line.itemName.lowercase().contains(q))
+                    }
+                    if (filtered.isEmpty()) {
+                        item { EmptyStateCard("No Order Monitoring Rows", "Create Sales Orders to track live Stock, WIP, Dispatch & Due Days.") }
+                    } else {
+                        itemsIndexed(filtered) { _, ml ->
+                            GvplCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("${ml.order.docNo} | ${ml.order.customerName}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                        ml.dueDays?.let { d ->
+                                            StatusBadge(if (d < 0) "OVERDUE ${-d}d" else "Due ${d}d", if (d < 0) BadgeTone.DANGER else BadgeTone.SUCCESS)
+                                        }
+                                    }
+                                    Text(ml.line.itemName, style = MaterialTheme.typography.bodySmall, color = t.accentPrimary)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        StatusBadge("Stock ${ml.stockQty.toInt()}", BadgeTone.INFO)
+                                        StatusBadge("Ord ${ml.orderQty.toInt()}", BadgeTone.INFO)
+                                        StatusBadge("WIP ${ml.wipQty.toInt()}", BadgeTone.WARNING)
+                                        StatusBadge("Disp ${ml.dispatchQty.toInt()}", BadgeTone.SUCCESS)
+                                        StatusBadge("Pend ${ml.pendingQty.toInt()}", if (ml.pendingQty > 0) BadgeTone.DANGER else BadgeTone.SUCCESS)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    editingDocType?.let { type ->
+        SalesDocumentFormDialog(
+            docType = type,
+            initial = editingSalesDoc,
+            prefillSource = prefillSourceDoc,
+            allSalesDocs = salesDocs,
+            customers = customers,
+            items = allItems,
+            allConfigs = allConfigs,
+            allParties = allParties,
+            fyShort = fyShort,
+            onSaveConfig = viewModel::saveConfigMaster,
+            onSaveItem = viewModel::saveItem,
+            onSaveParty = viewModel::saveParty,
+            onSave = { rec, markSrcId ->
+                viewModel.saveSalesDoc(rec, markSrcId)
+                editingDocType = null
+                editingSalesDoc = null
+                prefillSourceDoc = null
+            },
+            onDismiss = {
+                editingDocType = null
+                editingSalesDoc = null
+                prefillSourceDoc = null
+            }
+        )
+    }
+
+    if (showPackingDialog) {
+        SalesPackingFormDialog(
+            initial = editingPacking,
+            allDispatches = dispatches,
+            items = allItems,
+            prcs = allPrcs,
+            salesOrders = orders,
+            fyShort = fyShort,
+            onSave = { rec ->
+                viewModel.saveDispatch(rec, syncStockAndOrder = false)
+                showPackingDialog = false
+            },
+            onDismiss = { showPackingDialog = false }
+        )
+    }
+
+    if (showChallanDialog) {
+        DeliveryChallanFormDialog(
+            initial = editingChallan,
+            allDispatches = dispatches,
+            salesOrders = orders,
+            customers = customers,
+            items = allItems,
+            allConfigs = allConfigs,
+            allParties = allParties,
+            fyShort = fyShort,
+            onSaveConfig = viewModel::saveConfigMaster,
+            onSaveItem = viewModel::saveItem,
+            onSaveParty = viewModel::saveParty,
+            onSave = { rec ->
+                viewModel.saveDispatch(rec, syncStockAndOrder = true)
+                showChallanDialog = false
+            },
+            onDismiss = { showChallanDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun SalesKpiPill(label: String, value: String, tone: BadgeTone) {
+    val t = LocalGvplTheme.current
+    Surface(
+        color = t.cardSurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, t.border)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+            Spacer(Modifier.height(2.dp))
+            StatusBadge(value, tone)
+        }
+    }
+}
+
+@Composable
+private fun SalesSubTabBar(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    val t = LocalGvplTheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        options.forEach { (key, label) ->
+            FilterChip(
+                selected = selected == key,
+                onClick = { onSelect(key) },
+                label = { Text(label) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = t.accentContainer,
+                    selectedLabelColor = t.accentPrimary
+                )
+            )
+        }
+    }
+}

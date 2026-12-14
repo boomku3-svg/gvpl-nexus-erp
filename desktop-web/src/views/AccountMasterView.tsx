@@ -709,7 +709,13 @@ export const AccountMasterView: React.FC = () => {
               <div className="pt-2 border-t border-[var(--gvpl-border)] space-y-2">
                 <div className="grid grid-cols-2 gap-2">
                   <Field label="Branch GSTIN" value={newBranch.gstin} onChange={(v) => setNewBranch({ ...newBranch, gstin: v.toUpperCase().slice(0, 15) })} mono />
-                  <SelectField label="State" value={newBranch.state} options={INDIAN_STATES} onChange={(v) => setNewBranch({ ...newBranch, state: v })} />
+                  <SearchableSelect
+                    label="State"
+                    value={newBranch.state}
+                    options={INDIAN_STATES.map((s) => ({ value: s, label: s }))}
+                    onChange={(v) => setNewBranch({ ...newBranch, state: v })}
+                    placeholder="Search state..."
+                  />
                   <Field label="City" value={newBranch.city} onChange={(v) => setNewBranch({ ...newBranch, city: v })} />
                   <Field label="Pincode" value={newBranch.pincode} onChange={(v) => setNewBranch({ ...newBranch, pincode: v })} mono />
                 </div>

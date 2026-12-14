@@ -14,9 +14,16 @@ import {
   type DispatchRecord,
   type QcRecord,
 } from '../types/erp';
+import { effectiveQcModule } from '../lib/qualityHelpers';
+import { QualitySuiteView } from './QualitySuiteView';
+import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 
-// ---------------- QUALITY & NDT ----------------
-export const QualityNdtView: React.FC = () => {
+// ---------------- QUALITY SUITE (9 MODULES + HYDRO / NDT) ----------------
+export const QualityNdtView: React.FC = () => (
+  <QualitySuiteView hydroNdtTab={<HydroNdtSubView />} />
+);
+
+const HydroNdtSubView: React.FC = () => {
   const {
     qcRecords,
     allQcRecords,
@@ -37,6 +44,7 @@ export const QualityNdtView: React.FC = () => {
   const [editing, setEditing] = useState<QcRecord | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
   const [reportNo, setReportNo] = useState('');
   const [inspectionDate, setInspectionDate] = useState(todayIsoDate());
   const [prcNo, setPrcNo] = useState('');
@@ -132,10 +140,15 @@ export const QualityNdtView: React.FC = () => {
     { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
   ];
 
+  const hydroNdtRows = useMemo(
+    () => qcRecords.filter((q) => effectiveQcModule(q) === 'HYDRO_NDT'),
+    [qcRecords]
+  );
+
   return (
     <div className="space-y-4">
       <DataGrid
-        rows={qcRecords}
+        rows={hydroNdtRows}
         columns={cols}
         addLabel={canWrite ? 'Log QC / NDT Test' : undefined}
         onAdd={canWrite ? () => openModal(null) : undefined}
@@ -284,10 +297,9 @@ export const QualityNdtView: React.FC = () => {
             searchPlaceholder="Search finish goods or semi-finish..."
             allowCustom
             addNewLabel="+ Add Finish Good"
-            onAddNew={() => {
-              setOpen(false);
-              navigateToMasterCreator('Quality & NDT Form', 'ITEM_MASTER', 'FINISH_GOODS');
-            }}
+            onAddNew={(query) =>
+              setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'FINISH_GOODS' })
+            }
           />
           <SelectField label="Test Category" value={testCategory} options={['HYDRO_PNEUMATIC', 'NDT', 'LINE_INSPECTION', 'FINAL_INSPECTION']} onChange={setTestCategory} />
           <SelectField label="Result" value={result} options={['PASS', 'PENDING', 'HOLD', 'FAIL']} onChange={(v) => setResult(v as QcRecord['result'])} />
@@ -300,6 +312,14 @@ export const QualityNdtView: React.FC = () => {
         </div>
         <TextAreaField label="Inspection Remarks" value={remarks} onChange={setRemarks} rows={2} />
       </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue) => {
+          setProductName(createdValue);
+          setQuickAddTarget(null);
+        }}
+      />
     </div>
   );
 };
@@ -320,7 +340,7 @@ export const DispatchView: React.FC = () => {
     saveRecord,
     deleteRecord,
     adjustItemStock,
-    navigateToMasterCreator,
+    setDestination,
     notify,
   } = useErp();
 
@@ -328,6 +348,7 @@ export const DispatchView: React.FC = () => {
   const [editing, setEditing] = useState<DispatchRecord | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
   const [dispatchNo, setDispatchNo] = useState('');
   const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
   const [prcNo, setPrcNo] = useState('');
@@ -382,7 +403,7 @@ export const DispatchView: React.FC = () => {
 
   const transporterOptions = useMemo(() => {
     const cfg = configMasters
-      .filter((c) => c.masterType === 'TRANSPORTER' && c.status !== 'INACTIVE')
+      .filter((c) => c.masterType === 'TRANSPORT' && c.status !== 'INACTIVE')
       .map((c) => ({ value: c.name, label: c.name, sublabel: c.subtitle || c.details || 'Transporter' }));
     if (!cfg.some((o) => o.value === 'CHAUDHARY PARCEL')) {
       cfg.unshift({ value: 'CHAUDHARY PARCEL', label: 'CHAUDHARY PARCEL', sublabel: 'Default Parcel Service' });
@@ -424,6 +445,19 @@ export const DispatchView: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="text-xs font-bold text-[var(--gvpl-text)]">Full Sales Suite Available (Enquiry, Quotation, Sales Order, Packing, Delivery Challan & Order Monitoring)</div>
+          <div className="text-[11px] text-[var(--gvpl-text-sec)]">Manage complete end-to-end Sales workflows with live FG stock deduction, PRC planning, and official GVPL printouts.</div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setDestination('SALES')}
+          className="px-3.5 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-bold hover:opacity-95 shrink-0"
+        >
+          Open Sales Suite
+        </button>
+      </div>
       <DataGrid
         rows={dispatchRecords}
         columns={cols}
@@ -558,10 +592,9 @@ export const DispatchView: React.FC = () => {
             searchPlaceholder="Search customer name, city, GSTIN..."
             allowCustom
             addNewLabel="+ Add Customer"
-            onAddNew={() => {
-              setOpen(false);
-              navigateToMasterCreator('Packing & Dispatch Form', 'ACCOUNT_MASTER');
-            }}
+            onAddNew={(query) =>
+              setQuickAddTarget({ type: 'CUSTOMER', initialQuery: query, defaultPartyType: 'CUSTOMER' })
+            }
           />
           <Field label="Invoice No." value={invoiceNo} onChange={setInvoiceNo} mono />
           <SearchableSelect
@@ -572,10 +605,9 @@ export const DispatchView: React.FC = () => {
             placeholder="Select packing material..."
             allowCustom
             addNewLabel="+ Add Packing Material"
-            onAddNew={() => {
-              setOpen(false);
-              navigateToMasterCreator('Packing & Dispatch Form', 'ITEM_MASTER', 'PACKING_MATERIAL');
-            }}
+            onAddNew={(query) =>
+              setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'PACKING_MATERIAL' })
+            }
           />
           <Field label="Boxes" value={boxCount} onChange={setBoxCount} type="number" />
           <Field label="Total Qty" value={totalQty} onChange={setTotalQty} type="number" />
@@ -588,15 +620,28 @@ export const DispatchView: React.FC = () => {
             placeholder="Search & select Transporter..."
             allowCustom
             addNewLabel="+ Add Transporter"
-            onAddNew={() => {
-              setOpen(false);
-              navigateToMasterCreator('Packing & Dispatch Form', 'CONFIGURATION', 'TRANSPORTER');
-            }}
+            onAddNew={(query) =>
+              setQuickAddTarget({ type: 'TRANSPORT', initialQuery: query })
+            }
           />
           <Field label="LR / Docket No." value={lrNo} onChange={setLrNo} mono />
           <SelectField label="Status" value={status} options={['PACKING', 'READY', 'DISPATCHED', 'DELAYED']} onChange={(v) => setStatus(v as DispatchRecord['status'])} />
         </div>
       </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue, meta) => {
+          if (meta?.targetType === 'CUSTOMER') {
+            setCustomerName(createdValue);
+          } else if (meta?.targetType === 'SUB_ITEM') {
+            setPackingMaterial(createdValue);
+          } else if (meta?.targetType === 'TRANSPORT') {
+            setTransportName(createdValue);
+          }
+          setQuickAddTarget(null);
+        }}
+      />
     </div>
   );
 };

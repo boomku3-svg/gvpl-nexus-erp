@@ -27,6 +27,16 @@ import {
   type PurchaseLineItem,
 } from '../data/purchaseCatalog';
 import { FIRESTORE_COLLECTIONS, type PurchaseDocRecord } from '../types/erp';
+import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
+
+function toQuickAddItemType(label: string): 'RAW_MATERIAL' | 'SEMI_FINISH' | 'FINISH_GOODS' | 'CONSUMABLE' | 'PACKING_MATERIAL' {
+  const up = label.toUpperCase();
+  if (up.includes('FINISH') && !up.includes('SEMI')) return 'FINISH_GOODS';
+  if (up.includes('SEMI')) return 'SEMI_FINISH';
+  if (up.includes('CONSUM')) return 'CONSUMABLE';
+  if (up.includes('PACK')) return 'PACKING_MATERIAL';
+  return 'RAW_MATERIAL';
+}
 
 export interface PoPrefillDraft {
   partyName?: string;
@@ -60,7 +70,6 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
     currentMember,
     user,
     saveRecord,
-    navigateToMasterCreator,
     notify,
   } = useErp();
 
@@ -111,6 +120,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
 
   const [termsModalOpen, setTermsModalOpen] = useState(false);
   const [termsDraft, setTermsDraft] = useState('');
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -545,10 +555,11 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
               placeholder="Search & select Party..."
               searchPlaceholder="Search supplier / party name, city, GSTIN..."
               allowCustom
-              addNewLabel="+ Open Account Master"
-              onAddNew={() => {
-                onClose();
-                navigateToMasterCreator('Purchase Order Form', 'ACCOUNT_MASTER');
+              addNewLabel="+ Add Supplier"
+              onAddNew={(query) => {
+                setQpName(query.trim());
+                setQpError(null);
+                setQuickPartyType('SUPPLIER');
               }}
             />
           </div>
@@ -837,11 +848,13 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
             searchPlaceholder="Type item name, code, size, or grade..."
             allowCustom
             addNewLabel="+ Add Item to Master"
-            onAddNew={() => {
-              setItemModalOpen(false);
-              onClose();
-              navigateToMasterCreator('Purchase Order Line Item', 'ITEM_MASTER', 'RAW_MATERIAL');
-            }}
+            onAddNew={(query) =>
+              setQuickAddTarget({
+                type: 'SUB_ITEM',
+                initialQuery: query,
+                defaultItemType: toQuickAddItemType(lnType),
+              })
+            }
           />
           <SearchableSelect
             label="HSN Code"
@@ -859,11 +872,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
             placeholder="Search HSN..."
             allowCustom
             addNewLabel="+ Add HSN"
-            onAddNew={() => {
-              setItemModalOpen(false);
-              onClose();
-              navigateToMasterCreator('Purchase Order Line Item', 'CONFIGURATION', 'HSN');
-            }}
+            onAddNew={(query) => setQuickAddTarget({ type: 'HSN', initialQuery: query })}
           />
           <SearchableSelect
             label="Material Grade"
@@ -875,11 +884,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
             placeholder="Search Material Grade..."
             allowCustom
             addNewLabel="+ Add Material Grade"
-            onAddNew={() => {
-              setItemModalOpen(false);
-              onClose();
-              navigateToMasterCreator('Purchase Order Line Item', 'ITEM_MASTER', 'MATERIAL_GRADE');
-            }}
+            onAddNew={(query) => setQuickAddTarget({ type: 'MATERIAL_GRADE', initialQuery: query })}
           />
           <SelectField label="Unit *" value={lnUom} options={[...PURCHASE_UOM_OPTIONS]} onChange={setLnUom} />
           <Field label="Quantity *" value={lnQty} onChange={setLnQty} type="number" />
@@ -967,6 +972,21 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
           placeholder="Enter numbered terms and conditions..."
         />
       </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue, meta) => {
+          if (meta?.targetType === 'SUB_ITEM') {
+            applyCatalogItem(createdValue);
+          } else if (meta?.targetType === 'HSN') {
+            setLnHsn(createdValue);
+            if (meta.gstPercent !== undefined) setLnGst(String(meta.gstPercent));
+          } else if (meta?.targetType === 'MATERIAL_GRADE') {
+            setLnGrade(createdValue);
+          }
+          setQuickAddTarget(null);
+        }}
+      />
     </>
   );
 };

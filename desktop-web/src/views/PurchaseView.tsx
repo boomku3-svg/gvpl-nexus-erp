@@ -65,6 +65,8 @@ export const PurchaseView: React.FC = () => {
     seedSamplePurchaseOrders,
     agentDraftAction,
     setAgentDraftAction,
+    pendingIndentPrefill,
+    setPendingIndentPrefill,
     notify,
   } = useErp();
 
@@ -81,6 +83,16 @@ export const PurchaseView: React.FC = () => {
   const [indentModalOpen, setIndentModalOpen] = useState(false);
   const [editingIndent, setEditingIndent] = useState<PurchaseDocRecord | null>(null);
   const [indentPrefill, setIndentPrefill] = useState<IndentPrefillDraft | null>(null);
+
+  useEffect(() => {
+    if (pendingIndentPrefill) {
+      setPurchaseSubSection('PURCHASE_INDENT');
+      setEditingIndent(null);
+      setIndentPrefill(pendingIndentPrefill);
+      setIndentModalOpen(true);
+      setPendingIndentPrefill(null);
+    }
+  }, [pendingIndentPrefill, setPendingIndentPrefill, setPurchaseSubSection]);
 
   useEffect(() => {
     if (agentDraftAction?.type === 'OPEN_PR') {

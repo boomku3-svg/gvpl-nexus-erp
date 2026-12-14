@@ -119,6 +119,7 @@ fun ProductionScreen(
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val legacyFlags by viewModel.legacyFlags.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    val pendingPrcPrefill by viewModel.pendingPrcPrefill.collectAsStateWithLifecycle()
     val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
 
     val canWrite = remember(session) { viewModel.canCurrentUserWrite("Production") }
@@ -174,6 +175,14 @@ fun ProductionScreen(
             activeSection = normalized
             searchQuery = ""
         }
+    }
+
+    LaunchedEffect(pendingPrcPrefill) {
+        val pre = pendingPrcPrefill ?: return@LaunchedEffect
+        viewModel.consumePrcPrefill()
+        activeSection = "SOP_DESK"
+        editingPrc = pre
+        showPrcDialog = true
     }
 
     LaunchedEffect(agentDraftAction) {
@@ -1184,6 +1193,10 @@ fun ProductionScreen(
             itemsList = itemsList,
             parties = parties,
             stageOptions = stageOptions,
+            configMasters = configMasters,
+            onQuickAddItem = { viewModel.saveItem(it) },
+            onQuickAddParty = { viewModel.saveParty(it) },
+            onQuickAddConfig = { viewModel.saveConfigMaster(it) },
             onNavigateToCreator = { label, dest, sub ->
                 showPrcDialog = false
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = activeSection)
@@ -1207,6 +1220,9 @@ fun ProductionScreen(
             itemsList = itemsList,
             configMasters = configMasters,
             stageOptions = stageOptions,
+            onQuickAddItem = { viewModel.saveItem(it) },
+            onQuickAddParty = { viewModel.saveParty(it) },
+            onQuickAddConfig = { viewModel.saveConfigMaster(it) },
             onNavigateToCreator = { label, dest, sub ->
                 showChallanDialog = false
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = activeSection)

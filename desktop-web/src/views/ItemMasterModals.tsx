@@ -21,6 +21,26 @@ import {
 } from '../types/erp';
 
 const DEFAULT_UOM_OPTIONS = ['NOS', 'KGS', 'US', 'SET', 'MTR', 'BOX', 'PCS', 'TON', 'LTR'];
+const UOM_LABELS: Record<string, string> = {
+  NOS: '[NOS] Numbers',
+  KGS: '[KGS] Kilograms',
+  US: '[US] Unit Set',
+  SET: '[SET] Set',
+  MTR: '[MTR] Meter',
+  BOX: '[BOX] Box',
+  PCS: '[PCS] Pieces',
+  TON: '[TON] Metric Ton',
+  LTR: '[LTR] Litre',
+};
+const ROOT_CATEGORY_NAMES = [
+  'Finish Goods',
+  'Consumable',
+  'Raw Material',
+  'Semi Finish',
+  'Machineries',
+  'Gauges & Instruments',
+  'Packing Material',
+];
 const GST_OPTIONS = [
   { value: '0', label: 'NILL (0%)' },
   { value: '5', label: '5%' },
@@ -34,6 +54,16 @@ const YES_NO_OPTIONS = [
   { value: 'No', label: 'No' },
   { value: 'Yes', label: 'Yes' },
 ];
+
+function formatUomLabel(code: string): string {
+  const key = code.trim().toUpperCase();
+  return UOM_LABELS[key] || (key ? `[${key}] ${key}` : '');
+}
+
+function formatBomQty(raw: string): string {
+  const num = Number(raw);
+  return Number.isFinite(num) ? num.toFixed(3) : raw;
+}
 
 function parentRootForSection(section: ItemMasterSection): string {
   switch (section) {
@@ -63,10 +93,12 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
   editing,
   onClose,
 }) => {
-  const { items, configMasters, parties, saveRecord, notify } = useErp();
+  const { items, configMasters, parties, saveRecord, notify, requestPurchaseIndentForItem } = useErp();
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [raiseIndentAfterSave, setRaiseIndentAfterSave] = useState(false);
+  const [indentQty, setIndentQty] = useState('10');
 
   const [itemCode, setItemCode] = useState('');
   const [itemName, setItemName] = useState('');
@@ -95,6 +127,7 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
   const [bomPickItem, setBomPickItem] = useState('');
   const [bomPickQty, setBomPickQty] = useState('1');
   const [editingBomIdx, setEditingBomIdx] = useState<number | null>(null);
+  const [editingBomItemName, setEditingBomItemName] = useState('');
   const [editingBomQty, setEditingBomQty] = useState('1');
 
   // Stacked inline modals (no context loss)
@@ -147,6 +180,7 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
     setQuickAddTarget(null);
     setEditingKitGroup(null);
     setEditingBomIdx(null);
+    setEditingBomItemName('');
     setGroupPick('');
     setItemCode(editing?.itemCode || '');
     setItemName(editing?.itemName || '');
@@ -156,7 +190,7 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
     setCategory(editing?.category || '');
     setUom(editing?.uom || (section === 'RAW_MATERIAL' ? 'KGS' : section === 'PRODUCT_GROUP' ? 'SET' : 'NOS'));
     setHsnCode(editing?.hsnCode || '');
-    setGstPercent(String(editing?.gstPercent ?? (section === 'FINISH_GOODS' ? 18 : 0)));
+    setGstPercent(String(editing?.gstPercent ?? (section === 'FINISH_GOODS' || section === 'RAW_MATERIAL' ? 18 : 0)));
     setPrice(String(editing?.price ?? 0));
     setWeightKg(String(editing?.weightKg ?? 0));
     setMinStockQty(String(editing?.minStockQty ?? 0));
@@ -171,6 +205,9 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
     setBomLines(parseBomLines(editing?.bomSummary));
     setBomPickItem('');
     setBomPickQty('1');
+    setRaiseIndentAfterSave(false);
+    const defShort = Math.max(0, (editing?.minStockQty ?? 0) - (editing?.stockQty ?? 0));
+    setIndentQty(String(defShort > 0 ? defShort : 10));
   }, [open, editing, section, defaultEnquiryStatus]);
 
   const openQuickAdd = (
@@ -247,15 +284,23 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
     setBomPickQty('1');
   };
 
-  const commitBomQtyEdit = (idx: number) => {
+  const commitBomRowEdit = (idx: number) => {
+    const cleanName = editingBomItemName.trim();
     const q = Number(editingBomQty);
+    if (!cleanName) {
+      setFormError('Item Name cannot be empty.');
+      return;
+    }
     if (!Number.isFinite(q) || q <= 0) {
       setFormError('Enter a valid positive Qty.');
       return;
     }
     setFormError(null);
-    setBomLines((prev) => prev.map((r, i) => (i === idx ? { ...r, qty: String(q) } : r)));
+    setBomLines((prev) =>
+      prev.map((r, i) => (i === idx ? { itemName: cleanName, qty: String(q) } : r))
+    );
     setEditingBomIdx(null);
+    setEditingBomItemName('');
   };
 
   const titleLabel: Record<ItemRecord['itemType'], string> = {
@@ -312,6 +357,34 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
           : attachedGroups
         : attachedGroups;
 
+    // Auto-commit any active inline BOM edit or pending picked sub-item so nothing is lost on Save
+    let finalBomLines = bomLines.map((row, idx) => {
+      if (idx === editingBomIdx) {
+        const cleanEditName = editingBomItemName.trim() || row.itemName;
+        const editQtyNum = Number(editingBomQty);
+        return {
+          itemName: cleanEditName,
+          qty: Number.isFinite(editQtyNum) && editQtyNum > 0 ? String(editQtyNum) : row.qty,
+        };
+      }
+      return row;
+    });
+    if ((section === 'PRODUCT_GROUP' || section === 'FINISH_GOODS') && bomPickItem.trim()) {
+      const pendingName = bomPickItem.trim();
+      const pendingQtyNum = Number(bomPickQty);
+      const safeQty = Number.isFinite(pendingQtyNum) && pendingQtyNum > 0 ? String(pendingQtyNum) : '1';
+      const existingIdx = finalBomLines.findIndex(
+        (r) => r.itemName.toLowerCase() === pendingName.toLowerCase()
+      );
+      if (existingIdx >= 0) {
+        finalBomLines = finalBomLines.map((r, i) =>
+          i === existingIdx ? { itemName: pendingName, qty: safeQty } : r
+        );
+      } else {
+        finalBomLines = [...finalBomLines, { itemName: pendingName, qty: safeQty }];
+      }
+    }
+
     setFormError(null);
     setSaving(true);
     try {
@@ -344,13 +417,50 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
           imageThumb: section === 'FINISH_GOODS' || section === 'SEMI_FINISH' ? imageThumb : '',
           bomSummary:
             section === 'PRODUCT_GROUP' || section === 'FINISH_GOODS'
-              ? serializeBomLines(bomLines)
+              ? serializeBomLines(finalBomLines)
               : (editing?.bomSummary || ''),
           remark: remark.trim(),
         },
         `Item Master (${titleLabel[section]})`,
         cleanName
       );
+      if (raiseIndentAfterSave) {
+        const reqQty = Number(indentQty);
+        requestPurchaseIndentForItem(
+          {
+            id: editing?.id || '',
+            itemType: editing?.itemType || section,
+            itemCode: cleanCode,
+            itemName: cleanName,
+            category: category.trim(),
+            groupName: serializeGroupNames(finalGroups),
+            customerName: customerName.trim(),
+            enquiryStatus,
+            materialGrade: materialGrade.trim(),
+            uom: uom.trim() || 'NOS',
+            hsnCode: hsnCode.trim(),
+            gstPercent: Number(gstPercent) || 0,
+            price: Number(price) || 0,
+            weightKg: Number(weightKg) || 0,
+            minStockQty: Number(minStockQty) || 0,
+            stockQty: Number(stockQty) || 0,
+            wipQty: editing?.wipQty ?? 0,
+            demandQty: editing?.demandQty ?? 0,
+            poQty: editing?.poQty ?? 0,
+            pendingQcQty: editing?.pendingQcQty ?? 0,
+            mfgStatus: mfgStatus.trim(),
+            makeBrand: makeBrand.trim(),
+            packingType: packingType.trim() || 'No',
+            bomSummary: serializeBomLines(finalBomLines),
+            imageThumb,
+            remark: remark.trim(),
+            memberUids: editing?.memberUids ?? [],
+            createdBy: editing?.createdBy ?? '',
+          },
+          Number.isFinite(reqQty) && reqQty > 0 ? reqQty : 10,
+          'Item Master'
+        );
+      }
       onClose();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to save item.');
@@ -360,14 +470,14 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
   };
 
   const renderBomTable = (emptyMessage: string) => (
-    <div className="rounded-md border border-[var(--gvpl-border)] overflow-hidden">
+    <div className="rounded-md border border-[var(--gvpl-border)] overflow-visible">
       <table className="w-full text-xs">
         <thead className="bg-slate-800 text-white">
           <tr>
-            <th className="px-3 py-2 text-left w-10">#</th>
+            <th className="px-3 py-2 text-left w-10 rounded-tl-md">#</th>
             <th className="px-3 py-2 text-left">Item Name</th>
             <th className="px-3 py-2 text-right w-28">Qty.</th>
-            <th className="px-3 py-2 text-center w-24">Action</th>
+            <th className="px-3 py-2 text-center w-24 rounded-tr-md">Action</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-[var(--gvpl-border)]">
@@ -381,22 +491,45 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
             bomLines.map((row, idx) => (
               <tr key={`${row.itemName}-${idx}`} className="bg-[var(--gvpl-card)]">
                 <td className="px-3 py-2 font-mono">{idx + 1}</td>
-                <td className="px-3 py-2 font-medium">{row.itemName}</td>
+                <td className="px-3 py-2 font-medium">
+                  {editingBomIdx === idx ? (
+                    <SearchableSelect
+                      value={editingBomItemName}
+                      options={bomSelectableItems.map((it) => ({
+                        value: it.itemName,
+                        label: it.itemName,
+                        sublabel: [it.itemCode, it.materialGrade, it.itemType.replace(/_/g, ' ')].filter(Boolean).join(' • '),
+                        badge: it.uom || 'NOS',
+                      }))}
+                      onChange={setEditingBomItemName}
+                      placeholder="Select or add component..."
+                      allowCustom
+                      addNewLabel="+ Create New Sub-Item"
+                      onAddNew={(q) =>
+                        openQuickAdd({ type: 'SUB_ITEM', initialQuery: q, defaultItemType: 'SEMI_FINISH' }, (created) =>
+                          setEditingBomItemName(created)
+                        )
+                      }
+                    />
+                  ) : (
+                    row.itemName
+                  )}
+                </td>
                 <td className="px-3 py-2 text-right font-mono">
                   {editingBomIdx === idx ? (
                     <input
                       type="number"
+                      step="any"
                       value={editingBomQty}
                       onChange={(e) => setEditingBomQty(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitBomQtyEdit(idx);
+                        if (e.key === 'Enter') commitBomRowEdit(idx);
                         if (e.key === 'Escape') setEditingBomIdx(null);
                       }}
-                      autoFocus
-                      className="w-20 px-2 py-1 text-right text-xs rounded border border-[var(--gvpl-accent)] bg-[var(--gvpl-bg)]"
+                      className="w-24 px-2 py-1.5 text-right text-xs rounded border border-[var(--gvpl-accent)] bg-[var(--gvpl-bg)]"
                     />
                   ) : (
-                    row.qty
+                    formatBomQty(row.qty)
                   )}
                 </td>
                 <td className="px-3 py-2 text-center">
@@ -405,16 +538,16 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
                       <>
                         <button
                           type="button"
-                          onClick={() => commitBomQtyEdit(idx)}
-                          className="p-1 rounded bg-emerald-500/15 text-emerald-600"
-                          title="Save Qty"
+                          onClick={() => commitBomRowEdit(idx)}
+                          className="p-1.5 rounded bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
+                          title="Save BOM Row"
                         >
                           <Check className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => setEditingBomIdx(null)}
-                          className="p-1 rounded bg-slate-500/15 text-slate-500"
+                          className="p-1.5 rounded bg-slate-500/15 text-slate-500 hover:bg-slate-500/25"
                           title="Cancel"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -425,10 +558,11 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
                         type="button"
                         onClick={() => {
                           setEditingBomIdx(idx);
+                          setEditingBomItemName(row.itemName);
                           setEditingBomQty(row.qty);
                         }}
-                        className="p-1 rounded bg-emerald-500/15 text-emerald-600"
-                        title="Edit Qty"
+                        className="p-1.5 rounded bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                        title="Edit Item & Qty"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
@@ -439,7 +573,7 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
                         if (editingBomIdx === idx) setEditingBomIdx(null);
                         setBomLines((prev) => prev.filter((_, i) => i !== idx));
                       }}
-                      className="p-1 rounded bg-rose-500/15 text-rose-600"
+                      className="p-1.5 rounded bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
                       title="Remove BOM item"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -659,6 +793,24 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
                     </div>
                   </div>
                   {renderBomTable('No direct sub-items added yet — attach Groups above or add individual items here.')}
+
+                  {(() => {
+                    const groupPartTotal = attachedGroups.reduce((acc, grpName) => {
+                      const grpObj = productGroups.find((g) => g.itemName.toLowerCase() === grpName.toLowerCase());
+                      return acc + (grpObj ? parseBomLines(grpObj.bomSummary).length : 0);
+                    }, 0);
+                    const combinedTotal = groupPartTotal + bomLines.length;
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-[11px]">
+                        <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                          Complete Valve Assembly BOM
+                        </span>
+                        <span className="font-mono text-[var(--gvpl-text)]">
+                          {attachedGroups.length} Product Group{attachedGroups.length === 1 ? '' : 's'} ({groupPartTotal} kit parts) + {bomLines.length} Direct Sub-Item{bomLines.length === 1 ? '' : 's'} = <strong>{combinedTotal} Total Parts</strong>
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             )}
@@ -729,7 +881,7 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
               <SearchableSelect
                 label="UOM"
                 value={uom}
-                options={uomOptions.map((u) => ({ value: u, label: u }))}
+                options={uomOptions.map((u) => ({ value: u, label: formatUomLabel(u), keywords: u }))}
                 onChange={setUom}
                 allowCustom
                 addNewLabel="+ Add UOM"
@@ -740,9 +892,10 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
                 value={hsnCode}
                 options={hsnList.map((h) => ({
                   value: h.code,
-                  label: h.code,
-                  sublabel: h.name,
+                  label: h.name ? `${h.code} - ${h.name}` : h.code,
+                  sublabel: h.category || 'HSN Master',
                   badge: `${h.numericA}% GST`,
+                  keywords: `${h.code} ${h.name}`,
                 }))}
                 onChange={handleHsnSelect}
                 placeholder="Search HSN..."
@@ -847,6 +1000,22 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
                 )}
               </div>
             )}
+
+            <div className="p-3 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] flex flex-wrap items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--gvpl-text)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={raiseIndentAfterSave}
+                  onChange={(e) => setRaiseIndentAfterSave(e.target.checked)}
+                />
+                Need to buy this item? Raise Purchase Indent after saving
+              </label>
+              {raiseIndentAfterSave && (
+                <div className="w-36">
+                  <Field label={`Indent Qty (${uom})`} value={indentQty} onChange={setIndentQty} type="number" />
+                </div>
+              )}
+            </div>
           </div>
         )}
       </Modal>
@@ -1104,15 +1273,31 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
                   value={parentGroup}
                   onChange={setParentGroup}
                   allowCustom
-                  options={[
-                    { value: 'NA', label: 'NA (Root Category)' },
-                    ...categories
-                      .filter((c) => c.id !== editing?.id)
-                      .map((c) => ({ value: c.name, label: c.name, badge: c.code })),
-                    ...(parentGroup && parentGroup !== 'NA' && !categories.some((c) => c.name === parentGroup)
-                      ? [{ value: parentGroup, label: parentGroup }]
-                      : []),
-                  ]}
+                  options={(() => {
+                    const seen = new Set<string>(['na']);
+                    const list: { value: string; label: string; badge?: string }[] = [
+                      { value: 'NA', label: 'NA (Root Category)' },
+                    ];
+                    for (const rootName of ROOT_CATEGORY_NAMES) {
+                      const key = rootName.toLowerCase();
+                      if (!seen.has(key)) {
+                        seen.add(key);
+                        list.push({ value: rootName, label: rootName, badge: 'ROOT' });
+                      }
+                    }
+                    for (const c of categories) {
+                      if (c.id === editing?.id) continue;
+                      const key = c.name.trim().toLowerCase();
+                      if (key && !seen.has(key)) {
+                        seen.add(key);
+                        list.push({ value: c.name, label: c.name, badge: c.code });
+                      }
+                    }
+                    if (parentGroup && !seen.has(parentGroup.trim().toLowerCase())) {
+                      list.push({ value: parentGroup, label: parentGroup });
+                    }
+                    return list;
+                  })()}
                   addNewLabel="+ Add Parent Category"
                   onAddNew={(q) =>
                     openQuickAdd({ type: 'ITEM_CATEGORY', initialQuery: q, suggestedParent: 'NA' }, (created) =>
@@ -1168,7 +1353,7 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
               <SearchableSelect
                 label="UOM"
                 value={symbol}
-                options={uomOptions.map((u) => ({ value: u, label: u }))}
+                options={uomOptions.map((u) => ({ value: u, label: formatUomLabel(u), keywords: u }))}
                 onChange={setSymbol}
                 allowCustom
                 addNewLabel="+ Add UOM"
@@ -1179,7 +1364,13 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
               <SearchableSelect
                 label="HSN Code"
                 value={ledgerName}
-                options={hsnList.map((h) => ({ value: h.code, label: h.code, sublabel: h.name, badge: `${h.numericA}%` }))}
+                options={hsnList.map((h) => ({
+                  value: h.code,
+                  label: h.name ? `${h.code} - ${h.name}` : h.code,
+                  sublabel: h.category || 'HSN Master',
+                  badge: `${h.numericA}%`,
+                  keywords: `${h.code} ${h.name}`,
+                }))}
                 onChange={handleHsnChange}
                 placeholder="Search HSN..."
                 allowCustom
@@ -1263,7 +1454,7 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
               <SearchableSelect
                 label="UOM"
                 value={symbol}
-                options={uomOptions.map((u) => ({ value: u, label: u }))}
+                options={uomOptions.map((u) => ({ value: u, label: formatUomLabel(u), keywords: u }))}
                 onChange={setSymbol}
                 allowCustom
                 addNewLabel="+ Add UOM"
@@ -1272,7 +1463,13 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
               <SearchableSelect
                 label="HSN Code"
                 value={ledgerName}
-                options={hsnList.map((h) => ({ value: h.code, label: h.code, sublabel: h.name, badge: `${h.numericA}%` }))}
+                options={hsnList.map((h) => ({
+                  value: h.code,
+                  label: h.name ? `${h.code} - ${h.name}` : h.code,
+                  sublabel: h.category || 'HSN Master',
+                  badge: `${h.numericA}%`,
+                  keywords: `${h.code} ${h.name}`,
+                }))}
                 onChange={handleHsnChange}
                 placeholder="Search HSN..."
                 allowCustom

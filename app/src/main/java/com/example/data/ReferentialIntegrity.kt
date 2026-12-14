@@ -13,7 +13,8 @@ data class WorkspaceIntegritySnapshot(
     val qcRecords: List<QcRecord> = emptyList(),
     val dispatchRecords: List<DispatchRecord> = emptyList(),
     val shiftAttendance: List<ShiftAttendanceRecord> = emptyList(),
-    val machineDowntime: List<MachineDowntimeRecord> = emptyList()
+    val machineDowntime: List<MachineDowntimeRecord> = emptyList(),
+    val salesDocs: List<SalesDocRecord> = emptyList()
 )
 
 object ReferentialIntegrity {
@@ -163,7 +164,8 @@ object ReferentialIntegrity {
                     }
                     snapshot.dispatchRecords.forEach { dsp ->
                         if (eq(dsp.transportName, name)) {
-                            push(LinkedRecordRef("Packing & Dispatch", "dispatches", dsp.id, dsp.dispatchNo, "Dispatch ${dsp.dispatchNo} uses \"$name\"", ErpDestination.PACKING_DISPATCH))
+                            val isSales = GvplSalesCatalog.effectiveDispatchType(dsp) in listOf("PACKING", "DELIVERY_CHALLAN")
+                            push(LinkedRecordRef(if (isSales) "Sales Challan" else "Packing & Dispatch", "dispatches", dsp.id, dsp.dispatchNo, "Dispatch ${dsp.dispatchNo} uses \"$name\"", if (isSales) ErpDestination.SALES else ErpDestination.PACKING_DISPATCH))
                         }
                     }
                 }
@@ -172,6 +174,11 @@ object ReferentialIntegrity {
                     snapshot.purchaseDocs.forEach { po ->
                         if (po.termsText.isNotBlank() && norm(po.termsText).contains(norm(name))) {
                             push(LinkedRecordRef("Purchase", "purchase_orders", po.id, po.docNo, "${po.docType} ${po.docNo} includes Terms \"$name\"", ErpDestination.PURCHASE))
+                        }
+                    }
+                    snapshot.salesDocs.forEach { sd ->
+                        if (sd.termsAndConditions.isNotBlank() && norm(sd.termsAndConditions).contains(norm(name))) {
+                            push(LinkedRecordRef("Sales ${sd.docType}", "sales_docs", sd.id, sd.docNo, "${sd.docType} ${sd.docNo} includes Terms \"$name\"", ErpDestination.SALES))
                         }
                     }
                 }
@@ -188,6 +195,30 @@ object ReferentialIntegrity {
                     snapshot.qcRecords.forEach { q ->
                         if (eq(q.testMethod, name) || eq(q.testCategory, name)) {
                             push(LinkedRecordRef("Quality & NDT", "qc_records", q.id, q.reportNo, "QC Report ${q.reportNo} uses \"${q.testMethod}\"", ErpDestination.QUALITY_NDT))
+                        }
+                    }
+                }
+
+                if (mt == "MACHINE") {
+                    snapshot.machineDowntime.forEach { d ->
+                        if (eq(d.machineName, name) || eq(d.machineName, code)) {
+                            push(LinkedRecordRef("Maintenance", "machine_downtime", d.id, d.logNo, "Maintenance ${d.logNo} on machine \"$name\"", ErpDestination.MAINTENANCE))
+                        }
+                    }
+                }
+
+                if (mt == "MAINTENANCE_ACTIVITY") {
+                    snapshot.machineDowntime.forEach { d ->
+                        if (eq(d.activityName, name)) {
+                            push(LinkedRecordRef("Maintenance Plan", "machine_downtime", d.id, d.logNo, "PM Plan ${d.logNo} uses activity \"$name\"", ErpDestination.MAINTENANCE))
+                        }
+                    }
+                }
+
+                if (mt == "IDLE_REASON") {
+                    snapshot.machineDowntime.forEach { d ->
+                        if (eq(d.idleReason, name)) {
+                            push(LinkedRecordRef("Machine Breakdown", "machine_downtime", d.id, d.logNo, "Breakdown ${d.logNo} uses idle reason \"$name\"", ErpDestination.MAINTENANCE))
                         }
                     }
                 }
@@ -239,8 +270,16 @@ object ReferentialIntegrity {
                     }
                 }
                 snapshot.dispatchRecords.forEach { dsp ->
-                    if (eq(dsp.packingMaterial, name)) {
-                        push(LinkedRecordRef("Packing & Dispatch", "dispatches", dsp.id, dsp.dispatchNo, "Dispatch ${dsp.dispatchNo} uses \"$name\"", ErpDestination.PACKING_DISPATCH))
+                    val dcLines = GvplSalesCatalog.parseSalesLines(dsp.itemsJson)
+                    if (eq(dsp.packingMaterial, name) || eq(dsp.productName, name) || dcLines.any { eq(it.itemName, name) }) {
+                        val isSales = GvplSalesCatalog.effectiveDispatchType(dsp) in listOf("PACKING", "DELIVERY_CHALLAN")
+                        push(LinkedRecordRef(if (isSales) "Sales Packing/DC" else "Packing & Dispatch", "dispatches", dsp.id, dsp.dispatchNo, "${dsp.dispatchNo} uses \"$name\"", if (isSales) ErpDestination.SALES else ErpDestination.PACKING_DISPATCH))
+                    }
+                }
+                snapshot.salesDocs.forEach { sd ->
+                    val sLines = GvplSalesCatalog.parseSalesLines(sd.itemsJson)
+                    if (sLines.any { eq(it.itemName, name) }) {
+                        push(LinkedRecordRef("Sales ${sd.docType}", "sales_docs", sd.id, sd.docNo, "Sales ${sd.docType} ${sd.docNo} includes \"$name\"", ErpDestination.SALES))
                     }
                 }
                 return label to links
@@ -277,7 +316,13 @@ object ReferentialIntegrity {
                 }
                 snapshot.dispatchRecords.forEach { dsp ->
                     if (eq(dsp.customerName, name)) {
-                        push(LinkedRecordRef("Packing & Dispatch", "dispatches", dsp.id, dsp.dispatchNo, "Dispatch ${dsp.dispatchNo} to \"$name\"", ErpDestination.PACKING_DISPATCH))
+                        val isSales = GvplSalesCatalog.effectiveDispatchType(dsp) in listOf("PACKING", "DELIVERY_CHALLAN")
+                        push(LinkedRecordRef(if (isSales) "Sales Challan" else "Packing & Dispatch", "dispatches", dsp.id, dsp.dispatchNo, "Dispatch ${dsp.dispatchNo} to \"$name\"", if (isSales) ErpDestination.SALES else ErpDestination.PACKING_DISPATCH))
+                    }
+                }
+                snapshot.salesDocs.forEach { sd ->
+                    if (eq(sd.customerName, name)) {
+                        push(LinkedRecordRef("Sales ${sd.docType}", "sales_docs", sd.id, sd.docNo, "Sales ${sd.docType} ${sd.docNo} for \"$name\"", ErpDestination.SALES))
                     }
                 }
                 return "${pty.partyType}: $name" to links
@@ -302,8 +347,8 @@ object ReferentialIntegrity {
                     }
                 }
                 snapshot.machineDowntime.forEach { d ->
-                    if (eq(d.reportedBy, emp.name)) {
-                        push(LinkedRecordRef("Machine Downtime", "machine_downtime", d.id, d.logNo, "Downtime ${d.logNo} reported by ${emp.name}", ErpDestination.OPERATIONS_LOG))
+                    if (eq(d.reportedBy, emp.name) || eq(d.assignedTo, emp.name)) {
+                        push(LinkedRecordRef("Maintenance", "machine_downtime", d.id, d.logNo, "Maintenance ${d.logNo} (${d.machineName}) involves ${emp.name}", ErpDestination.MAINTENANCE))
                     }
                 }
                 return "Employee: ${emp.empCode} ${emp.name}" to links
@@ -330,6 +375,11 @@ object ReferentialIntegrity {
                 snapshot.dispatchRecords.forEach { d ->
                     if (eq(d.prcNo, prc.prcNo)) {
                         push(LinkedRecordRef("Packing & Dispatch", "dispatches", d.id, d.dispatchNo, "Dispatch ${d.dispatchNo} (${d.status})", ErpDestination.PACKING_DISPATCH))
+                    }
+                }
+                snapshot.machineDowntime.forEach { d ->
+                    if (eq(d.prcNo, prc.prcNo)) {
+                        push(LinkedRecordRef("Maintenance", "machine_downtime", d.id, d.logNo, "Breakdown ${d.logNo} on ${d.machineName} linked to ${prc.prcNo}", ErpDestination.MAINTENANCE))
                     }
                 }
                 return "PRC: ${prc.prcNo}" to links

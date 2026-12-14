@@ -545,6 +545,44 @@ object GvplUserCatalog {
         return member.role in setOf("manager", "staff", "operator", "qc")
     }
 
+    private val DESTINATION_MODULE_PREFIX: Map<ErpDestination, Pair<String, String?>> = mapOf(
+        ErpDestination.CONFIGURATION to ("gen:configuration:" to "Configuration"),
+        ErpDestination.ACCOUNT_MASTER to ("gen:account_master:" to "Account Master"),
+        ErpDestination.ITEM_MASTER to ("gen:item_master:" to "Item Master"),
+        ErpDestination.USER_MASTER to ("gen:user_master:" to "User Master"),
+        ErpDestination.PURCHASE to ("gen:purchase:" to "Purchase"),
+        ErpDestination.STORE to ("gen:store:" to "Store"),
+        ErpDestination.PRODUCTION to ("gen:production:" to "Production"),
+        ErpDestination.OUTSOURCE to ("gen:production:" to "Production"),
+        ErpDestination.QUALITY_NDT to ("gen:quality:" to "Quality & NDT"),
+        ErpDestination.MAINTENANCE to ("gen:maintenance:" to "Maintenance"),
+        ErpDestination.SALES to ("gen:sales:" to "Packing & Dispatch"),
+        ErpDestination.NPD to ("gen:npd:" to "NPD"),
+        ErpDestination.PACKING_DISPATCH to ("gen:sales:" to "Packing & Dispatch"),
+        ErpDestination.REPORTS to ("rpt:" to null)
+    )
+
+    fun canAccessDestination(
+        member: WorkspaceMember?,
+        isAdmin: Boolean,
+        destination: ErpDestination
+    ): Boolean {
+        if (isAdmin) return true
+        if (member == null || !member.active || member.role == "pending") return false
+        val mapping = DESTINATION_MODULE_PREFIX[destination] ?: return true
+        val perms = member.permissions
+        if (perms["_mode"] == "NONE") return false
+        val granularKeys = perms.keys.filter { it.startsWith("gen:") || it.startsWith("rpt:") }
+        if (!isGranularConfigured(perms)) {
+            val legacyKey = mapping.second
+            if (legacyKey != null && perms.isNotEmpty()) {
+                return 'R' in parsePermFlags(perms[legacyKey])
+            }
+            return true
+        }
+        return granularKeys.any { it.startsWith(mapping.first) && 'R' in parsePermFlags(perms[it]) }
+    }
+
     fun collectionToModuleKey(collectionName: String): String = when (collectionName) {
         "company_info", "config_masters" -> "Configuration"
         "employees", "members" -> "User Master"
@@ -555,7 +593,7 @@ object GvplUserCatalog {
         "prcs", "process_logs", "outsource_challans", "shift_attendance" -> "Production"
         "machine_downtime" -> "Maintenance"
         "qc_records" -> "Quality & NDT"
-        "dispatches" -> "Packing & Dispatch"
+        "dispatches", "sales_docs" -> "Packing & Dispatch"
         else -> "Configuration"
     }
 

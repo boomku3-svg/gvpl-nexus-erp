@@ -15,6 +15,7 @@ import {
   type StoreLineItem,
 } from '../data/storeCatalog';
 import { FIRESTORE_COLLECTIONS, type PrcRecord, type PurchaseDocRecord, type StoreTxnRecord } from '../types/erp';
+import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 
 // ---------------- 1. GRN (GATE INWARD) MODAL — DIRECT OR FROM PENDING PO ----------------
 export const StoreGrnFormModal: React.FC<{
@@ -39,6 +40,7 @@ export const StoreGrnFormModal: React.FC<{
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
 
   const [docNo, setDocNo] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
@@ -264,7 +266,8 @@ export const StoreGrnFormModal: React.FC<{
   };
 
   return (
-    <Modal
+    <>
+      <Modal
       open={open}
       onClose={() => !saving && onClose()}
       title={fromPo ? `Gate Inward (GRN) — Against ${fromPo.docNo}` : editing ? `Edit GRN — ${editing.docNo}` : 'Add Gate Inward (GRN)'}
@@ -297,11 +300,10 @@ export const StoreGrnFormModal: React.FC<{
           placeholder="Search supplier..."
           searchPlaceholder="Search supplier / vendor..."
           allowCustom
-          addNewLabel="+ Add Supplier in Account Master"
-          onAddNew={() => {
-            onClose();
-            navigateToMasterCreator('Store GRN', 'ACCOUNT_MASTER');
-          }}
+          addNewLabel="+ Add Supplier"
+          onAddNew={(query) =>
+            setQuickAddTarget({ type: 'CUSTOMER', initialQuery: query, defaultPartyType: 'SUPPLIER' })
+          }
         />
         <Field label="CH / Inv. No. *" value={challanInvNo} onChange={setChallanInvNo} placeholder="e.g. 313 / INV-442" mono />
         <Field label="CH / Inv. Date *" value={challanInvDate} onChange={setChallanInvDate} type="date" />
@@ -365,10 +367,9 @@ export const StoreGrnFormModal: React.FC<{
                 searchPlaceholder="Type item name, size, grade, code..."
                 allowCustom
                 addNewLabel="+ Add Item in Item Master"
-                onAddNew={() => {
-                  onClose();
-                  navigateToMasterCreator('Store GRN', 'ITEM_MASTER', 'RAW_MATERIAL');
-                }}
+                onAddNew={(query) =>
+                  setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'RAW_MATERIAL' })
+                }
               />
             </div>
             <div className="sm:col-span-2">
@@ -493,7 +494,22 @@ export const StoreGrnFormModal: React.FC<{
         </table>
       </div>
       <Field label="GRN Remark" value={remark} onChange={setRemark} placeholder="Inspection / vehicle / MTC notes" />
-    </Modal>
+      </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue, meta) => {
+          if (meta?.targetType === 'CUSTOMER') {
+            setPartyName(createdValue);
+          } else if (meta?.targetType === 'SUB_ITEM') {
+            setLnItem(createdValue);
+            const m = items.find((i) => i.itemName.toLowerCase() === createdValue.trim().toLowerCase());
+            if (m && m.price > 0) setLnPrice(String(m.price));
+          }
+          setQuickAddTarget(null);
+        }}
+      />
+    </>
   );
 };
 
@@ -508,6 +524,7 @@ export const StoreIssueFormModal: React.FC<{
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
   const [qrInput, setQrInput] = useState('');
   const [docNo, setDocNo] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
@@ -672,7 +689,8 @@ export const StoreIssueFormModal: React.FC<{
   };
 
   return (
-    <Modal
+    <>
+      <Modal
       open={open}
       onClose={() => !saving && onClose()}
       title={
@@ -766,14 +784,13 @@ export const StoreIssueFormModal: React.FC<{
             searchPlaceholder="Type item name, code, or grade..."
             allowCustom
             addNewLabel="+ Add Item in Item Master"
-            onAddNew={() => {
-              onClose();
-              navigateToMasterCreator(
-                mode === 'TOOL_ISSUE' ? 'Tool Issue' : 'RM/SF Issue',
-                'ITEM_MASTER',
-                mode === 'TOOL_ISSUE' ? 'CONSUMABLE' : 'RAW_MATERIAL'
-              );
-            }}
+            onAddNew={(query) =>
+              setQuickAddTarget({
+                type: 'SUB_ITEM',
+                initialQuery: query,
+                defaultItemType: mode === 'TOOL_ISSUE' ? 'CONSUMABLE' : 'RAW_MATERIAL',
+              })
+            }
           />
         </div>
         <label className="flex items-center gap-2 px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs font-semibold cursor-pointer">
@@ -847,7 +864,16 @@ export const StoreIssueFormModal: React.FC<{
       </div>
 
       <Field label="Remark" value={remark} onChange={setRemark} placeholder="Machine / shift / job note" />
-    </Modal>
+      </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue) => {
+          setItemName(createdValue);
+          setQuickAddTarget(null);
+        }}
+      />
+    </>
   );
 };
 

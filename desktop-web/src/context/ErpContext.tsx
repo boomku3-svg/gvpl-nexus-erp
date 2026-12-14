@@ -26,6 +26,7 @@ import {
   type EmployeeRecord,
   type ErpDestination,
   type ErpSmartAlert,
+  type IndentPrefillDraft,
   type ItemMasterSection,
   type ItemRecord,
   type LegacyFeatureFlags,
@@ -33,6 +34,7 @@ import {
   type MachineDowntimeRecord,
   type OutsourceChallanRecord,
   type PartyRecord,
+  type PrcPrefillDraft,
   type PrcRecord,
   type ProcessLogRecord,
   type ProductionSection,
@@ -40,6 +42,8 @@ import {
   type PurchaseSection,
   type QcRecord,
   type ReturnJumpContext,
+  type SalesDocRecord,
+  type SalesPrefillDraft,
   type SharedAiConfig,
   type ShiftAttendanceRecord,
   type StoreSection,
@@ -50,6 +54,8 @@ import {
   type WorkspaceMember,
   type WorkspaceMeta,
 } from '../types/erp';
+import { computeAutoDuePmRows, effectiveRecordType } from '../lib/maintenanceHelpers';
+import { computeDueDays } from '../lib/salesHelpers';
 import {
   initFirebaseHandles,
   resolveActiveFirebaseConfig,
@@ -167,6 +173,18 @@ interface ErpContextValue {
   undoLastAutoFix: () => Promise<number>;
   agentDraftAction: { type: string; payload: Record<string, unknown> } | null;
   setAgentDraftAction: (act: { type: string; payload: Record<string, unknown> } | null) => void;
+  pendingIndentPrefill: IndentPrefillDraft | null;
+  setPendingIndentPrefill: (draft: IndentPrefillDraft | null) => void;
+  requestPurchaseIndent: (draft: IndentPrefillDraft) => void;
+  requestPurchaseIndentForItem: (item: ItemRecord, qtyOverride?: number, sourceLabel?: string) => void;
+  pendingSalesPrefill: SalesPrefillDraft | null;
+  setPendingSalesPrefill: (draft: SalesPrefillDraft | null) => void;
+  requestSalesQuotationFromEnquiry: (enquiry: SalesDocRecord) => void;
+  pendingPrcPrefill: PrcPrefillDraft | null;
+  setPendingPrcPrefill: (draft: PrcPrefillDraft | null) => void;
+  requestSamplePrcFromEnquiry: (enquiry: SalesDocRecord, itemName: string, qty: number) => void;
+  approveNpdEnquiry: (enquiry: SalesDocRecord, engineeringNote?: string, promoteNewItems?: boolean) => Promise<void>;
+  rejectNpdEnquiry: (enquiry: SalesDocRecord, reason: string, details?: string) => Promise<void>;
 
   // Delete Integrity Guard
   deleteBlocker: { open: boolean; targetLabel: string; links: LinkedRecordRef[] };
@@ -195,6 +213,7 @@ interface ErpContextValue {
   processLogs: ProcessLogRecord[];
   outsourceChallans: OutsourceChallanRecord[];
   qcRecords: QcRecord[];
+  salesDocs: SalesDocRecord[];
   dispatchRecords: DispatchRecord[];
   shiftAttendance: ShiftAttendanceRecord[];
   machineDowntime: MachineDowntimeRecord[];
@@ -205,6 +224,7 @@ interface ErpContextValue {
   allProcessLogs: ProcessLogRecord[];
   allOutsourceChallans: OutsourceChallanRecord[];
   allQcRecords: QcRecord[];
+  allSalesDocs: SalesDocRecord[];
   allDispatchRecords: DispatchRecord[];
   allShiftAttendance: ShiftAttendanceRecord[];
   allMachineDowntime: MachineDowntimeRecord[];
@@ -312,12 +332,23 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName',
     'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar',
     'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty',
-    'inspectorName', 'result', 'remarks',
+    'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName',
+    'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision',
+    'detailsJson', 'reportImageThumb',
+  ]),
+  [FIRESTORE_COLLECTIONS.SALES_DOCS]: new Set([
+    'docType', 'docNo', 'docDate', 'revNo', 'customerName', 'customerGstin', 'currency', 'gstType',
+    'refNo', 'refDate', 'deliveryDate', 'sourceDocId', 'sourceDocNo', 'feasibleStatus', 'status',
+    'itemsJson', 'subTotal', 'freightAmount', 'packingAmount', 'cgstAmount', 'sgstAmount',
+    'igstAmount', 'roundOffAmount', 'netAmount', 'termsAndConditions', 'approvedBy', 'approvedDate',
+    'createdByName', 'updatedByName', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.DISPATCHES]: new Set([
     'dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo',
     'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName',
-    'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark',
+    'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'recordType', 'productName',
+    'qtyPerBox', 'packingStandard', 'customerGstin', 'poNo', 'poDate', 'shipTo', 'itemsJson',
+    'batchDetailsJson',
   ]),
   [FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE]: new Set([
     'attendanceDate', 'empCode', 'employeeName', 'department', 'shift', 'checkInTime',
@@ -325,7 +356,9 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
   ]),
   [FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME]: new Set([
     'logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime',
-    'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status',
+    'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo',
+    'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate',
+    'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.AI_CONFIG]: new Set([
     'sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName',
@@ -453,6 +486,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [autoFixOpen, setAutoFixOpen] = useState(false);
   const [lastAutoFixUndo, setLastAutoFixUndo] = useState<AutoFixUndoEntry | null>(null);
   const [agentDraftAction, setAgentDraftAction] = useState<{ type: string; payload: Record<string, unknown> } | null>(null);
+  const [pendingIndentPrefill, setPendingIndentPrefill] = useState<IndentPrefillDraft | null>(null);
+  const [pendingSalesPrefill, setPendingSalesPrefill] = useState<SalesPrefillDraft | null>(null);
+  const [pendingPrcPrefill, setPendingPrcPrefill] = useState<PrcPrefillDraft | null>(null);
   const [deleteBlocker, setDeleteBlocker] = useState<{ open: boolean; targetLabel: string; links: LinkedRecordRef[] }>({
     open: false,
     targetLabel: '',
@@ -476,6 +512,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [rawProcessLogs, setRawProcessLogs] = useState<ProcessLogRecord[]>([]);
   const [rawOutsourceChallans, setRawOutsourceChallans] = useState<OutsourceChallanRecord[]>([]);
   const [rawQcRecords, setRawQcRecords] = useState<QcRecord[]>([]);
+  const [rawSalesDocs, setRawSalesDocs] = useState<SalesDocRecord[]>([]);
   const [rawDispatchRecords, setRawDispatchRecords] = useState<DispatchRecord[]>([]);
   const [rawShiftAttendance, setRawShiftAttendance] = useState<ShiftAttendanceRecord[]>([]);
   const [rawMachineDowntime, setRawMachineDowntime] = useState<MachineDowntimeRecord[]>([]);
@@ -784,6 +821,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bindCollection<ProcessLogRecord>(FIRESTORE_COLLECTIONS.PROCESS_LOGS, setRawProcessLogs);
       bindCollection<OutsourceChallanRecord>(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, setRawOutsourceChallans);
       bindCollection<QcRecord>(FIRESTORE_COLLECTIONS.QC_RECORDS, setRawQcRecords);
+      bindCollection<SalesDocRecord>(FIRESTORE_COLLECTIONS.SALES_DOCS, setRawSalesDocs, (id, data) => {
+        const cTs = data.createdAt as { toMillis?: () => number } | null | undefined;
+        const uTs = data.updatedAt as { toMillis?: () => number } | null | undefined;
+        return {
+          id,
+          ...(data as Omit<SalesDocRecord, 'id'>),
+          createdAtMillis: typeof cTs?.toMillis === 'function' ? cTs.toMillis() : undefined,
+          updatedAtMillis: typeof uTs?.toMillis === 'function' ? uTs.toMillis() : undefined,
+        };
+      });
       bindCollection<DispatchRecord>(FIRESTORE_COLLECTIONS.DISPATCHES, setRawDispatchRecords);
       bindCollection<ShiftAttendanceRecord>(FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE, setRawShiftAttendance);
       bindCollection<MachineDowntimeRecord>(FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME, setRawMachineDowntime);
@@ -1099,11 +1146,20 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       collectionName === FIRESTORE_COLLECTIONS.CONFIG_MASTERS
         ? canPerformModuleAction(currentMember, isAdmin, 'Configuration', reqAction) ||
           canPerformModuleAction(currentMember, isAdmin, 'Item Master', reqAction) ||
-          canPerformModuleAction(currentMember, isAdmin, 'User Master', reqAction)
+          canPerformModuleAction(currentMember, isAdmin, 'User Master', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Maintenance', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'NPD', reqAction)
         : collectionName === FIRESTORE_COLLECTIONS.ITEMS && id
         ? canPerformModuleAction(currentMember, isAdmin, 'Item Master', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', 'W') ||
-          canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'W')
+          canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'NPD', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M')
+        : collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS && id && String(payload.docType || '').toUpperCase() === 'ENQUIRY'
+        ? canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'M') ||
+          canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M')
         : canPerformModuleAction(currentMember, isAdmin, targetMod, reqAction);
 
     if (!canWrite || !moduleAllowed) {
@@ -1190,6 +1246,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...rawProcessLogs.map((l) => ({ docNo: l.prcNo, date: l.logDate })),
       ...rawOutsourceChallans.map((o) => ({ docNo: o.challanNo, date: o.challanDate })),
       ...rawQcRecords.map((q) => ({ docNo: q.reportNo, date: q.inspectionDate })),
+      ...rawSalesDocs.map((s) => ({ docNo: s.docNo, date: s.docDate })),
       ...rawDispatchRecords.map((d) => ({ docNo: d.dispatchNo, date: d.dispatchDate })),
       ...rawMachineDowntime.map((m) => ({ docNo: m.logNo, date: m.logDate })),
       ...rawShiftAttendance.map((s) => ({ docNo: null, date: s.attendanceDate })),
@@ -1202,6 +1259,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     rawProcessLogs,
     rawOutsourceChallans,
     rawQcRecords,
+    rawSalesDocs,
     rawDispatchRecords,
     rawMachineDowntime,
     rawShiftAttendance,
@@ -1237,6 +1295,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const qcRecords = useMemo(
     () => rawQcRecords.filter((q) => belongsToFy(financialYear, q.reportNo, q.inspectionDate, legacyAll)),
     [rawQcRecords, financialYear, legacyAll]
+  );
+  const salesDocs = useMemo(
+    () => rawSalesDocs.filter((s) => belongsToFy(financialYear, s.docNo, s.docDate, legacyAll)),
+    [rawSalesDocs, financialYear, legacyAll]
   );
   const dispatchRecords = useMemo(
     () => rawDispatchRecords.filter((d) => belongsToFy(financialYear, d.dispatchNo, d.dispatchDate, legacyAll)),
@@ -1292,9 +1354,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.AI_CONFIG, 'main');
       const snap = await getDoc(ref);
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      const existingData = snap.exists() ? snap.data() : null;
+      const hasValidAudit = Boolean(
+        existingData &&
+          typeof existingData.createdBy === 'string' &&
+          existingData.createdBy.trim().length >= 2 &&
+          existingData.createdAt
+      );
       const nextPayload = {
-        sharedApiKey: patch.sharedApiKey !== undefined ? patch.sharedApiKey.trim() : (sharedAiConfig?.sharedApiKey || ''),
-        defaultModel: patch.defaultModel || sharedAiConfig?.defaultModel || ERP_CONSTANTS.AI_MODELS[0],
+        sharedApiKey: (patch.sharedApiKey !== undefined ? patch.sharedApiKey.trim() : (sharedAiConfig?.sharedApiKey || '').trim()).slice(0, 256),
+        defaultModel: (patch.defaultModel || sharedAiConfig?.defaultModel || ERP_CONSTANTS.AI_MODELS[0]).trim().slice(0, 80),
         workspaceKeyEnabled:
           patch.workspaceKeyEnabled !== undefined
             ? patch.workspaceKeyEnabled
@@ -1304,11 +1373,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? patch.aiAgentEnabled
             : (sharedAiConfig?.aiAgentEnabled ?? true),
         legacyFeatureFlags: patch.legacyFeatureFlags ?? legacyFlags,
-        updatedByName: currentMember?.displayName || user.displayName || 'Admin',
+        updatedByName: (currentMember?.displayName || user.displayName || 'Admin').trim().slice(0, 120),
         memberUids: membersList,
         updatedAt: serverTimestamp(),
       };
-      if (snap.exists()) {
+      if (hasValidAudit) {
         await updateDoc(ref, nextPayload);
       } else {
         await setDoc(ref, { ...nextPayload, createdBy: user.uid, createdAt: serverTimestamp() });
@@ -1386,6 +1455,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         processLogs: rawProcessLogs,
         outsourceChallans: rawOutsourceChallans,
         qcRecords: rawQcRecords,
+        salesDocs: rawSalesDocs,
         dispatchRecords: rawDispatchRecords,
         shiftAttendance: rawShiftAttendance,
         machineDowntime: rawMachineDowntime,
@@ -2096,6 +2166,153 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const requestPurchaseIndent = (draft: IndentPrefillDraft) => {
+    setPendingIndentPrefill(draft);
+    setPurchaseSubSection('PURCHASE_INDENT');
+    setDestination('PURCHASE');
+  };
+
+  const requestPurchaseIndentForItem = (item: ItemRecord, qtyOverride?: number, sourceLabel = 'Item Master') => {
+    const up = (item.itemType || '').toUpperCase();
+    const mappedType = up === 'CONSUMABLE'
+      ? 'Consumable'
+      : up === 'PACKING_MATERIAL'
+      ? 'Packing'
+      : up === 'SEMI_FINISH'
+      ? 'Semi-Finish'
+      : up === 'FINISH_GOODS'
+      ? 'Finish Goods'
+      : 'Raw Material';
+    const shortage = Math.max(0, (item.minStockQty || 0) - (item.stockQty || 0));
+    const suggestedQty = qtyOverride && qtyOverride > 0
+      ? qtyOverride
+      : shortage > 0
+      ? shortage
+      : 10;
+    requestPurchaseIndent({
+      itemName: item.itemName,
+      itemType: mappedType,
+      uom: item.uom || 'NOS',
+      qty: suggestedQty,
+      remark: `Requested from ${sourceLabel} (Avail: ${item.stockQty || 0} ${item.uom || 'NOS'})`,
+      sourceLabel,
+    });
+  };
+
+  const requestSalesQuotationFromEnquiry = (enquiry: SalesDocRecord) => {
+    setPendingSalesPrefill({ mode: 'QUOTATION', sourceEnquiry: enquiry });
+    setDestination('SALES');
+  };
+
+  const requestSamplePrcFromEnquiry = (enquiry: SalesDocRecord, itemName: string, qty: number) => {
+    setPendingPrcPrefill({
+      customerName: enquiry.customerName || 'SELF',
+      productName: itemName,
+      qty: qty > 0 ? qty : 1,
+      soNo: enquiry.docNo,
+      mfgRoute: 'NPD',
+      remark: `Sample PRC raised from NPD Feasibility (${enquiry.docNo})`,
+    });
+    setProductionSubSection('SOP_DESK');
+    setDestination('PRODUCTION');
+  };
+
+  const approveNpdEnquiry = async (
+    enquiry: SalesDocRecord,
+    engineeringNote = '',
+    promoteNewItems = true
+  ) => {
+    if (!handles || !user) return;
+    const allowed = canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M') ||
+      canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'M');
+    if (!allowed) {
+      notify('Read-Only / Access Denied: NPD Modify permission required.', 'error');
+      return;
+    }
+    const actor = currentMember?.displayName || user.displayName || 'GVPL NPD';
+    const cleanNote = engineeringNote.trim();
+    const nextRemark = [enquiry.remark?.trim(), cleanNote ? `NPD Feasible (${actor}): ${cleanNote}` : '']
+      .filter(Boolean)
+      .join(' | ');
+    const { id, ...rest } = enquiry;
+    const d = new Date();
+    const todayDmy = `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.SALES_DOCS,
+      id,
+      {
+        ...rest,
+        feasibleStatus: 'FEASIBLE',
+        status: enquiry.status === 'REGRETTED' ? 'PENDING' : enquiry.status,
+        approvedBy: actor,
+        approvedDate: todayDmy,
+        updatedByName: actor,
+        remark: nextRemark,
+      },
+      'NPD Feasibility',
+      enquiry.docNo
+    );
+    let promoted = 0;
+    if (promoteNewItems) {
+      let lines: Array<{ itemId?: string; itemName?: string }> = [];
+      try {
+        lines = JSON.parse(enquiry.itemsJson || '[]');
+      } catch {
+        lines = [];
+      }
+      for (const ln of lines) {
+        const matched = items.find(
+          (it) =>
+            (ln.itemId && it.id === ln.itemId) ||
+            (ln.itemName && it.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase())
+        );
+        if (matched && String(matched.enquiryStatus || '').toUpperCase() === 'NEW_ENQUIRY') {
+          try {
+            await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS), matched.id), {
+              enquiryStatus: 'EXISTING',
+              updatedAt: serverTimestamp(),
+            });
+            promoted++;
+          } catch {
+            // continue other lines
+          }
+        }
+      }
+    }
+    if (promoted > 0) {
+      notify(`${enquiry.docNo} marked Feasible & promoted ${promoted} New Enquiry item(s) to Existing.`, 'success');
+    }
+  };
+
+  const rejectNpdEnquiry = async (enquiry: SalesDocRecord, reason: string, details = '') => {
+    const allowed = canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M') ||
+      canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'M');
+    if (!allowed) {
+      notify('Read-Only / Access Denied: NPD Modify permission required.', 'error');
+      return;
+    }
+    const actor = currentMember?.displayName || user?.displayName || 'GVPL NPD';
+    const cleanReason = reason.trim() || 'Engineering Non-Feasible';
+    const note = details.trim()
+      ? `Non-Feasible (${cleanReason}): ${details.trim()}`
+      : `Non-Feasible: ${cleanReason}`;
+    const nextRemark = [enquiry.remark?.trim(), note].filter(Boolean).join(' | ');
+    const { id, ...rest } = enquiry;
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.SALES_DOCS,
+      id,
+      {
+        ...rest,
+        feasibleStatus: 'NOT_FEASIBLE',
+        status: 'REGRETTED',
+        updatedByName: actor,
+        remark: nextRemark,
+      },
+      'NPD Feasibility Reject',
+      enquiry.docNo
+    );
+  };
+
   const smartAlerts = useMemo<ErpSmartAlert[]>(() => {
     const alerts: ErpSmartAlert[] = [];
     const pendingApprovals = members.filter((m) => !m.active || m.role === 'pending');
@@ -2139,21 +2356,67 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       });
     machineDowntime
-      .filter((d) => d.status !== 'RESOLVED')
-      .slice(0, 4)
+      .filter((d) => effectiveRecordType(d) === 'BREAKDOWN' && d.status !== 'RESOLVED')
+      .slice(0, 5)
       .forEach((d) => {
         alerts.push({
           id: `dt-${d.id}`,
-          title: `Machine Downtime: ${d.machineName}`,
-          message: `${d.category} — ${d.rootCause || 'Active maintenance log'} (${d.downtimeMinutes} min).`,
+          title: `Machine Breakdown: ${d.machineName}`,
+          message: `${d.idleReason || d.category} — ${d.remark || d.rootCause || 'Maintenance required'} (${d.downtimeMinutes || 0} min).`,
           category: 'Maintenance',
-          severity: 'WARNING',
-          targetDestination: 'OPERATIONS_LOG',
+          severity: d.status === 'OPEN' ? 'CRITICAL' : 'WARNING',
+          targetDestination: 'MAINTENANCE',
           badgeCode: d.logNo || 'MAINT',
         });
       });
+    const machines = configMasters.filter((c) => c.masterType === 'MACHINE');
+    const activities = configMasters.filter((c) => c.masterType === 'MAINTENANCE_ACTIVITY');
+    computeAutoDuePmRows(machines, activities, machineDowntime)
+      .filter((pm) => pm.isOverdue)
+      .slice(0, 5)
+      .forEach((pm) => {
+        alerts.push({
+          id: `pm-due-${pm.id}`,
+          title: `Overdue PM: ${pm.machineName}`,
+          message: `${pm.activityName} (${pm.frequency}) due on ${pm.dueDate}. Schedule in Maintenance Plan.`,
+          category: 'Maintenance',
+          severity: 'WARNING',
+          targetDestination: 'MAINTENANCE',
+          badgeCode: 'PM DUE',
+        });
+      });
+    salesDocs
+      .filter((s) => s.docType === 'QUOTATION' && s.status === 'PENDING')
+      .slice(0, 5)
+      .forEach((sq) => {
+        alerts.push({
+          id: `sq-pend-${sq.id}`,
+          title: `Pending Quotation: ${sq.docNo}`,
+          message: `${sq.customerName} (Rev ${sq.revNo || '00'}) awaiting approval.`,
+          category: 'Sales',
+          severity: 'WARNING',
+          targetDestination: 'SALES',
+          badgeCode: sq.docNo,
+        });
+      });
+    salesDocs
+      .filter((s) => s.docType === 'SALES_ORDER' && (s.status === 'PENDING' || s.status === 'APPROVED'))
+      .forEach((so) => {
+        const due = computeDueDays(so.deliveryDate);
+        if (due !== null && due < 0) {
+          alerts.push({
+            id: `so-due-${so.id}`,
+            title: `Overdue Sales Order: ${so.docNo}`,
+            message: `${so.customerName} delivery was due ${-due} day(s) ago (${so.deliveryDate}).`,
+            category: 'Sales',
+            severity: 'CRITICAL',
+            targetDestination: 'SALES',
+            badgeCode: 'OVERDUE',
+          });
+        }
+      });
     return alerts;
-  }, [members, isAdmin, items, qcRecords, machineDowntime]);
+  }, [members, isAdmin, items, qcRecords, machineDowntime, configMasters, salesDocs]);
 
   const value: ErpContextValue = {
     firebaseConfig,
@@ -2216,6 +2479,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     undoLastAutoFix,
     agentDraftAction,
     setAgentDraftAction,
+    pendingIndentPrefill,
+    setPendingIndentPrefill,
+    requestPurchaseIndent,
+    requestPurchaseIndentForItem,
+    pendingSalesPrefill,
+    setPendingSalesPrefill,
+    requestSalesQuotationFromEnquiry,
+    pendingPrcPrefill,
+    setPendingPrcPrefill,
+    requestSamplePrcFromEnquiry,
+    approveNpdEnquiry,
+    rejectNpdEnquiry,
     deleteBlocker,
     closeDeleteBlocker: () => setDeleteBlocker({ open: false, targetLabel: '', links: [] }),
     syncStatus,
@@ -2238,6 +2513,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     processLogs,
     outsourceChallans,
     qcRecords,
+    salesDocs,
     dispatchRecords,
     shiftAttendance,
     machineDowntime,
@@ -2248,6 +2524,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     allProcessLogs: rawProcessLogs,
     allOutsourceChallans: rawOutsourceChallans,
     allQcRecords: rawQcRecords,
+    allSalesDocs: rawSalesDocs,
     allDispatchRecords: rawDispatchRecords,
     allShiftAttendance: rawShiftAttendance,
     allMachineDowntime: rawMachineDowntime,

@@ -22,6 +22,7 @@ import {
   type OutsourceChallanRecord,
   type PrcRecord,
 } from '../types/erp';
+import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 
 // ---------------- 1. NEW / EDIT PRC MODAL ----------------
 export interface PrcModalPrefill {
@@ -30,6 +31,9 @@ export interface PrcModalPrefill {
   customerName?: string;
   valveCategory?: string;
   prcType?: 'REGULAR' | 'REWORK';
+  mfgRoute?: 'REGULAR' | 'NPD';
+  soNo?: string;
+  remark?: string;
 }
 
 interface PrcEditorModalProps {
@@ -53,6 +57,7 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
 
   const [prcNo, setPrcNo] = useState('');
   const [prcDate, setPrcDate] = useState(todayIsoDate());
@@ -149,12 +154,12 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
       setPrcDate(todayIsoDate());
       setTargetDate(todayIsoDate());
       setCustomerName(prefill?.customerName || 'SELF');
-      setSoNo('');
+      setSoNo(prefill?.soNo || '');
       setSoDate('');
       setCustPoNo('');
       setProductName(prefill?.productName || '');
       setValveCategory(prefill?.valveCategory || (preItem?.category?.toUpperCase().includes('CAST') ? 'CAST' : 'FORGED'));
-      setMfgRoute('REGULAR');
+      setMfgRoute(prefill?.mfgRoute || 'REGULAR');
       setPrcType(prefill?.prcType || 'REGULAR');
       setBatchNo(`B-${autoNo.split('/').pop() || '01'}`);
       setHeatNo('');
@@ -163,8 +168,8 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
       setCurrentStage('Cutting');
       setStatus('PLANNING');
       setRevisionNo('R0');
-      setInstruction('');
-      setRemark('');
+      setInstruction(prefill?.mfgRoute === 'NPD' ? 'NPD Sample Development Batch' : '');
+      setRemark(prefill?.remark || '');
       setOrderValue(String(preItem ? Math.round((preItem.price || 0) * defaultQty) : 0));
     }
   }, [open, editing, prefill, financialYear, allPrcOrders, items]);
@@ -235,7 +240,8 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
   };
 
   return (
-    <Modal
+    <>
+      <Modal
       open={open}
       onClose={() => !saving && onClose()}
       title={`${editing ? 'Edit' : 'Add'} Production Route Card (PRC)`}
@@ -270,11 +276,10 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
           placeholder="Select Customer or SELF Stock..."
           searchPlaceholder="Search customer name, city, GSTIN..."
           allowCustom
-          addNewLabel="+ Add Customer in Account Master"
-          onAddNew={() => {
-            onClose();
-            navigateToMasterCreator('PRC Form', 'ACCOUNT_MASTER');
-          }}
+          addNewLabel="+ Add Customer"
+          onAddNew={(query) =>
+            setQuickAddTarget({ type: 'CUSTOMER', initialQuery: query, defaultPartyType: 'CUSTOMER' })
+          }
         />
         <SearchableSelect
           label="Product / Valve Item (from Item Master) *"
@@ -285,10 +290,9 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
           searchPlaceholder="Search item name, code, grade, HSN..."
           allowCustom
           addNewLabel="+ Add New Item in Item Master"
-          onAddNew={() => {
-            onClose();
-            navigateToMasterCreator('PRC Form', 'ITEM_MASTER', 'FINISH_GOODS');
-          }}
+          onAddNew={(query) =>
+            setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'FINISH_GOODS' })
+          }
         />
       </div>
 
@@ -356,7 +360,20 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
           placeholder="e.g. PACKING LOOSE, urgent dispatch..."
         />
       </div>
-    </Modal>
+      </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue, meta) => {
+          if (meta?.targetType === 'CUSTOMER') {
+            setCustomerName(createdValue);
+          } else if (meta?.targetType === 'SUB_ITEM') {
+            handleProductChange(createdValue);
+          }
+          setQuickAddTarget(null);
+        }}
+      />
+    </>
   );
 };
 
@@ -403,6 +420,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [quickAddState, setQuickAddState] = useState<{ target: QuickAddTarget; lineIdx?: number } | null>(null);
 
   const [challanNo, setChallanNo] = useState('');
   const [challanDate, setChallanDate] = useState(todayIsoDate());
@@ -664,7 +682,8 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
   };
 
   return (
-    <Modal
+    <>
+      <Modal
       open={open}
       onClose={() => !saving && onClose()}
       title={`${editing ? 'Edit' : 'Add'} Outsource Job Work Challan (GST Sec 143)`}
@@ -699,11 +718,12 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
           placeholder="Select Vendor from Account Master..."
           searchPlaceholder="Search vendor name, GSTIN, process..."
           allowCustom
-          addNewLabel="+ Add Vendor in Account Master"
-          onAddNew={() => {
-            onClose();
-            navigateToMasterCreator('Outsource Challan', 'ACCOUNT_MASTER');
-          }}
+          addNewLabel="+ Add Vendor"
+          onAddNew={(query) =>
+            setQuickAddState({
+              target: { type: 'CUSTOMER', initialQuery: query, defaultPartyType: 'VENDOR' },
+            })
+          }
         />
         <SearchableSelect
           label="Transport"
@@ -798,11 +818,10 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
                   onChange={(v) => updateLine(idx, { hsnCode: v })}
                   placeholder="HSN..."
                   allowCustom
-                  addNewLabel="+ Add HSN in Configuration"
-                  onAddNew={() => {
-                    onClose();
-                    navigateToMasterCreator('Outsource Challan', 'CONFIGURATION');
-                  }}
+                  addNewLabel="+ Add HSN"
+                  onAddNew={(query) =>
+                    setQuickAddState({ target: { type: 'HSN', initialQuery: query }, lineIdx: idx })
+                  }
                 />
                 <SearchableSelect
                   label="Material Grade"
@@ -812,10 +831,9 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
                   placeholder="Grade..."
                   allowCustom
                   addNewLabel="+ Add Material Grade"
-                  onAddNew={() => {
-                    onClose();
-                    navigateToMasterCreator('Outsource Challan', 'ITEM_MASTER', 'MATERIAL_GRADE');
-                  }}
+                  onAddNew={(query) =>
+                    setQuickAddState({ target: { type: 'MATERIAL_GRADE', initialQuery: query }, lineIdx: idx })
+                  }
                 />
                 <Field label="Unit Wt (Kg)" value={ln.materialWeight} onChange={(v) => updateLine(idx, { materialWeight: v })} type="number" />
                 <Field label="Process Rate (INR)" value={ln.rate} onChange={(v) => updateLine(idx, { rate: v })} type="number" />
@@ -838,7 +856,23 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
       </div>
 
       <TextAreaField label="Challan Remark" value={remark} onChange={setRemark} rows={2} placeholder="Special jobwork instructions..." />
-    </Modal>
+      </Modal>
+      <ItemQuickAddModal
+        target={quickAddState?.target || null}
+        onClose={() => setQuickAddState(null)}
+        onCreated={(createdValue, meta) => {
+          const lineIdx = quickAddState?.lineIdx;
+          if (meta?.targetType === 'CUSTOMER') {
+            setVendorName(createdValue);
+          } else if (meta?.targetType === 'HSN' && lineIdx !== undefined) {
+            updateLine(lineIdx, { hsnCode: createdValue });
+          } else if (meta?.targetType === 'MATERIAL_GRADE' && lineIdx !== undefined) {
+            updateLine(lineIdx, { materialGrade: createdValue });
+          }
+          setQuickAddState(null);
+        }}
+      />
+    </>
   );
 };
 

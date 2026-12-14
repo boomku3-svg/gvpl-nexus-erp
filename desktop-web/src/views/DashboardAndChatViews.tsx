@@ -91,6 +91,34 @@ export const DashboardView: React.FC = () => {
           </button>
           <button
             type="button"
+            onClick={() => setDestination('MAINTENANCE')}
+            className="px-3.5 py-2 rounded-md bg-white/15 hover:bg-white/25 text-xs font-semibold border border-white/20"
+          >
+            Maintenance Suite
+          </button>
+          <button
+            type="button"
+            onClick={() => setDestination('SALES')}
+            className="px-3.5 py-2 rounded-md bg-white/15 hover:bg-white/25 text-xs font-semibold border border-white/20"
+          >
+            Sales Suite
+          </button>
+          <button
+            type="button"
+            onClick={() => setDestination('NPD')}
+            className="px-3.5 py-2 rounded-md bg-white/15 hover:bg-white/25 text-xs font-semibold border border-white/20"
+          >
+            NPD Desk
+          </button>
+          <button
+            type="button"
+            onClick={() => setDestination('REPORTS')}
+            className="px-3.5 py-2 rounded-md bg-white/15 hover:bg-white/25 text-xs font-semibold border border-white/20"
+          >
+            Reports (26)
+          </button>
+          <button
+            type="button"
             onClick={() => setDestination('PRODUCTION')}
             className="px-3.5 py-2 rounded-md bg-white text-[#0052CC] text-xs font-bold hover:bg-blue-50"
           >
@@ -579,7 +607,7 @@ export const TeamChatView: React.FC = () => {
 };
 
 export const SmartAlertsView: React.FC = () => {
-  const { smartAlerts, setDestination } = useErp();
+  const { smartAlerts, items, setDestination, requestPurchaseIndentForItem } = useErp();
 
   return (
     <div className="space-y-3">
@@ -603,28 +631,49 @@ export const SmartAlertsView: React.FC = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {smartAlerts.map((a) => (
-            <div
-              key={a.id}
-              className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 flex items-start justify-between gap-3"
-            >
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <StatusBadge label={a.severity} />
-                  <span className="font-mono text-[11px] text-[var(--gvpl-text-meta)]">{a.badgeCode}</span>
-                </div>
-                <div className="text-sm font-bold text-[var(--gvpl-text)]">{a.title}</div>
-                <div className="text-xs text-[var(--gvpl-text-sec)]">{a.message}</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDestination(a.targetDestination)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] text-xs font-semibold shrink-0"
+          {smartAlerts.map((a) => {
+            const matchedLowStock =
+              a.category === 'Inventory'
+                ? items.find(
+                    (it) =>
+                      (a.badgeCode && it.itemCode.toLowerCase() === a.badgeCode.toLowerCase()) ||
+                      a.title.toLowerCase().includes(it.itemName.toLowerCase())
+                  ) || null
+                : null;
+            return (
+              <div
+                key={a.id}
+                className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 flex items-start justify-between gap-3"
               >
-                Open <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ))}
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <StatusBadge label={a.severity} />
+                    <span className="font-mono text-[11px] text-[var(--gvpl-text-meta)]">{a.badgeCode}</span>
+                  </div>
+                  <div className="text-sm font-bold text-[var(--gvpl-text)]">{a.title}</div>
+                  <div className="text-xs text-[var(--gvpl-text-sec)]">{a.message}</div>
+                </div>
+                <div className="flex flex-col items-end gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setDestination(a.targetDestination)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] text-xs font-semibold"
+                  >
+                    Open <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                  {matchedLowStock && (
+                    <button
+                      type="button"
+                      onClick={() => requestPurchaseIndentForItem(matchedLowStock, undefined, 'Low Stock Alert')}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-xs font-semibold"
+                    >
+                      Raise Indent <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

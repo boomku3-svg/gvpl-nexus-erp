@@ -34,6 +34,7 @@ import com.example.data.StorageUsageReport
 import com.example.data.FinancialYearHelper
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.GvplUserCatalog
+import com.example.data.IndentPrefillDraft
 import com.example.data.ItemRecord
 import com.example.data.LegacyFeatureFlags
 import com.example.data.MachineDowntimeRecord
@@ -48,6 +49,7 @@ import com.example.data.QcRecord
 import com.example.data.ReferentialIntegrity
 import com.example.data.ResolvedAiCredentials
 import com.example.data.ReturnJumpContext
+import com.example.data.SalesDocRecord
 import com.example.data.SharedAiConfig
 import com.example.data.ShiftAttendanceRecord
 import com.example.data.StoreCatalog
@@ -180,6 +182,7 @@ class ErpViewModel(
     val allProcessLogs: StateFlow<List<ProcessLogRecord>> = repository.observeProcessLogs().safeListState()
     val allOutsourceChallans: StateFlow<List<OutsourceChallanRecord>> = repository.observeOutsourceChallans().safeListState()
     val allQcRecords: StateFlow<List<QcRecord>> = repository.observeQcRecords().safeListState()
+    val allSalesDocs: StateFlow<List<SalesDocRecord>> = repository.observeSalesDocs().safeListState()
     val allDispatches: StateFlow<List<DispatchRecord>> = repository.observeDispatches().safeListState()
     val allShiftAttendance: StateFlow<List<ShiftAttendanceRecord>> = repository.observeShiftAttendance().safeListState()
     val allMachineDowntime: StateFlow<List<MachineDowntimeRecord>> = repository.observeMachineDowntime().safeListState()
@@ -206,6 +209,7 @@ class ErpViewModel(
     val processLogs: StateFlow<List<ProcessLogRecord>> = allProcessLogs.filterByFy({ it.prcNo }, { it.logDate })
     val outsourceChallans: StateFlow<List<OutsourceChallanRecord>> = allOutsourceChallans.filterByFy({ it.challanNo }, { it.challanDate })
     val qcRecords: StateFlow<List<QcRecord>> = allQcRecords.filterByFy({ it.reportNo }, { it.inspectionDate })
+    val salesDocs: StateFlow<List<SalesDocRecord>> = allSalesDocs.filterByFy({ it.docNo }, { it.docDate })
     val dispatches: StateFlow<List<DispatchRecord>> = allDispatches.filterByFy({ it.dispatchNo }, { it.dispatchDate })
     val shiftAttendance: StateFlow<List<ShiftAttendanceRecord>> = allShiftAttendance.filterByFy({ null }, { it.attendanceDate })
     val machineDowntime: StateFlow<List<MachineDowntimeRecord>> = allMachineDowntime.filterByFy({ it.logNo }, { it.logDate })
@@ -227,11 +231,19 @@ class ErpViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ErpConstants.FINANCIAL_YEARS)
 
     val smartAlerts: StateFlow<List<ErpSmartAlert>> = combine(
-        combine(items, prcs, qcRecords) { i, p, q -> Triple(i, p, q) },
-        combine(outsourceChallans, dispatches, machineDowntime, members) { vc, d, m, mem ->
-            listOf<Any>(vc, d, m, mem)
+        combine(items, prcs, qcRecords, configMasters) { i, p, q, cfg -> listOf<Any>(i, p, q, cfg) },
+        combine(outsourceChallans, dispatches, machineDowntime, members, salesDocs) { vc, d, m, mem, sls ->
+            listOf<Any>(vc, d, m, mem, sls)
         }
-    ) { (itemList, prcList, qcList), right ->
+    ) { left, right ->
+        @Suppress("UNCHECKED_CAST")
+        val itemList = left[0] as List<ItemRecord>
+        @Suppress("UNCHECKED_CAST")
+        val prcList = left[1] as List<PrcRecord>
+        @Suppress("UNCHECKED_CAST")
+        val qcList = left[2] as List<QcRecord>
+        @Suppress("UNCHECKED_CAST")
+        val cfgList = left[3] as List<ConfigMasterRecord>
         @Suppress("UNCHECKED_CAST")
         val vcList = right[0] as List<OutsourceChallanRecord>
         @Suppress("UNCHECKED_CAST")
@@ -240,6 +252,8 @@ class ErpViewModel(
         val downtimeList = right[2] as List<MachineDowntimeRecord>
         @Suppress("UNCHECKED_CAST")
         val memberList = right[3] as List<WorkspaceMember>
+        @Suppress("UNCHECKED_CAST")
+        val salesList = right[4] as List<SalesDocRecord>
 
         val alerts = mutableListOf<ErpSmartAlert>()
 
@@ -283,29 +297,74 @@ class ErpViewModel(
             )
         }
 
-        // 4. Delayed Dispatches
+        // 4. Delayed Dispatches & Overdue Sales Orders / Pending Quotations
         dispatchList.filter { it.status == "DELAYED" }.forEach { dsp ->
             alerts += ErpSmartAlert(
                 id = "dsp_${dsp.id}",
                 title = "Delayed Dispatch: ${dsp.dispatchNo}",
                 message = "${dsp.customerName} (${dsp.boxCount} boxes) target ${dsp.targetDate}.",
-                category = "Logistics",
+                category = "Sales & Logistics",
                 severity = AlertSeverity.CRITICAL,
-                targetDestination = ErpDestination.PACKING_DISPATCH,
+                targetDestination = ErpDestination.SALES,
                 badgeCode = dsp.dispatchNo
             )
         }
+        salesList.filter { it.docType == "QUOTATION" && it.status == "PENDING" }.take(5).forEach { sq ->
+            alerts += ErpSmartAlert(
+                id = "sq_pend_${sq.id}",
+                title = "Pending Quotation: ${sq.docNo}",
+                message = "${sq.customerName} (Rev ${sq.revNo}) awaiting approval.",
+                category = "Sales",
+                severity = AlertSeverity.WARNING,
+                targetDestination = ErpDestination.SALES,
+                badgeCode = sq.docNo
+            )
+        }
+        salesList.filter { it.docType == "SALES_ORDER" && it.status in listOf("PENDING", "APPROVED") }.forEach { so ->
+            val due = com.example.data.GvplSalesCatalog.computeDueDays(so.deliveryDate)
+            if (due != null && due < 0) {
+                alerts += ErpSmartAlert(
+                    id = "so_due_${so.id}",
+                    title = "Overdue Sales Order: ${so.docNo}",
+                    message = "${so.customerName} delivery was due ${-due} day(s) ago (${so.deliveryDate}).",
+                    category = "Sales",
+                    severity = AlertSeverity.CRITICAL,
+                    targetDestination = ErpDestination.SALES,
+                    badgeCode = "OVERDUE"
+                )
+            }
+        }
 
-        // 5. Open Machine Downtime
-        downtimeList.filter { it.status != "RESOLVED" }.forEach { dt ->
+        // 5. Open Machine Breakdowns & Overdue Preventive Maintenance
+        downtimeList.filter {
+            com.example.data.GvplMaintenanceCatalog.effectiveRecordType(it) == "BREAKDOWN" &&
+                it.status != "RESOLVED" && it.status != "COMPLETED"
+        }.forEach { dt ->
             alerts += ErpSmartAlert(
                 id = "dt_${dt.id}",
-                title = "Machine Down: ${dt.machineName}",
-                message = "${dt.category} (${dt.downtimeMinutes} min) — ${dt.rootCause.ifBlank { "Maintenance required" }}",
+                title = "Machine Breakdown: ${dt.machineName}",
+                message = "${dt.idleReason.ifBlank { dt.category }} (${dt.downtimeMinutes} min) — ${dt.remark.ifBlank { dt.rootCause.ifBlank { "Maintenance required" } }}",
                 category = "Maintenance",
                 severity = if (dt.status == "OPEN") AlertSeverity.CRITICAL else AlertSeverity.WARNING,
-                targetDestination = ErpDestination.OPERATIONS_LOG,
+                targetDestination = ErpDestination.MAINTENANCE,
                 badgeCode = dt.logNo
+            )
+        }
+        val machines = cfgList.filter { it.masterType == "MACHINE" }
+        val activities = cfgList.filter { it.masterType == "MAINTENANCE_ACTIVITY" }
+        val overduePms = com.example.data.GvplMaintenanceCatalog
+            .computeAutoDuePmRows(machines, activities, downtimeList)
+            .filter { it.isOverdue }
+            .take(8)
+        overduePms.forEach { pm ->
+            alerts += ErpSmartAlert(
+                id = "pm_due_${pm.key}",
+                title = "Overdue PM: ${pm.machineName}",
+                message = "${pm.activityName} (${pm.frequency}) due on ${pm.dueDate}. Schedule in Maintenance Plan.",
+                category = "Maintenance",
+                severity = AlertSeverity.WARNING,
+                targetDestination = ErpDestination.MAINTENANCE,
+                badgeCode = "PM DUE"
             )
         }
 
@@ -456,6 +515,15 @@ class ErpViewModel(
     private val _pendingSubSection = MutableStateFlow<String?>(null)
     val pendingSubSection: StateFlow<String?> = _pendingSubSection.asStateFlow()
 
+    private val _pendingIndentPrefill = MutableStateFlow<IndentPrefillDraft?>(null)
+    val pendingIndentPrefill: StateFlow<IndentPrefillDraft?> = _pendingIndentPrefill.asStateFlow()
+
+    private val _pendingSalesPrefill = MutableStateFlow<SalesDocRecord?>(null)
+    val pendingSalesPrefill: StateFlow<SalesDocRecord?> = _pendingSalesPrefill.asStateFlow()
+
+    private val _pendingPrcPrefill = MutableStateFlow<PrcRecord?>(null)
+    val pendingPrcPrefill: StateFlow<PrcRecord?> = _pendingPrcPrefill.asStateFlow()
+
     private val _agentDraftAction = MutableStateFlow<AgentAction?>(null)
     val agentDraftAction: StateFlow<AgentAction?> = _agentDraftAction.asStateFlow()
 
@@ -472,8 +540,8 @@ class ErpViewModel(
         combine(configMasters, items, parties, employees) { cfg, itm, pty, emp ->
             listOf<Any>(cfg, itm, pty, emp)
         },
-        combine(allPurchaseDocs, allStoreTxns, allPrcs, allProcessLogs) { po, st, prc, pl ->
-            listOf<Any>(po, st, prc, pl)
+        combine(allPurchaseDocs, allStoreTxns, allPrcs, allProcessLogs, allSalesDocs) { po, st, prc, pl, sd ->
+            listOf<Any>(po, st, prc, pl, sd)
         },
         combine(allOutsourceChallans, allQcRecords, allDispatches, allShiftAttendance, allMachineDowntime) { oc, qc, dp, sa, md ->
             listOf<Any>(oc, qc, dp, sa, md)
@@ -489,6 +557,7 @@ class ErpViewModel(
             storeTxns = g2[1] as List<StoreTxnRecord>,
             prcOrders = g2[2] as List<PrcRecord>,
             processLogs = g2[3] as List<ProcessLogRecord>,
+            salesDocs = g2[4] as List<SalesDocRecord>,
             outsourceChallans = g3[0] as List<OutsourceChallanRecord>,
             qcRecords = g3[1] as List<QcRecord>,
             dispatchRecords = g3[2] as List<DispatchRecord>,
@@ -622,6 +691,96 @@ class ErpViewModel(
         val act = _agentDraftAction.value
         _agentDraftAction.value = null
         return act
+    }
+
+    fun requestPurchaseIndent(draft: IndentPrefillDraft) {
+        _pendingIndentPrefill.value = draft
+        _pendingSubSection.value = "INDENT"
+        _activeDestination.value = ErpDestination.PURCHASE
+    }
+
+    fun requestPurchaseIndentForItem(
+        item: ItemRecord,
+        qtyOverride: Double? = null,
+        sourceLabel: String = "Item Master"
+    ) {
+        val mappedType = when (item.itemType.uppercase()) {
+            "CONSUMABLE" -> "Consumable"
+            "PACKING_MATERIAL" -> "Packing"
+            "SEMI_FINISH" -> "Semi-Finish"
+            "FINISH_GOODS" -> "Finish Goods"
+            else -> "Raw Material"
+        }
+        val shortage = (item.minStockQty - item.stockQty).coerceAtLeast(0.0)
+        val suggestedQty = when {
+            qtyOverride != null && qtyOverride > 0.0 -> qtyOverride
+            item.netShortage > 0.0 -> item.netShortage
+            shortage > 0.0 -> shortage
+            else -> 10.0
+        }
+        requestPurchaseIndent(
+            IndentPrefillDraft(
+                itemName = item.itemName,
+                itemType = mappedType,
+                uom = item.uom.ifBlank { "NOS" },
+                qty = suggestedQty,
+                remark = "Requested from $sourceLabel (Avail: ${item.stockQty} ${item.uom.ifBlank { "NOS" }})",
+                sourceLabel = sourceLabel
+            )
+        )
+    }
+
+    fun consumeIndentPrefill(): IndentPrefillDraft? {
+        val v = _pendingIndentPrefill.value
+        _pendingIndentPrefill.value = null
+        return v
+    }
+
+    fun requestSalesQuotationFromEnquiry(enquiry: SalesDocRecord) {
+        _pendingSalesPrefill.value = enquiry
+        _activeDestination.value = ErpDestination.SALES
+    }
+
+    fun consumeSalesPrefill(): SalesDocRecord? {
+        val v = _pendingSalesPrefill.value
+        _pendingSalesPrefill.value = null
+        return v
+    }
+
+    fun requestSamplePrcFromEnquiry(enquiry: SalesDocRecord, itemName: String, qty: Double) {
+        val matched = items.value.firstOrNull { it.itemName.equals(itemName, true) }
+        val fyShort = selectedFinancialYear.value.takeLast(5).ifBlank { "26-27" }
+        val nextSeq = allPrcs.value.size + 1
+        _pendingPrcPrefill.value = PrcRecord(
+            prcNo = "PRC/$fyShort/$nextSeq",
+            prcDate = todayStr(),
+            targetDate = enquiry.deliveryDate.ifBlank { todayStr() },
+            customerName = enquiry.customerName.ifBlank { "SELF" },
+            soNo = enquiry.docNo,
+            soDate = enquiry.docDate,
+            custPoNo = enquiry.refNo,
+            productName = itemName,
+            valveCategory = if (matched?.category?.contains("CAST", true) == true) "CAST" else "FORGED",
+            mfgRoute = "NPD",
+            qty = if (qty > 0.0) qty else 1.0,
+            currentStage = "Cutting",
+            status = "PLANNING",
+            instruction = "NPD Sample Development for ${enquiry.docNo}",
+            remark = "Sample PRC raised from NPD Feasibility (${enquiry.docNo})"
+        )
+        _pendingSubSection.value = "SOP_DESK"
+        _activeDestination.value = ErpDestination.PRODUCTION
+    }
+
+    fun consumePrcPrefill(): PrcRecord? {
+        val v = _pendingPrcPrefill.value
+        _pendingPrcPrefill.value = null
+        return v
+    }
+
+    fun canAccessDestination(dest: ErpDestination): Boolean {
+        val s = _session.value
+        return GvplUserCatalog.canAccessDestination(s.member, s.isAdmin, dest)
     }
 
     fun setGlobalSearch(query: String) {
@@ -767,10 +926,15 @@ class ErpViewModel(
 
     fun saveConfigMaster(record: ConfigMasterRecord) {
         val act = if (record.id.isBlank()) 'W' else 'M'
-        val allowed = canCurrentUserWrite("Configuration") ||
-            canCurrentUserWrite("Item Master") ||
-            canCurrentUserWrite("User Master") ||
-            (act == 'M' && (canCurrentUserModify("Configuration") || canCurrentUserModify("Item Master") || canCurrentUserModify("User Master")))
+        val isNpdReason = record.masterType == "NON_FEASIBILITY_REASON"
+        val allowed = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Configuration", act) ||
+            (act != 'D' && (
+                GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Item Master", act) ||
+                GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "User Master", act)
+            )) ||
+            (record.masterType in listOf("MAINTENANCE_ACTIVITY", "IDLE_REASON", "MACHINE") &&
+                GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Maintenance", act)) ||
+            (isNpdReason && GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "NPD", act))
         if (!allowed) {
             showMessage("Read-Only / Access Denied: You do not have permission to save master records.")
             return
@@ -1145,7 +1309,12 @@ class ErpViewModel(
     fun saveItem(item: ItemRecord) {
         val act = if (item.id.isBlank()) 'W' else 'M'
         val allowed = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Item Master", act) ||
-            (act == 'M' && (canCurrentUserWrite("Store") || canCurrentUserWrite("Purchase")))
+            (act == 'M' && (
+                canCurrentUserWrite("Store") ||
+                canCurrentUserWrite("Purchase") ||
+                canCurrentUserWrite("NPD") ||
+                canCurrentUserModify("NPD")
+            ))
         if (!allowed) {
             showMessage("Read-Only / Access Denied: You do not have permission to ${if (act == 'W') "create" else "modify"} items.")
             return
@@ -1858,16 +2027,16 @@ class ErpViewModel(
         if (!requireModuleAction("Quality & NDT", if (qc.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
             val updates = mapOf(
-                "reportNo" to qc.reportNo,
-                "inspectionDate" to qc.inspectionDate,
-                "prcNo" to qc.prcNo,
-                "batchNo" to qc.batchNo,
-                "heatNo" to qc.heatNo,
-                "productName" to qc.productName,
-                "customerName" to qc.customerName,
+                "reportNo" to qc.reportNo.trim().take(60),
+                "inspectionDate" to qc.inspectionDate.trim().take(32),
+                "prcNo" to qc.prcNo.trim().take(60),
+                "batchNo" to qc.batchNo.trim().take(60),
+                "heatNo" to qc.heatNo.trim().take(60),
+                "productName" to qc.productName.trim().take(220),
+                "customerName" to qc.customerName.trim().take(180),
                 "testCategory" to qc.testCategory,
-                "testMethod" to qc.testMethod,
-                "standardSpec" to qc.standardSpec,
+                "testMethod" to qc.testMethod.trim().take(80),
+                "standardSpec" to qc.standardSpec.trim().take(120),
                 "shellPressureBar" to qc.shellPressureBar,
                 "seatPressureBar" to qc.seatPressureBar,
                 "pneumaticPressureBar" to qc.pneumaticPressureBar,
@@ -1875,47 +2044,637 @@ class ErpViewModel(
                 "inspectedQty" to qc.inspectedQty,
                 "acceptedQty" to qc.acceptedQty,
                 "rejectedQty" to qc.rejectedQty,
-                "inspectorName" to qc.inspectorName,
+                "inspectorName" to qc.inspectorName.trim().take(120),
                 "result" to qc.result,
-                "remarks" to qc.remarks
+                "remarks" to qc.remarks.trim().take(500),
+                "qcModule" to qc.qcModule.trim().ifBlank { "HYDRO_NDT" }.take(40),
+                "subStatus" to qc.subStatus.trim().take(40),
+                "refDocNo" to qc.refDocNo.trim().take(80),
+                "partyName" to qc.partyName.trim().take(180),
+                "processName" to qc.processName.trim().take(80),
+                "machineName" to qc.machineName.trim().take(100),
+                "operatorName" to qc.operatorName.trim().take(120),
+                "inspectionTime" to qc.inspectionTime.trim().take(24),
+                "samplingQty" to qc.samplingQty,
+                "decision" to qc.decision.trim().take(60),
+                "detailsJson" to qc.detailsJson.take(16000),
+                "reportImageThumb" to qc.reportImageThumb.take(90000)
             )
             repository.saveDocument("qc_records", qc.id.ifBlank { null }, { u, m -> qc.toCreateMap(u, m) }, updates)
                 .fold(
-                    onSuccess = { showMessage("Saved QC/NDT Report ${qc.reportNo} (${qc.result})") },
-                    onFailure = { showMessage("QC save failed: ${it.localizedMessage}") }
+                    onSuccess = { showMessage("Saved Quality Record ${qc.reportNo} (${qc.result})") },
+                    onFailure = { showMessage("Quality save failed: ${it.localizedMessage}") }
                 )
         }
     }
 
-    fun saveDispatch(dsp: DispatchRecord) {
+    /**
+     * Cross-module Inward QC completion:
+     * 1. Saves INWARD_QC record in qc_records.
+     * 2. Updates the linked Store GRN status, acceptedQty, rejectedQty, and rack/location.
+     * 3. Adjusts Item Master stock for rejected/short quantities relative to received GRN stock.
+     */
+    fun completeInwardQcFromGrn(
+        grn: StoreTxnRecord,
+        okQty: Double,
+        rejectQty: Double,
+        shortQty: Double,
+        location: String,
+        remark: String
+    ) {
+        if (!requireModuleAction("Quality & NDT", 'W')) return
+        val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+        val reportNo = FinancialYearHelper.nextFyScopedDocNo("IQC", fy, allQcRecords.value.map { it.reportNo }, 3)
+        val details = com.example.data.QualityDetails(
+            grnId = grn.id,
+            grnType = grn.grnType.ifBlank { "Purchase" },
+            poNo = grn.poNo,
+            challanNo = grn.challanInvNo,
+            challanDate = grn.challanInvDate,
+            location = location.ifBlank { grn.rack.ifBlank { grn.location } },
+            uom = grn.uom.ifBlank { "NOS" },
+            price = grn.price,
+            shortQty = shortQty
+        )
+        val qcRecord = QcRecord(
+            reportNo = reportNo,
+            inspectionDate = todayStr(),
+            prcNo = grn.prcNo,
+            batchNo = grn.heatBatchNo,
+            heatNo = grn.heatBatchNo,
+            productName = grn.itemName,
+            customerName = grn.partyName,
+            testCategory = "INWARD_QC",
+            testMethod = "INWARD_RECEIVING_QC",
+            standardSpec = grn.poNo.ifBlank { "GVPL Inward Spec" },
+            inspectedQty = grn.qty,
+            acceptedQty = okQty,
+            rejectedQty = rejectQty,
+            inspectorName = session.value.member?.displayName ?: "QA Engineer",
+            result = when {
+                rejectQty > 0.0 && okQty <= 0.0 -> "FAIL"
+                rejectQty > 0.0 || shortQty > 0.0 -> "HOLD"
+                else -> "PASS"
+            },
+            remarks = remark.trim(),
+            qcModule = "INWARD_QC",
+            subStatus = "DONE",
+            refDocNo = grn.docNo,
+            partyName = grn.partyName,
+            detailsJson = com.example.data.GvplQualityCatalog.serializeDetails(details)
+        )
+        saveQcRecord(qcRecord)
+        // Sync back into Store GRN & stock
+        val deduction = (rejectQty + shortQty).coerceAtLeast(0.0)
+        completeStoreInspection(grn, okQty, deduction, location, remark)
+    }
+
+    /**
+     * Cross-module Final Inspection Lot completion:
+     * Saves the FIR completion in qc_records, updates PRC completedQty / pendingQcQty, and credits FG Item stock.
+     */
+    fun completeFinalInspectionLot(
+        lot: QcRecord,
+        acceptedQty: Double,
+        rejectedQty: Double,
+        remark: String
+    ) {
+        if (!requireModuleAction("Quality & NDT", 'M')) return
+        val existingDetails = com.example.data.GvplQualityCatalog.parseDetails(lot.detailsJson)
+        val updatedDetails = existingDetails.copy(movementQty = acceptedQty)
+        val wasCompleted = lot.subStatus.equals("COMPLETED", ignoreCase = true)
+        saveQcRecord(
+            lot.copy(
+                acceptedQty = acceptedQty,
+                rejectedQty = rejectedQty,
+                result = if (rejectedQty > 0.0 && acceptedQty <= 0.0) "FAIL" else "PASS",
+                subStatus = "COMPLETED",
+                remarks = remark.trim().ifBlank { lot.remarks },
+                detailsJson = com.example.data.GvplQualityCatalog.serializeDetails(updatedDetails)
+            )
+        )
+        if (!wasCompleted && acceptedQty > 0.0) {
+            val matchedPrc = allPrcs.value.firstOrNull { it.prcNo.equals(lot.prcNo, ignoreCase = true) }
+            if (matchedPrc != null) {
+                val nextCompleted = com.example.data.StoreCatalog.round3(matchedPrc.completedQty + acceptedQty)
+                val nextPendingQc = com.example.data.StoreCatalog.round3((matchedPrc.pendingQcQty - acceptedQty - rejectedQty).coerceAtLeast(0.0))
+                val nextRej = com.example.data.StoreCatalog.round3(matchedPrc.rejectedQty + rejectedQty)
+                savePrc(
+                    matchedPrc.copy(
+                        completedQty = nextCompleted,
+                        pendingQcQty = nextPendingQc,
+                        rejectedQty = nextRej,
+                        status = if (nextCompleted >= matchedPrc.qty && matchedPrc.qty > 0.0) "COMPLETED" else matchedPrc.status
+                    )
+                )
+            }
+            val matchedItem = items.value.firstOrNull { it.itemName.equals(lot.productName, ignoreCase = true) }
+            if (matchedItem != null) {
+                saveItem(
+                    matchedItem.copy(
+                        stockQty = com.example.data.StoreCatalog.round3(matchedItem.stockQty + acceptedQty)
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Cross-module Gauge -> QC Challan dispatch:
+     * Moves a Gauge to IN_CALIBRATION (or ISSUED) and automatically logs a Pending QC Challan.
+     */
+    fun sendGaugeWithQcChallan(
+        gauge: QcRecord,
+        challanType: String,
+        handoverTo: String,
+        issueTo: String,
+        remark: String
+    ) {
+        if (!requireModuleAction("Quality & NDT", 'W')) return
+        val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+        val chNo = FinancialYearHelper.nextFyScopedDocNo("QCH", fy, allQcRecords.value.map { it.reportNo }, 3)
+        val gDet = com.example.data.GvplQualityCatalog.parseDetails(gauge.detailsJson)
+        val targetStatus = if (challanType.equals("Calibration", ignoreCase = true)) "IN_CALIBRATION" else "ISSUED"
+        val updatedGaugeDetails = gDet.copy(
+            challanNo = chNo,
+            challanDate = todayStr(),
+            challanType = challanType,
+            handoverTo = handoverTo.trim(),
+            issueTo = issueTo.trim()
+        )
+        saveQcRecord(
+            gauge.copy(
+                subStatus = targetStatus,
+                partyName = issueTo.trim(),
+                operatorName = handoverTo.trim(),
+                remarks = remark.trim().ifBlank { gauge.remarks },
+                detailsJson = com.example.data.GvplQualityCatalog.serializeDetails(updatedGaugeDetails)
+            )
+        )
+        val chDetails = com.example.data.QualityDetails(
+            challanNo = chNo,
+            challanDate = todayStr(),
+            challanType = challanType,
+            handoverTo = handoverTo.trim(),
+            issueTo = issueTo.trim(),
+            gaugeCode = gDet.gaugeCode.ifBlank { gauge.refDocNo },
+            linkedGaugeRecordId = gauge.id
+        )
+        saveQcRecord(
+            QcRecord(
+                reportNo = chNo,
+                inspectionDate = todayStr(),
+                productName = gauge.productName,
+                testCategory = "QC_CHALLAN",
+                testMethod = challanType,
+                inspectorName = session.value.member?.displayName ?: "QA Engineer",
+                result = "PENDING",
+                remarks = remark.trim(),
+                qcModule = "QC_CHALLAN",
+                subStatus = "PENDING",
+                refDocNo = gDet.gaugeCode.ifBlank { gauge.refDocNo },
+                partyName = issueTo.trim(),
+                operatorName = handoverTo.trim(),
+                detailsJson = com.example.data.GvplQualityCatalog.serializeDetails(chDetails)
+            )
+        )
+    }
+
+    /**
+     * Completes a Pending QC Challan and automatically returns any linked Gauge back to IN_STOCK with refreshed calibration dates.
+     */
+    fun completeQcChallan(
+        challan: QcRecord,
+        certNo: String,
+        calDate: String,
+        remark: String
+    ) {
+        if (!requireModuleAction("Quality & NDT", 'M')) return
+        val chDet = com.example.data.GvplQualityCatalog.parseDetails(challan.detailsJson)
+        saveQcRecord(
+            challan.copy(
+                subStatus = "COMPLETED",
+                result = "PASS",
+                remarks = remark.trim().ifBlank { challan.remarks },
+                detailsJson = com.example.data.GvplQualityCatalog.serializeDetails(
+                    chDet.copy(certNo = certNo.trim(), calDate = calDate.trim())
+                )
+            )
+        )
+        val linkedGauge = allQcRecords.value.firstOrNull {
+            com.example.data.GvplQualityCatalog.effectiveModule(it) == "GAUGE_STOCK" &&
+                (it.id == chDet.linkedGaugeRecordId ||
+                    (chDet.gaugeCode.isNotBlank() && it.refDocNo.equals(chDet.gaugeCode, ignoreCase = true)))
+        }
+        if (linkedGauge != null) {
+            val gDet = com.example.data.GvplQualityCatalog.parseDetails(linkedGauge.detailsJson)
+            val effectiveCalDate = calDate.trim().ifBlank { todayStr() }
+            val nextDue = com.example.data.GvplQualityCatalog.computeNextDueDate(effectiveCalDate, gDet.frequencyMonths)
+            saveQcRecord(
+                linkedGauge.copy(
+                    subStatus = "IN_STOCK",
+                    result = "PASS",
+                    detailsJson = com.example.data.GvplQualityCatalog.serializeDetails(
+                        gDet.copy(
+                            certNo = certNo.trim().ifBlank { gDet.certNo },
+                            calDate = effectiveCalDate,
+                            dueDate = nextDue,
+                            planDate = nextDue
+                        )
+                    )
+                )
+            )
+        }
+    }
+
+    fun saveDispatch(dsp: DispatchRecord, syncStockAndOrder: Boolean = false) {
         if (!requireModuleAction("Packing & Dispatch", if (dsp.id.isBlank()) 'W' else 'M')) return
+        val isCreate = dsp.id.isBlank()
+        val normalizedType = com.example.data.GvplSalesCatalog.effectiveDispatchType(dsp)
+        val fyShort = selectedFinancialYear.value.takeLast(5).ifBlank { "26-27" }
+        val normalized = dsp.copy(
+            recordType = normalizedType,
+            dispatchNo = dsp.dispatchNo.ifBlank {
+                val pfx = if (normalizedType == "PACKING") "PP" else "DC"
+                com.example.data.GvplSalesCatalog.nextDispatchDocNo(pfx, fyShort, allDispatches.value)
+            },
+            dispatchDate = dsp.dispatchDate.ifBlank { com.example.data.GvplSalesCatalog.todayIso() }
+        )
         viewModelScope.launch {
             val updates = mapOf(
-                "dispatchNo" to dsp.dispatchNo,
-                "dispatchDate" to dsp.dispatchDate,
-                "targetDate" to dsp.targetDate,
-                "prcNo" to dsp.prcNo,
-                "customerName" to dsp.customerName,
-                "soNo" to dsp.soNo,
-                "invoiceNo" to dsp.invoiceNo,
-                "packingMaterial" to dsp.packingMaterial,
-                "boxCount" to dsp.boxCount,
-                "totalQty" to dsp.totalQty,
-                "netWeightKg" to dsp.netWeightKg,
-                "grossWeightKg" to dsp.grossWeightKg,
-                "transportName" to dsp.transportName,
-                "vehicleNo" to dsp.vehicleNo,
-                "lrNo" to dsp.lrNo,
-                "boxDetailsText" to dsp.boxDetailsText,
-                "status" to dsp.status,
-                "remark" to dsp.remark
+                "dispatchNo" to normalized.dispatchNo,
+                "dispatchDate" to normalized.dispatchDate,
+                "targetDate" to normalized.targetDate,
+                "prcNo" to normalized.prcNo,
+                "customerName" to normalized.customerName,
+                "soNo" to normalized.soNo,
+                "invoiceNo" to normalized.invoiceNo,
+                "packingMaterial" to normalized.packingMaterial,
+                "boxCount" to normalized.boxCount,
+                "totalQty" to normalized.totalQty,
+                "netWeightKg" to normalized.netWeightKg,
+                "grossWeightKg" to normalized.grossWeightKg,
+                "transportName" to normalized.transportName,
+                "vehicleNo" to normalized.vehicleNo,
+                "lrNo" to normalized.lrNo,
+                "boxDetailsText" to normalized.boxDetailsText,
+                "status" to normalized.status,
+                "remark" to normalized.remark,
+                "recordType" to normalized.recordType,
+                "productName" to normalized.productName,
+                "qtyPerBox" to normalized.qtyPerBox,
+                "packingStandard" to normalized.packingStandard,
+                "customerGstin" to normalized.customerGstin,
+                "poNo" to normalized.poNo,
+                "poDate" to normalized.poDate,
+                "shipTo" to normalized.shipTo,
+                "itemsJson" to normalized.itemsJson,
+                "batchDetailsJson" to normalized.batchDetailsJson
             )
-            repository.saveDocument("dispatches", dsp.id.ifBlank { null }, { u, m -> dsp.toCreateMap(u, m) }, updates)
+            repository.saveDocument("dispatches", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
                 .fold(
-                    onSuccess = { showMessage("Saved Dispatch ${dsp.dispatchNo}") },
+                    onSuccess = {
+                        val label = if (normalizedType == "PACKING") "Packing ${normalized.dispatchNo}" else "Delivery Challan ${normalized.dispatchNo}"
+                        showMessage("Saved $label")
+                        repository.recordAuditLog(
+                            module = "Sales",
+                            action = if (isCreate) "CREATE" else "UPDATE",
+                            docRef = normalized.dispatchNo,
+                            summary = "$label for ${normalized.customerName} (Qty ${normalized.totalQty})"
+                        )
+                        // On new Delivery Challan, sync Finish Goods stock & Sales Order completion
+                        if (syncStockAndOrder && isCreate && normalizedType == "DELIVERY_CHALLAN") {
+                            val dcLines = com.example.data.GvplSalesCatalog.parseSalesLines(normalized.itemsJson)
+                            dcLines.forEach { ln ->
+                                val item = items.value.firstOrNull {
+                                    (ln.itemId.isNotBlank() && it.id == ln.itemId) || it.itemName.equals(ln.itemName, true)
+                                }
+                                if (item != null && ln.qty > 0.0) {
+                                    val nextStock = (item.stockQty - ln.qty).coerceAtLeast(0.0)
+                                    val nextDemand = (item.demandQty - ln.qty).coerceAtLeast(0.0)
+                                    repository.saveDocument(
+                                        "items",
+                                        item.id,
+                                        { u, m -> item.copy(stockQty = nextStock, demandQty = nextDemand).toCreateMap(u, m) },
+                                        mapOf("stockQty" to nextStock, "demandQty" to nextDemand)
+                                    )
+                                }
+                            }
+                            if (normalized.soNo.isNotBlank()) {
+                                val linkedSo = allSalesDocs.value.firstOrNull {
+                                    it.docType == "SALES_ORDER" && it.docNo.equals(normalized.soNo, true)
+                                }
+                                if (linkedSo != null && linkedSo.status != "COMPLETED" && linkedSo.status != "SHORT_CLOSED") {
+                                    val combinedDispatches = allDispatches.value + normalized
+                                    val mon = com.example.data.GvplSalesCatalog.buildOrderMonitorLines(
+                                        listOf(linkedSo), items.value, allPrcs.value, combinedDispatches
+                                    )
+                                    val allFulfilled = mon.isNotEmpty() && mon.all { it.pendingQty <= 0.0001 }
+                                    if (allFulfilled) {
+                                        repository.saveDocument(
+                                            "sales_docs",
+                                            linkedSo.id,
+                                            { u, m -> linkedSo.copy(status = "COMPLETED").toCreateMap(u, m) },
+                                            mapOf("status" to "COMPLETED")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
                     onFailure = { showMessage("Dispatch save failed: ${it.localizedMessage}") }
                 )
         }
+    }
+
+    fun saveSalesDoc(doc: SalesDocRecord, markSourceCompletedId: String? = null) {
+        val reqAct = if (doc.id.isBlank()) 'W' else 'M'
+        val npdAllowed = doc.docType.equals("ENQUIRY", true) && !doc.id.isBlank() &&
+            GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "NPD", 'M')
+        if (!npdAllowed && !requireModuleAction("Packing & Dispatch", reqAct)) return
+        val actor = _session.value.member?.displayName?.ifBlank { "GVPL Sales" } ?: "GVPL Sales"
+        val isCreate = doc.id.isBlank()
+        val fyShort = selectedFinancialYear.value.takeLast(5).ifBlank { "26-27" }
+        val prefix = when (doc.docType.uppercase()) {
+            "QUOTATION" -> "SQ"
+            "SALES_ORDER" -> "SO"
+            else -> "SE"
+        }
+        val normalized = doc.copy(
+            docNo = doc.docNo.ifBlank { com.example.data.GvplSalesCatalog.nextSalesDocNo(prefix, fyShort, allSalesDocs.value) },
+            docDate = doc.docDate.ifBlank { com.example.data.GvplSalesCatalog.todayIso() },
+            revNo = doc.revNo.ifBlank { "00" },
+            createdByName = doc.createdByName.ifBlank { actor },
+            updatedByName = actor
+        )
+        viewModelScope.launch {
+            val updates = mapOf(
+                "docType" to normalized.docType,
+                "docNo" to normalized.docNo,
+                "docDate" to normalized.docDate,
+                "revNo" to normalized.revNo,
+                "customerName" to normalized.customerName,
+                "customerGstin" to normalized.customerGstin,
+                "currency" to normalized.currency,
+                "gstType" to normalized.gstType,
+                "refNo" to normalized.refNo,
+                "refDate" to normalized.refDate,
+                "deliveryDate" to normalized.deliveryDate,
+                "sourceDocId" to normalized.sourceDocId,
+                "sourceDocNo" to normalized.sourceDocNo,
+                "feasibleStatus" to normalized.feasibleStatus,
+                "status" to normalized.status,
+                "itemsJson" to normalized.itemsJson,
+                "subTotal" to normalized.subTotal,
+                "freightAmount" to normalized.freightAmount,
+                "packingAmount" to normalized.packingAmount,
+                "cgstAmount" to normalized.cgstAmount,
+                "sgstAmount" to normalized.sgstAmount,
+                "igstAmount" to normalized.igstAmount,
+                "roundOffAmount" to normalized.roundOffAmount,
+                "netAmount" to normalized.netAmount,
+                "termsAndConditions" to normalized.termsAndConditions,
+                "approvedBy" to normalized.approvedBy,
+                "approvedDate" to normalized.approvedDate,
+                "createdByName" to normalized.createdByName,
+                "updatedByName" to normalized.updatedByName,
+                "remark" to normalized.remark
+            )
+            repository.saveDocument("sales_docs", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved ${normalized.docType.replace('_', ' ')} ${normalized.docNo}")
+                        repository.recordAuditLog(
+                            module = "Sales",
+                            action = if (isCreate) "CREATE" else "UPDATE",
+                            docRef = normalized.docNo,
+                            summary = "${normalized.docType} ${normalized.docNo} (${normalized.customerName}) -> ${normalized.status}"
+                        )
+                        // Update source Enquiry/Quotation status to COMPLETED if converted
+                        if (!markSourceCompletedId.isNullOrBlank()) {
+                            val src = allSalesDocs.value.firstOrNull { it.id == markSourceCompletedId }
+                            if (src != null && src.status != "COMPLETED") {
+                                repository.saveDocument(
+                                    "sales_docs",
+                                    src.id,
+                                    { u, m -> src.copy(status = "COMPLETED").toCreateMap(u, m) },
+                                    mapOf("status" to "COMPLETED", "updatedByName" to actor)
+                                )
+                            }
+                        }
+                        // On Sales Order creation, increment demandQty on matching Finish Goods items
+                        if (isCreate && normalized.docType == "SALES_ORDER") {
+                            com.example.data.GvplSalesCatalog.parseSalesLines(normalized.itemsJson).forEach { ln ->
+                                val item = items.value.firstOrNull {
+                                    (ln.itemId.isNotBlank() && it.id == ln.itemId) || it.itemName.equals(ln.itemName, true)
+                                }
+                                if (item != null && ln.qty > 0.0) {
+                                    val nextDemand = item.demandQty + ln.qty
+                                    repository.saveDocument(
+                                        "items",
+                                        item.id,
+                                        { u, m -> item.copy(demandQty = nextDemand).toCreateMap(u, m) },
+                                        mapOf("demandQty" to nextDemand)
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    onFailure = { showMessage("Sales save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun deleteSalesDoc(doc: SalesDocRecord) {
+        if (!requireModuleAction("Packing & Dispatch", 'D')) return
+        if (doc.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteDocument("sales_docs", doc.id)
+                .fold(
+                    onSuccess = {
+                        showMessage("Deleted ${doc.docNo}")
+                        repository.recordAuditLog("Sales", "DELETE", doc.docNo, "Deleted ${doc.docType} ${doc.docNo}")
+                    },
+                    onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun approveNpdEnquiry(
+        enquiry: SalesDocRecord,
+        engineeringNote: String = "",
+        promoteNewItems: Boolean = true
+    ) {
+        val s = _session.value
+        val canNpd = GvplUserCatalog.canPerformModuleAction(s.member, s.isAdmin, "NPD", 'M') ||
+            GvplUserCatalog.canPerformModuleAction(s.member, s.isAdmin, "Packing & Dispatch", 'M')
+        if (!canNpd) {
+            showMessage("Read-Only / Access Denied: You do not have permission to approve NPD enquiries.")
+            return
+        }
+        val actor = s.member?.displayName?.ifBlank { "GVPL NPD" } ?: "GVPL NPD"
+        val cleanNote = engineeringNote.trim()
+        val combinedRemark = buildString {
+            append(enquiry.remark.trim())
+            if (cleanNote.isNotBlank()) {
+                if (isNotEmpty()) append(" | ")
+                append("NPD Feasible ($actor): $cleanNote")
+            }
+        }
+        val updated = enquiry.copy(
+            feasibleStatus = "FEASIBLE",
+            status = if (enquiry.status == "REGRETTED") "PENDING" else enquiry.status,
+            approvedBy = actor,
+            approvedDate = todayStr(),
+            updatedByName = actor,
+            remark = combinedRemark
+        )
+        viewModelScope.launch {
+            repository.saveDocument(
+                "sales_docs",
+                updated.id,
+                { u, m -> updated.toCreateMap(u, m) },
+                mapOf(
+                    "feasibleStatus" to updated.feasibleStatus,
+                    "status" to updated.status,
+                    "approvedBy" to updated.approvedBy,
+                    "approvedDate" to updated.approvedDate,
+                    "updatedByName" to actor,
+                    "remark" to updated.remark
+                )
+            ).fold(
+                onSuccess = {
+                    var promoted = 0
+                    if (promoteNewItems) {
+                        val lines = com.example.data.GvplSalesCatalog.parseSalesLines(enquiry.itemsJson)
+                        lines.forEach { ln ->
+                            val matched = items.value.firstOrNull {
+                                (ln.itemId.isNotBlank() && it.id == ln.itemId) || it.itemName.equals(ln.itemName, true)
+                            }
+                            if (matched != null && matched.enquiryStatus.equals("NEW_ENQUIRY", true)) {
+                                repository.saveDocument(
+                                    "items",
+                                    matched.id,
+                                    { u, m -> matched.copy(enquiryStatus = "EXISTING").toCreateMap(u, m) },
+                                    mapOf("enquiryStatus" to "EXISTING")
+                                )
+                                promoted++
+                            }
+                        }
+                    }
+                    val suffix = if (promoted > 0) " ($promoted New Enquiry item(s) promoted to Existing)" else ""
+                    showMessage("Approved NPD Feasibility for ${enquiry.docNo}$suffix")
+                    repository.recordAuditLog(
+                        module = "NPD",
+                        action = "APPROVE",
+                        docRef = enquiry.docNo,
+                        summary = "Marked ${enquiry.docNo} (${enquiry.customerName}) FEASIBLE$suffix"
+                    )
+                },
+                onFailure = { showMessage("NPD approval failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun rejectNpdEnquiry(
+        enquiry: SalesDocRecord,
+        reason: String,
+        details: String = ""
+    ) {
+        val s = _session.value
+        val canNpd = GvplUserCatalog.canPerformModuleAction(s.member, s.isAdmin, "NPD", 'M') ||
+            GvplUserCatalog.canPerformModuleAction(s.member, s.isAdmin, "Packing & Dispatch", 'M')
+        if (!canNpd) {
+            showMessage("Read-Only / Access Denied: You do not have permission to reject NPD enquiries.")
+            return
+        }
+        val cleanReason = reason.trim().ifBlank { "Engineering Non-Feasible" }
+        val cleanDetails = details.trim()
+        val actor = s.member?.displayName?.ifBlank { "GVPL NPD" } ?: "GVPL NPD"
+        val note = if (cleanDetails.isNotBlank()) "Non-Feasible ($cleanReason): $cleanDetails" else "Non-Feasible: $cleanReason"
+        val combinedRemark = listOf(enquiry.remark.trim(), note).filter { it.isNotBlank() }.joinToString(" | ")
+        viewModelScope.launch {
+            repository.saveDocument(
+                "sales_docs",
+                enquiry.id,
+                { u, m -> enquiry.copy(feasibleStatus = "NOT_FEASIBLE", status = "REGRETTED", updatedByName = actor, remark = combinedRemark).toCreateMap(u, m) },
+                mapOf(
+                    "feasibleStatus" to "NOT_FEASIBLE",
+                    "status" to "REGRETTED",
+                    "updatedByName" to actor,
+                    "remark" to combinedRemark
+                )
+            ).fold(
+                onSuccess = {
+                    showMessage("Marked ${enquiry.docNo} as Not Feasible ($cleanReason)")
+                    repository.recordAuditLog(
+                        module = "NPD",
+                        action = "REJECT",
+                        docRef = enquiry.docNo,
+                        summary = "Rejected ${enquiry.docNo} — $cleanReason"
+                    )
+                },
+                onFailure = { showMessage("NPD reject failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun createPrcFromSalesOrder(order: SalesDocRecord, line: com.example.data.SalesLineItem, planQty: Double) {
+        if (planQty <= 0.0) return
+        val fyShort = selectedFinancialYear.value.takeLast(5).ifBlank { "26-27" }
+        val nextSeq = allPrcs.value.size + 1
+        val prcNo = "PRC/$fyShort/$nextSeq"
+        val matched = items.value.firstOrNull {
+            (line.itemId.isNotBlank() && it.id == line.itemId) || it.itemName.equals(line.itemName, true)
+        }
+        savePrc(
+            PrcRecord(
+                prcNo = prcNo,
+                prcDate = com.example.data.GvplSalesCatalog.todayIso(),
+                targetDate = line.deliveryDate.ifBlank { order.deliveryDate },
+                soNo = order.docNo,
+                soDate = order.docDate,
+                custPoNo = order.refNo,
+                customerName = order.customerName,
+                productName = line.itemName,
+                qty = planQty,
+                completedQty = 0.0,
+                currentStage = "Cutting",
+                status = "PLANNING",
+                orderValue = planQty * line.price,
+                instruction = "Code: ${line.itemCode.ifBlank { matched?.itemCode ?: "-" }} | Grade: ${line.materialGrade.ifBlank { matched?.materialGrade ?: "-" }}",
+                remark = "Planned directly from Sales Order ${order.docNo} (Cust PO: ${order.refNo})"
+            )
+        )
+    }
+
+    fun createPurchaseIndentFromSalesOrder(order: SalesDocRecord, line: com.example.data.SalesLineItem, shortQty: Double) {
+        if (shortQty <= 0.0) return
+        val fyShort = selectedFinancialYear.value.takeLast(5).ifBlank { "26-27" }
+        val indentNo = "PR/SO/${101 + allPurchaseDocs.value.count { it.docType == "INDENT" }}"
+        val matched = items.value.firstOrNull {
+            (line.itemId.isNotBlank() && it.id == line.itemId) || it.itemName.equals(line.itemName, true)
+        }
+        savePurchaseDoc(
+            PurchaseDocRecord(
+                docType = "INDENT",
+                docNo = indentNo,
+                docDate = com.example.data.GvplSalesCatalog.todayIso(),
+                deliveryDate = line.deliveryDate.ifBlank { order.deliveryDate.ifBlank { com.example.data.GvplSalesCatalog.todayIso() } },
+                partyName = order.customerName.ifBlank { "Sales Dept" },
+                refNo = order.docNo,
+                refDate = order.docDate,
+                itemName = line.itemName,
+                uom = line.uom.ifBlank { matched?.uom ?: "NOS" },
+                orderQty = shortQty,
+                pendingQty = shortQty,
+                rate = line.price.takeIf { it > 0.0 } ?: (matched?.price ?: 0.0),
+                cgstPercent = line.gstPercent / 2.0,
+                sgstPercent = line.gstPercent / 2.0,
+                status = "PENDING",
+                remark = "Material shortfall for Sales Order ${order.docNo} (${order.customerName}) FY $fyShort"
+            )
+        )
     }
 
     fun deleteRecord(collectionName: String, docId: String, label: String) {
@@ -2219,6 +2978,16 @@ class ErpViewModel(
                 onDismissAssistant()
                 navigateTo(ErpDestination.QUALITY_NDT)
             }
+            "OPEN_MAINTENANCE" -> {
+                _agentDraftAction.value = action
+                onDismissAssistant()
+                navigateTo(ErpDestination.MAINTENANCE)
+            }
+            "OPEN_SALES" -> {
+                _agentDraftAction.value = action
+                onDismissAssistant()
+                navigateTo(ErpDestination.SALES)
+            }
             else -> {
                 onDismissAssistant()
                 action.destination?.let { navigateTo(it, action.subSection) }
@@ -2268,34 +3037,255 @@ class ErpViewModel(
     fun saveMachineDowntime(record: MachineDowntimeRecord) {
         if (!requireModuleAction("Maintenance", if (record.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
-            val updates = mapOf(
-                "logNo" to record.logNo,
-                "logDate" to record.logDate,
-                "machineName" to record.machineName,
-                "department" to record.department,
-                "category" to record.category,
-                "startTime" to record.startTime,
-                "endTime" to record.endTime,
-                "downtimeMinutes" to record.downtimeMinutes,
-                "reportedBy" to record.reportedBy,
-                "rootCause" to record.rootCause,
-                "actionTaken" to record.actionTaken,
-                "status" to record.status
+            val normalizedType = com.example.data.GvplMaintenanceCatalog.effectiveRecordType(record)
+            val fyShort = selectedFinancialYear.value.takeLast(5).ifBlank { "26-27" }
+            val normalized = record.copy(
+                recordType = normalizedType,
+                logNo = record.logNo.ifBlank {
+                    val prefix = if (normalizedType == "PM_PLAN") "PM" else "BD"
+                    com.example.data.GvplMaintenanceCatalog.nextMaintenanceDocNo(prefix, fyShort, machineDowntime.value)
+                },
+                logDate = record.logDate.ifBlank { com.example.data.GvplMaintenanceCatalog.todayIso() }
             )
-            val isCreate = record.id.isBlank()
-            repository.saveDocument("machine_downtime", record.id.ifBlank { null }, { u, m -> record.toCreateMap(u, m) }, updates)
+            val updates = mapOf(
+                "logNo" to normalized.logNo,
+                "logDate" to normalized.logDate,
+                "machineName" to normalized.machineName,
+                "department" to normalized.department,
+                "category" to normalized.category,
+                "startTime" to normalized.startTime,
+                "endTime" to normalized.endTime,
+                "downtimeMinutes" to normalized.downtimeMinutes,
+                "reportedBy" to normalized.reportedBy,
+                "rootCause" to normalized.rootCause,
+                "actionTaken" to normalized.actionTaken,
+                "status" to normalized.status,
+                "recordType" to normalized.recordType,
+                "prcNo" to normalized.prcNo,
+                "idleReason" to normalized.idleReason,
+                "activityName" to normalized.activityName,
+                "frequency" to normalized.frequency,
+                "lastMaintenanceDate" to normalized.lastMaintenanceDate,
+                "dueDate" to normalized.dueDate,
+                "scheduleDate" to normalized.scheduleDate,
+                "workflowStage" to normalized.workflowStage,
+                "assignedTo" to normalized.assignedTo,
+                "vendorName" to normalized.vendorName,
+                "sparesJson" to normalized.sparesJson,
+                "remark" to normalized.remark
+            )
+            val isCreate = normalized.id.isBlank()
+            repository.saveDocument("machine_downtime", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
                 .fold(
                     onSuccess = {
-                        showMessage("Saved downtime ${record.logNo} (${record.machineName})")
+                        val label = if (normalizedType == "PM_PLAN") "PM Plan ${normalized.logNo}" else "Breakdown ${normalized.logNo}"
+                        showMessage("Saved $label (${normalized.machineName})")
                         repository.recordAuditLog(
-                            module = "Machine Downtime",
+                            module = "Maintenance",
                             action = if (isCreate) "CREATE" else "UPDATE",
-                            docRef = record.logNo,
-                            summary = "${record.machineName} ${record.category} (${record.downtimeMinutes} min) -> ${record.status}"
+                            docRef = normalized.logNo,
+                            summary = "${normalized.machineName} ${normalized.activityName.ifBlank { normalized.category }} -> ${normalized.status}${if (normalized.workflowStage.isNotBlank()) " (${normalized.workflowStage})" else ""}"
                         )
                     },
-                    onFailure = { showMessage("Downtime save failed: ${it.localizedMessage}") }
+                    onFailure = { showMessage("Maintenance save failed: ${it.localizedMessage}") }
                 )
+        }
+    }
+
+    fun deleteMachineDowntime(record: MachineDowntimeRecord) {
+        if (!requireModuleAction("Maintenance", 'D')) return
+        if (record.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteDocument("machine_downtime", record.id)
+                .fold(
+                    onSuccess = {
+                        showMessage("Deleted maintenance entry ${record.logNo}")
+                        repository.recordAuditLog(
+                            module = "Maintenance",
+                            action = "DELETE",
+                            docRef = record.logNo,
+                            summary = "Deleted ${record.recordType} for ${record.machineName}"
+                        )
+                    },
+                    onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun bulkSchedulePmPlans(
+        rows: List<com.example.data.ComputedDuePmRow>,
+        scheduleDate: String,
+        assignedTo: String,
+        vendorName: String,
+        remark: String
+    ) {
+        if (!requireModuleAction("Maintenance", 'W')) return
+        if (rows.isEmpty()) return
+        val actor = _session.value.member?.displayName?.ifBlank { "Maintenance" } ?: "Maintenance"
+        val fyShort = selectedFinancialYear.value.takeLast(5).ifBlank { "26-27" }
+        viewModelScope.launch {
+            var count = 0
+            val existingList = machineDowntime.value.toMutableList()
+            rows.forEach { row ->
+                val existingDoc = if (row.existingRecordId.isNotBlank()) {
+                    existingList.firstOrNull { it.id == row.existingRecordId }
+                } else null
+                val base = existingDoc ?: MachineDowntimeRecord(
+                    logNo = com.example.data.GvplMaintenanceCatalog.nextMaintenanceDocNo("PM", fyShort, existingList),
+                    logDate = com.example.data.GvplMaintenanceCatalog.todayIso(),
+                    machineName = row.machineName,
+                    department = "Production",
+                    category = "PREVENTIVE",
+                    reportedBy = actor,
+                    recordType = "PM_PLAN",
+                    activityName = row.activityName,
+                    frequency = row.frequency,
+                    lastMaintenanceDate = row.lastMaintenanceDate,
+                    dueDate = row.dueDate
+                )
+                val updated = base.copy(
+                    recordType = "PM_PLAN",
+                    scheduleDate = scheduleDate.trim(),
+                    assignedTo = assignedTo.trim(),
+                    vendorName = vendorName.trim(),
+                    remark = remark.trim(),
+                    status = "IN_REPAIR",
+                    workflowStage = "PLAN_REQUEST"
+                )
+                val updates = mapOf(
+                    "logNo" to updated.logNo,
+                    "logDate" to updated.logDate,
+                    "machineName" to updated.machineName,
+                    "department" to updated.department,
+                    "category" to updated.category,
+                    "startTime" to updated.startTime,
+                    "endTime" to updated.endTime,
+                    "downtimeMinutes" to updated.downtimeMinutes,
+                    "reportedBy" to updated.reportedBy,
+                    "rootCause" to updated.rootCause,
+                    "actionTaken" to updated.actionTaken,
+                    "status" to updated.status,
+                    "recordType" to updated.recordType,
+                    "prcNo" to updated.prcNo,
+                    "idleReason" to updated.idleReason,
+                    "activityName" to updated.activityName,
+                    "frequency" to updated.frequency,
+                    "lastMaintenanceDate" to updated.lastMaintenanceDate,
+                    "dueDate" to updated.dueDate,
+                    "scheduleDate" to updated.scheduleDate,
+                    "workflowStage" to updated.workflowStage,
+                    "assignedTo" to updated.assignedTo,
+                    "vendorName" to updated.vendorName,
+                    "sparesJson" to updated.sparesJson,
+                    "remark" to updated.remark
+                )
+                val res = repository.saveDocument("machine_downtime", updated.id.ifBlank { null }, { u, m -> updated.toCreateMap(u, m) }, updates)
+                if (res.isSuccess) {
+                    count++
+                    existingList.add(updated)
+                }
+            }
+            if (count > 0) {
+                showMessage("Scheduled $count Preventive Maintenance plan(s) for $scheduleDate -> sent to Production Request.")
+                repository.recordAuditLog("Maintenance", "SCHEDULE", "PM-BULK", "Bulk scheduled $count PM tasks for $scheduleDate")
+            }
+        }
+    }
+
+    fun issueMaintenanceSpareFromStore(
+        itemName: String,
+        qty: Double,
+        uom: String,
+        machineName: String,
+        refDocNo: String,
+        issuedTo: String
+    ) {
+        if (itemName.isBlank() || qty <= 0.0) return
+        val matched = items.value.firstOrNull { it.itemName.equals(itemName.trim(), true) }
+        val nextNo = "MI/${selectedFinancialYear.value.takeLast(5)}/${101 + storeTxns.value.count { it.txnType == "TOOL_ISSUE" }}"
+        saveStoreTxn(
+            StoreTxnRecord(
+                txnType = "TOOL_ISSUE",
+                docNo = nextNo,
+                txnDate = com.example.data.GvplMaintenanceCatalog.todayIso(),
+                partyName = machineName.trim(),
+                prcNo = refDocNo.trim(),
+                itemName = itemName.trim(),
+                itemCategory = matched?.category?.ifBlank { "Maintenance Spares" } ?: "Maintenance Spares",
+                uom = uom.ifBlank { matched?.uom?.ifBlank { "NOS" } ?: "NOS" },
+                qty = qty,
+                stockBefore = matched?.stockQty ?: 0.0,
+                price = matched?.price ?: 0.0,
+                issuedTo = issuedTo.trim().ifBlank { _session.value.member?.displayName ?: "Maintenance" },
+                status = "ISSUED",
+                remark = "Maintenance spare issued for $machineName (Ref: $refDocNo)"
+            )
+        )
+    }
+
+    fun createMaintenancePurchaseIndent(
+        itemName: String,
+        qty: Double,
+        uom: String,
+        machineName: String,
+        refDocNo: String
+    ) {
+        if (itemName.isBlank() || qty <= 0.0) return
+        val matched = items.value.firstOrNull { it.itemName.equals(itemName.trim(), true) }
+        val indentNo = "PR/MNT/${101 + purchaseDocs.value.count { it.docType == "INDENT" }}"
+        savePurchaseDoc(
+            PurchaseDocRecord(
+                docType = "INDENT",
+                docNo = indentNo,
+                docDate = com.example.data.GvplMaintenanceCatalog.todayIso(),
+                deliveryDate = com.example.data.GvplMaintenanceCatalog.todayIso(),
+                partyName = "Maintenance Dept",
+                refNo = refDocNo.trim(),
+                refDate = com.example.data.GvplMaintenanceCatalog.todayIso(),
+                itemName = itemName.trim(),
+                uom = uom.ifBlank { matched?.uom?.ifBlank { "NOS" } ?: "NOS" },
+                orderQty = qty,
+                pendingQty = qty,
+                rate = matched?.price ?: 0.0,
+                cgstPercent = (matched?.gstPercent ?: 18.0) / 2.0,
+                sgstPercent = (matched?.gstPercent ?: 18.0) / 2.0,
+                status = "PENDING",
+                remark = "Maintenance Spare Requirement for $machineName ($refDocNo)"
+            )
+        )
+    }
+
+    fun seedDefaultPreventiveActivities() {
+        if (!requireModuleAction("Maintenance", 'W')) return
+        val existing = configMasters.value
+            .filter { it.masterType == "MAINTENANCE_ACTIVITY" }
+            .map { it.name.trim().lowercase() }
+            .toSet()
+        val defaults = listOf(
+            Triple("Lubrication Oil", "Daily", "Check & top up spindle and guideway lubrication oil level"),
+            Triple("Machine Spindle", "Quarterly", "Inspect spindle runout, bearing noise, drawbar clamp force"),
+            Triple("Hydraulic Pressure & Filter", "Monthly", "Check hydraulic oil temperature, pressure gauge, and return filter"),
+            Triple("Electrical Panel & Earthing", "Half Yearly", "Clean control cabinet filters, tighten terminals, test earth continuity"),
+            Triple("Full Overhaul & Calibration", "Yearly", "Complete geometric accuracy check, backlash calibration, safety interlocks")
+        )
+        var added = 0
+        defaults.forEachIndexed { idx, (name, freq, details) ->
+            if (name.lowercase() !in existing) {
+                saveConfigMaster(
+                    ConfigMasterRecord(
+                        masterType = "MAINTENANCE_ACTIVITY",
+                        code = "ACT-${101 + idx}",
+                        name = name,
+                        category = freq,
+                        details = details,
+                        status = "ACTIVE"
+                    )
+                )
+                added++
+            }
+        }
+        if (added == 0) {
+            showMessage("Standard GVPL Preventive Activities are already loaded.")
         }
     }
 

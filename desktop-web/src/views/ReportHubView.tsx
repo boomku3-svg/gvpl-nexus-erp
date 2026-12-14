@@ -1,0 +1,605 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BarChart3,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  Factory,
+  FilterX,
+  Package,
+  Printer,
+  RotateCcw,
+  Search,
+  ShoppingCart,
+  TrendingUp,
+  Wrench,
+} from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import { REPORT_PERMISSION_MODULES } from '../data/userMasterCatalog';
+import { GVPL_DEFAULT_PROCESSES, GVPL_DEFAULT_REASONS } from '../data/productionCatalog';
+import { DEFAULT_IDLE_REASONS } from '../lib/maintenanceHelpers';
+import {
+  DEFAULT_REPORT_FILTERS,
+  generateReport,
+  reportUsesFilters,
+  type ReportFilterState,
+  type ReportTableRow,
+} from '../lib/reportEngine';
+import { openOfficialReportPrint } from '../lib/reportPrintTemplates';
+import { exportToCsv } from '../lib/csv';
+import { DataGrid, KpiCard, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
+
+const MODULE_ICONS: Record<string, React.ReactNode> = {
+  purchase: <ShoppingCart className="w-4 h-4" />,
+  store: <Package className="w-4 h-4" />,
+  production: <Factory className="w-4 h-4" />,
+  quality: <CheckCircle2 className="w-4 h-4" />,
+  maintenance: <Wrench className="w-4 h-4" />,
+  sales: <TrendingUp className="w-4 h-4" />,
+};
+
+export const ReportHubView: React.FC = () => {
+  const {
+    isAdmin,
+    canAccess,
+    companyInfo,
+    financialYear,
+    items,
+    parties,
+    purchaseDocs,
+    storeTxns,
+    prcOrders,
+    processLogs,
+    outsourceChallans,
+    qcRecords,
+    dispatchRecords,
+    salesDocs,
+    machineDowntime,
+    configMasters,
+    permissionTargetKey,
+    setPermissionTargetKey,
+    notify,
+  } = useErp();
+
+  const accessibleModules = useMemo(() => {
+    return REPORT_PERMISSION_MODULES.map((m) => ({
+      ...m,
+      reports: m.reports.filter((r) => isAdmin || canAccess(r.key, 'R')),
+    })).filter((m) => m.reports.length > 0);
+  }, [isAdmin, canAccess]);
+
+  const allAccessibleReports = useMemo(
+    () => accessibleModules.flatMap((m) => m.reports.map((r) => ({ ...r, moduleId: m.id, moduleLabel: m.label }))),
+    [accessibleModules]
+  );
+
+  const [selectedReportKey, setSelectedReportKey] = useState<string>(
+    allAccessibleReports[0]?.key || 'rpt:purchase:enquiry_register'
+  );
+  const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({
+    purchase: true,
+    store: true,
+    production: false,
+    quality: false,
+    maintenance: false,
+    sales: true,
+  });
+  const [hubSearch, setHubSearch] = useState('');
+  const [filters, setFilters] = useState<ReportFilterState>(DEFAULT_REPORT_FILTERS);
+
+  useEffect(() => {
+    if (permissionTargetKey && permissionTargetKey.startsWith('rpt:')) {
+      const targetMod = accessibleModules.find((m) => m.reports.some((r) => r.key === permissionTargetKey));
+      if (targetMod) {
+        setSelectedReportKey(permissionTargetKey);
+        setExpandedModules((prev) => ({ ...prev, [targetMod.id]: true }));
+      }
+      setPermissionTargetKey('');
+    }
+  }, [permissionTargetKey, accessibleModules, setPermissionTargetKey]);
+
+  useEffect(() => {
+    if (allAccessibleReports.length > 0 && !allAccessibleReports.some((r) => r.key === selectedReportKey)) {
+      setSelectedReportKey(allAccessibleReports[0].key);
+    }
+  }, [allAccessibleReports, selectedReportKey]);
+
+  const activeFlags = useMemo(() => reportUsesFilters(selectedReportKey), [selectedReportKey]);
+
+  const result = useMemo(
+    () =>
+      generateReport(
+        selectedReportKey,
+        {
+          companyInfo,
+          items,
+          parties,
+          purchaseDocs,
+          storeTxns,
+          prcs: prcOrders,
+          processLogs,
+          outsourceChallans,
+          qcRecords,
+          dispatches: dispatchRecords,
+          salesDocs,
+          machineDowntimes: machineDowntime,
+          configMasters,
+          selectedFy: financialYear,
+        },
+        filters
+      ),
+    [
+      selectedReportKey,
+      companyInfo,
+      items,
+      parties,
+      purchaseDocs,
+      storeTxns,
+      prcOrders,
+      processLogs,
+      outsourceChallans,
+      qcRecords,
+      dispatchRecords,
+      salesDocs,
+      machineDowntime,
+      configMasters,
+      financialYear,
+      filters,
+    ]
+  );
+
+  const itemOptions: SearchableOption[] = useMemo(() => {
+    const isBom = selectedReportKey === 'rpt:store:bill_of_material';
+    const list = isBom
+      ? items.filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH' || i.itemType === 'PRODUCT_GROUP')
+      : items.filter((i) => i.itemType !== 'PRODUCT_GROUP');
+    const seen = new Set<string>();
+    const opts: SearchableOption[] = [{ value: '', label: isBom ? 'Default Valve BOM' : 'All Items' }];
+    list.forEach((it) => {
+      const key = it.itemName.trim().toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      opts.push({
+        value: it.itemName,
+        label: it.itemName,
+        sublabel: `${it.itemCode} • ${it.materialGrade || it.category}`,
+        badge: it.itemType.replace(/_/g, ' '),
+      });
+    });
+    return opts;
+  }, [items, selectedReportKey]);
+
+  const partyOptions: SearchableOption[] = useMemo(() => {
+    const names = new Set<string>();
+    parties.forEach((p) => p.companyName && names.add(p.companyName.trim()));
+    purchaseDocs.forEach((p) => p.partyName && names.add(p.partyName.trim()));
+    outsourceChallans.forEach((c) => c.vendorName && names.add(c.vendorName.trim()));
+    salesDocs.forEach((s) => s.customerName && names.add(s.customerName.trim()));
+    return [
+      { value: '', label: `All ${activeFlags.partyLabel}s` },
+      ...Array.from(names)
+        .sort()
+        .map((n) => ({
+          value: n,
+          label: n,
+          badge: parties.find((p) => p.companyName.toLowerCase() === n.toLowerCase())?.partyType || 'PARTY',
+        })),
+    ];
+  }, [parties, purchaseDocs, outsourceChallans, salesDocs, activeFlags.partyLabel]);
+
+  const machineOptions: SearchableOption[] = useMemo(() => {
+    const set = new Set<string>();
+    configMasters.filter((c) => c.masterType === 'MACHINE').forEach((m) => m.name && set.add(m.name.trim()));
+    processLogs.forEach((l) => l.machineName && set.add(l.machineName.trim()));
+    machineDowntime.forEach((d) => d.machineName && set.add(d.machineName.trim()));
+    return [
+      { value: '', label: 'All Machines' },
+      ...Array.from(set).sort().map((n) => ({ value: n, label: n })),
+    ];
+  }, [configMasters, processLogs, machineDowntime]);
+
+  const operatorOptions: SearchableOption[] = useMemo(() => {
+    const set = new Set<string>();
+    processLogs.forEach((l) => l.operatorName && set.add(l.operatorName.trim()));
+    return [
+      { value: '', label: 'All Operators' },
+      ...Array.from(set).sort().map((n) => ({ value: n, label: n })),
+    ];
+  }, [processLogs]);
+
+  const processOptions: SearchableOption[] = useMemo(() => {
+    const set = new Set<string>();
+    GVPL_DEFAULT_PROCESSES.forEach((p) => set.add(p.name));
+    configMasters.filter((c) => c.masterType === 'PROCESS_STAGE').forEach((c) => c.name && set.add(c.name.trim()));
+    return [
+      { value: '', label: 'All Stages / Processes' },
+      ...Array.from(set).map((n) => ({ value: n, label: n })),
+    ];
+  }, [configMasters]);
+
+  const reasonOptions: SearchableOption[] = useMemo(() => {
+    const set = new Set<string>();
+    GVPL_DEFAULT_REASONS.forEach((r) => set.add(r.name));
+    DEFAULT_IDLE_REASONS.forEach((r) => set.add(r));
+    configMasters
+      .filter((c) => c.masterType === 'REJECTION_REASON' || c.masterType === 'IDLE_REASON')
+      .forEach((c) => c.name && set.add(c.name.trim()));
+    return [
+      { value: '', label: 'All Reasons' },
+      ...Array.from(set).sort().map((n) => ({ value: n, label: n })),
+    ];
+  }, [configMasters]);
+
+  const gridColumns: ColumnDef<ReportTableRow>[] = useMemo(() => {
+    return result.columns.map((col) => ({
+      key: col.key,
+      label: col.label,
+      align: col.align,
+      mono: col.mono,
+      searchable: true,
+      accessor: (r) => r.cells[col.key] ?? '-',
+      render: (r) => {
+        const val = r.cells[col.key] ?? '-';
+        if (r.statusCellKey === col.key) {
+          return <StatusBadge label={String(val)} />;
+        }
+        return <span>{String(val)}</span>;
+      },
+    }));
+  }, [result.columns]);
+
+  const filteredModules = useMemo(() => {
+    const q = hubSearch.trim().toLowerCase();
+    if (!q) return accessibleModules;
+    return accessibleModules
+      .map((m) => ({
+        ...m,
+        reports: m.reports.filter(
+          (r) => r.label.toLowerCase().includes(q) || m.label.toLowerCase().includes(q)
+        ),
+      }))
+      .filter((m) => m.reports.length > 0);
+  }, [accessibleModules, hubSearch]);
+
+  const handleExportCsv = (filteredRows: ReportTableRow[]) => {
+    const headers = result.columns.map((c) => c.label);
+    const body = filteredRows.map((r) => result.columns.map((c) => r.cells[c.key] ?? ''));
+    exportToCsv(`gvpl_${selectedReportKey.replace(/[^a-zA-Z0-9]+/g, '_')}`, headers, body);
+    notify(`Exported ${filteredRows.length} rows to CSV`, 'success');
+  };
+
+  const handlePrint = () => {
+    openOfficialReportPrint(result, filters, companyInfo, financialYear);
+  };
+
+  if (allAccessibleReports.length === 0) {
+    return (
+      <div className="p-8 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-center space-y-2">
+        <ClipboardList className="w-8 h-8 mx-auto text-[var(--gvpl-text-meta)]" />
+        <h3 className="text-base font-bold text-[var(--gvpl-text)]">No Report Permissions Assigned</h3>
+        <p className="text-xs text-[var(--gvpl-text-sec)]">
+          Ask an Admin to grant Read permissions for Report Hub items in User Master.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-1 xl:grid-cols-[290px_minmax(0,1fr)] gap-4 items-start">
+      {/* Left 6-Module Report Hub Accordion */}
+      <aside className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-hidden xl:sticky xl:top-4">
+        <div className="p-3.5 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-[var(--gvpl-accent)]" />
+              <span className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
+                Report Hub ({allAccessibleReports.length})
+              </span>
+            </div>
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]">
+              FY {financialYear}
+            </span>
+          </div>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[var(--gvpl-text-meta)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={hubSearch}
+              onChange={(e) => setHubSearch(e.target.value)}
+              placeholder="Find any of 26 reports..."
+              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
+            />
+          </div>
+        </div>
+
+        <div className="p-2 space-y-1.5 max-h-[72vh] overflow-y-auto">
+          {filteredModules.map((mod) => {
+            const isOpen = hubSearch.trim().length > 0 || expandedModules[mod.id];
+            return (
+              <div key={mod.id} className="rounded-lg border border-[var(--gvpl-border)]/70 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setExpandedModules((prev) => ({ ...prev, [mod.id]: !prev[mod.id] }))}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left bg-[var(--gvpl-bg)]/50 hover:bg-[var(--gvpl-accent-soft)]/40 transition"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[var(--gvpl-accent)]">{MODULE_ICONS[mod.id]}</span>
+                    <span className="text-xs font-bold text-[var(--gvpl-text)] truncate">{mod.label}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
+                      {mod.reports.length}
+                    </span>
+                    {isOpen ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-[var(--gvpl-text-sec)]" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-[var(--gvpl-text-sec)]" />
+                    )}
+                  </div>
+                </button>
+
+                {isOpen && (
+                  <div className="p-1.5 space-y-1 bg-[var(--gvpl-card)]">
+                    {mod.reports.map((rpt) => {
+                      const active = rpt.key === selectedReportKey;
+                      return (
+                        <button
+                          key={rpt.key}
+                          type="button"
+                          onClick={() => setSelectedReportKey(rpt.key)}
+                          className={`w-full text-left px-2.5 py-1.5 rounded text-xs transition ${
+                            active
+                              ? 'bg-[var(--gvpl-accent)] text-white font-semibold shadow-sm'
+                              : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-bg)] hover:text-[var(--gvpl-text)]'
+                          }`}
+                        >
+                          {rpt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </aside>
+
+      {/* Right Report Canvas */}
+      <section className="space-y-4 min-w-0">
+        {/* Header Bar */}
+        <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-base font-bold text-[var(--gvpl-text)]">{result.title}</h2>
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text-sec)]">
+                {result.rows.length} rows
+              </span>
+            </div>
+            <p className="text-xs text-[var(--gvpl-text-sec)] mt-0.5">{result.subtitle}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setFilters(DEFAULT_REPORT_FILTERS)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset Filters
+            </button>
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white hover:opacity-95"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Print / Official PDF
+            </button>
+          </div>
+        </div>
+
+        {/* Contextual Filter Toolbar */}
+        <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">Quick Filter Text</span>
+            <input
+              type="text"
+              value={filters.search}
+              onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
+              placeholder="Doc no, batch, item, party..."
+              className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+            />
+          </label>
+
+          {activeFlags.item && (
+            <SearchableSelect
+              label={selectedReportKey === 'rpt:store:bill_of_material' ? 'Finish Goods Valve (BOM)' : 'Item / Valve'}
+              value={filters.itemName}
+              options={itemOptions}
+              onChange={(v) => setFilters((f) => ({ ...f, itemName: v }))}
+              placeholder="All Items"
+            />
+          )}
+
+          {activeFlags.party && (
+            <SearchableSelect
+              label={activeFlags.partyLabel}
+              value={filters.partyName}
+              options={partyOptions}
+              onChange={(v) => setFilters((f) => ({ ...f, partyName: v }))}
+              placeholder={`All ${activeFlags.partyLabel}s`}
+            />
+          )}
+
+          {activeFlags.machine && (
+            <SearchableSelect
+              label="Machine"
+              value={filters.machineName}
+              options={machineOptions}
+              onChange={(v) => setFilters((f) => ({ ...f, machineName: v }))}
+              placeholder="All Machines"
+            />
+          )}
+
+          {activeFlags.operator && (
+            <SearchableSelect
+              label="Operator"
+              value={filters.operatorName}
+              options={operatorOptions}
+              onChange={(v) => setFilters((f) => ({ ...f, operatorName: v }))}
+              placeholder="All Operators"
+            />
+          )}
+
+          {activeFlags.process && (
+            <SearchableSelect
+              label="Process / Stage"
+              value={filters.processName}
+              options={processOptions}
+              onChange={(v) => setFilters((f) => ({ ...f, processName: v }))}
+              placeholder="All Stages"
+            />
+          )}
+
+          {activeFlags.reason && (
+            <SearchableSelect
+              label="Defect / Idle Reason"
+              value={filters.reasonName}
+              options={reasonOptions}
+              onChange={(v) => setFilters((f) => ({ ...f, reasonName: v }))}
+              placeholder="All Reasons"
+            />
+          )}
+
+          {activeFlags.dateRange && (
+            <>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">From Date</span>
+                <input
+                  type="date"
+                  value={filters.dateFrom}
+                  onChange={(e) => setFilters((f) => ({ ...f, dateFrom: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">To Date</span>
+                <input
+                  type="date"
+                  value={filters.dateTo}
+                  onChange={(e) => setFilters((f) => ({ ...f, dateTo: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                />
+              </label>
+            </>
+          )}
+
+          {activeFlags.bomMode && (
+            <div className="space-y-1">
+              <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">BOM Costing Mode</span>
+              <div className="flex rounded-md border border-[var(--gvpl-border)] overflow-hidden">
+                {(['ACTUAL_BOM', 'OLD_COST'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setFilters((f) => ({ ...f, bomMode: m }))}
+                    className={`flex-1 px-2.5 py-2 text-xs font-semibold ${
+                      filters.bomMode === m
+                        ? 'bg-[var(--gvpl-accent)] text-white'
+                        : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)]'
+                    }`}
+                  >
+                    {m === 'ACTUAL_BOM' ? 'Actual BOM' : 'Old Cost'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeFlags.ratingScope && (
+            <div className="space-y-1">
+              <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">Rating Scope</span>
+              <div className="flex rounded-md border border-[var(--gvpl-border)] overflow-hidden">
+                {(['PURCHASE', 'JOBWORK'] as const).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setFilters((f) => ({ ...f, ratingScope: s }))}
+                    className={`flex-1 px-2.5 py-2 text-xs font-semibold ${
+                      filters.ratingScope === s
+                        ? 'bg-[var(--gvpl-accent)] text-white'
+                        : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)]'
+                    }`}
+                  >
+                    {s === 'PURCHASE' ? 'Purchase' : 'Jobwork'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Summary KPI Strip */}
+        {result.summaryMetrics.length > 0 && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {result.summaryMetrics.map((m) => (
+              <KpiCard
+                key={m.label}
+                title={m.label}
+                value={m.value}
+                subtitle={m.sub || result.title}
+                icon={<BarChart3 className="w-4 h-4" />}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Pareto 80/20 Bar Strip */}
+        {result.paretoBars && result.paretoBars.length > 0 && (
+          <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
+                Pareto 80/20 Vital Few Defect Breakdown
+              </h3>
+              <span className="text-[11px] text-[var(--gvpl-text-meta)]">
+                Rose = Vital Few (&lt;=80% cumulative) • Accent = Trivial Many
+              </span>
+            </div>
+            <div className="space-y-2">
+              {(() => {
+                const maxQty = Math.max(1, ...result.paretoBars.map((b) => b.qty));
+                return result.paretoBars.map((b) => (
+                  <div key={b.reason} className="grid grid-cols-[180px_1fr_140px] gap-2 items-center text-xs">
+                    <span className="truncate font-medium text-[var(--gvpl-text)]" title={b.reason}>
+                      {b.reason}
+                    </span>
+                    <div className="h-3.5 rounded-full bg-[var(--gvpl-bg)] overflow-hidden border border-[var(--gvpl-border)]">
+                      <div
+                        className={`h-full rounded-full ${b.vital ? 'bg-rose-600' : 'bg-[var(--gvpl-accent)]'}`}
+                        style={{ width: `${Math.max(4, Math.round((b.qty / maxQty) * 100))}%` }}
+                      />
+                    </div>
+                    <span className="text-right font-mono text-[11px] text-[var(--gvpl-text-sec)]">
+                      {b.qty.toFixed(0)} ({b.pct.toFixed(1)}% | {b.cumPct.toFixed(0)}%)
+                    </span>
+                  </div>
+                ));
+              })()}
+            </div>
+          </div>
+        )}
+
+        {/* DataGrid Table */}
+        <DataGrid
+          rows={result.rows}
+          columns={gridColumns}
+          onExport={handleExportCsv}
+          emptyTitle="No report rows match filters"
+          emptyHint="Try clearing Date Range or Item/Party filters."
+        />
+      </section>
+    </div>
+  );
+};

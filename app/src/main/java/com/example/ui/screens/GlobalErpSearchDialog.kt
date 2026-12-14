@@ -56,13 +56,14 @@ private data class GlobalSearchHit(
     val title: String,
     val subtitle: String,
     val status: String,
-    val destination: ErpDestination
+    val destination: ErpDestination,
+    val subSection: String? = null
 )
 
 @Composable
 fun GlobalErpSearchDialog(
     viewModel: ErpViewModel,
-    onNavigate: (ErpDestination) -> Unit,
+    onNavigate: (ErpDestination, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val t = LocalGvplTheme.current
@@ -73,13 +74,15 @@ fun GlobalErpSearchDialog(
     val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
     val challans by viewModel.outsourceChallans.collectAsStateWithLifecycle()
     val qcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
+    val salesDocs by viewModel.salesDocs.collectAsStateWithLifecycle()
     val dispatches by viewModel.dispatches.collectAsStateWithLifecycle()
     val downtime by viewModel.machineDowntime.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
 
     var query by remember { mutableStateOf("") }
 
     val hits = remember(
-        query, items, parties, prcs, purchaseDocs, storeTxns, challans, qcRecords, dispatches, downtime
+        query, items, parties, prcs, purchaseDocs, storeTxns, challans, qcRecords, salesDocs, dispatches, downtime, session
     ) {
         val q = query.trim()
         if (q.length < 2) return@remember emptyList()
@@ -187,32 +190,100 @@ fun GlobalErpSearchDialog(
             )
         }
 
+        salesDocs.filter {
+            it.docNo.contains(q, true) || it.customerName.contains(q, true) ||
+                it.refNo.contains(q, true) || it.sourceDocNo.contains(q, true) ||
+                it.itemsJson.contains(q, true)
+        }.take(8).forEach { s ->
+            val modLbl = when (s.docType.uppercase()) {
+                "ENQUIRY" -> "Sales Enquiry"
+                "QUOTATION" -> "Sales Quotation"
+                else -> "Sales Order"
+            }
+            val lines = com.example.data.GvplSalesCatalog.parseSalesLines(s.itemsJson)
+            results += GlobalSearchHit(
+                id = "sales_${s.id}",
+                moduleLabel = modLbl,
+                code = s.docNo,
+                title = s.customerName,
+                subtitle = "${lines.firstOrNull()?.itemName.orEmpty().ifBlank { "${lines.size} items" }} | Net ${com.example.ui.components.ErpFormatters.inrCompact(s.netAmount)}",
+                status = s.status,
+                destination = ErpDestination.SALES
+            )
+        }
+
         dispatches.filter {
-            it.dispatchNo.contains(q, true) || it.customerName.contains(q, true) || it.invoiceNo.contains(q, true)
-        }.take(5).forEach { d ->
+            it.dispatchNo.contains(q, true) || it.customerName.contains(q, true) ||
+                it.invoiceNo.contains(q, true) || it.productName.contains(q, true) ||
+                it.poNo.contains(q, true) || it.soNo.contains(q, true)
+        }.take(6).forEach { d ->
+            val recType = com.example.data.GvplSalesCatalog.effectiveDispatchType(d)
             results += GlobalSearchHit(
                 id = "dsp_${d.id}",
-                moduleLabel = "Dispatch",
+                moduleLabel = when (recType) {
+                    "PACKING" -> "Sales Packing"
+                    "DELIVERY_CHALLAN" -> "Delivery Challan"
+                    else -> "Dispatch"
+                },
                 code = d.dispatchNo,
-                title = d.customerName,
-                subtitle = "Inv: ${d.invoiceNo.ifBlank { "-" }} | Boxes: ${d.boxCount}",
+                title = d.customerName.ifBlank { d.productName },
+                subtitle = "SO/PO: ${d.soNo.ifBlank { d.poNo.ifBlank { "-" } }} | Qty: ${d.totalQty}",
                 status = d.status,
-                destination = ErpDestination.PACKING_DISPATCH
+                destination = if (recType == "PACKING" || recType == "DELIVERY_CHALLAN") ErpDestination.SALES else ErpDestination.PACKING_DISPATCH
             )
         }
 
         downtime.filter {
-            it.logNo.contains(q, true) || it.machineName.contains(q, true) || it.rootCause.contains(q, true)
-        }.take(4).forEach { dt ->
+            it.logNo.contains(q, true) || it.machineName.contains(q, true) ||
+                it.rootCause.contains(q, true) || it.activityName.contains(q, true) ||
+                it.idleReason.contains(q, true) || it.prcNo.contains(q, true)
+        }.take(6).forEach { dt ->
+            val isPm = com.example.data.GvplMaintenanceCatalog.effectiveRecordType(dt) == "PM_PLAN"
             results += GlobalSearchHit(
                 id = "dt_${dt.id}",
-                moduleLabel = "Downtime",
+                moduleLabel = if (isPm) "PM Plan" else "Maintenance",
                 code = dt.logNo,
-                title = dt.machineName,
-                subtitle = "${dt.category} | ${dt.downtimeMinutes} min",
-                status = dt.status,
-                destination = ErpDestination.OPERATIONS_LOG
+                title = if (isPm) "${dt.machineName} — ${dt.activityName}" else dt.machineName,
+                subtitle = if (isPm) "${dt.frequency} | Due ${dt.dueDate}" else "${dt.idleReason.ifBlank { dt.category }} | ${dt.downtimeMinutes} min",
+                status = if (isPm) com.example.data.GvplMaintenanceCatalog.effectiveWorkflowStage(dt) else dt.status,
+                destination = ErpDestination.MAINTENANCE
             )
+        }
+
+        salesDocs.filter {
+            it.docType.equals("ENQUIRY", true) && (
+                q.equals("npd", true) || it.docNo.contains(q, true) ||
+                    it.customerName.contains(q, true) || it.feasibleStatus.contains(q, true) ||
+                    it.remark.contains(q, true) || it.itemsJson.contains(q, true)
+                )
+        }.take(4).forEach { eq ->
+            results += GlobalSearchHit(
+                id = "npd_${eq.id}",
+                moduleLabel = "NPD Feasibility",
+                code = eq.docNo,
+                title = eq.customerName,
+                subtitle = "Feasibility: ${eq.feasibleStatus.ifBlank { "PENDING" }} | ${eq.remark.ifBlank { "Engineering review" }}",
+                status = eq.feasibleStatus.ifBlank { "PENDING" },
+                destination = ErpDestination.NPD
+            )
+        }
+
+        com.example.data.GvplUserCatalog.REPORT_PERMISSION_MODULES.forEach { mod ->
+            mod.reports.filter { rpt ->
+                com.example.data.GvplUserCatalog.hasPermission(session.member, session.isAdmin, rpt.key, 'R') &&
+                    (rpt.label.contains(q, true) || mod.label.contains(q, true) || q.contains("report", true))
+            }.take(4).forEach { rpt ->
+                results += GlobalSearchHit(
+                    id = "rpt_${rpt.key}",
+                    moduleLabel = "${mod.label} Report",
+                    code = "RPT",
+                    title = rpt.label,
+                    subtitle = "Open in Report Hub (${mod.label} Analytics)",
+                    status = "REPORT",
+                    destination = ErpDestination.REPORTS,
+                    subSection = rpt.key
+                )
+            }
         }
 
         results
@@ -312,7 +383,7 @@ fun GlobalErpSearchDialog(
                                 color = t.textPrimary
                             )
                             Text(
-                                text = "Instantly scans ${prcs.size} PRCs, ${items.size} items, ${parties.size} parties, ${qcRecords.size} QC reports & ${dispatches.size} dispatches.",
+                                text = "Instantly scans ${salesDocs.size} sales docs, ${prcs.size} PRCs, ${items.size} items, ${parties.size} parties, ${qcRecords.size} QC reports & ${dispatches.size} dispatches.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = t.textSecondary
                             )
@@ -340,7 +411,7 @@ fun GlobalErpSearchDialog(
                                         .fillMaxWidth()
                                         .clickable {
                                             onDismiss()
-                                            onNavigate(hit.destination)
+                                            onNavigate(hit.destination, hit.subSection)
                                         }
                                         .padding(horizontal = 16.dp, vertical = 12.dp)
                                 ) {

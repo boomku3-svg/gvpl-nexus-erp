@@ -133,7 +133,7 @@ fun DashboardScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Search PRCs, Heat Nos, Items, Vendors, QC...",
+                        text = "Search Sales, PRCs, Heat Nos, Items, Vendors, QC...",
                         style = MaterialTheme.typography.bodyMedium,
                         color = t.textMeta,
                         maxLines = 1,
@@ -390,6 +390,18 @@ fun DashboardScreen(
                     }
                     QuickActionChip("QC / Hydro", GvplIcons.PressureGauge, "qa_qc") {
                         viewModel.navigateTo(ErpDestination.QUALITY_NDT)
+                    }
+                    QuickActionChip("Maintenance", GvplIcons.WrenchMaintenance, "qa_maintenance") {
+                        viewModel.navigateTo(ErpDestination.MAINTENANCE)
+                    }
+                    QuickActionChip("Sales", GvplIcons.SalesOrder, "qa_sales") {
+                        viewModel.navigateTo(ErpDestination.SALES)
+                    }
+                    QuickActionChip("NPD Desk", GvplIcons.NpdSpark, "qa_npd") {
+                        viewModel.navigateTo(ErpDestination.NPD)
+                    }
+                    QuickActionChip("Reports (26)", GvplIcons.ReportChart, "qa_reports") {
+                        viewModel.navigateTo(ErpDestination.REPORTS)
                     }
                     QuickActionChip("Dispatch", GvplIcons.PackingDispatch, "qa_dispatch") {
                         viewModel.navigateTo(ErpDestination.PACKING_DISPATCH)

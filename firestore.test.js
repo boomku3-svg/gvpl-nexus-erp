@@ -1406,6 +1406,46 @@ test("AI Config: Admin can write shared workspace key & legacy flags; Active mem
     })
   );
 
+  // Admin can update existing ai_config/main (e.g., changing key/model)
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("main").update({
+      sharedApiKey: "AIzaSyUpdatedWorkspaceKey002",
+      defaultModel: "gemini-3.1-flash-lite",
+      workspaceKeyEnabled: false,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Admin can repair a legacy ai_config/main document that lacked createdBy/createdAt
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("main").set({
+      sharedApiKey: "",
+      defaultModel: "gemini-2.5-flash",
+      workspaceKeyEnabled: false,
+      aiAgentEnabled: true,
+      memberUids: members,
+    });
+  });
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("main").set({
+      sharedApiKey: "AIzaSyRepairedWorkspaceKey003",
+      defaultModel: "gemini-3.1-flash-lite",
+      workspaceKeyEnabled: true,
+      aiAgentEnabled: true,
+      legacyFeatureFlags: {
+        legacyAllYearsUnfiltered: false,
+        legacySubstringMrpMatch: false,
+        legacyAdminDeleteBypass: false,
+        legacyStaticAiMode: false,
+      },
+      updatedByName: "System Admin",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
   // Active staff can read ai_config/main to use shared workspace AI
   await assertSucceeds(
     staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("main").get()
@@ -1415,7 +1455,7 @@ test("AI Config: Admin can write shared workspace key & legacy flags; Active mem
   await assertFails(
     staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("main").update({
       sharedApiKey: "AIzaSyTamperedKey",
-      updatedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 200),
     })
   );
 
@@ -1603,12 +1643,551 @@ test("Granular User Master RBAC: Staff set to Read-Only (_mode=READ_ONLY) or mod
   );
 });
 
+test("Quality Suite 8-Module Writes (Inward QC, Rejection Review, SAR/IPR, Vendor QC, PDI, Final Inspection, Gauges Stock, QC Challan) & Viewer Denial", async () => {
+  await seedMembers();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID, { email: "staff@gvpl.in" }).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID, { email: "viewer@gvpl.in" }).firestore();
+  const now = new Date(Date.now() - 1500);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
 
+  // 1. Inward QC (no PRC No required)
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("iqc_1").set({
+      reportNo: "IQC/26-27/001",
+      inspectionDate: "14-12-2026",
+      prcNo: "",
+      batchNo: "C2401",
+      heatNo: "H-998",
+      productName: "15MM GLOBE PLUG 800# CF8M",
+      customerName: "NEON TECHNOCAST PVT.LTD.",
+      testCategory: "INWARD_QC",
+      testMethod: "INWARD_RECEIVING_QC",
+      inspectedQty: 500,
+      acceptedQty: 495,
+      rejectedQty: 5,
+      inspectorName: "Jaydip QC",
+      result: "HOLD",
+      remarks: "5 pcs surface porosity",
+      qcModule: "INWARD_QC",
+      subStatus: "DONE",
+      refDocNo: "GRN/26-27/1",
+      partyName: "NEON TECHNOCAST PVT.LTD.",
+      detailsJson: JSON.stringify({ grnType: "Purchase", poNo: "PO/26-27/5", location: "RM A-1", uom: "NOS", price: 78, shortQty: 0 }),
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 
+  // 2. SAR/IPR Line Inspection with dimensional parameters
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("ipr_1").set({
+      reportNo: "IPR/26-27/001",
+      inspectionDate: "14-12-2026",
+      prcNo: "PRC/26-27/1",
+      batchNo: "DE002",
+      productName: "15MM BODY 800# A-105",
+      testCategory: "IPR",
+      testMethod: "LINE_INSPECTION",
+      inspectedQty: 5,
+      acceptedQty: 5,
+      rejectedQty: 0,
+      inspectorName: "Jaydip QC",
+      result: "PASS",
+      qcModule: "IPR",
+      subStatus: "COMPLETED",
+      processName: "Cutting",
+      machineName: "CNC1",
+      operatorName: "Kishan Bhai",
+      inspectionTime: "18:50",
+      samplingQty: 5,
+      detailsJson: JSON.stringify({ parameters: [{ parameter: "OD", specification: "42.0mm", tolMin: "-0.1", tolMax: "+0.1", instrument: "Vernier 300mm", reading: "42.02", result: "OK" }] }),
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 
+  // 3. Gauges & Instruments Stock + QC Challan
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("gauge_1").set({
+      reportNo: "G-001",
+      inspectionDate: "14-12-2026",
+      productName: "Digital Vernier Caliper 300mm",
+      testCategory: "GAUGE_STOCK",
+      testMethod: "CALIBRATION",
+      result: "PASS",
+      qcModule: "GAUGE_STOCK",
+      subStatus: "IN_STOCK",
+      refDocNo: "G-001",
+      detailsJson: JSON.stringify({ gaugeCode: "G-001", make: "Mitutoyo", leastCount: "0.01mm", frequencyMonths: 12, calDate: "2026-12-14", dueDate: "2027-12-14" }),
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 
+  // 4. Viewer is denied write to Quality Suite
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("iqc_bad").set({
+      reportNo: "IQC/26-27/999",
+      inspectionDate: "14-12-2026",
+      productName: "Blocked QC",
+      testCategory: "INWARD_QC",
+      testMethod: "INWARD_RECEIVING_QC",
+      result: "PASS",
+      qcModule: "INWARD_QC",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
 
+test("Maintenance Suite 4-Module Writes (Machine Breakdown + PRC/Spares, Preventive Activities, Maintenance Plan, Production Request) & Viewer Denial", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID, { email: "jaydip@gevalves.in" }).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID, { email: "audit@gevalves.in" }).firestore();
+  const now = new Date(Date.now() - 1500);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
 
+  // 1. Admin/Maintenance creates Preventive Activity in config_masters
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("act_spindle").set({
+      masterType: "MAINTENANCE_ACTIVITY",
+      code: "ACT-01",
+      name: "Machine Spindle",
+      subtitle: "Quarterly",
+      category: "Quarterly",
+      status: "ACTIVE",
+      details: "Check spindle runout, bearing noise, and chuck pressure.",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Staff logs Machine Breakdown linked to PRC, Idle Reason, and Spares JSON
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("machine_downtime").doc("bd_1").set({
+      logNo: "BD/26-27/001",
+      logDate: "14-12-2026",
+      machineName: "CNC1",
+      department: "Machining",
+      category: "MECHANICAL",
+      startTime: "14-12-2026 07:06:22 PM",
+      endTime: "",
+      downtimeMinutes: 0,
+      reportedBy: "Jaydip QC",
+      rootCause: "",
+      actionTaken: "",
+      status: "OPEN",
+      recordType: "BREAKDOWN",
+      prcNo: "PRC/26-27/1",
+      idleReason: "Spindle Bearing Seized",
+      assignedTo: "Ramesh Tech",
+      sparesJson: JSON.stringify([{ itemName: "6205 Deep Groove Bearing", qty: 2, uom: "NOS", source: "STORE_ISSUE" }]),
+      remark: "Urgent CNC1 breakdown during shaft turning",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Maintenance Plan & Production Request handover cycle
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("machine_downtime").doc("pm_1").set({
+      logNo: "PM/26-27/001",
+      logDate: "14-12-2026",
+      machineName: "CNC1",
+      department: "Maintenance",
+      category: "PREVENTIVE",
+      startTime: "",
+      endTime: "",
+      downtimeMinutes: 0,
+      reportedBy: "Jaydip QC",
+      rootCause: "",
+      actionTaken: "",
+      status: "OPEN",
+      recordType: "PM_PLAN",
+      activityName: "Machine Spindle",
+      frequency: "Quarterly",
+      lastMaintenanceDate: "04-08-2026",
+      dueDate: "05-11-2026",
+      scheduleDate: "15-12-2026",
+      workflowStage: "PLAN_REQUEST",
+      assignedTo: "Ramesh Tech",
+      remark: "Scheduled via Bulk Schedule",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Advance Production Request from PLAN_REQUEST -> HANDOVER -> ACCEPTANCE -> COMPLETED
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("machine_downtime").doc("pm_1").update({
+      workflowStage: "COMPLETED",
+      status: "RESOLVED",
+      lastMaintenanceDate: "14-12-2026",
+      dueDate: "14-03-2027",
+      actionTaken: "Spindle runout checked & lubricated; accepted by Production.",
+      updatedAt: now,
+    })
+  );
+
+  // 5. Viewer is denied writes to Maintenance records and Preventive Activities
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("machine_downtime").doc("bd_blocked").set({
+      logNo: "BD/26-27/999",
+      logDate: "14-12-2026",
+      machineName: "CNC1",
+      category: "MECHANICAL",
+      status: "OPEN",
+      recordType: "BREAKDOWN",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("act_blocked").set({
+      masterType: "MAINTENANCE_ACTIVITY",
+      name: "Blocked Activity",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Sales Suite 5-Module Writes (Sales Enquiry, Quotation + Revision, Sales Order, Packing Batch, Delivery Challan) & Viewer Denial", async () => {
+  await seedMembers();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // 1. Sales Enquiry
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("sales_docs").doc("se_1").set({
+      docType: "ENQUIRY",
+      docNo: "SE/26-27/1",
+      docDate: "2026-12-14",
+      revNo: "00",
+      customerName: "CN Industries",
+      customerGstin: "24AAACC1234F1Z2",
+      currency: "INR",
+      gstType: "LOCAL",
+      refNo: "Email Enquiry",
+      refDate: "2026-12-14",
+      deliveryDate: "2027-01-15",
+      sourceDocId: "",
+      sourceDocNo: "",
+      feasibleStatus: "FEASIBLE",
+      status: "PENDING",
+      itemsJson: JSON.stringify([{ itemName: "25MM GATE VALVE 800# A-105 SW", partDrgNo: "GV-25", annualVol: 200, moqQty: 50, qty: 50, materialGrade: "ASTM A-105", drawingReceipt: "YES" }]),
+      subTotal: 0,
+      freightAmount: 0,
+      packingAmount: 0,
+      cgstAmount: 0,
+      sgstAmount: 0,
+      igstAmount: 0,
+      roundOffAmount: 0,
+      netAmount: 0,
+      termsAndConditions: "",
+      approvedBy: "",
+      approvedDate: "",
+      createdByName: "Jaydip Sales",
+      updatedByName: "Jaydip Sales",
+      remark: "Urgent quotation requested",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Sales Quotation with Revision & Approval
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("sales_docs").doc("sq_1").set({
+      docType: "QUOTATION",
+      docNo: "SQ/26-27/1",
+      docDate: "2026-12-14",
+      revNo: "00",
+      customerName: "CN Industries",
+      customerGstin: "24AAACC1234F1Z2",
+      currency: "INR",
+      gstType: "LOCAL",
+      refNo: "SE/26-27/1",
+      refDate: "2026-12-14",
+      deliveryDate: "2027-01-15",
+      sourceDocId: "se_1",
+      sourceDocNo: "SE/26-27/1",
+      feasibleStatus: "FEASIBLE",
+      status: "PENDING",
+      itemsJson: JSON.stringify([{ itemName: "25MM GATE VALVE 800# A-105 SW", qty: 50, price: 650, toolCost: 0, discPercent: 0, gstPercent: 18 }]),
+      subTotal: 32500,
+      freightAmount: 0,
+      packingAmount: 650,
+      cgstAmount: 2983.5,
+      sgstAmount: 2983.5,
+      igstAmount: 0,
+      roundOffAmount: 0,
+      netAmount: 39117,
+      termsAndConditions: "1. Packing & Forwarding @ 2% Extra",
+      approvedBy: "",
+      approvedDate: "",
+      createdByName: "Jaydip Sales",
+      updatedByName: "Jaydip Sales",
+      remark: "",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("sales_docs").doc("sq_1").update({
+      revNo: "01",
+      status: "APPROVED",
+      approvedBy: "GVPL Admin",
+      approvedDate: "2026-12-14",
+      updatedAt: now,
+    })
+  );
+
+  // 3. Sales Order
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("sales_docs").doc("so_1").set({
+      docType: "SALES_ORDER",
+      docNo: "SO/26-27/1",
+      docDate: "2026-12-14",
+      revNo: "00",
+      customerName: "CN Industries",
+      customerGstin: "24AAACC1234F1Z2",
+      currency: "INR",
+      gstType: "LOCAL",
+      refNo: "PO/CN/26-27/102",
+      refDate: "2026-12-14",
+      deliveryDate: "2027-01-20",
+      sourceDocId: "sq_1",
+      sourceDocNo: "SQ/26-27/1",
+      feasibleStatus: "FEASIBLE",
+      status: "APPROVED",
+      itemsJson: JSON.stringify([{ itemName: "25MM GATE VALVE 800# A-105 SW", qty: 100, price: 650, gstPercent: 18, deliveryDate: "2027-01-20" }]),
+      subTotal: 65000,
+      freightAmount: 0,
+      packingAmount: 0,
+      cgstAmount: 5850,
+      sgstAmount: 5850,
+      igstAmount: 0,
+      roundOffAmount: 0,
+      netAmount: 76700,
+      termsAndConditions: "Standard GVPL Terms",
+      approvedBy: "GVPL Admin",
+      approvedDate: "2026-12-14",
+      createdByName: "Jaydip Sales",
+      updatedByName: "Jaydip Sales",
+      remark: "",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Packing & Delivery Challan (extended dispatches)
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("dispatches").doc("pp_1").set({
+      dispatchNo: "PP/26-27/1",
+      dispatchDate: "2026-12-14",
+      customerName: "CN Industries",
+      soNo: "SO/26-27/1",
+      packingMaterial: "18*11*12 inch Box",
+      boxCount: 5,
+      totalQty: 100,
+      qtyPerBox: 20,
+      productName: "25MM GATE VALVE 800# A-105 SW",
+      packingStandard: "Export Corrugated Box",
+      recordType: "PACKING",
+      batchDetailsJson: JSON.stringify([{ batchNo: "PRC/26-27/1", currentStock: 120, packingQty: 100 }]),
+      status: "PACKED",
+      remark: "Packed for CN Industries",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("dispatches").doc("dc_1").set({
+      dispatchNo: "DC/26-27/1",
+      dispatchDate: "2026-12-14",
+      customerName: "CN Industries",
+      customerGstin: "24AAACC1234F1Z2",
+      soNo: "SO/26-27/1",
+      poNo: "PO/CN/26-27/102",
+      poDate: "2026-12-14",
+      transportName: "CHAUDHARY PARCEL",
+      shipTo: "Veraval Shapar GIDC, Rajkot",
+      boxCount: 5,
+      totalQty: 100,
+      recordType: "DELIVERY_CHALLAN",
+      itemsJson: JSON.stringify([{ itemName: "25MM GATE VALVE 800# A-105 SW", hsnCode: "84818030", qty: 100, uom: "NOS", price: 650 }]),
+      batchDetailsJson: JSON.stringify([{ location: "FG Store", batchNo: "PRC/26-27/1", stock: 100, boxQty: 5 }]),
+      status: "DISPATCHED",
+      remark: "Dispatched against SO/26-27/1",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. Viewer denied creating sales docs
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("sales_docs").doc("so_blocked").set({
+      docType: "SALES_ORDER",
+      docNo: "SO/26-27/999",
+      docDate: "2026-12-14",
+      customerName: "Unauthorized",
+      status: "PENDING",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("NPD Engineering Feasibility: NON_FEASIBILITY_REASON master, Enquiry Feasibility Accept/Reject & NEW_ENQUIRY Item Promotion", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID, { email: "npd@gvpl.in" }).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID, { email: "viewer@gvpl.in" }).firestore();
+  const now = new Date(Date.now() - 1500);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // Grant Staff NPD-only granular permissions
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(STAFF_UID).update({
+      permissions: {
+        _granular: "1",
+        _mode: "CUSTOM",
+        "gen:npd:sales_enquiry": "RWM",
+        "NPD": "R,W,M",
+      },
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Seed a NEW_ENQUIRY item & a Sales Enquiry via admin
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("new_enq_item_1").set({
+      itemType: "FINISH_GOODS",
+      itemCode: "FG-NEW-01",
+      itemName: "50MM CUSTOM GLOBE VALVE",
+      uom: "NOS",
+      enquiryStatus: "NEW_ENQUIRY",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("sales_docs").doc("se_npd_1").set({
+      docType: "ENQUIRY",
+      docNo: "SE/26-27/99",
+      docDate: "2026-12-14",
+      revNo: "00",
+      customerName: "Apex Valves Buyer",
+      feasibleStatus: "PENDING",
+      status: "PENDING",
+      itemsJson: JSON.stringify([{ itemId: "new_enq_item_1", itemName: "50MM CUSTOM GLOBE VALVE", qty: 25, uom: "NOS" }]),
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 1. NPD user can add a Non-Feasibility Reason master
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("nf_custom_1").set({
+      masterType: "NON_FEASIBILITY_REASON",
+      code: "NF-005",
+      name: "Bore Tolerance Beyond VMC Capacity",
+      category: "NON_FEASIBILITY_REASON",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. NPD user can mark ENQUIRY feasible & promote NEW_ENQUIRY item to EXISTING
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("sales_docs").doc("se_npd_1").update({
+      feasibleStatus: "FEASIBLE",
+      approvedBy: "NPD Engineer",
+      approvedDate: "14-12-2026",
+      remark: "NPD Feasible (NPD Engineer): Tooling verified",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("new_enq_item_1").update({
+      enquiryStatus: "EXISTING",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // 3. NPD user can mark ENQUIRY not feasible (regretted)
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("sales_docs").doc("se_npd_1").update({
+      feasibleStatus: "NOT_FEASIBLE",
+      status: "REGRETTED",
+      remark: "Non-Feasible (NF-005): Bore Tolerance Beyond VMC Capacity",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // 4. Viewer is denied updating enquiry feasibility or creating NON_FEASIBILITY_REASON
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("sales_docs").doc("se_npd_1").update({
+      feasibleStatus: "FEASIBLE",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("nf_blocked").set({
+      masterType: "NON_FEASIBILITY_REASON",
+      code: "NF-999",
+      name: "Blocked",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
 
 
 

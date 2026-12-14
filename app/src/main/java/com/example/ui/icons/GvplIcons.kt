@@ -424,6 +424,42 @@ object GvplIcons {
         }
     }
 
+    val SalesOrder: ImageVector by lazy {
+        geometricIcon("SalesOrder") {
+            moveTo(4f, 18f); lineTo(9f, 13f); lineTo(13f, 16f); lineTo(20f, 7f)
+            moveTo(15f, 7f); lineTo(20f, 7f); lineTo(20f, 12f)
+            moveTo(4f, 20f); lineTo(20f, 20f)
+        }
+    }
+
+    val NpdSpark: ImageVector by lazy {
+        geometricIcon("NpdSpark") {
+            moveTo(9f, 18f); lineTo(15f, 18f)
+            moveTo(10f, 21f); lineTo(14f, 21f)
+            moveTo(12f, 3f); lineTo(12f, 5f)
+            moveTo(8.5f, 14.5f); curveTo(7f, 13.3f, 6.5f, 11.2f, 7.2f, 9.2f)
+            curveTo(8f, 7.2f, 10f, 6f, 12f, 6f)
+            curveTo(14f, 6f, 16f, 7.2f, 16.8f, 9.2f)
+            curveTo(17.5f, 11.2f, 17f, 13.3f, 15.5f, 14.5f)
+            lineTo(15f, 18f); lineTo(9f, 18f); close()
+            moveTo(4f, 11f); lineTo(2.5f, 11f)
+            moveTo(21.5f, 11f); lineTo(20f, 11f)
+        }
+    }
+
+    val ReportChart: ImageVector by lazy {
+        geometricIcon("ReportChart") {
+            moveTo(4f, 4f); lineTo(4f, 20f); lineTo(20f, 20f)
+            moveTo(8f, 16f); lineTo(8f, 11f)
+            moveTo(12.5f, 16f); lineTo(12.5f, 7f)
+            moveTo(17f, 16f); lineTo(17f, 9.5f)
+        }
+    }
+
+    val PlusAdd: ImageVector get() = Plus
+    val Download: ImageVector get() = ExportCsv
+    val DescriptionDoc: ImageVector get() = AuditHistory
+
     // Manufacturing Stage Geometric Icon Mapper (19 stages)
     fun forProcessStage(stageName: String): ImageVector = when {
         stageName.contains("Inward", true) -> Store

@@ -13,18 +13,22 @@ import {
 export type QuickAddTarget =
   | { type: 'ITEM_CATEGORY'; initialQuery?: string; suggestedParent?: string }
   | { type: 'PRODUCT_GROUP'; initialQuery?: string }
-  | { type: 'SUB_ITEM'; initialQuery?: string; defaultItemType?: 'RAW_MATERIAL' | 'SEMI_FINISH' | 'CONSUMABLE' | 'PACKING_MATERIAL' }
-  | { type: 'CUSTOMER'; initialQuery?: string }
+  | { type: 'SUB_ITEM'; initialQuery?: string; defaultItemType?: 'RAW_MATERIAL' | 'SEMI_FINISH' | 'FINISH_GOODS' | 'CONSUMABLE' | 'PACKING_MATERIAL' }
+  | { type: 'CUSTOMER'; initialQuery?: string; defaultPartyType?: 'CUSTOMER' | 'SUPPLIER' | 'VENDOR' | 'BOTH' | 'LEAD' }
   | { type: 'MATERIAL_GRADE'; initialQuery?: string }
   | { type: 'HSN'; initialQuery?: string }
   | { type: 'UOM'; initialQuery?: string }
   | { type: 'MFG_STATUS'; initialQuery?: string }
   | { type: 'PACKING_TYPE'; initialQuery?: string }
-  | { type: 'SCRAP_GROUP'; initialQuery?: string };
+  | { type: 'SCRAP_GROUP'; initialQuery?: string }
+  | { type: 'MACHINE'; initialQuery?: string }
+  | { type: 'IDLE_REASON'; initialQuery?: string }
+  | { type: 'TRANSPORT'; initialQuery?: string };
 
 const SUB_ITEM_TYPES = [
-  { value: 'SEMI_FINISH', label: 'Semi Finish (Body / Bonnet / Plug)' },
   { value: 'RAW_MATERIAL', label: 'Raw Material (Bar / Casting / Forging)' },
+  { value: 'SEMI_FINISH', label: 'Semi Finish (Body / Bonnet / Plug)' },
+  { value: 'FINISH_GOODS', label: 'Finish Goods (Valve / Assembly)' },
   { value: 'CONSUMABLE', label: 'Consumable (Bolt / Gasket / Stem / Ring)' },
   { value: 'PACKING_MATERIAL', label: 'Packing Material (Box / Crate / Bag)' },
 ];
@@ -36,6 +40,38 @@ const QUICK_GST_OPTIONS = [
   { value: '18', label: '18%' },
   { value: '28', label: '28%' },
 ];
+
+const ROOT_CATEGORY_NAMES = [
+  'Finish Goods',
+  'Consumable',
+  'Raw Material',
+  'Semi Finish',
+  'Machineries',
+  'Gauges & Instruments',
+  'Packing Material',
+];
+
+const UOM_LABELS: Record<string, string> = {
+  NOS: '[NOS] Numbers',
+  KGS: '[KGS] Kilograms',
+  US: '[US] Unit Set',
+  SET: '[SET] Set',
+  MTR: '[MTR] Meter',
+  BOX: '[BOX] Box',
+  PCS: '[PCS] Pieces',
+  TON: '[TON] Metric Ton',
+  LTR: '[LTR] Litre',
+};
+
+function formatUomLabel(code: string): string {
+  const key = code.trim().toUpperCase();
+  return UOM_LABELS[key] || (key ? `[${key}] ${key}` : '');
+}
+
+function formatBomQty(raw: string): string {
+  const num = Number(raw);
+  return Number.isFinite(num) ? num.toFixed(3) : raw;
+}
 
 export const ItemQuickAddModal: React.FC<{
   target: QuickAddTarget | null;
@@ -56,7 +92,7 @@ export const ItemQuickAddModal: React.FC<{
   const [extraC, setExtraC] = useState('');
   const [flagA, setFlagA] = useState(false);
   const [flagB, setFlagB] = useState(false);
-  const [subItemType, setSubItemType] = useState<'RAW_MATERIAL' | 'SEMI_FINISH' | 'CONSUMABLE' | 'PACKING_MATERIAL'>('SEMI_FINISH');
+  const [subItemType, setSubItemType] = useState<'RAW_MATERIAL' | 'SEMI_FINISH' | 'FINISH_GOODS' | 'CONSUMABLE' | 'PACKING_MATERIAL'>('SEMI_FINISH');
   const [numA, setNumA] = useState('18');
   const [numB, setNumB] = useState('0');
   const [numC, setNumC] = useState('0');
@@ -111,7 +147,7 @@ export const ItemQuickAddModal: React.FC<{
       setNumB('0'); // Price
       setNumC('0'); // Min Stock Qty
     } else if (target.type === 'CUSTOMER') {
-      setSecondary('CUSTOMER'); // partyType
+      setSecondary(target.defaultPartyType || 'CUSTOMER'); // partyType
       setExtraA(''); // city
       setExtraB(''); // mobile
       setExtraC(''); // gstin
@@ -124,27 +160,42 @@ export const ItemQuickAddModal: React.FC<{
       setNumA('18');
     } else if (target.type === 'SCRAP_GROUP') {
       setExtraA('KGS');
+    } else if (target.type === 'MACHINE') {
+      setCode(q ? q.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase() : `MC-${101 + configMasters.filter((c) => c.masterType === 'MACHINE').length}`);
+      setSecondary('CNC Turning');
+      setExtraA(new Date().toLocaleDateString('en-GB').replace(/\//g, '-'));
+      setFlagA(true);
+    } else if (target.type === 'IDLE_REASON') {
+      setCode(`IDL-${101 + configMasters.filter((c) => c.masterType === 'IDLE_REASON').length}`);
+      setSecondary('MECHANICAL');
+    } else if (target.type === 'TRANSPORT') {
+      setCode(`TRN-${101 + configMasters.filter((c) => c.masterType === 'TRANSPORT').length}`);
+      setSecondary('');
+      setExtraA('');
     } else {
       setSecondary('');
       setExtraA('');
       setExtraB('');
       setExtraC('');
     }
-  }, [target, scrapGroups]);
+  }, [target, scrapGroups, configMasters]);
 
   if (!target) return null;
 
   const titleByType: Record<QuickAddTarget['type'], string> = {
     ITEM_CATEGORY: 'Quick Add Item Category',
     PRODUCT_GROUP: 'Quick Add Product Group',
-    SUB_ITEM: 'Quick Add Valve Sub-Item / BOM Component',
-    CUSTOMER: 'Quick Add Customer / Lead',
+    SUB_ITEM: 'Quick Add Item (Item Master)',
+    CUSTOMER: 'Quick Add Party (Customer / Supplier / Vendor)',
     MATERIAL_GRADE: 'Quick Add Material Grade',
     HSN: 'Quick Add HSN Code',
     UOM: 'Quick Add UOM (Cloud Master)',
     MFG_STATUS: 'Quick Add MFG Status (Cloud Master)',
     PACKING_TYPE: 'Quick Add Packing Type (Cloud Master)',
     SCRAP_GROUP: 'Quick Add Scrap Group',
+    MACHINE: 'Quick Add Machine (Machineries)',
+    IDLE_REASON: 'Quick Add Idle / Breakdown Reason',
+    TRANSPORT: 'Quick Add Transporter (Transport Master)',
   };
 
   const handleSave = async () => {
@@ -264,6 +315,7 @@ export const ItemQuickAddModal: React.FC<{
         const cleanName = name.trim();
         const cleanCode = code.trim().toUpperCase();
         const cat = secondary.trim() || (
+          subItemType === 'FINISH_GOODS' ? 'Finish Goods' :
           subItemType === 'RAW_MATERIAL' ? 'Raw Material' :
           subItemType === 'SEMI_FINISH' ? 'Semi Finish' :
           subItemType === 'CONSUMABLE' ? 'Consumable' : 'Packing Material'
@@ -334,7 +386,7 @@ export const ItemQuickAddModal: React.FC<{
           FIRESTORE_COLLECTIONS.PARTIES,
           null,
           {
-            partyType: secondary === 'LEAD' ? 'LEAD' : 'CUSTOMER',
+            partyType: (secondary || 'CUSTOMER') as 'CUSTOMER' | 'SUPPLIER' | 'VENDOR' | 'BOTH' | 'LEAD',
             partyCode: code.trim().toUpperCase(),
             companyName: cleanName,
             salesExecutive: '',
@@ -521,6 +573,166 @@ export const ItemQuickAddModal: React.FC<{
         return;
       }
 
+      if (target.type === 'MACHINE') {
+        const cleanName = name.trim();
+        const cleanCode = code.trim().toUpperCase() || `MC-${101 + configMasters.filter((c) => c.masterType === 'MACHINE').length}`;
+        if (!cleanName) {
+          setError('Machine Name is required.');
+          setSaving(false);
+          return;
+        }
+        const dup = configMasters.find((c) => c.masterType === 'MACHINE' && c.name.trim().toLowerCase() === cleanName.toLowerCase());
+        if (dup) {
+          onCreated(dup.name, { targetType: 'MACHINE' });
+          onClose();
+          return;
+        }
+        const detailText = [extraA.trim() ? `Install: ${extraA.trim()}` : '', notes.trim()].filter(Boolean).join(' | ');
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+          null,
+          {
+            masterType: 'MACHINE',
+            code: cleanCode,
+            name: cleanName,
+            subtitle: '',
+            category: 'Machineries',
+            status: 'ACTIVE',
+            numericA: 0,
+            numericB: 0,
+            numericC: 0,
+            flagA,
+            flagB: false,
+            colorCode: '',
+            refCode: secondary.trim() || 'CNC Turning',
+            details: detailText,
+            entryType: '',
+            calcType: '',
+            calcOn: '',
+            amountEffect: '',
+            position: '',
+            ledgerName: '',
+            parentGroup: '',
+            nature: '',
+            effectIn: '',
+            taxNames: '',
+            expenseNames: '',
+            symbol: '',
+          },
+          'Quick Add Machine',
+          cleanName
+        );
+        onCreated(cleanName, { targetType: 'MACHINE' });
+        onClose();
+        return;
+      }
+
+      if (target.type === 'IDLE_REASON') {
+        const cleanName = name.trim();
+        const cleanCode = code.trim().toUpperCase() || `IDL-${101 + configMasters.filter((c) => c.masterType === 'IDLE_REASON').length}`;
+        if (!cleanName) {
+          setError('Idle / Breakdown Reason is required.');
+          setSaving(false);
+          return;
+        }
+        const dup = configMasters.find((c) => c.masterType === 'IDLE_REASON' && c.name.trim().toLowerCase() === cleanName.toLowerCase());
+        if (dup) {
+          onCreated(dup.name, { targetType: 'IDLE_REASON' });
+          onClose();
+          return;
+        }
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+          null,
+          {
+            masterType: 'IDLE_REASON',
+            code: cleanCode,
+            name: cleanName,
+            subtitle: '',
+            category: secondary.trim() || 'MECHANICAL',
+            status: 'ACTIVE',
+            numericA: 0,
+            numericB: 0,
+            numericC: 0,
+            flagA: false,
+            flagB: false,
+            colorCode: '',
+            refCode: '',
+            details: notes.trim(),
+            entryType: '',
+            calcType: '',
+            calcOn: '',
+            amountEffect: '',
+            position: '',
+            ledgerName: '',
+            parentGroup: '',
+            nature: '',
+            effectIn: '',
+            taxNames: '',
+            expenseNames: '',
+            symbol: '',
+          },
+          'Quick Add Idle Reason',
+          cleanName
+        );
+        onCreated(cleanName, { targetType: 'IDLE_REASON' });
+        onClose();
+        return;
+      }
+
+      if (target.type === 'TRANSPORT') {
+        const cleanName = name.trim();
+        const cleanCode = code.trim().toUpperCase() || `TRN-${101 + configMasters.filter((c) => c.masterType === 'TRANSPORT').length}`;
+        if (!cleanName) {
+          setError('Transport Name is required.');
+          setSaving(false);
+          return;
+        }
+        const dup = configMasters.find((c) => c.masterType === 'TRANSPORT' && c.name.trim().toLowerCase() === cleanName.toLowerCase());
+        if (dup) {
+          onCreated(dup.name, { targetType: 'TRANSPORT' });
+          onClose();
+          return;
+        }
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+          null,
+          {
+            masterType: 'TRANSPORT',
+            code: cleanCode,
+            name: cleanName,
+            subtitle: secondary.trim(),
+            category: 'Transport',
+            status: 'ACTIVE',
+            numericA: 0,
+            numericB: 0,
+            numericC: 0,
+            flagA: false,
+            flagB: false,
+            colorCode: '',
+            refCode: extraA.trim(),
+            details: notes.trim(),
+            entryType: '',
+            calcType: '',
+            calcOn: '',
+            amountEffect: '',
+            position: '',
+            ledgerName: '',
+            parentGroup: '',
+            nature: '',
+            effectIn: '',
+            taxNames: '',
+            expenseNames: '',
+            symbol: '',
+          },
+          'Quick Add Transport',
+          cleanName
+        );
+        onCreated(cleanName, { targetType: 'TRANSPORT' });
+        onClose();
+        return;
+      }
+
       // Cloud Config Masters: UOM, MFG_STATUS, PACKING_TYPE
       const cleanVal = name.trim();
       if (!cleanVal) {
@@ -617,10 +829,27 @@ export const ItemQuickAddModal: React.FC<{
             <SearchableSelect
               label="Parent Category *"
               value={secondary}
-              options={[
-                { value: 'NA', label: 'NA (Root Category)' },
-                ...categories.map((c) => ({ value: c.name, label: c.name, badge: c.code })),
-              ]}
+              options={(() => {
+                const seen = new Set<string>(['na']);
+                const list: { value: string; label: string; badge?: string }[] = [
+                  { value: 'NA', label: 'NA (Root Category)' },
+                ];
+                for (const rootName of ROOT_CATEGORY_NAMES) {
+                  const key = rootName.toLowerCase();
+                  if (!seen.has(key)) {
+                    seen.add(key);
+                    list.push({ value: rootName, label: rootName, badge: 'ROOT' });
+                  }
+                }
+                for (const c of categories) {
+                  const key = c.name.trim().toLowerCase();
+                  if (key && !seen.has(key)) {
+                    seen.add(key);
+                    list.push({ value: c.name, label: c.name, badge: c.code });
+                  }
+                }
+                return list;
+              })()}
               onChange={setSecondary}
               allowCustom
             />
@@ -706,14 +935,20 @@ export const ItemQuickAddModal: React.FC<{
             <SearchableSelect
               label="UOM"
               value={extraB}
-              options={uomOptions.map((u) => ({ value: u, label: u }))}
+              options={uomOptions.map((u) => ({ value: u, label: formatUomLabel(u), keywords: u }))}
               onChange={setExtraB}
               allowCustom
             />
             <SearchableSelect
               label="HSN Code"
               value={extraC}
-              options={hsnList.map((h) => ({ value: h.code, label: h.code, sublabel: h.name, badge: `${h.numericA}%` }))}
+              options={hsnList.map((h) => ({
+                value: h.code,
+                label: h.name ? `${h.code} - ${h.name}` : h.code,
+                sublabel: h.category || 'HSN Master',
+                badge: `${h.numericA}%`,
+                keywords: `${h.code} ${h.name}`,
+              }))}
               onChange={(v) => {
                 setExtraC(v);
                 const m = hsnList.find((h) => h.code.toLowerCase() === v.trim().toLowerCase());
@@ -731,7 +966,7 @@ export const ItemQuickAddModal: React.FC<{
         <div className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2">
-              <Field label="Customer / Company Name *" value={name} onChange={setName} placeholder="Company Name" />
+              <Field label="Party / Company Name *" value={name} onChange={setName} placeholder="Company Name" />
             </div>
             <SelectField
               label="Party Type"
@@ -739,6 +974,9 @@ export const ItemQuickAddModal: React.FC<{
               onChange={setSecondary}
               options={[
                 { value: 'CUSTOMER', label: 'Customer' },
+                { value: 'SUPPLIER', label: 'Supplier' },
+                { value: 'VENDOR', label: 'Vendor (Jobwork)' },
+                { value: 'BOTH', label: 'Both' },
                 { value: 'LEAD', label: 'Lead' },
               ]}
             />
@@ -815,6 +1053,71 @@ export const ItemQuickAddModal: React.FC<{
           )}
         </div>
       )}
+
+      {target.type === 'MACHINE' && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Field label="Machine Code *" value={code} onChange={setCode} mono placeholder="e.g. CNC1" />
+            <div className="sm:col-span-2">
+              <Field label="Machine Name *" value={name} onChange={setName} placeholder="e.g. CNC Turning 01" />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Process Stage" value={secondary} onChange={setSecondary} placeholder="e.g. CNC Turning" />
+            <Field label="Install Date (dd-mm-yyyy)" value={extraA} onChange={setExtraA} mono placeholder="dd-mm-yyyy" />
+          </div>
+          <SelectField
+            label="Preventive Maintenance Required?"
+            value={flagA ? 'Yes' : 'No'}
+            onChange={(v) => setFlagA(v === 'Yes')}
+            options={[
+              { value: 'Yes', label: 'Yes (Auto-include in Maintenance Plan)' },
+              { value: 'No', label: 'No' },
+            ]}
+          />
+          <TextAreaField label="Location / Specs" value={notes} onChange={setNotes} rows={2} />
+        </div>
+      )}
+
+      {target.type === 'IDLE_REASON' && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Field label="Reason Code" value={code} onChange={setCode} mono />
+            <div className="sm:col-span-2">
+              <SelectField
+                label="Breakdown Category"
+                value={secondary}
+                onChange={setSecondary}
+                options={[
+                  { value: 'MECHANICAL', label: 'MECHANICAL' },
+                  { value: 'ELECTRICAL', label: 'ELECTRICAL' },
+                  { value: 'TOOLING', label: 'TOOLING' },
+                  { value: 'POWER', label: 'POWER' },
+                  { value: 'PREVENTIVE', label: 'PREVENTIVE' },
+                ]}
+              />
+            </div>
+          </div>
+          <Field label="Idle / Breakdown Reason *" value={name} onChange={setName} placeholder="e.g. Spindle Vibration / Chuck Jam" />
+          <TextAreaField label="Notes (Optional)" value={notes} onChange={setNotes} rows={2} />
+        </div>
+      )}
+
+      {target.type === 'TRANSPORT' && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Field label="Transport ID / Code" value={code} onChange={setCode} mono placeholder="e.g. TRN-101" />
+            <div className="sm:col-span-2">
+              <Field label="Transporter Name *" value={name} onChange={setName} placeholder="e.g. VRL Logistics / Shree Maruti" />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Contact / Hub City" value={secondary} onChange={setSecondary} placeholder="e.g. Rajkot / Shapar" />
+            <Field label="Transporter GSTIN / ID" value={extraA} onChange={setExtraA} mono placeholder="Optional 15-char ID" />
+          </div>
+          <TextAreaField label="Notes (Optional)" value={notes} onChange={setNotes} rows={2} />
+        </div>
+      )}
     </Modal>
   );
 };
@@ -837,6 +1140,7 @@ export const GroupKitEditorModal: React.FC<{
   const [pickItem, setPickItem] = useState('');
   const [pickQty, setPickQty] = useState('1');
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
+  const [editingItemName, setEditingItemName] = useState('');
   const [editingQty, setEditingQty] = useState('1');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -850,6 +1154,7 @@ export const GroupKitEditorModal: React.FC<{
     if (!groupName) return;
     setError(null);
     setEditingIdx(null);
+    setEditingItemName('');
     setPickItem('');
     setPickQty('1');
     setLines(parseBomLines(groupItem?.bomSummary));
@@ -883,18 +1188,52 @@ export const GroupKitEditorModal: React.FC<{
   };
 
   const commitInlineEdit = (idx: number) => {
+    const cleanName = editingItemName.trim();
     const q = Number(editingQty);
+    if (!cleanName) {
+      setError('Item Name cannot be empty.');
+      return;
+    }
     if (!Number.isFinite(q) || q <= 0) {
       setError('Enter a valid positive quantity.');
       return;
     }
     setError(null);
-    setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, qty: String(q) } : r)));
+    setLines((prev) => prev.map((r, i) => (i === idx ? { itemName: cleanName, qty: String(q) } : r)));
     setEditingIdx(null);
+    setEditingItemName('');
   };
 
   const saveKit = async () => {
     if (saving) return;
+    // Auto-commit active inline edit and pending picked item so nothing is silently lost
+    let finalLines = lines.map((row, idx) => {
+      if (idx === editingIdx) {
+        const cleanEditName = editingItemName.trim() || row.itemName;
+        const editQtyNum = Number(editingQty);
+        return {
+          itemName: cleanEditName,
+          qty: Number.isFinite(editQtyNum) && editQtyNum > 0 ? String(editQtyNum) : row.qty,
+        };
+      }
+      return row;
+    });
+    if (pickItem.trim()) {
+      const pendingName = pickItem.trim();
+      const pendingQtyNum = Number(pickQty);
+      const safeQty = Number.isFinite(pendingQtyNum) && pendingQtyNum > 0 ? String(pendingQtyNum) : '1';
+      const existingIdx = finalLines.findIndex(
+        (r) => r.itemName.toLowerCase() === pendingName.toLowerCase()
+      );
+      if (existingIdx >= 0) {
+        finalLines = finalLines.map((r, i) =>
+          i === existingIdx ? { itemName: pendingName, qty: safeQty } : r
+        );
+      } else {
+        finalLines = [...finalLines, { itemName: pendingName, qty: safeQty }];
+      }
+    }
+
     setSaving(true);
     setError(null);
     try {
@@ -922,7 +1261,7 @@ export const GroupKitEditorModal: React.FC<{
         customerName: '',
         enquiryStatus: 'EXISTING',
         imageThumb: '',
-        bomSummary: serializeBomLines(lines),
+        bomSummary: serializeBomLines(finalLines),
         remark: groupItem?.remark || '',
       };
       await saveRecord(
@@ -932,7 +1271,7 @@ export const GroupKitEditorModal: React.FC<{
         'Product Group Kit',
         payload.itemName
       );
-      notify(`Updated Product Group "${payload.itemName}" (${lines.length} BOM parts)`, 'success');
+      notify(`Updated Product Group "${payload.itemName}" (${finalLines.length} BOM parts)`, 'success');
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save Product Group kit.');
@@ -997,14 +1336,14 @@ export const GroupKitEditorModal: React.FC<{
         </div>
       </div>
 
-      <div className="rounded-md border border-[var(--gvpl-border)] overflow-hidden">
+      <div className="rounded-md border border-[var(--gvpl-border)] overflow-visible">
         <table className="w-full text-xs">
           <thead className="bg-slate-800 text-white">
             <tr>
-              <th className="px-3 py-2 text-left w-10">#</th>
+              <th className="px-3 py-2 text-left w-10 rounded-tl-md">#</th>
               <th className="px-3 py-2 text-left">Item Name</th>
               <th className="px-3 py-2 text-right w-28">Qty.</th>
-              <th className="px-3 py-2 text-center w-24">Action</th>
+              <th className="px-3 py-2 text-center w-24 rounded-tr-md">Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--gvpl-border)]">
@@ -1018,22 +1357,41 @@ export const GroupKitEditorModal: React.FC<{
               lines.map((row, idx) => (
                 <tr key={`${row.itemName}-${idx}`} className="bg-[var(--gvpl-card)]">
                   <td className="px-3 py-2 font-mono">{idx + 1}</td>
-                  <td className="px-3 py-2 font-medium">{row.itemName}</td>
+                  <td className="px-3 py-2 font-medium">
+                    {editingIdx === idx ? (
+                      <SearchableSelect
+                        value={editingItemName}
+                        options={bomSelectableItems.map((it) => ({
+                          value: it.itemName,
+                          label: it.itemName,
+                          sublabel: [it.itemCode, it.materialGrade, it.itemType.replace(/_/g, ' ')].filter(Boolean).join(' • '),
+                          badge: it.uom || 'NOS',
+                        }))}
+                        onChange={setEditingItemName}
+                        placeholder="Select or add sub-item..."
+                        allowCustom
+                        addNewLabel="+ Add Sub-Item"
+                        onAddNew={(q) => onRequestSubItemAdd(q, (created) => setEditingItemName(created))}
+                      />
+                    ) : (
+                      row.itemName
+                    )}
+                  </td>
                   <td className="px-3 py-2 text-right font-mono">
                     {editingIdx === idx ? (
                       <input
                         type="number"
+                        step="any"
                         value={editingQty}
                         onChange={(e) => setEditingQty(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') commitInlineEdit(idx);
                           if (e.key === 'Escape') setEditingIdx(null);
                         }}
-                        autoFocus
-                        className="w-20 px-2 py-1 text-right text-xs rounded border border-[var(--gvpl-accent)] bg-[var(--gvpl-bg)]"
+                        className="w-24 px-2 py-1.5 text-right text-xs rounded border border-[var(--gvpl-accent)] bg-[var(--gvpl-bg)]"
                       />
                     ) : (
-                      row.qty
+                      formatBomQty(row.qty)
                     )}
                   </td>
                   <td className="px-3 py-2 text-center">
@@ -1043,15 +1401,15 @@ export const GroupKitEditorModal: React.FC<{
                           <button
                             type="button"
                             onClick={() => commitInlineEdit(idx)}
-                            className="p-1 rounded bg-emerald-500/15 text-emerald-600"
-                            title="Save Qty"
+                            className="p-1.5 rounded bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
+                            title="Save BOM Row"
                           >
                             <Check className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
                             onClick={() => setEditingIdx(null)}
-                            className="p-1 rounded bg-slate-500/15 text-slate-500"
+                            className="p-1.5 rounded bg-slate-500/15 text-slate-500 hover:bg-slate-500/25"
                             title="Cancel"
                           >
                             <X className="w-3.5 h-3.5" />
@@ -1062,10 +1420,11 @@ export const GroupKitEditorModal: React.FC<{
                           type="button"
                           onClick={() => {
                             setEditingIdx(idx);
+                            setEditingItemName(row.itemName);
                             setEditingQty(row.qty);
                           }}
-                          className="p-1 rounded bg-emerald-500/15 text-emerald-600"
-                          title="Edit Qty"
+                          className="p-1.5 rounded bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                          title="Edit Item & Qty"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
@@ -1076,7 +1435,7 @@ export const GroupKitEditorModal: React.FC<{
                           if (editingIdx === idx) setEditingIdx(null);
                           setLines((prev) => prev.filter((_, i) => i !== idx));
                         }}
-                        className="p-1 rounded bg-rose-500/15 text-rose-600"
+                        className="p-1.5 rounded bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
                         title="Delete BOM Item"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

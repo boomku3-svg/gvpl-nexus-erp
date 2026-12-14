@@ -1,0 +1,1136 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.ChallanBatchRow
+import com.example.data.ConfigMasterRecord
+import com.example.data.DispatchRecord
+import com.example.data.GvplSalesCatalog
+import com.example.data.ItemRecord
+import com.example.data.PackingBatchRow
+import com.example.data.PartyRecord
+import com.example.data.PrcRecord
+import com.example.data.SalesDocRecord
+import com.example.data.SalesLineItem
+import com.example.ui.components.BadgeTone
+import com.example.ui.components.ErpDropdownField
+import com.example.ui.components.ErpFormDialog
+import com.example.ui.components.ErpSearchableDropdownField
+import com.example.ui.components.ErpTextField
+import com.example.ui.components.SearchableOption
+import com.example.ui.components.StatusBadge
+import com.example.ui.icons.GvplIcons
+import com.example.ui.theme.LocalGvplTheme
+import java.util.Locale
+
+@Composable
+fun SalesLineItemEditorDialog(
+    mode: String, // ENQUIRY | QUOTATION | SALES_ORDER | DELIVERY_CHALLAN
+    initial: SalesLineItem?,
+    items: List<ItemRecord>,
+    allConfigs: List<ConfigMasterRecord>,
+    allParties: List<PartyRecord>,
+    onSaveConfig: (ConfigMasterRecord) -> Unit,
+    onSaveItem: (ItemRecord) -> Unit,
+    onSaveParty: (PartyRecord) -> Unit,
+    onSave: (SalesLineItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    var itemId by remember { mutableStateOf(initial?.itemId ?: "") }
+    var itemCode by remember { mutableStateOf(initial?.itemCode ?: "") }
+    var itemName by remember { mutableStateOf(initial?.itemName ?: "") }
+    var partDrgNo by remember { mutableStateOf(initial?.partDrgNo ?: "") }
+    var materialGrade by remember { mutableStateOf(initial?.materialGrade ?: "") }
+    var hsnCode by remember { mutableStateOf(initial?.hsnCode ?: "84818030") }
+    var uom by remember { mutableStateOf(initial?.uom ?: "NOS") }
+    var fgWeightText by remember { mutableStateOf(if ((initial?.fgWeightKg ?: 0.0) > 0.0) initial!!.fgWeightKg.toString() else "") }
+    var annualVolText by remember { mutableStateOf(if ((initial?.annualVol ?: 0.0) > 0.0) initial!!.annualVol.toString() else "0") }
+    var moqText by remember { mutableStateOf((initial?.moqQty ?: initial?.qty ?: 1.0).let { if (it == it.toInt().toDouble()) it.toInt().toString() else it.toString() }) }
+    var qtyText by remember { mutableStateOf((initial?.qty ?: initial?.moqQty ?: 1.0).let { if (it == it.toInt().toDouble()) it.toInt().toString() else it.toString() }) }
+    var priceText by remember { mutableStateOf((initial?.price ?: 0.0).let { if (it == 0.0) "" else it.toString() }) }
+    var toolCostText by remember { mutableStateOf((initial?.toolCost ?: 0.0).let { if (it == 0.0) "0" else it.toString() }) }
+    var discText by remember { mutableStateOf((initial?.discPercent ?: 0.0).let { if (it == 0.0) "0" else it.toString() }) }
+    var gstText by remember { mutableStateOf((initial?.gstPercent ?: 18.0).let { if (it == it.toInt().toDouble()) it.toInt().toString() else it.toString() }) }
+    var revisionNo by remember { mutableStateOf(initial?.revisionNo ?: "") }
+    var drawingReceipt by remember { mutableStateOf(initial?.drawingReceipt ?: "NO") }
+    var deliveryDate by remember { mutableStateOf(initial?.deliveryDate ?: "") }
+    var remark by remember { mutableStateOf(initial?.remark ?: "") }
+    var quickAddTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+
+    val itemOptions = remember(items) {
+        val fg = items.filter { it.itemType == "FINISH_GOODS" }
+        val others = items.filter { it.itemType != "FINISH_GOODS" }
+        (fg + others).map {
+            SearchableOption(
+                value = it.itemName,
+                label = it.itemName,
+                sublabel = "${it.itemCode.ifBlank { it.itemType }} | Grade: ${it.materialGrade.ifBlank { "-" }} | Stock: ${it.stockQty.toInt()} ${it.uom}",
+                badge = "Rs ${it.price.toInt()}"
+            )
+        }
+    }
+
+    val applyMatchedItem: (String) -> Unit = { selectedName ->
+        itemName = selectedName
+        val m = items.firstOrNull { it.itemName.equals(selectedName, true) }
+        if (m != null) {
+            itemId = m.id
+            itemCode = m.itemCode
+            if (partDrgNo.isBlank()) partDrgNo = m.itemCode
+            if (m.materialGrade.isNotBlank()) materialGrade = m.materialGrade
+            if (m.hsnCode.isNotBlank()) hsnCode = m.hsnCode
+            if (m.uom.isNotBlank()) uom = m.uom
+            if (m.weightKg > 0.0 && fgWeightText.isBlank()) fgWeightText = m.weightKg.toString()
+            if (m.price > 0.0 && (priceText.isBlank() || priceText == "0")) priceText = m.price.toString()
+            if (m.gstPercent > 0.0) gstText = if (m.gstPercent == m.gstPercent.toInt().toDouble()) m.gstPercent.toInt().toString() else m.gstPercent.toString()
+        }
+    }
+
+    ErpFormDialog(
+        title = if (initial == null) "Add Item Line" else "Update Item Line",
+        confirmLabel = "Save Item",
+        onDismiss = onDismiss,
+        confirmEnabled = itemName.isNotBlank(),
+        onConfirm = {
+            val qVal = (if (mode == "ENQUIRY") moqText.toDoubleOrNull() else qtyText.toDoubleOrNull()) ?: 1.0
+            onSave(
+                SalesLineItem(
+                    itemId = itemId,
+                    itemCode = itemCode.trim(),
+                    itemName = itemName.trim(),
+                    partDrgNo = partDrgNo.trim(),
+                    materialGrade = materialGrade.trim(),
+                    hsnCode = hsnCode.trim().ifBlank { "84818030" },
+                    uom = uom.trim().ifBlank { "NOS" },
+                    fgWeightKg = fgWeightText.toDoubleOrNull() ?: 0.0,
+                    annualVol = annualVolText.toDoubleOrNull() ?: 0.0,
+                    moqQty = (moqText.toDoubleOrNull() ?: qVal).coerceAtLeast(0.0),
+                    qty = qVal.coerceAtLeast(0.0),
+                    price = (priceText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0),
+                    toolCost = (toolCostText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0),
+                    discPercent = (discText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 100.0),
+                    gstPercent = (gstText.toDoubleOrNull() ?: 18.0).coerceAtLeast(0.0),
+                    revisionNo = revisionNo.trim(),
+                    drawingReceipt = drawingReceipt,
+                    deliveryDate = deliveryDate.trim(),
+                    remark = remark.trim()
+                )
+            )
+            onDismiss()
+        }
+    ) {
+        ErpSearchableDropdownField(
+            label = "Product / Item Name *",
+            selectedValue = itemName,
+            options = itemOptions,
+            onSelect = applyMatchedItem,
+            placeholder = "Search Finish Goods / Valves...",
+            allowCustom = true,
+            addNewLabel = "+ Add New Finish Goods Item",
+            onAddNewWithQuery = { q -> quickAddTarget = QuickAddTarget.SubItem("FINISH_GOODS", q) },
+            testTag = "sales_line_item_picker"
+        )
+        if (mode == "ENQUIRY") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(moqText, { moqText = it; qtyText = it }, "MOQ / Lot Qty *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(annualVolText, { annualVolText = it }, "Annual Vol", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(partDrgNo, { partDrgNo = it }, "Part / Drg No.", modifier = Modifier.weight(1f))
+                ErpTextField(fgWeightText, { fgWeightText = it }, "FG Weight (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(materialGrade, { materialGrade = it }, "Material Grade", modifier = Modifier.weight(1.2f))
+                ErpDropdownField("Drawing Receipt", drawingReceipt, listOf("NO", "YES"), { drawingReceipt = it }, modifier = Modifier.weight(0.8f))
+            }
+        } else if (mode == "DELIVERY_CHALLAN") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(qtyText, { qtyText = it }, "Qty *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(priceText, { priceText = it }, "Price", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(hsnCode, { hsnCode = it }, "HSN / SAC", modifier = Modifier.weight(1f))
+                ErpTextField(uom, { uom = it }, "UOM", modifier = Modifier.weight(0.8f))
+            }
+        } else {
+            // QUOTATION or SALES_ORDER
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(qtyText, { qtyText = it; moqText = it }, "Quantity *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(priceText, { priceText = it }, "Price / Rate *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(discText, { discText = it }, "Disc (%)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.9f))
+                ErpDropdownField(
+                    label = "GST (%)",
+                    selectedValue = if (gstText == "0") "NILL" else "$gstText%",
+                    options = GvplSalesCatalog.GST_RATES.map { r -> if (r == 0.0) "NILL" else if (r == r.toInt().toDouble()) "${r.toInt()}%" else "$r%" },
+                    onSelect = { sel -> gstText = if (sel == "NILL") "0" else sel.removeSuffix("%") },
+                    modifier = Modifier.weight(1.1f)
+                )
+            }
+            if (mode == "QUOTATION") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpTextField(annualVolText, { annualVolText = it }, "Annual Vol", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                    ErpTextField(toolCostText, { toolCostText = it }, "Tool Cost", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpTextField(partDrgNo, { partDrgNo = it }, "Part / Drg No.", modifier = Modifier.weight(1f))
+                    ErpTextField(revisionNo, { revisionNo = it }, "Revision No.", modifier = Modifier.weight(0.8f))
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpTextField(deliveryDate, { deliveryDate = it }, "Delivery Date", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(1.2f))
+                    ErpTextField(revisionNo, { revisionNo = it }, "Rev. No.", modifier = Modifier.weight(0.8f))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(materialGrade, { materialGrade = it }, "Material Grade", modifier = Modifier.weight(1.2f))
+                ErpTextField(hsnCode, { hsnCode = it }, "HSN", modifier = Modifier.weight(0.8f))
+            }
+        }
+        ErpTextField(remark, { remark = it }, "Line Remark", singleLine = false, minLines = 2)
+    }
+
+    quickAddTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = allConfigs,
+            allItems = items,
+            allParties = allParties,
+            onSaveConfig = onSaveConfig,
+            onSaveItem = onSaveItem,
+            onSaveParty = onSaveParty,
+            onCreated = { createdName, _ ->
+                itemName = createdName
+                quickAddTarget = null
+            },
+            onDismiss = { quickAddTarget = null }
+        )
+    }
+}
+
+@Composable
+fun SalesDocumentFormDialog(
+    docType: String, // ENQUIRY | QUOTATION | SALES_ORDER
+    initial: SalesDocRecord?,
+    prefillSource: SalesDocRecord?,
+    allSalesDocs: List<SalesDocRecord>,
+    customers: List<PartyRecord>,
+    items: List<ItemRecord>,
+    allConfigs: List<ConfigMasterRecord>,
+    allParties: List<PartyRecord>,
+    fyShort: String,
+    onSaveConfig: (ConfigMasterRecord) -> Unit,
+    onSaveItem: (ItemRecord) -> Unit,
+    onSaveParty: (PartyRecord) -> Unit,
+    onSave: (SalesDocRecord, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    val prefix = when (docType) {
+        "QUOTATION" -> "SQ"
+        "SALES_ORDER" -> "SO"
+        else -> "SE"
+    }
+    val seedDoc = initial ?: prefillSource
+    var docNo by remember {
+        mutableStateOf(
+            initial?.docNo?.ifBlank { GvplSalesCatalog.nextSalesDocNo(prefix, fyShort, allSalesDocs) }
+                ?: GvplSalesCatalog.nextSalesDocNo(prefix, fyShort, allSalesDocs)
+        )
+    }
+    var docDate by remember { mutableStateOf(initial?.docDate?.ifBlank { GvplSalesCatalog.todayIso() } ?: GvplSalesCatalog.todayIso()) }
+    var revNo by remember { mutableStateOf(initial?.revNo?.ifBlank { "00" } ?: "00") }
+    var customerName by remember { mutableStateOf(seedDoc?.customerName ?: "") }
+    var customerGstin by remember { mutableStateOf(seedDoc?.customerGstin ?: "") }
+    var currency by remember { mutableStateOf(seedDoc?.currency?.ifBlank { "INR" } ?: "INR") }
+    var gstType by remember { mutableStateOf(seedDoc?.gstType?.ifBlank { "LOCAL" } ?: "LOCAL") }
+    var refNo by remember {
+        mutableStateOf(
+            initial?.refNo ?: if (prefillSource != null && docType == "QUOTATION") prefillSource.docNo else ""
+        )
+    }
+    var refDate by remember { mutableStateOf(initial?.refDate?.ifBlank { GvplSalesCatalog.todayIso() } ?: GvplSalesCatalog.todayIso()) }
+    var deliveryDate by remember { mutableStateOf(seedDoc?.deliveryDate ?: "") }
+    var sourceDocId by remember { mutableStateOf(initial?.sourceDocId ?: prefillSource?.id ?: "") }
+    var sourceDocNo by remember { mutableStateOf(initial?.sourceDocNo ?: prefillSource?.docNo ?: "") }
+    var feasibleStatus by remember { mutableStateOf(initial?.feasibleStatus?.ifBlank { "PENDING" } ?: "PENDING") }
+    var lines by remember { mutableStateOf(GvplSalesCatalog.parseSalesLines(seedDoc?.itemsJson)) }
+    var freightText by remember { mutableStateOf((seedDoc?.freightAmount ?: 0.0).let { if (it == 0.0) "0" else it.toString() }) }
+    var packingText by remember { mutableStateOf((seedDoc?.packingAmount ?: 0.0).let { if (it == 0.0) "0" else it.toString() }) }
+    var terms by remember {
+        mutableStateOf(
+            initial?.termsAndConditions?.ifBlank {
+                if (docType == "ENQUIRY") "" else GvplSalesCatalog.DEFAULT_QUOTATION_TERMS
+            } ?: if (docType == "ENQUIRY") "" else (prefillSource?.termsAndConditions?.ifBlank { GvplSalesCatalog.DEFAULT_QUOTATION_TERMS } ?: GvplSalesCatalog.DEFAULT_QUOTATION_TERMS)
+        )
+    }
+    var remark by remember { mutableStateOf(initial?.remark ?: "") }
+
+    var editingLineIndex by remember { mutableStateOf<Int?>(null) }
+    var showLineEditor by remember { mutableStateOf(false) }
+    var showTermsDialog by remember { mutableStateOf(false) }
+    var showQuoteImportPicker by remember { mutableStateOf(false) }
+    var quickAddTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+
+    val customerOptions = remember(customers) {
+        customers.map {
+            SearchableOption(
+                value = it.companyName,
+                label = it.companyName,
+                sublabel = listOfNotNull(it.city.takeIf { c -> c.isNotBlank() }, it.gstin.takeIf { g -> g.isNotBlank() }).joinToString(" | "),
+                badge = it.currency.ifBlank { "INR" }
+            )
+        }
+    }
+
+    val approvedQuotes = remember(allSalesDocs) {
+        allSalesDocs.filter { it.docType == "QUOTATION" && it.status in listOf("APPROVED", "PENDING") }
+    }
+
+    val taxSummary = remember(lines, freightText, packingText, gstType) {
+        GvplSalesCatalog.calculateTaxSummary(
+            lines = lines,
+            freightAmount = freightText.toDoubleOrNull() ?: 0.0,
+            packingAmount = packingText.toDoubleOrNull() ?: 0.0,
+            gstType = gstType
+        )
+    }
+
+    val title = when (docType) {
+        "QUOTATION" -> if (initial == null) "Add Sales Quotation" else "Edit Sales Quotation (${initial.docNo})"
+        "SALES_ORDER" -> if (initial == null) "Add Sales Order" else "Edit Sales Order (${initial.docNo})"
+        else -> if (initial == null) "Add Sales Enquiry" else "Edit Sales Enquiry (${initial.docNo})"
+    }
+
+    ErpFormDialog(
+        title = title,
+        confirmLabel = "Save ${docType.replace('_', ' ')}",
+        onDismiss = onDismiss,
+        confirmEnabled = customerName.isNotBlank() && lines.isNotEmpty(),
+        onConfirm = {
+            val firstDel = deliveryDate.ifBlank { lines.firstOrNull { it.deliveryDate.isNotBlank() }?.deliveryDate ?: "" }
+            val record = (initial ?: SalesDocRecord()).copy(
+                docType = docType,
+                docNo = docNo.trim(),
+                docDate = docDate.trim(),
+                revNo = revNo.trim().ifBlank { "00" },
+                customerName = customerName.trim(),
+                customerGstin = customerGstin.trim(),
+                currency = currency.trim().ifBlank { "INR" },
+                gstType = gstType,
+                refNo = refNo.trim(),
+                refDate = refDate.trim(),
+                deliveryDate = firstDel,
+                sourceDocId = sourceDocId,
+                sourceDocNo = sourceDocNo,
+                feasibleStatus = feasibleStatus,
+                status = initial?.status?.ifBlank { "PENDING" } ?: "PENDING",
+                itemsJson = GvplSalesCatalog.serializeSalesLines(lines),
+                subTotal = taxSummary.subTotal,
+                freightAmount = taxSummary.freightAmount,
+                packingAmount = taxSummary.packingAmount,
+                cgstAmount = taxSummary.cgstAmount,
+                sgstAmount = taxSummary.sgstAmount,
+                igstAmount = taxSummary.igstAmount,
+                roundOffAmount = taxSummary.roundOffAmount,
+                netAmount = taxSummary.netAmount,
+                termsAndConditions = terms.trim(),
+                remark = remark.trim()
+            )
+            val markCompletedId = if (initial == null && sourceDocId.isNotBlank()) sourceDocId else null
+            onSave(record, markCompletedId)
+            onDismiss()
+        }
+    ) {
+        if (docType == "SALES_ORDER" && approvedQuotes.isNotEmpty() && initial == null) {
+            OutlinedButton(
+                onClick = { showQuoteImportPicker = true },
+                modifier = Modifier.fillMaxWidth().testTag("so_import_quotation_btn")
+            ) {
+                Icon(GvplIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                Text(if (sourceDocNo.isBlank()) "+ Import from Sales Quotation" else "Imported from $sourceDocNo (Change)")
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(docNo, { docNo = it }, "$prefix No. *", modifier = Modifier.weight(1f))
+            ErpTextField(docDate, { docDate = it }, "$prefix Date *", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(1f))
+        }
+
+        ErpSearchableDropdownField(
+            label = "Customer Name *",
+            selectedValue = customerName,
+            options = customerOptions,
+            onSelect = { chosen ->
+                customerName = chosen
+                customers.firstOrNull { it.companyName.equals(chosen, true) }?.let { p ->
+                    customerGstin = p.gstin
+                    currency = p.currency.ifBlank { "INR" }
+                    if (p.state.isNotBlank() && !p.state.equals("Gujarat", true)) {
+                        gstType = "INTERSTATE"
+                    }
+                }
+            },
+            placeholder = "Search Customer...",
+            allowCustom = true,
+            addNewLabel = "+ Add New Customer",
+            onAddNewWithQuery = { q -> quickAddTarget = QuickAddTarget.Customer("CUSTOMER", q) },
+            testTag = "sales_customer_picker"
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(currency, { currency = it }, "Currency", modifier = Modifier.weight(0.75f))
+            if (docType != "ENQUIRY") {
+                ErpTextField(customerGstin, { customerGstin = it }, "GST No.", modifier = Modifier.weight(1.25f))
+            } else {
+                ErpDropdownField("Feasible Status", feasibleStatus, GvplSalesCatalog.FEASIBILITY_OPTIONS, { feasibleStatus = it }, modifier = Modifier.weight(1.25f))
+            }
+        }
+
+        if (docType == "SALES_ORDER") {
+            ErpDropdownField(
+                label = "GST Type",
+                selectedValue = GvplSalesCatalog.GST_TYPES.firstOrNull { it.first == gstType }?.second ?: "Local (CGST + SGST)",
+                options = GvplSalesCatalog.GST_TYPES.map { it.second },
+                onSelect = { sel -> gstType = GvplSalesCatalog.GST_TYPES.firstOrNull { it.second == sel }?.first ?: "LOCAL" }
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(refNo, { refNo = it }, "Cust. PO No.", modifier = Modifier.weight(1.1f))
+                ErpTextField(refDate, { refDate = it }, "Cust. PO Date", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(0.9f))
+            }
+            ErpTextField(deliveryDate, { deliveryDate = it }, "Target Delivery Date", placeholder = "yyyy-MM-dd")
+        } else if (docType == "QUOTATION") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(refNo, { refNo = it }, "Your Reference", modifier = Modifier.weight(1.1f))
+                ErpTextField(refDate, { refDate = it }, "Ref. Date", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(0.9f))
+            }
+            ErpDropdownField(
+                label = "GST Type",
+                selectedValue = GvplSalesCatalog.GST_TYPES.firstOrNull { it.first == gstType }?.second ?: "Local (CGST + SGST)",
+                options = GvplSalesCatalog.GST_TYPES.map { it.second },
+                onSelect = { sel -> gstType = GvplSalesCatalog.GST_TYPES.firstOrNull { it.second == sel }?.first ?: "LOCAL" }
+            )
+        } else {
+            ErpTextField(refNo, { refNo = it }, "Reference By", placeholder = "Email / IndiaMART / Direct")
+        }
+
+        HorizontalDivider(color = t.border)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Item Details (${lines.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = t.textPrimary
+            )
+            Button(
+                onClick = { editingLineIndex = null; showLineEditor = true },
+                colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
+                modifier = Modifier.testTag("sales_add_line_btn")
+            ) {
+                Icon(GvplIcons.PlusAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("Add Item")
+            }
+        }
+
+        if (lines.isEmpty()) {
+            Surface(
+                color = t.headerSurface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, t.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "No items added yet. Tap + Add Item to select Finish Goods.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.textMeta,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        } else {
+            lines.forEachIndexed { idx, line ->
+                Surface(
+                    color = t.headerSurface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, t.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${idx + 1}. ${line.itemName}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = t.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val sub = if (docType == "ENQUIRY") {
+                                "MOQ: ${line.moqQty.toInt()} | Annual: ${line.annualVol.toInt()} | Drg: ${line.drawingReceipt} | Grade: ${line.materialGrade.ifBlank { "-" }}"
+                            } else {
+                                "Qty: ${line.qty} ${line.uom} × ${line.price} | GST ${line.gstPercent}% | Amt: ${String.format(Locale.US, "%.2f", line.taxableAmount)}"
+                            }
+                            Text(sub, style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                        }
+                        IconButton(onClick = { editingLineIndex = idx; showLineEditor = true }) {
+                            Icon(GvplIcons.EditPen, contentDescription = "Edit line", tint = t.warningInk, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = { lines = lines.filterIndexed { i, _ -> i != idx } }) {
+                            Icon(GvplIcons.TrashDelete, contentDescription = "Remove line", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (docType != "ENQUIRY") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(freightText, { freightText = it }, "Freight", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(packingText, { packingText = it }, "Packing & Fwd", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            }
+            Surface(
+                color = t.headerSurface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, t.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Sub Total", style = MaterialTheme.typography.labelMedium, color = t.textMeta)
+                        Text(String.format(Locale.US, "%.2f", taxSummary.subTotal), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (gstType == "LOCAL") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("CGST + SGST", style = MaterialTheme.typography.labelMedium, color = t.textMeta)
+                            Text(String.format(Locale.US, "%.2f + %.2f", taxSummary.cgstAmount, taxSummary.sgstAmount), style = MaterialTheme.typography.labelMedium)
+                        }
+                    } else if (gstType == "INTERSTATE") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("IGST", style = MaterialTheme.typography.labelMedium, color = t.textMeta)
+                            Text(String.format(Locale.US, "%.2f", taxSummary.igstAmount), style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    HorizontalDivider(color = t.border)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Net Amount ($currency)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = t.textPrimary)
+                        Text(String.format(Locale.US, "%.2f", taxSummary.netAmount), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                    }
+                }
+            }
+            OutlinedButton(
+                onClick = { showTermsDialog = true },
+                modifier = Modifier.fillMaxWidth().testTag("sales_terms_btn")
+            ) {
+                Icon(GvplIcons.DescriptionDoc, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Edit Terms & Conditions (${terms.lines().count { it.isNotBlank() }} clauses)")
+            }
+        }
+
+        ErpTextField(remark, { remark = it }, "Remark / Note", singleLine = false, minLines = 2)
+    }
+
+    if (showLineEditor) {
+        SalesLineItemEditorDialog(
+            mode = docType,
+            initial = editingLineIndex?.let { lines.getOrNull(it) },
+            items = items,
+            allConfigs = allConfigs,
+            allParties = allParties,
+            onSaveConfig = onSaveConfig,
+            onSaveItem = onSaveItem,
+            onSaveParty = onSaveParty,
+            onSave = { updatedLine ->
+                lines = if (editingLineIndex != null) {
+                    lines.mapIndexed { i, l -> if (i == editingLineIndex) updatedLine else l }
+                } else {
+                    lines + updatedLine
+                }
+            },
+            onDismiss = { showLineEditor = false }
+        )
+    }
+
+    if (showTermsDialog) {
+        ErpFormDialog(
+            title = "Terms & Conditions",
+            confirmLabel = "Save Terms",
+            onDismiss = { showTermsDialog = false },
+            onConfirm = { showTermsDialog = false }
+        ) {
+            ErpTextField(
+                value = terms,
+                onValueChange = { terms = it },
+                label = "Commercial Terms & Clauses",
+                singleLine = false,
+                minLines = 10
+            )
+            OutlinedButton(
+                onClick = { terms = GvplSalesCatalog.DEFAULT_QUOTATION_TERMS },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Reset to Standard GVPL 14-Clause Terms")
+            }
+        }
+    }
+
+    if (showQuoteImportPicker) {
+        ErpFormDialog(
+            title = "Import from Sales Quotation",
+            confirmLabel = "Close",
+            onDismiss = { showQuoteImportPicker = false },
+            onConfirm = { showQuoteImportPicker = false }
+        ) {
+            approvedQuotes.forEach { sq ->
+                Surface(
+                    onClick = {
+                        customerName = sq.customerName
+                        customerGstin = sq.customerGstin
+                        currency = sq.currency.ifBlank { "INR" }
+                        gstType = sq.gstType.ifBlank { "LOCAL" }
+                        sourceDocId = sq.id
+                        sourceDocNo = sq.docNo
+                        lines = GvplSalesCatalog.parseSalesLines(sq.itemsJson)
+                        freightText = sq.freightAmount.toString()
+                        packingText = sq.packingAmount.toString()
+                        if (sq.termsAndConditions.isNotBlank()) terms = sq.termsAndConditions
+                        showQuoteImportPicker = false
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, t.border),
+                    color = t.headerSurface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${sq.docNo} (Rev ${sq.revNo})", fontWeight = FontWeight.Bold, color = t.textPrimary)
+                            StatusBadge(sq.status, if (sq.status == "APPROVED") BadgeTone.SUCCESS else BadgeTone.WARNING)
+                        }
+                        Text("${sq.customerName} | Net: ${sq.currency} ${String.format(Locale.US, "%.2f", sq.netAmount)}", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+                    }
+                }
+            }
+        }
+    }
+
+    quickAddTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = allConfigs,
+            allItems = items,
+            allParties = allParties,
+            onSaveConfig = onSaveConfig,
+            onSaveItem = onSaveItem,
+            onSaveParty = onSaveParty,
+            onCreated = { createdName, _ ->
+                customerName = createdName
+                quickAddTarget = null
+            },
+            onDismiss = { quickAddTarget = null }
+        )
+    }
+}
+
+@Composable
+fun SalesPackingFormDialog(
+    initial: DispatchRecord?,
+    allDispatches: List<DispatchRecord>,
+    items: List<ItemRecord>,
+    prcs: List<PrcRecord>,
+    salesOrders: List<SalesDocRecord>,
+    fyShort: String,
+    onSave: (DispatchRecord) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    var packingNo by remember {
+        mutableStateOf(
+            initial?.dispatchNo?.ifBlank { GvplSalesCatalog.nextDispatchDocNo("PP", fyShort, allDispatches) }
+                ?: GvplSalesCatalog.nextDispatchDocNo("PP", fyShort, allDispatches)
+        )
+    }
+    var packingDate by remember { mutableStateOf(initial?.dispatchDate?.ifBlank { GvplSalesCatalog.todayIso() } ?: GvplSalesCatalog.todayIso()) }
+    var productName by remember { mutableStateOf(initial?.productName ?: "") }
+    var soNo by remember { mutableStateOf(initial?.soNo ?: "") }
+    var customerName by remember { mutableStateOf(initial?.customerName ?: "") }
+    var packingMaterial by remember { mutableStateOf(initial?.packingMaterial?.ifBlank { "18*11*12 inch Box" } ?: "18*11*12 inch Box") }
+    var packingStandard by remember { mutableStateOf(initial?.packingStandard?.ifBlank { "Standard Corrugated Box" } ?: "Standard Corrugated Box") }
+    var qtyPerBoxText by remember { mutableStateOf((initial?.qtyPerBox ?: 20.0).let { if (it <= 0.0) "20" else it.toInt().toString() }) }
+    var totalBoxText by remember { mutableStateOf((initial?.boxCount ?: 1).toString()) }
+    var netWeightText by remember { mutableStateOf((initial?.netWeightKg ?: 0.0).let { if (it == 0.0) "" else it.toString() }) }
+    var batches by remember { mutableStateOf(GvplSalesCatalog.parsePackingBatches(initial?.batchDetailsJson)) }
+    var remark by remember { mutableStateOf(initial?.remark ?: "") }
+
+    val fgOptions = remember(items) {
+        items.filter { it.itemType == "FINISH_GOODS" || it.stockQty > 0.0 }.map {
+            SearchableOption(
+                value = it.itemName,
+                label = it.itemName,
+                sublabel = "Stock: ${it.stockQty.toInt()} ${it.uom} | Packing: ${it.packingType.ifBlank { "Box" }}",
+                badge = it.itemCode
+            )
+        }
+    }
+    val soOptions = remember(salesOrders) {
+        salesOrders.filter { it.docType == "SALES_ORDER" }.map {
+            SearchableOption(it.docNo, "${it.docNo} - ${it.customerName}", it.deliveryDate, it.status)
+        }
+    }
+
+    val qtyPerBox = qtyPerBoxText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val totalBox = totalBoxText.toIntOrNull()?.coerceAtLeast(0) ?: 0
+    val batchTotal = batches.sumOf { it.packingQty }
+    val computedTotalQty = if (batchTotal > 0.0) batchTotal else qtyPerBox * totalBox
+
+    ErpFormDialog(
+        title = if (initial == null) "Add Packing" else "Edit Packing (${initial.dispatchNo})",
+        confirmLabel = "Save Packing",
+        onDismiss = onDismiss,
+        confirmEnabled = productName.isNotBlank() && computedTotalQty > 0.0,
+        onConfirm = {
+            onSave(
+                (initial ?: DispatchRecord()).copy(
+                    recordType = "PACKING",
+                    dispatchNo = packingNo.trim(),
+                    dispatchDate = packingDate.trim(),
+                    productName = productName.trim(),
+                    soNo = soNo.trim(),
+                    customerName = customerName.trim().ifBlank { "FG Store Stock" },
+                    packingMaterial = packingMaterial.trim(),
+                    packingStandard = packingStandard.trim(),
+                    qtyPerBox = qtyPerBox,
+                    boxCount = totalBox.coerceAtLeast(1),
+                    totalQty = computedTotalQty,
+                    netWeightKg = netWeightText.toDoubleOrNull() ?: 0.0,
+                    grossWeightKg = (netWeightText.toDoubleOrNull() ?: 0.0) * 1.05,
+                    batchDetailsJson = GvplSalesCatalog.serializePackingBatches(batches),
+                    status = initial?.status?.ifBlank { "PACKED" } ?: "PACKED",
+                    remark = remark.trim()
+                )
+            )
+            onDismiss()
+        }
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(packingNo, { packingNo = it }, "Packing No. *", modifier = Modifier.weight(1f))
+            ErpTextField(packingDate, { packingDate = it }, "Packing Date *", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(1f))
+        }
+        ErpSearchableDropdownField(
+            label = "Product (Finish Goods) *",
+            selectedValue = productName,
+            options = fgOptions,
+            onSelect = { chosen ->
+                productName = chosen
+                items.firstOrNull { it.itemName.equals(chosen, true) }?.let { item ->
+                    if (item.packingType.isNotBlank()) packingStandard = item.packingType
+                }
+            },
+            placeholder = "Search Finish Goods...",
+            allowCustom = true,
+            testTag = "packing_product_picker"
+        )
+        OutlinedButton(
+            onClick = {
+                val matchedItem = items.firstOrNull { it.itemName.equals(productName.trim(), true) }
+                val prcBatches = prcs.filter { it.productName.equals(productName.trim(), true) && it.completedQty > 0.0 }
+                    .map { PackingBatchRow(batchNo = it.prcNo, currentStock = it.completedQty, packingQty = 0.0) }
+                batches = if (prcBatches.isNotEmpty()) {
+                    prcBatches
+                } else {
+                    listOf(PackingBatchRow(batchNo = "FG-STOCK", currentStock = matchedItem?.stockQty ?: 0.0, packingQty = computedTotalQty))
+                }
+            },
+            enabled = productName.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().testTag("packing_load_batches_btn")
+        ) {
+            Text("Load Batch Stock Detail")
+        }
+        if (batches.isNotEmpty()) {
+            Surface(
+                color = t.headerSurface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, t.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Stock Detail (${batches.size} batches)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    batches.forEachIndexed { idx, row ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(row.batchNo, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                                Text("Stock: ${row.currentStock.toInt()}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                            }
+                            ErpTextField(
+                                value = if (row.packingQty == 0.0) "" else row.packingQty.toInt().toString(),
+                                onValueChange = { v ->
+                                    val q = v.toDoubleOrNull() ?: 0.0
+                                    batches = batches.mapIndexed { i, b -> if (i == idx) b.copy(packingQty = q) else b }
+                                    val sum = batches.sumOf { it.packingQty }
+                                    if (qtyPerBox > 0.0 && sum > 0.0) {
+                                        totalBoxText = kotlin.math.ceil(sum / qtyPerBox).toInt().toString()
+                                    }
+                                },
+                                label = "Pack Qty",
+                                keyboardType = KeyboardType.Decimal,
+                                modifier = Modifier.weight(0.8f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(qtyPerBoxText, { qtyPerBoxText = it }, "Qty Per Box *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            ErpTextField(totalBoxText, { totalBoxText = it }, "Total Box *", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+        }
+        Surface(
+            color = t.headerSurface,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, t.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Total Qty (Nos)", fontWeight = FontWeight.Bold, color = t.textPrimary)
+                Text("${computedTotalQty.toInt()} NOS", fontWeight = FontWeight.Bold, color = t.accentPrimary)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(packingMaterial, { packingMaterial = it }, "Packing Material", modifier = Modifier.weight(1.1f))
+            ErpTextField(netWeightText, { netWeightText = it }, "Packing Wt (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.9f))
+        }
+        ErpSearchableDropdownField(
+            label = "Link Sales Order (Optional)",
+            selectedValue = soNo,
+            options = soOptions,
+            onSelect = { chosen ->
+                soNo = chosen
+                salesOrders.firstOrNull { it.docNo.equals(chosen, true) }?.let { so ->
+                    customerName = so.customerName
+                }
+            },
+            allowCustom = true,
+            testTag = "packing_so_picker"
+        )
+        ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
+    }
+}
+
+@Composable
+fun DeliveryChallanFormDialog(
+    initial: DispatchRecord?,
+    allDispatches: List<DispatchRecord>,
+    salesOrders: List<SalesDocRecord>,
+    customers: List<PartyRecord>,
+    items: List<ItemRecord>,
+    allConfigs: List<ConfigMasterRecord>,
+    allParties: List<PartyRecord>,
+    fyShort: String,
+    onSaveConfig: (ConfigMasterRecord) -> Unit,
+    onSaveItem: (ItemRecord) -> Unit,
+    onSaveParty: (PartyRecord) -> Unit,
+    onSave: (DispatchRecord) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    var dcNo by remember {
+        mutableStateOf(
+            initial?.dispatchNo?.ifBlank { GvplSalesCatalog.nextDispatchDocNo("DC", fyShort, allDispatches) }
+                ?: GvplSalesCatalog.nextDispatchDocNo("DC", fyShort, allDispatches)
+        )
+    }
+    var dcDate by remember { mutableStateOf(initial?.dispatchDate?.ifBlank { GvplSalesCatalog.todayIso() } ?: GvplSalesCatalog.todayIso()) }
+    var customerName by remember { mutableStateOf(initial?.customerName ?: "") }
+    var customerGstin by remember { mutableStateOf(initial?.customerGstin ?: "") }
+    var soNo by remember { mutableStateOf(initial?.soNo ?: "") }
+    var poNo by remember { mutableStateOf(initial?.poNo ?: "") }
+    var poDate by remember { mutableStateOf(initial?.poDate ?: GvplSalesCatalog.todayIso()) }
+    var transportName by remember { mutableStateOf(initial?.transportName ?: "") }
+    var vehicleNo by remember { mutableStateOf(initial?.vehicleNo ?: "") }
+    var shipTo by remember { mutableStateOf(initial?.shipTo ?: "") }
+    var boxCountText by remember { mutableStateOf((initial?.boxCount ?: 1).toString()) }
+    var lines by remember { mutableStateOf(GvplSalesCatalog.parseSalesLines(initial?.itemsJson)) }
+    var batchRows by remember { mutableStateOf(GvplSalesCatalog.parseChallanBatches(initial?.batchDetailsJson)) }
+    var remark by remember { mutableStateOf(initial?.remark ?: "") }
+
+    var editingLineIndex by remember { mutableStateOf<Int?>(null) }
+    var showLineEditor by remember { mutableStateOf(false) }
+    var showSoImportPicker by remember { mutableStateOf(false) }
+    var quickAddTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+
+    val customerOptions = remember(customers) {
+        customers.map {
+            SearchableOption(it.companyName, it.companyName, "${it.city} | ${it.gstin}", it.currency)
+        }
+    }
+    val transportOptions = remember(allConfigs) {
+        val fromMaster = allConfigs.filter { it.masterType == "TRANSPORT" }.map {
+            SearchableOption(it.name, it.name, it.subtitle.ifBlank { it.details }, it.code)
+        }
+        val defaults = listOf("CHAUDHARY PARCEL", "VRL LOGISTICS", "TCI EXPRESS")
+            .filter { def -> fromMaster.none { it.value.equals(def, true) } }
+            .map { SearchableOption(it, it, "Standard Transport") }
+        fromMaster + defaults
+    }
+    val openOrders = remember(salesOrders) {
+        salesOrders.filter { it.docType == "SALES_ORDER" && it.status in listOf("APPROVED", "PENDING") }
+    }
+
+    ErpFormDialog(
+        title = if (initial == null) "Add Delivery Challan" else "Edit Delivery Challan (${initial.dispatchNo})",
+        confirmLabel = "Save Delivery Challan",
+        onDismiss = onDismiss,
+        confirmEnabled = customerName.isNotBlank() && lines.isNotEmpty(),
+        onConfirm = {
+            val totalQty = lines.sumOf { it.qty }
+            onSave(
+                (initial ?: DispatchRecord()).copy(
+                    recordType = "DELIVERY_CHALLAN",
+                    dispatchNo = dcNo.trim(),
+                    dispatchDate = dcDate.trim(),
+                    customerName = customerName.trim(),
+                    customerGstin = customerGstin.trim(),
+                    soNo = soNo.trim(),
+                    poNo = poNo.trim(),
+                    poDate = poDate.trim(),
+                    transportName = transportName.trim(),
+                    vehicleNo = vehicleNo.trim(),
+                    shipTo = shipTo.trim(),
+                    productName = lines.firstOrNull()?.itemName ?: "",
+                    boxCount = (boxCountText.toIntOrNull() ?: 1).coerceAtLeast(1),
+                    totalQty = totalQty,
+                    itemsJson = GvplSalesCatalog.serializeSalesLines(lines),
+                    batchDetailsJson = GvplSalesCatalog.serializeChallanBatches(batchRows),
+                    status = initial?.status?.ifBlank { "DISPATCHED" } ?: "DISPATCHED",
+                    remark = remark.trim()
+                )
+            )
+            onDismiss()
+        }
+    ) {
+        if (openOrders.isNotEmpty() && initial == null) {
+            OutlinedButton(
+                onClick = { showSoImportPicker = true },
+                modifier = Modifier.fillMaxWidth().testTag("dc_import_so_btn")
+            ) {
+                Icon(GvplIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                Text(if (soNo.isBlank()) "+ Import from Sales Order" else "Linked to $soNo (Change)")
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(dcNo, { dcNo = it }, "DC No. *", modifier = Modifier.weight(1f))
+            ErpTextField(dcDate, { dcDate = it }, "DC Date *", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(1f))
+        }
+        ErpSearchableDropdownField(
+            label = "Customer Name *",
+            selectedValue = customerName,
+            options = customerOptions,
+            onSelect = { chosen ->
+                customerName = chosen
+                customers.firstOrNull { it.companyName.equals(chosen, true) }?.let { p ->
+                    customerGstin = p.gstin
+                    if (shipTo.isBlank()) shipTo = listOfNotNull(p.address.takeIf { it.isNotBlank() }, p.city.takeIf { it.isNotBlank() }, p.state.takeIf { it.isNotBlank() }).joinToString(", ")
+                }
+            },
+            allowCustom = true,
+            addNewLabel = "+ Add New Customer",
+            onAddNewWithQuery = { q -> quickAddTarget = QuickAddTarget.Customer("CUSTOMER", q) },
+            testTag = "dc_customer_picker"
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(customerGstin, { customerGstin = it }, "GST No.", modifier = Modifier.weight(1.1f))
+            ErpTextField(soNo, { soNo = it }, "SO Ref.", modifier = Modifier.weight(0.9f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(poNo, { poNo = it }, "PO No.", modifier = Modifier.weight(1.1f))
+            ErpTextField(poDate, { poDate = it }, "PO Date", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(0.9f))
+        }
+        ErpSearchableDropdownField(
+            label = "Transport Name",
+            selectedValue = transportName,
+            options = transportOptions,
+            onSelect = { transportName = it },
+            allowCustom = true,
+            addNewLabel = "+ Add New Transport",
+            onAddNewWithQuery = { q -> quickAddTarget = QuickAddTarget.Transport(q) },
+            testTag = "dc_transport_picker"
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(vehicleNo, { vehicleNo = it }, "Vehicle / LR No.", modifier = Modifier.weight(1.2f))
+            ErpTextField(boxCountText, { boxCountText = it }, "Total Boxes", keyboardType = KeyboardType.Number, modifier = Modifier.weight(0.8f))
+        }
+        ErpTextField(shipTo, { shipTo = it }, "Ship To Address", singleLine = false, minLines = 2)
+
+        HorizontalDivider(color = t.border)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Challan Items (${lines.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Button(
+                onClick = { editingLineIndex = null; showLineEditor = true },
+                colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
+                modifier = Modifier.testTag("dc_add_item_btn")
+            ) {
+                Icon(GvplIcons.PlusAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("Add Item")
+            }
+        }
+        lines.forEachIndexed { idx, line ->
+            Surface(
+                color = t.headerSurface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, t.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${idx + 1}. ${line.itemName}", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                        Text("Qty: ${line.qty} ${line.uom} | HSN: ${line.hsnCode}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                    }
+                    IconButton(onClick = { editingLineIndex = idx; showLineEditor = true }) {
+                        Icon(GvplIcons.EditPen, contentDescription = "Edit line", tint = t.warningInk, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = { lines = lines.filterIndexed { i, _ -> i != idx } }) {
+                        Icon(GvplIcons.TrashDelete, contentDescription = "Remove line", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+        ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
+    }
+
+    if (showLineEditor) {
+        SalesLineItemEditorDialog(
+            mode = "DELIVERY_CHALLAN",
+            initial = editingLineIndex?.let { lines.getOrNull(it) },
+            items = items,
+            allConfigs = allConfigs,
+            allParties = allParties,
+            onSaveConfig = onSaveConfig,
+            onSaveItem = onSaveItem,
+            onSaveParty = onSaveParty,
+            onSave = { updatedLine ->
+                lines = if (editingLineIndex != null) {
+                    lines.mapIndexed { i, l -> if (i == editingLineIndex) updatedLine else l }
+                } else {
+                    lines + updatedLine
+                }
+                val matchPacking = allDispatches.filter {
+                    GvplSalesCatalog.effectiveDispatchType(it) == "PACKING" &&
+                        it.productName.equals(updatedLine.itemName, true)
+                }
+                if (matchPacking.isNotEmpty() && batchRows.isEmpty()) {
+                    batchRows = matchPacking.map {
+                        ChallanBatchRow("FG Packing", it.dispatchNo, it.totalQty, it.boxCount.toDouble())
+                    }
+                }
+            },
+            onDismiss = { showLineEditor = false }
+        )
+    }
+
+    if (showSoImportPicker) {
+        ErpFormDialog(
+            title = "Import from Sales Order",
+            confirmLabel = "Close",
+            onDismiss = { showSoImportPicker = false },
+            onConfirm = { showSoImportPicker = false }
+        ) {
+            openOrders.forEach { so ->
+                Surface(
+                    onClick = {
+                        soNo = so.docNo
+                        customerName = so.customerName
+                        customerGstin = so.customerGstin
+                        poNo = so.refNo
+                        poDate = so.refDate
+                        lines = GvplSalesCatalog.parseSalesLines(so.itemsJson)
+                        customers.firstOrNull { it.companyName.equals(so.customerName, true) }?.let { p ->
+                            if (shipTo.isBlank()) shipTo = listOfNotNull(p.address.takeIf { it.isNotBlank() }, p.city.takeIf { it.isNotBlank() }).joinToString(", ")
+                        }
+                        showSoImportPicker = false
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, t.border),
+                    color = t.headerSurface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(10.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(so.docNo, fontWeight = FontWeight.Bold)
+                            StatusBadge(so.status, if (so.status == "APPROVED") BadgeTone.SUCCESS else BadgeTone.WARNING)
+                        }
+                        Text("${so.customerName} | PO: ${so.refNo.ifBlank { "-" }} | Net: ${so.currency} ${String.format(Locale.US, "%.2f", so.netAmount)}", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+                    }
+                }
+            }
+        }
+    }
+
+    quickAddTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = allConfigs,
+            allItems = items,
+            allParties = allParties,
+            onSaveConfig = onSaveConfig,
+            onSaveItem = onSaveItem,
+            onSaveParty = onSaveParty,
+            onCreated = { createdName, _ ->
+                when (target) {
+                    is QuickAddTarget.Transport -> transportName = createdName
+                    else -> customerName = createdName
+                }
+                quickAddTarget = null
+            },
+            onDismiss = { quickAddTarget = null }
+        )
+    }
+}

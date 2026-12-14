@@ -244,6 +244,7 @@ export const AiCopilotView: React.FC = () => {
     processLogs,
     outsourceChallans,
     qcRecords,
+    salesDocs,
     dispatchRecords,
     shiftAttendance,
     machineDowntime,
@@ -320,6 +321,16 @@ export const AiCopilotView: React.FC = () => {
       setDestination('QUALITY_NDT');
       return;
     }
+    if (act.type === 'OPEN_MAINTENANCE') {
+      setAgentDraftAction({ type: 'OPEN_MAINTENANCE', payload: act.payload || {} });
+      setDestination('MAINTENANCE');
+      return;
+    }
+    if (act.type === 'OPEN_SALES') {
+      setAgentDraftAction({ type: 'OPEN_SALES', payload: act.payload || {} });
+      setDestination('SALES');
+      return;
+    }
     if (act.destination) {
       setDestination(act.destination);
       if (act.destination === 'ITEM_MASTER' && act.subSection) setItemSubSection(act.subSection as never);
@@ -354,6 +365,7 @@ export const AiCopilotView: React.FC = () => {
           processLogs,
           outsourceChallans,
           qcRecords,
+          salesDocs,
           dispatchRecords,
           shiftAttendance,
           machineDowntime,

@@ -1,0 +1,1017 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.FinancialYearHelper
+import com.example.data.GvplQualityCatalog
+import com.example.data.OutsourceChallanRecord
+import com.example.data.PrcRecord
+import com.example.data.QcRecord
+import com.example.data.QualitySection
+import com.example.data.StoreTxnRecord
+import com.example.services.PrintAndExportService
+import com.example.ui.components.BadgeTone
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErpFormatters
+import com.example.ui.components.FilterChipStrip
+import com.example.ui.components.GvplCard
+import com.example.ui.components.KeyValueLine
+import com.example.ui.components.MetricPill
+import com.example.ui.components.SectionToolbar
+import com.example.ui.components.StatusBadge
+import com.example.ui.icons.GvplIcons
+import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.MonoCodeStyle
+import com.example.viewmodel.ErpViewModel
+
+@Composable
+fun QualitySuiteScreen(viewModel: ErpViewModel) {
+    val t = LocalGvplTheme.current
+    val context = LocalContext.current
+    val allQc by viewModel.allQcRecords.collectAsStateWithLifecycle()
+    val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
+    val prcs by viewModel.allPrcs.collectAsStateWithLifecycle()
+    val processLogs by viewModel.processLogs.collectAsStateWithLifecycle()
+    val outsourceChallans by viewModel.outsourceChallans.collectAsStateWithLifecycle()
+    val itemsList by viewModel.items.collectAsStateWithLifecycle()
+    val parties by viewModel.parties.collectAsStateWithLifecycle()
+    val employees by viewModel.employees.collectAsStateWithLifecycle()
+    val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
+    val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val company by viewModel.companyInfo.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
+
+    val canWrite = remember(session) { viewModel.canCurrentUserWrite("Quality & NDT") }
+    val canModify = remember(session) { viewModel.canCurrentUserModify("Quality & NDT") }
+    val canDelete = remember(session) { viewModel.canCurrentUserDelete("Quality & NDT") }
+    val inspectorName = session.member?.displayName?.ifBlank { "QA Engineer" } ?: "QA Engineer"
+
+    var activeSection by remember { mutableStateOf(QualitySection.INWARD_QC) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    // Sub-tabs
+    var inwardTab by remember { mutableStateOf("PENDING") } // PENDING | DONE | TP_QC
+    var rejSource by remember { mutableStateOf("MANUFACTURING") } // MANUFACTURING | GRN | MANUAL
+    var rejTab by remember { mutableStateOf("PENDING") } // PENDING | REVIEWED
+    var sarIprTab by remember { mutableStateOf("RUNNING") } // RUNNING | FILLED
+    var sarIprTypeFilter by remember { mutableStateOf("ALL") } // ALL | IPR | SAR
+    var vendorTab by remember { mutableStateOf("PENDING") } // PENDING | COMPLETED
+    var pdiTab by remember { mutableStateOf("PENDING") } // PENDING | DONE
+    var finalTab by remember { mutableStateOf("INWARD") } // INWARD | INPROGRESS | COMPLETED
+    var gaugeTab by remember { mutableStateOf("IN_STOCK") }
+    var challanTab by remember { mutableStateOf("PENDING") } // PENDING | COMPLETED
+
+    // Dialog states
+    var inspectingGrn by remember { mutableStateOf<StoreTxnRecord?>(null) }
+    var showAddTpQc by remember { mutableStateOf(false) }
+    var reviewingRej by remember { mutableStateOf<Triple<String, String, Triple<String, String, Double>>?>(null) }
+    var sarIprDraft by remember { mutableStateOf<Pair<String, PrcRecord>?>(null) }
+    var inspectingVendorChallan by remember { mutableStateOf<OutsourceChallanRecord?>(null) }
+    var inspectingPdiPrc by remember { mutableStateOf<PrcRecord?>(null) }
+    var addingFinalLot by remember { mutableStateOf<Pair<PrcRecord, Double>?>(null) }
+    var completingFinalLot by remember { mutableStateOf<QcRecord?>(null) }
+    var showGaugeForm by remember { mutableStateOf(false) }
+    var editingGauge by remember { mutableStateOf<QcRecord?>(null) }
+    var dispatchingGauge by remember { mutableStateOf<QcRecord?>(null) }
+    var completingChallan by remember { mutableStateOf<QcRecord?>(null) }
+
+    LaunchedEffect(agentDraftAction) {
+        if (agentDraftAction?.type.equals("OPEN_QC", ignoreCase = true)) {
+            activeSection = QualitySection.HYDRO_NDT
+        }
+    }
+
+    val machines = remember(configMasters) { configMasters.filter { it.masterType == "MACHINE" } }
+    val gaugeMasters = remember(configMasters) { configMasters.filter { it.masterType == "GAUGE" } }
+
+    // Cross-module live derived datasets
+    val grns = remember(storeTxns) { storeTxns.filter { it.txnType == "GRN" } }
+    val pendingInwardGrns = remember(grns) { grns.filter { !it.status.equals("COMPLETED", true) && !it.status.equals("QC_DONE", true) } }
+    val doneInwardGrns = remember(grns) { grns.filter { it.status.equals("COMPLETED", true) || it.status.equals("QC_DONE", true) } }
+    val tpQcRecords = remember(allQc) { allQc.filter { GvplQualityCatalog.effectiveModule(it) == "TP_QC" } }
+
+    val reviewedRejs = remember(allQc) { allQc.filter { GvplQualityCatalog.effectiveModule(it) == "REJECTION_REVIEW" } }
+    val mfgPendingRejs = remember(processLogs, reviewedRejs) {
+        processLogs.filter { it.rejectedQty > 0.0 }.mapNotNull { log ->
+            val reviewed = reviewedRejs.filter {
+                val det = GvplQualityCatalog.parseDetails(it.detailsJson)
+                det.sourceType == "MANUFACTURING" && it.refDocNo.equals(log.prcNo, true) && it.productName.equals(log.productName, true)
+            }.sumOf { it.inspectedQty }
+            val pend = (log.rejectedQty - reviewed).coerceAtLeast(0.0)
+            if (pend > 0.0) Pair(log, pend) else null
+        }
+    }
+    val grnPendingRejs = remember(grns, reviewedRejs) {
+        grns.filter { it.rejectedQty > 0.0 }.mapNotNull { g ->
+            val reviewed = reviewedRejs.filter {
+                val det = GvplQualityCatalog.parseDetails(it.detailsJson)
+                det.sourceType == "GRN" && it.refDocNo.equals(g.docNo, true)
+            }.sumOf { it.inspectedQty }
+            val pend = (g.rejectedQty - reviewed).coerceAtLeast(0.0)
+            if (pend > 0.0) Pair(g, pend) else null
+        }
+    }
+
+    val runningPrcs = remember(prcs) {
+        prcs.filter { !it.status.equals("COMPLETED", true) && !it.status.equals("SHORT_CLOSED", true) }
+    }
+    val sarIprReports = remember(allQc) {
+        allQc.filter { val m = GvplQualityCatalog.effectiveModule(it); m == "SAR" || m == "IPR" }
+    }
+
+    val vendorQcReports = remember(allQc) { allQc.filter { GvplQualityCatalog.effectiveModule(it) == "VENDOR_INSPECTION" } }
+    val pendingVendorChallans = remember(outsourceChallans, vendorQcReports) {
+        val doneNos = vendorQcReports.map { it.refDocNo.lowercase() }.toSet()
+        outsourceChallans.filter { it.challanNo.lowercase() !in doneNos }
+    }
+
+    val pdiReports = remember(allQc) { allQc.filter { GvplQualityCatalog.effectiveModule(it) == "PDI" } }
+    val pdiEligiblePrcs = remember(prcs) { prcs.filter { it.soNo.isNotBlank() || it.customerName.isNotBlank() } }
+    val pendingPdiPrcs = remember(pdiEligiblePrcs, pdiReports) {
+        val doneRefs = pdiReports.map { it.refDocNo.lowercase() }.toSet()
+        pdiEligiblePrcs.filter { (it.soNo.ifBlank { it.prcNo }).lowercase() !in doneRefs }
+    }
+
+    val finalLots = remember(allQc) {
+        allQc.filter { GvplQualityCatalog.effectiveModule(it) == "FINAL_INSPECTION" || (it.qcModule == "FINAL_INSPECTION") }
+    }
+    val finalInwardRows = remember(prcs, finalLots) {
+        prcs.mapNotNull { p ->
+            val moved = if (p.pendingQcQty > 0.0) p.pendingQcQty else (p.qty - p.completedQty).coerceAtLeast(0.0)
+            val accepted = finalLots.filter { it.prcNo.equals(p.prcNo, true) && it.subStatus == "COMPLETED" }.sumOf { it.acceptedQty }
+            val inProg = finalLots.filter { it.prcNo.equals(p.prcNo, true) && it.subStatus == "INPROGRESS" }.sumOf { it.inspectedQty }
+            val pend = (moved - accepted - inProg).coerceAtLeast(0.0)
+            if (pend > 0.0 || moved > 0.0) Triple(p, moved, pend) else null
+        }
+    }
+
+    val gaugeStockRecords = remember(allQc) { allQc.filter { GvplQualityCatalog.effectiveModule(it) == "GAUGE_STOCK" } }
+    val qcChallans = remember(allQc) { allQc.filter { GvplQualityCatalog.effectiveModule(it) == "QC_CHALLAN" } }
+
+    Column(modifier = Modifier.fillMaxSize().background(t.pageBackground)) {
+        // 9-Module Quality Navigation Strip
+        Surface(color = t.cardSurface, border = BorderStroke(1.dp, t.border), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                FilterChipStrip(
+                    options = QualitySection.entries.map { sec ->
+                        val count = when (sec) {
+                            QualitySection.INWARD_QC -> pendingInwardGrns.size
+                            QualitySection.REJECTION_REVIEW -> mfgPendingRejs.size + grnPendingRejs.size
+                            QualitySection.SAR_IPR -> runningPrcs.size
+                            QualitySection.VENDOR_INSPECTION -> pendingVendorChallans.size
+                            QualitySection.PDI -> pendingPdiPrcs.size
+                            QualitySection.FINAL_INSPECTION -> finalInwardRows.count { it.third > 0.0 }
+                            QualitySection.GAUGES_STOCK -> gaugeStockRecords.size
+                            QualitySection.QC_CHALLAN -> qcChallans.count { it.subStatus != "COMPLETED" }
+                            QualitySection.HYDRO_NDT -> allQc.count { GvplQualityCatalog.effectiveModule(it) == "HYDRO_NDT" }
+                        }
+                        sec.key to "${sec.shortLabel} ($count)"
+                    },
+                    selectedKey = activeSection.key,
+                    onSelect = { key ->
+                        QualitySection.entries.firstOrNull { it.key == key }?.let { activeSection = it }
+                        searchQuery = ""
+                    },
+                    testTagPrefix = "quality_sec"
+                )
+            }
+        }
+
+        if (activeSection == QualitySection.HYDRO_NDT) {
+            HydroNdtSubScreen(viewModel)
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                when (activeSection) {
+                    QualitySection.INWARD_QC -> {
+                        item {
+                            FilterChipStrip(
+                                options = listOf(
+                                    "PENDING" to "Pending Inward (${pendingInwardGrns.size})",
+                                    "DONE" to "Inward Done (${doneInwardGrns.size})",
+                                    "TP_QC" to "Pending T.P. QC (${tpQcRecords.size})"
+                                ),
+                                selectedKey = inwardTab,
+                                onSelect = { inwardTab = it },
+                                testTagPrefix = "inward_qc_tab"
+                            )
+                        }
+                        item {
+                            SectionToolbar(
+                                title = "Inward QC",
+                                subtitle = "Connected live to Store Gate Inward (GRN) & Purchase Orders",
+                                searchQuery = searchQuery,
+                                onSearchChange = { searchQuery = it },
+                                addButtonLabel = if (canWrite && inwardTab == "TP_QC") "Add T.P. QC" else null,
+                                onAddClick = if (canWrite && inwardTab == "TP_QC") ({ showAddTpQc = true }) else null,
+                                testTagPrefix = "inward_qc"
+                            )
+                        }
+                        if (inwardTab == "TP_QC") {
+                            val list = tpQcRecords.filter {
+                                searchQuery.isBlank() || it.reportNo.contains(searchQuery, true) || it.productName.contains(searchQuery, true) || it.partyName.contains(searchQuery, true)
+                            }
+                            if (list.isEmpty()) {
+                                item { EmptyStateCard("No Pending T.P. QC records", "Create a third-party inspection challan for external lab testing (PMI, RT, UT, IBR witness).", if (canWrite) "Add T.P. QC" else null, if (canWrite) ({ showAddTpQc = true }) else null) }
+                            } else {
+                                items(list, key = { it.id }) { rec ->
+                                    val d = GvplQualityCatalog.parseDetails(rec.detailsJson)
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(rec.reportNo, style = MonoCodeStyle, color = t.accentPrimary)
+                                                    StatusBadge(rec.subStatus.ifBlank { "PENDING" })
+                                                }
+                                                Text(rec.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("Agency: ${rec.partyName} | Test: ${d.testType.ifBlank { rec.testMethod }}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            Row {
+                                                IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${rec.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, rec)) }) {
+                                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print T.P. QC", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                                }
+                                                if (canModify && rec.subStatus != "COMPLETED") {
+                                                    OutlinedButton(onClick = { viewModel.saveQcRecord(rec.copy(subStatus = "COMPLETED", result = "PASS")) }) {
+                                                        Text("Pass")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        KeyValueLine("Sample Qty / Batch", "${ErpFormatters.qty(rec.samplingQty)} | Batch: ${rec.batchNo.ifBlank { "-" }}")
+                                    }
+                                }
+                            }
+                        } else {
+                            val pool = if (inwardTab == "PENDING") pendingInwardGrns else doneInwardGrns
+                            val filtered = pool.filter {
+                                searchQuery.isBlank() || it.docNo.contains(searchQuery, true) || it.itemName.contains(searchQuery, true) || it.partyName.contains(searchQuery, true) || it.poNo.contains(searchQuery, true)
+                            }
+                            if (filtered.isEmpty()) {
+                                item { EmptyStateCard("No ${if (inwardTab == "PENDING") "Pending Inward" else "Inward Done"} GRNs", "Incoming GRNs logged in Store -> Gate Inward appear here automatically for Quality check.") }
+                            } else {
+                                items(filtered, key = { it.id }) { grn ->
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(grn.docNo, style = MonoCodeStyle, color = t.accentPrimary)
+                                                    StatusBadge(grn.grnType.ifBlank { "Purchase" }, BadgeTone.INFO)
+                                                    StatusBadge(if (inwardTab == "PENDING") "PENDING" else "DONE")
+                                                }
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(grn.itemName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("${grn.partyName} • Date: ${grn.txnDate} • Loc: ${grn.rack.ifBlank { grn.location }}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                IconButton(onClick = {
+                                                    val party = parties.firstOrNull { it.companyName.equals(grn.partyName, true) }
+                                                    PrintAndExportService.printHtmlDocument(context, "GVPL_${grn.docNo}", PrintAndExportService.buildOfficialGrnHtml(company, grn, party))
+                                                }) {
+                                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print Gate Receipt Note", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                                }
+                                                if (canWrite && inwardTab == "PENDING") {
+                                                    Button(onClick = { inspectingGrn = grn }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                                                        Text("Inspect")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            MetricPill("Receive", "${ErpFormatters.qty(grn.qty)} ${grn.uom}", t.textPrimary, Modifier.weight(1f))
+                                            MetricPill("Ok Qty", ErpFormatters.qty(grn.acceptedQty), t.successInk, Modifier.weight(1f))
+                                            MetricPill("Reject", ErpFormatters.qty(grn.rejectedQty), if (grn.rejectedQty > 0) t.dangerInk else t.textMeta, Modifier.weight(1f))
+                                        }
+                                        KeyValueLine("PO / Batch / Rate", "${grn.poNo.ifBlank { "-" }} | ${grn.heatBatchNo.ifBlank { "-" }} | Rs ${ErpFormatters.qty(grn.price)}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    QualitySection.REJECTION_REVIEW -> {
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(
+                                    Triple("MANUFACTURING", "Manufacturing", mfgPendingRejs.size),
+                                    Triple("GRN", "GRN", grnPendingRejs.size),
+                                    Triple("MANUAL", "Manual", reviewedRejs.count { GvplQualityCatalog.parseDetails(it.detailsJson).sourceType == "MANUAL" })
+                                ).forEach { (key, title, cnt) ->
+                                    val selected = rejSource == key
+                                    Surface(
+                                        onClick = { rejSource = key },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (selected) t.accentContainer else t.cardSurface,
+                                        border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.textPrimary)
+                                            Text("$cnt", style = MaterialTheme.typography.titleMedium, color = if (selected) t.accentPrimary else t.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            FilterChipStrip(
+                                options = listOf("PENDING" to "Pending Review", "REVIEWED" to "Reviewed"),
+                                selectedKey = rejTab,
+                                onSelect = { rejTab = it },
+                                testTagPrefix = "rej_tab"
+                            )
+                        }
+                        item {
+                            SectionToolbar(
+                                title = "Rejection Review — $rejSource",
+                                subtitle = "Disposition pending rejections into Rework, Scrap, Deviation, or Vendor Return",
+                                searchQuery = searchQuery,
+                                onSearchChange = { searchQuery = it },
+                                addButtonLabel = if (canWrite && rejSource == "MANUAL") "Add Manual Review" else null,
+                                onAddClick = if (canWrite && rejSource == "MANUAL") ({ reviewingRej = Triple("MANUAL", "", Triple("", "", 1.0)) }) else null,
+                                testTagPrefix = "rej_review"
+                            )
+                        }
+                        if (rejTab == "PENDING" && rejSource == "MANUFACTURING") {
+                            if (mfgPendingRejs.isEmpty()) {
+                                item { EmptyStateCard("No pending Manufacturing rejections", "Any rejected qty logged in Production Process Logs appears here automatically.") }
+                            } else {
+                                items(mfgPendingRejs, key = { it.first.id }) { (log, pendQty) ->
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(log.prcNo, style = MonoCodeStyle, color = t.accentPrimary)
+                                                Text(log.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("Process: ${log.stageName} | Operator: ${log.operatorName} | Date: ${log.logDate}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            if (canWrite) {
+                                                Button(onClick = { reviewingRej = Triple("MANUFACTURING", log.prcNo, Triple(log.productName, log.stageName, pendQty)) }) {
+                                                    Text("Review")
+                                                }
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            MetricPill("Rej Qty", ErpFormatters.qty(log.rejectedQty), t.dangerInk, Modifier.weight(1f))
+                                            MetricPill("Pending", ErpFormatters.qty(pendQty), t.warningInk, Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (rejTab == "PENDING" && rejSource == "GRN") {
+                            if (grnPendingRejs.isEmpty()) {
+                                item { EmptyStateCard("No pending GRN rejections", "Rejected quantities from Inward QC appear here automatically for disposition.") }
+                            } else {
+                                items(grnPendingRejs, key = { it.first.id }) { (g, pendQty) ->
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(g.docNo, style = MonoCodeStyle, color = t.accentPrimary)
+                                                Text(g.itemName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("Party: ${g.partyName} | Date: ${g.txnDate}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            if (canWrite) {
+                                                Button(onClick = { reviewingRej = Triple("GRN", g.docNo, Triple(g.itemName, "Inward QC", pendQty)) }) {
+                                                    Text("Review")
+                                                }
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            MetricPill("GRN Reject", ErpFormatters.qty(g.rejectedQty), t.dangerInk, Modifier.weight(1f))
+                                            MetricPill("Pending", ErpFormatters.qty(pendQty), t.warningInk, Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val list = reviewedRejs.filter {
+                                val det = GvplQualityCatalog.parseDetails(it.detailsJson)
+                                det.sourceType == rejSource && (searchQuery.isBlank() || it.productName.contains(searchQuery, true) || it.refDocNo.contains(searchQuery, true) || it.decision.contains(searchQuery, true))
+                            }
+                            if (list.isEmpty()) {
+                                item { EmptyStateCard("No reviewed rejections in $rejSource", if (rejSource == "MANUAL") "Use Add Manual Review to record a manual rejection disposition." else "Completed rejection reviews will appear here.") }
+                            } else {
+                                items(list, key = { it.id }) { r ->
+                                    val det = GvplQualityCatalog.parseDetails(r.detailsJson)
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(r.refDocNo.ifBlank { r.reportNo }, style = MonoCodeStyle, color = t.accentPrimary)
+                                                    StatusBadge(r.decision.ifBlank { r.result }, if (r.result == "PASS") BadgeTone.SUCCESS else BadgeTone.DANGER)
+                                                }
+                                                Text(r.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("Date: ${r.inspectionDate} | Belongs To: ${det.rejBelongsTo} | Qty: ${ErpFormatters.qty(r.inspectedQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            if (canDelete) {
+                                                IconButton(onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }) {
+                                                    Icon(GvplIcons.TrashDelete, contentDescription = "Delete", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                        }
+                                        if (r.remarks.isNotBlank()) KeyValueLine("Note", r.remarks)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    QualitySection.SAR_IPR -> {
+                        item {
+                            FilterChipStrip(
+                                options = listOf("RUNNING" to "Running Jobs (${runningPrcs.size})", "FILLED" to "Filled Reports (${sarIprReports.size})"),
+                                selectedKey = sarIprTab,
+                                onSelect = { sarIprTab = it },
+                                testTagPrefix = "sar_ipr_tab"
+                            )
+                        }
+                        if (sarIprTab == "FILLED") {
+                            item {
+                                FilterChipStrip(
+                                    options = listOf("ALL" to "All Types", "IPR" to "Line Inspection (IPR)", "SAR" to "First Piece (SAR)"),
+                                    selectedKey = sarIprTypeFilter,
+                                    onSelect = { sarIprTypeFilter = it },
+                                    testTagPrefix = "sar_ipr_type"
+                                )
+                            }
+                        }
+                        item {
+                            SectionToolbar(
+                                title = "SAR / IPR Inspection",
+                                subtitle = "Connected live to Production SOP Desk Running Jobs",
+                                searchQuery = searchQuery,
+                                onSearchChange = { searchQuery = it },
+                                testTagPrefix = "sar_ipr"
+                            )
+                        }
+                        if (sarIprTab == "RUNNING") {
+                            val filtered = runningPrcs.filter {
+                                searchQuery.isBlank() || it.prcNo.contains(searchQuery, true) || it.productName.contains(searchQuery, true) || it.currentStage.contains(searchQuery, true)
+                            }
+                            if (filtered.isEmpty()) {
+                                item { EmptyStateCard("No Running Jobs", "Active PRCs from Production -> SOP Desk appear here for SAR and IPR dimensional inspection.") }
+                            } else {
+                                items(filtered, key = { it.id }) { prc ->
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Text("${prc.prcNo} • ${prc.currentStage}", style = MonoCodeStyle, color = t.accentPrimary)
+                                        Text(prc.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                        Text("PRC Date: ${prc.prcDate} | Batch: ${prc.batchNo.ifBlank { "-" }} | Qty: ${ErpFormatters.qty(prc.qty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                        if (canWrite) {
+                                            Spacer(Modifier.height(6.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(onClick = { sarIprDraft = "IPR" to prc }, modifier = Modifier.weight(1f)) { Text("Line Inspection (IPR)") }
+                                                OutlinedButton(onClick = { sarIprDraft = "SAR" to prc }, modifier = Modifier.weight(1f)) { Text("First Piece (SAR)") }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val filtered = sarIprReports.filter {
+                                (sarIprTypeFilter == "ALL" || GvplQualityCatalog.effectiveModule(it) == sarIprTypeFilter) &&
+                                    (searchQuery.isBlank() || it.prcNo.contains(searchQuery, true) || it.productName.contains(searchQuery, true) || it.operatorName.contains(searchQuery, true))
+                            }
+                            if (filtered.isEmpty()) {
+                                item { EmptyStateCard("No Filled SAR/IPR Reports", "Log a Line Inspection (IPR) or First Piece Inspection (SAR) from Running Jobs.") }
+                            } else {
+                                items(filtered, key = { it.id }) { r ->
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(r.reportNo, style = MonoCodeStyle, color = t.accentPrimary)
+                                                    StatusBadge(GvplQualityCatalog.effectiveModule(r), BadgeTone.INFO)
+                                                    StatusBadge(r.result)
+                                                }
+                                                Text(r.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("PRC: ${r.prcNo} | ${r.inspectionDate} ${r.inspectionTime} | Op: ${r.operatorName.ifBlank { "-" }} | M/C: ${r.machineName.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            Row {
+                                                IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${r.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, r)) }) {
+                                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print Report", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                                }
+                                                if (canDelete) {
+                                                    IconButton(onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }) {
+                                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    QualitySection.VENDOR_INSPECTION -> {
+                        item {
+                            FilterChipStrip(
+                                options = listOf("PENDING" to "Pending (${pendingVendorChallans.size})", "COMPLETED" to "Completed (${vendorQcReports.size})"),
+                                selectedKey = vendorTab,
+                                onSelect = { vendorTab = it },
+                                testTagPrefix = "vendor_qc_tab"
+                            )
+                        }
+                        item {
+                            SectionToolbar("Vendor Inspection", "Connected live to Production Outsource Jobwork Challans", searchQuery, { searchQuery = it }, testTagPrefix = "vendor_qc")
+                        }
+                        if (vendorTab == "PENDING") {
+                            val list = pendingVendorChallans.filter {
+                                searchQuery.isBlank() || it.challanNo.contains(searchQuery, true) || it.vendorName.contains(searchQuery, true) || it.productName.contains(searchQuery, true)
+                            }
+                            if (list.isEmpty()) {
+                                item { EmptyStateCard("No Pending Vendor Inspections", "Outsource jobwork challans from Production appear here for incoming vendor QC.") }
+                            } else {
+                                items(list, key = { it.id }) { ch ->
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("${ch.prcNo} • ${ch.challanNo}", style = MonoCodeStyle, color = t.accentPrimary)
+                                                Text(ch.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("Vendor: ${ch.vendorName} | Process: ${ch.processName} | Qty: ${ErpFormatters.qty(if (ch.okQty > 0) ch.okQty else ch.challanQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            if (canWrite) {
+                                                Button(onClick = { inspectingVendorChallan = ch }) { Text("Inspect") }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val list = vendorQcReports.filter {
+                                searchQuery.isBlank() || it.refDocNo.contains(searchQuery, true) || it.partyName.contains(searchQuery, true) || it.productName.contains(searchQuery, true)
+                            }
+                            if (list.isEmpty()) {
+                                item { EmptyStateCard("No Completed Vendor Inspections", "Inspected vendor jobwork lots will appear here.") }
+                            } else {
+                                items(list, key = { it.id }) { r ->
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text("${r.reportNo} (${r.refDocNo})", style = MonoCodeStyle, color = t.accentPrimary)
+                                                    StatusBadge(r.result)
+                                                }
+                                                Text(r.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("Vendor: ${r.partyName} | Process: ${r.processName} | Sample: ${ErpFormatters.qty(r.samplingQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${r.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, r)) }) {
+                                                Icon(GvplIcons.PrintDoc, contentDescription = "Print Vendor QC", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    QualitySection.PDI -> {
+                        item {
+                            FilterChipStrip(
+                                options = listOf("PENDING" to "Pending (${pendingPdiPrcs.size})", "DONE" to "PDI Done (${pdiReports.size})"),
+                                selectedKey = pdiTab,
+                                onSelect = { pdiTab = it },
+                                testTagPrefix = "pdi_tab"
+                            )
+                        }
+                        item {
+                            SectionToolbar("Pre-Dispatch Inspection (PDI)", "Connected live to Customer Sales Orders & PRCs", searchQuery, { searchQuery = it }, testTagPrefix = "pdi")
+                        }
+                        if (pdiTab == "PENDING") {
+                            val list = pendingPdiPrcs.filter {
+                                searchQuery.isBlank() || it.soNo.contains(searchQuery, true) || it.customerName.contains(searchQuery, true) || it.productName.contains(searchQuery, true)
+                            }
+                            if (list.isEmpty()) {
+                                item { EmptyStateCard("No Pending PDI Orders", "Customer Sales Orders / PRCs waiting for Pre-Dispatch Inspection appear here automatically.") }
+                            } else {
+                                items(list, key = { it.id }) { p ->
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(p.soNo.ifBlank { p.prcNo }, style = MonoCodeStyle, color = t.accentPrimary)
+                                                Text(p.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("Customer: ${p.customerName.ifBlank { "SELF" }} | Qty: ${ErpFormatters.qty(p.qty)} | Date: ${p.soDate.ifBlank { p.prcDate }}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            if (canWrite) {
+                                                Button(onClick = { inspectingPdiPrc = p }) { Text("PDI Check") }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val list = pdiReports.filter {
+                                searchQuery.isBlank() || it.refDocNo.contains(searchQuery, true) || it.customerName.contains(searchQuery, true) || it.productName.contains(searchQuery, true)
+                            }
+                            if (list.isEmpty()) {
+                                item { EmptyStateCard("No Completed PDI Reports", "Complete a PDI Check from the Pending tab to generate printable PDI Reports.") }
+                            } else {
+                                items(list, key = { it.id }) { r ->
+                                    val det = GvplQualityCatalog.parseDetails(r.detailsJson)
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text("${r.reportNo} • SO ${r.refDocNo}", style = MonoCodeStyle, color = t.accentPrimary)
+                                                    StatusBadge(r.result)
+                                                }
+                                                Text(r.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("Customer: ${r.customerName} | Batch: ${r.batchNo} | Rev: ${det.revNo} | Sample: ${ErpFormatters.qty(r.samplingQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_PDI_${r.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, r)) }) {
+                                                Icon(GvplIcons.PrintDoc, contentDescription = "Print PDI Report", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    QualitySection.FINAL_INSPECTION -> {
+                        val inprogLots = finalLots.filter { it.subStatus == "INPROGRESS" }
+                        val compLots = finalLots.filter { it.subStatus == "COMPLETED" }
+                        item {
+                            FilterChipStrip(
+                                options = listOf(
+                                    "INWARD" to "Inward (${finalInwardRows.size})",
+                                    "INPROGRESS" to "Inprogress (${inprogLots.size})",
+                                    "COMPLETED" to "Completed (${compLots.size})"
+                                ),
+                                selectedKey = finalTab,
+                                onSelect = { finalTab = it },
+                                testTagPrefix = "final_qc_tab"
+                            )
+                        }
+                        item {
+                            SectionToolbar("Final Inspection (FIR)", "Add FIR Lots from Assembly PRCs -> Complete & Credit Finish Goods Stock", searchQuery, { searchQuery = it }, testTagPrefix = "final_qc")
+                        }
+                        if (finalTab == "INWARD") {
+                            val list = finalInwardRows.filter {
+                                searchQuery.isBlank() || it.first.prcNo.contains(searchQuery, true) || it.first.productName.contains(searchQuery, true)
+                            }
+                            if (list.isEmpty()) {
+                                item { EmptyStateCard("No Assembly Inward lots", "Active PRCs ready for Final Inspection appear here automatically.") }
+                            } else {
+                                items(list, key = { it.first.id }) { (prc, moved, pend) ->
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("${prc.prcNo} • ${prc.currentStage.ifBlank { "Assembly" }}", style = MonoCodeStyle, color = t.accentPrimary)
+                                                Text(prc.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("Moved: ${ErpFormatters.qty(moved)} | Pending: ${ErpFormatters.qty(pend)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            if (canWrite && pend > 0.0) {
+                                                Button(onClick = { addingFinalLot = prc to pend }) { Text("Add Lot") }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val pool = if (finalTab == "INPROGRESS") inprogLots else compLots
+                            val list = pool.filter { searchQuery.isBlank() || it.reportNo.contains(searchQuery, true) || it.prcNo.contains(searchQuery, true) || it.productName.contains(searchQuery, true) }
+                            if (list.isEmpty()) {
+                                item { EmptyStateCard("No ${finalTab.lowercase()} FIR lots", "Create a lot from the Inward tab to track Final Inspection.") }
+                            } else {
+                                items(list, key = { it.id }) { lot ->
+                                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text("${lot.reportNo} (${lot.prcNo})", style = MonoCodeStyle, color = t.accentPrimary)
+                                                    StatusBadge(lot.subStatus.ifBlank { lot.result })
+                                                }
+                                                Text(lot.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                                Text("FIR Date: ${lot.inspectionDate} | Lot Qty: ${ErpFormatters.qty(lot.inspectedQty)} | Ok: ${ErpFormatters.qty(lot.acceptedQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                            }
+                                            Row {
+                                                if (canModify && lot.subStatus == "INPROGRESS") {
+                                                    Button(onClick = { completingFinalLot = lot }) { Text("Complete") }
+                                                } else {
+                                                    IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${lot.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, lot)) }) {
+                                                        Icon(GvplIcons.PrintDoc, contentDescription = "Print FIR", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    QualitySection.GAUGES_STOCK -> {
+                        item {
+                            FilterChipStrip(
+                                options = GvplQualityCatalog.GAUGE_TABS.map { (k, label) ->
+                                    val cnt = gaugeStockRecords.count { g ->
+                                        val d = GvplQualityCatalog.parseDetails(g.detailsJson)
+                                        if (k == "DUE_CALIBRATION") g.subStatus != "REJECTED" && GvplQualityCatalog.isGaugeDueForCalibration(d.dueDate)
+                                        else g.subStatus.equals(k, true)
+                                    }
+                                    k to "$label ($cnt)"
+                                },
+                                selectedKey = gaugeTab,
+                                onSelect = { gaugeTab = it },
+                                testTagPrefix = "gauge_tab"
+                            )
+                        }
+                        item {
+                            SectionToolbar(
+                                title = "Gauges & Instruments Stock",
+                                subtitle = "Linked to Item Master Gauges & automatic Calibration QC Challans",
+                                searchQuery = searchQuery,
+                                onSearchChange = { searchQuery = it },
+                                addButtonLabel = if (canWrite) "Add Gauge" else null,
+                                onAddClick = if (canWrite) ({ editingGauge = null; showGaugeForm = true }) else null,
+                                testTagPrefix = "gauge_stock"
+                            )
+                        }
+                        val list = gaugeStockRecords.filter { g ->
+                            val d = GvplQualityCatalog.parseDetails(g.detailsJson)
+                            val tabMatch = if (gaugeTab == "DUE_CALIBRATION") g.subStatus != "REJECTED" && GvplQualityCatalog.isGaugeDueForCalibration(d.dueDate)
+                            else g.subStatus.equals(gaugeTab, true)
+                            tabMatch && (searchQuery.isBlank() || g.refDocNo.contains(searchQuery, true) || g.productName.contains(searchQuery, true) || d.make.contains(searchQuery, true))
+                        }
+                        if (list.isEmpty()) {
+                            item { EmptyStateCard("No gauges in this status", "Add calibrated gauges & instruments or dispatch them for calibration via QC Challan.", if (canWrite) "Add Gauge" else null, if (canWrite) ({ editingGauge = null; showGaugeForm = true }) else null) }
+                        } else {
+                            items(list, key = { it.id }) { g ->
+                                val d = GvplQualityCatalog.parseDetails(g.detailsJson)
+                                GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(d.gaugeCode.ifBlank { g.refDocNo }, style = MonoCodeStyle, color = t.accentPrimary)
+                                                StatusBadge(g.subStatus.replace('_', ' '))
+                                            }
+                                            Text(g.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                            Text("Make: ${d.make.ifBlank { "-" }} | LC: ${d.leastCount} | Loc: ${d.location}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                        }
+                                        Row {
+                                            if (canWrite && (g.subStatus == "IN_STOCK" || g.subStatus == "NEW_INWARD")) {
+                                                OutlinedButton(onClick = { dispatchingGauge = g }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                                    Text("Challan")
+                                                }
+                                            }
+                                            if (canModify) {
+                                                IconButton(onClick = { editingGauge = g; showGaugeForm = true }) {
+                                                    Icon(GvplIcons.EditPen, contentDescription = "Edit Gauge", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    KeyValueLine("Cert / Cal / Due", "${d.certNo.ifBlank { "-" }} | ${d.calDate.ifBlank { "-" }} -> Due ${d.dueDate.ifBlank { "-" }}")
+                                    if (g.subStatus == "REJECTED" && d.rejectReason.isNotBlank()) {
+                                        KeyValueLine("Reject Reason", "${d.rejectDate} — ${d.rejectReason}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    QualitySection.QC_CHALLAN -> {
+                        val pendCh = qcChallans.filter { it.subStatus != "COMPLETED" }
+                        val compCh = qcChallans.filter { it.subStatus == "COMPLETED" }
+                        item {
+                            FilterChipStrip(
+                                options = listOf("PENDING" to "Pending (${pendCh.size})", "COMPLETED" to "Completed (${compCh.size})"),
+                                selectedKey = challanTab,
+                                onSelect = { challanTab = it },
+                                testTagPrefix = "qc_challan_tab"
+                            )
+                        }
+                        item {
+                            SectionToolbar("QC Challan", "Calibration & Gauge Issue Challans synced with Gauges Stock", searchQuery, { searchQuery = it }, testTagPrefix = "qc_challan")
+                        }
+                        val pool = if (challanTab == "PENDING") pendCh else compCh
+                        val list = pool.filter { searchQuery.isBlank() || it.reportNo.contains(searchQuery, true) || it.productName.contains(searchQuery, true) || it.partyName.contains(searchQuery, true) }
+                        if (list.isEmpty()) {
+                            item { EmptyStateCard("No ${challanTab.lowercase()} QC Challans", "Send a Gauge for Calibration or Issue from Gauges & Inst. Stock to generate a QC Challan.") }
+                        } else {
+                            items(list, key = { it.id }) { ch ->
+                                val d = GvplQualityCatalog.parseDetails(ch.detailsJson)
+                                GvplCard(contentPadding = PaddingValues(12.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(ch.reportNo, style = MonoCodeStyle, color = t.accentPrimary)
+                                                StatusBadge(d.challanType.ifBlank { ch.testMethod }, BadgeTone.INFO)
+                                                StatusBadge(ch.subStatus)
+                                            }
+                                            Text("${ch.refDocNo} — ${ch.productName}", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                            Text("Date: ${ch.inspectionDate} | Handover: ${d.handoverTo.ifBlank { "-" }} | Issue To: ${ch.partyName}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                        }
+                                        Row {
+                                            IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${ch.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, ch)) }) {
+                                                Icon(GvplIcons.PrintDoc, contentDescription = "Print QC Challan", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                            }
+                                            if (canModify && ch.subStatus != "COMPLETED") {
+                                                Button(onClick = { completingChallan = ch }, colors = ButtonDefaults.buttonColors(containerColor = t.successInk)) {
+                                                    Text("Receive")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    QualitySection.HYDRO_NDT -> Unit
+                }
+            }
+        }
+    }
+
+    // Active Modals
+    inspectingGrn?.let { grn ->
+        InwardQcInspectDialog(
+            grn = grn,
+            onDismiss = { inspectingGrn = null },
+            onComplete = { ok, rej, sh, loc, rem ->
+                viewModel.completeInwardQcFromGrn(grn, ok, rej, sh, loc, rem)
+                inspectingGrn = null
+            }
+        )
+    }
+
+    if (showAddTpQc) {
+        val nextNo = FinancialYearHelper.nextFyScopedDocNo("TPQC", selectedFy, allQc.map { it.reportNo }, 3)
+        TpQcCreateDialog(
+            nextChallanNo = nextNo,
+            today = viewModel.todayStr(),
+            itemsList = itemsList,
+            parties = parties,
+            onDismiss = { showAddTpQc = false },
+            onSave = { viewModel.saveQcRecord(it); showAddTpQc = false }
+        )
+    }
+
+    reviewingRej?.let { (src, ref, info) ->
+        val nextNo = FinancialYearHelper.nextFyScopedDocNo("REJ", selectedFy, allQc.map { it.reportNo }, 3)
+        RejectionReviewDialog(
+            sourceType = src,
+            refNoInitial = ref,
+            productInitial = info.first,
+            processInitial = info.second,
+            pendingQtyInitial = info.third,
+            nextReportNo = nextNo,
+            today = viewModel.todayStr(),
+            itemsList = itemsList,
+            machines = machines,
+            employees = employees,
+            inspectorName = inspectorName,
+            onDismiss = { reviewingRej = null },
+            onSave = { viewModel.saveQcRecord(it); reviewingRej = null }
+        )
+    }
+
+    sarIprDraft?.let { (type, prc) ->
+        val nextNo = FinancialYearHelper.nextFyScopedDocNo(type, selectedFy, allQc.map { it.reportNo }, 3)
+        SarIprInspectionDialog(
+            inspectionType = type,
+            prc = prc,
+            nextReportNo = nextNo,
+            today = viewModel.todayStr(),
+            employees = employees,
+            machines = machines,
+            gauges = gaugeMasters,
+            inspectorName = inspectorName,
+            onDismiss = { sarIprDraft = null },
+            onSave = { viewModel.saveQcRecord(it); sarIprDraft = null }
+        )
+    }
+
+    inspectingVendorChallan?.let { ch ->
+        val nextNo = FinancialYearHelper.nextFyScopedDocNo("VQC", selectedFy, allQc.map { it.reportNo }, 3)
+        VendorInspectionDialog(
+            challan = ch,
+            nextReportNo = nextNo,
+            today = viewModel.todayStr(),
+            gauges = gaugeMasters,
+            inspectorName = inspectorName,
+            onDismiss = { inspectingVendorChallan = null },
+            onSave = { viewModel.saveQcRecord(it); inspectingVendorChallan = null }
+        )
+    }
+
+    inspectingPdiPrc?.let { p ->
+        val nextNo = FinancialYearHelper.nextFyScopedDocNo("PDI", selectedFy, allQc.map { it.reportNo }, 3)
+        PdiInspectionDialog(
+            soNo = p.soNo.ifBlank { p.prcNo },
+            soDate = p.soDate.ifBlank { p.prcDate },
+            customerName = p.customerName.ifBlank { "SELF" },
+            itemName = p.productName,
+            soQty = p.qty,
+            prcNoDefault = p.prcNo,
+            batchDefault = p.batchNo,
+            nextReportNo = nextNo,
+            today = viewModel.todayStr(),
+            prcs = prcs,
+            gauges = gaugeMasters,
+            inspectorName = inspectorName,
+            onDismiss = { inspectingPdiPrc = null },
+            onSave = { viewModel.saveQcRecord(it); inspectingPdiPrc = null }
+        )
+    }
+
+    addingFinalLot?.let { (p, pend) ->
+        val nextNo = FinancialYearHelper.nextFyScopedDocNo("FIR", selectedFy, allQc.map { it.reportNo }, 3)
+        FinalInspectionAddLotDialog(
+            prc = p,
+            pendingQty = pend,
+            nextFirNo = nextNo,
+            today = viewModel.todayStr(),
+            inspectorName = inspectorName,
+            onDismiss = { addingFinalLot = null },
+            onSave = { viewModel.saveQcRecord(it); addingFinalLot = null }
+        )
+    }
+
+    completingFinalLot?.let { lot ->
+        FinalInspectionCompleteDialog(
+            lot = lot,
+            onDismiss = { completingFinalLot = null },
+            onComplete = { acc, rej, rem ->
+                viewModel.completeFinalInspectionLot(lot, acc, rej, rem)
+                completingFinalLot = null
+            }
+        )
+    }
+
+    if (showGaugeForm) {
+        GaugeStockFormDialog(
+            editing = editingGauge,
+            defaultStatus = if (gaugeTab == "DUE_CALIBRATION") "IN_STOCK" else gaugeTab,
+            today = viewModel.todayStr(),
+            gaugeMasters = gaugeMasters,
+            inspectorName = inspectorName,
+            onDismiss = { showGaugeForm = false; editingGauge = null },
+            onSave = { viewModel.saveQcRecord(it); showGaugeForm = false; editingGauge = null }
+        )
+    }
+
+    dispatchingGauge?.let { g ->
+        GaugeDispatchChallanDialog(
+            gauge = g,
+            parties = parties,
+            employees = employees,
+            onDismiss = { dispatchingGauge = null },
+            onSend = { chType, handTo, issTo, rem ->
+                viewModel.sendGaugeWithQcChallan(g, chType, handTo, issTo, rem)
+                dispatchingGauge = null
+            }
+        )
+    }
+
+    completingChallan?.let { ch ->
+        CompleteQcChallanDialog(
+            challan = ch,
+            today = viewModel.todayStr(),
+            onDismiss = { completingChallan = null },
+            onComplete = { cert, calDate, rem ->
+                viewModel.completeQcChallan(ch, cert, calDate, rem)
+                completingChallan = null
+            }
+        )
+    }
+}

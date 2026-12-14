@@ -521,8 +521,10 @@ class AiSettingsRepository(private val context: Context) {
             {"type":"OPEN_PRC","label":"Open SOP Desk to plan PRC","payload":{"productName":"...","qty":"10"}},
             {"type":"OPEN_OUTSOURCE","label":"Create Outsource Challan","payload":{"prcNo":"...","processName":"..."}},
             {"type":"OPEN_QC","label":"Log QC / Hydro Test","payload":{"prcNo":"..."}},
+            {"type":"OPEN_MAINTENANCE","label":"Open Maintenance Suite","payload":{"machineName":"..."}},
+            {"type":"OPEN_SALES","label":"Open Sales Suite","payload":{"customerName":"..."}},
             {"type":"OPEN_AUTOFIX","label":"Review & Apply ERP Auto-Fix Repairs"}.
-            Allowed destinations: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, PACKING_DISPATCH, OPERATIONS_LOG, ENGINEERING_TOOLS, AI_SETTINGS, APP_SETTINGS.
+            Allowed destinations: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, PACKING_DISPATCH, OPERATIONS_LOG, ENGINEERING_TOOLS, AI_SETTINGS, APP_SETTINGS.
             Never fabricate numbers not present in the live snapshot.
             """.trimIndent()
         }

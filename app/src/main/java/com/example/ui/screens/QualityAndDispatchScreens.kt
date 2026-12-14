@@ -67,8 +67,16 @@ import com.example.viewmodel.ErpViewModel
 
 @Composable
 fun QualityNdtScreen(viewModel: ErpViewModel) {
+    QualitySuiteScreen(viewModel)
+}
+
+@Composable
+fun HydroNdtSubScreen(viewModel: ErpViewModel) {
     val context = LocalContext.current
-    val qcList by viewModel.qcRecords.collectAsStateWithLifecycle()
+    val rawQcList by viewModel.qcRecords.collectAsStateWithLifecycle()
+    val qcList = remember(rawQcList) {
+        rawQcList.filter { com.example.data.GvplQualityCatalog.effectiveModule(it) == "HYDRO_NDT" }
+    }
     val allQcRecords by viewModel.allQcRecords.collectAsStateWithLifecycle()
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
     val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
@@ -492,6 +500,26 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            GvplCard(contentPadding = PaddingValues(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Sales Enquiry, Quotation, Order, Packing & Delivery Challan", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
+                        Text("Use the full Sales Suite for end-to-end commercial orders, packing lists & official GVPL Delivery Challan PDFs.", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
+                    }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { viewModel.navigateTo(ErpDestination.SALES) },
+                        modifier = Modifier.testTag("dispatch_open_sales_suite_btn")
+                    ) {
+                        Text("Open Sales Suite")
+                    }
+                }
+            }
+        }
         if (packingStock.isNotEmpty()) {
             item {
                 GvplCard(contentPadding = PaddingValues(14.dp)) {
@@ -634,6 +662,9 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
             parties = parties,
             itemsList = itemsList,
             configMasters = configMasters,
+            onQuickAddItem = { viewModel.saveItem(it) },
+            onQuickAddParty = { viewModel.saveParty(it) },
+            onQuickAddConfig = { viewModel.saveConfigMaster(it) },
             onNavigateToCreator = { label, dest, sub ->
                 showAdd = false
                 editingDsp = null
@@ -659,6 +690,9 @@ private fun DispatchFormDialog(
     parties: List<PartyRecord>,
     itemsList: List<ItemRecord>,
     configMasters: List<ConfigMasterRecord>,
+    onQuickAddItem: (ItemRecord) -> Unit = {},
+    onQuickAddParty: (PartyRecord) -> Unit = {},
+    onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
     onNavigateToCreator: (String, ErpDestination, String?) -> Unit,
     onDismiss: () -> Unit,
     onSave: (DispatchRecord) -> Unit
@@ -679,6 +713,7 @@ private fun DispatchFormDialog(
     var lrNo by remember { mutableStateOf(initial.lrNo) }
     var boxDetails by remember { mutableStateOf(initial.boxDetailsText) }
     var status by remember { mutableStateOf(initial.status) }
+    var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val customerOptions = remember(parties) {
         parties.filter { it.partyType == "CUSTOMER" || it.partyType == "BOTH" || it.partyType.isBlank() }
@@ -764,8 +799,8 @@ private fun DispatchFormDialog(
             onSelect = { customer = it },
             placeholder = "Search customer...",
             allowCustom = true,
-            addNewLabel = "Add Customer",
-            onAddNew = { onNavigateToCreator("Account Master (Customers)", ErpDestination.ACCOUNT_MASTER, "CUSTOMER") },
+            addNewLabel = "+ Add Customer Inline",
+            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.Customer("CUSTOMER", q) },
             testTag = "dispatch_customer_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -795,8 +830,8 @@ private fun DispatchFormDialog(
             onSelect = { packingMaterial = it },
             placeholder = "Search packing item...",
             allowCustom = true,
-            addNewLabel = "Add Packing Material",
-            onAddNew = { onNavigateToCreator("Item Master (Packing Material)", ErpDestination.ITEM_MASTER, "PACKING_MATERIAL") },
+            addNewLabel = "+ Add Packing Material Inline",
+            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.SubItem("PACKING_MATERIAL", q) },
             testTag = "dispatch_packing_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -822,5 +857,25 @@ private fun DispatchFormDialog(
         }
         ErpTextField(lrNo, { lrNo = it }, "LR / Consignment No.")
         ErpTextField(boxDetails, { boxDetails = it }, "Box-Wise Packing List Details", singleLine = false, minLines = 3)
+    }
+
+    quickTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = configMasters,
+            allItems = itemsList,
+            allParties = parties,
+            onSaveConfig = onQuickAddConfig,
+            onSaveItem = onQuickAddItem,
+            onSaveParty = onQuickAddParty,
+            onCreated = { created, _ ->
+                when (target) {
+                    is QuickAddTarget.Customer -> customer = created
+                    is QuickAddTarget.SubItem -> packingMaterial = created
+                    else -> Unit
+                }
+            },
+            onDismiss = { quickTarget = null }
+        )
     }
 }

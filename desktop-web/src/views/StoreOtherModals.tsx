@@ -15,6 +15,7 @@ import {
   type StoreLineItem,
 } from '../data/storeCatalog';
 import { FIRESTORE_COLLECTIONS, type ItemRecord, type StoreTxnRecord } from '../types/erp';
+import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 
 // ---------------- 1. ADD / EDIT STORE LOCATION MODAL ----------------
 export const StoreLocationModal: React.FC<{
@@ -261,7 +262,7 @@ export const StorePurchaseRequestModal: React.FC<{
   open: boolean;
   onClose: () => void;
 }> = ({ open, onClose }) => {
-  const { allPurchaseDocs, items, financialYear, currentMember, user, saveRecord, navigateToMasterCreator, notify } = useErp();
+  const { allPurchaseDocs, items, financialYear, currentMember, user, saveRecord, notify } = useErp();
   const [docNo, setDocNo] = useState('');
   const [docDate, setDocDate] = useState(todayIsoDate());
   const [itemName, setItemName] = useState('');
@@ -271,6 +272,7 @@ export const StorePurchaseRequestModal: React.FC<{
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -373,7 +375,8 @@ export const StorePurchaseRequestModal: React.FC<{
   };
 
   return (
-    <Modal
+    <>
+      <Modal
       open={open}
       onClose={() => !saving && onClose()}
       title="Add Purchase Request"
@@ -412,10 +415,9 @@ export const StorePurchaseRequestModal: React.FC<{
         searchPlaceholder="Search item name, code, or grade..."
         allowCustom
         addNewLabel="+ Add Item in Item Master"
-        onAddNew={() => {
-          onClose();
-          navigateToMasterCreator('Store Purchase Request', 'ITEM_MASTER', 'RAW_MATERIAL');
-        }}
+        onAddNew={(query) =>
+          setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'RAW_MATERIAL' })
+        }
       />
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Field label="Qty *" value={qty} onChange={setQty} type="number" />
@@ -423,7 +425,18 @@ export const StorePurchaseRequestModal: React.FC<{
         <Field label="Delivery Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
       </div>
       <TextAreaField label="Remark" value={remark} onChange={setRemark} rows={2} />
-    </Modal>
+      </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue) => {
+          setItemName(createdValue);
+          const m = items.find((i) => i.itemName.toLowerCase() === createdValue.trim().toLowerCase());
+          if (m?.uom) setUom(m.uom);
+          setQuickAddTarget(null);
+        }}
+      />
+    </>
   );
 };
 
@@ -537,13 +550,14 @@ export const StockVerifyModal: React.FC<{
 
 // ---------------- 5. MANUAL REJECTION MODAL ----------------
 export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const { allStoreTxns, items, financialYear, saveRecord, adjustItemStock, navigateToMasterCreator } = useErp();
+  const { allStoreTxns, items, financialYear, saveRecord, adjustItemStock } = useErp();
   const [itemName, setItemName] = useState('');
   const [remark, setRemark] = useState('');
   const [rejQtyMap, setRejQtyMap] = useState<Record<string, string>>({});
   const [manualRej, setManualRej] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -629,7 +643,8 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
   };
 
   return (
-    <Modal
+    <>
+      <Modal
       open={open}
       onClose={() => !saving && onClose()}
       title="Add Manual Rejection"
@@ -657,10 +672,9 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
         placeholder="Search & select Item..."
         allowCustom
         addNewLabel="+ Add Item in Item Master"
-        onAddNew={() => {
-          onClose();
-          navigateToMasterCreator('Manual Rejection', 'ITEM_MASTER', 'RAW_MATERIAL');
-        }}
+        onAddNew={(query) =>
+          setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'RAW_MATERIAL' })
+        }
       />
       <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md">
         <table className="w-full text-xs border-collapse">
@@ -710,7 +724,16 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
         </table>
       </div>
       <TextAreaField label="Rejection Reason / Remark" value={remark} onChange={setRemark} rows={2} />
-    </Modal>
+      </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue) => {
+          setItemName(createdValue);
+          setQuickAddTarget(null);
+        }}
+      />
+    </>
   );
 };
 
@@ -725,6 +748,7 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
   const [qty, setQty] = useState('0');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
 
   const locationOptions = useMemo(() => {
     const locs = allStoreTxns.filter((t) => t.txnType === 'STORE_LOCATION');
@@ -804,7 +828,8 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
   };
 
   return (
-    <Modal
+    <>
+      <Modal
       open={open}
       onClose={() => !saving && onClose()}
       title="Add Opening Stock"
@@ -832,10 +857,9 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
         placeholder="Search & select Item..."
         allowCustom
         addNewLabel="+ Add Item in Item Master"
-        onAddNew={() => {
-          onClose();
-          navigateToMasterCreator('Opening Stock', 'ITEM_MASTER', 'RAW_MATERIAL');
-        }}
+        onAddNew={(query) =>
+          setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'RAW_MATERIAL' })
+        }
       />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Date *" value={txnDate} onChange={setTxnDate} type="date" />
@@ -857,7 +881,16 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
         <Field label="Batch No. *" value={batchNo} onChange={setBatchNo} placeholder="OP-001" mono />
         <Field label="Qty *" value={qty} onChange={setQty} type="number" />
       </div>
-    </Modal>
+      </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue) => {
+          setItemName(createdValue);
+          setQuickAddTarget(null);
+        }}
+      />
+    </>
   );
 };
 
@@ -867,7 +900,7 @@ export const OutChallanModal: React.FC<{
   editing: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ open, editing, onClose }) => {
-  const { allStoreTxns, parties, items, financialYear, saveRecord, adjustItemStock, navigateToMasterCreator } = useErp();
+  const { allStoreTxns, parties, items, financialYear, saveRecord, adjustItemStock } = useErp();
   const [docNo, setDocNo] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [partyName, setPartyName] = useState('');
@@ -879,6 +912,7 @@ export const OutChallanModal: React.FC<{
   const [lnRemark, setLnRemark] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -990,7 +1024,8 @@ export const OutChallanModal: React.FC<{
   };
 
   return (
-    <Modal
+    <>
+      <Modal
       open={open}
       onClose={() => !saving && onClose()}
       title={editing ? `Edit Out Challan — ${editing.docNo}` : 'Add Out Challan'}
@@ -1020,11 +1055,10 @@ export const OutChallanModal: React.FC<{
           onChange={setPartyName}
           placeholder="Search party..."
           allowCustom
-          addNewLabel="+ Add Party in Account Master"
-          onAddNew={() => {
-            onClose();
-            navigateToMasterCreator('Out Challan', 'ACCOUNT_MASTER');
-          }}
+          addNewLabel="+ Add Party / Vendor"
+          onAddNew={(query) =>
+            setQuickAddTarget({ type: 'CUSTOMER', initialQuery: query, defaultPartyType: 'VENDOR' })
+          }
         />
       </div>
 
@@ -1043,10 +1077,9 @@ export const OutChallanModal: React.FC<{
             placeholder="Search Item Master..."
             allowCustom
             addNewLabel="+ Add Item in Item Master"
-            onAddNew={() => {
-              onClose();
-              navigateToMasterCreator('Out Challan', 'ITEM_MASTER', 'RAW_MATERIAL');
-            }}
+            onAddNew={(query) =>
+              setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'RAW_MATERIAL' })
+            }
           />
         </div>
         <div className="sm:col-span-2">
@@ -1112,6 +1145,19 @@ export const OutChallanModal: React.FC<{
         </table>
       </div>
       <Field label="Challan Remark" value={remark} onChange={setRemark} placeholder="Transport / vehicle / return notes" />
-    </Modal>
+      </Modal>
+      <ItemQuickAddModal
+        target={quickAddTarget}
+        onClose={() => setQuickAddTarget(null)}
+        onCreated={(createdValue, meta) => {
+          if (meta?.targetType === 'CUSTOMER') {
+            setPartyName(createdValue);
+          } else if (meta?.targetType === 'SUB_ITEM') {
+            setLnItem(createdValue);
+          }
+          setQuickAddTarget(null);
+        }}
+      />
+    </>
   );
 };

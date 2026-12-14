@@ -1,0 +1,1461 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  ClipboardCheck,
+  Edit2,
+  FileText,
+  Gauge,
+  Plus,
+  Printer,
+  Send,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import { DataGrid, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { exportToCsv, todayIsoDate } from '../lib/csv';
+import { nextFyScopedDocNo } from '../lib/financialYear';
+import { openOfficialQualitySuitePrint } from '../lib/gvplPrintBrand';
+import { openOfficialGvplGrnPrint } from '../lib/storePrint';
+import {
+  effectiveQcModule,
+  formatQty3,
+  GAUGE_TABS,
+  isGaugeDueForCalibration,
+  parseQualityDetails,
+  serializeQualityDetails,
+  type QualitySectionKey,
+} from '../lib/qualityHelpers';
+import {
+  FIRESTORE_COLLECTIONS,
+  type OutsourceChallanRecord,
+  type PrcRecord,
+  type QcRecord,
+  type StoreTxnRecord,
+} from '../types/erp';
+import {
+  CompleteQcChallanModal,
+  FinalInspectionCompleteModal,
+  FinalInspectionLotModal,
+  GaugeSendChallanModal,
+  GaugeStockFormModal,
+  InwardQcInspectModal,
+  PdiInspectionModal,
+  RejectionReviewModal,
+  SarIprInspectionModal,
+  TpQcCreateModal,
+  VendorInspectionModal,
+} from './QualitySuiteModals';
+
+interface QualitySuiteViewProps {
+  hydroNdtTab: React.ReactNode;
+}
+
+export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab }) => {
+  const {
+    qcRecords,
+    allQcRecords,
+    storeTxns,
+    prcOrders,
+    processLogs,
+    outsourceChallans,
+    items,
+    parties,
+    employees,
+    configMasters,
+    companyInfo,
+    financialYear,
+    isAdmin,
+    canWrite,
+    saveRecord,
+    deleteRecord,
+    adjustItemStock,
+    notify,
+  } = useErp();
+
+  const [section, setSection] = useState<QualitySectionKey>('INWARD_QC');
+
+  // Sub-tabs matching walkthrough video
+  const [inwardTab, setInwardTab] = useState<'PENDING' | 'DONE' | 'TP_QC'>('PENDING');
+  const [rejSource, setRejSource] = useState<'MANUFACTURING' | 'GRN' | 'MANUAL'>('MANUFACTURING');
+  const [rejTab, setRejTab] = useState<'PENDING' | 'REVIEWED'>('PENDING');
+  const [sarTab, setSarTab] = useState<'RUNNING' | 'FILLED'>('RUNNING');
+  const [sarTypeFilter, setSarTypeFilter] = useState<'ALL' | 'IPR' | 'SAR'>('ALL');
+  const [vendorTab, setVendorTab] = useState<'PENDING' | 'COMPLETED'>('PENDING');
+  const [pdiTab, setPdiTab] = useState<'PENDING' | 'DONE'>('PENDING');
+  const [firTab, setFirTab] = useState<'INWARD' | 'INPROGRESS' | 'COMPLETED'>('INWARD');
+  const [gaugeTab, setGaugeTab] = useState<(typeof GAUGE_TABS)[number]['key']>('IN_STOCK');
+  const [challanTab, setChallanTab] = useState<'PENDING' | 'COMPLETED'>('PENDING');
+
+  // Modal targets
+  const [inspectGrn, setInspectGrn] = useState<StoreTxnRecord | null>(null);
+  const [showTpModal, setShowTpModal] = useState(false);
+  const [rejModalSource, setRejModalSource] = useState<{
+    sourceType: 'MANUFACTURING' | 'GRN' | 'MANUAL';
+    sourceDocId?: string;
+    refDocNo: string;
+    prcNo?: string;
+    itemName: string;
+    processName?: string;
+    partyName?: string;
+    qty: number;
+  } | null>(null);
+  const [sarModalState, setSarModalState] = useState<{ mode: 'SAR' | 'IPR'; prc: PrcRecord } | null>(null);
+  const [vendorInspectTarget, setVendorInspectTarget] = useState<OutsourceChallanRecord | null>(null);
+  const [pdiTarget, setPdiTarget] = useState<PrcRecord | null>(null);
+  const [firAddLotPrc, setFirAddLotPrc] = useState<PrcRecord | null>(null);
+  const [firCompleteTarget, setFirCompleteTarget] = useState<QcRecord | null>(null);
+  const [gaugeFormOpen, setGaugeFormOpen] = useState(false);
+  const [editingGauge, setEditingGauge] = useState<QcRecord | null>(null);
+  const [sendGaugeTarget, setSendGaugeTarget] = useState<QcRecord | null>(null);
+  const [completeChallanTarget, setCompleteChallanTarget] = useState<QcRecord | null>(null);
+
+  const nextNo = (prefix: string) =>
+    nextFyScopedDocNo(prefix, financialYear, allQcRecords.map((r) => r.reportNo), 3);
+
+  // Partition qcRecords by module
+  const byModule = useMemo(() => {
+    const map: Record<string, QcRecord[]> = {};
+    for (const q of qcRecords) {
+      const m = effectiveQcModule(q);
+      if (!map[m]) map[m] = [];
+      map[m].push(q);
+    }
+    return map;
+  }, [qcRecords]);
+
+  // Gauge options for dimensional parameter dropdowns
+  const gaugeOptions = useMemo(() => {
+    const fromStock = (byModule['GAUGE_STOCK'] || []).map((g) => ({
+      value: `${g.refDocNo || g.reportNo} - ${g.productName}`,
+      label: `${g.refDocNo || g.reportNo} - ${g.productName}`,
+      sublabel: parseQualityDetails(g.detailsJson).make || 'GVPL Gauge',
+      badge: g.subStatus || 'IN_STOCK',
+    }));
+    const fromConfig = configMasters
+      .filter((c) => c.masterType === 'GAUGE')
+      .map((c) => ({
+        value: `${c.code} - ${c.name}`,
+        label: `${c.code} - ${c.name}`,
+        sublabel: c.category || 'Gauge Master',
+        badge: 'MASTER',
+      }));
+    return [...fromStock, ...fromConfig];
+  }, [byModule, configMasters]);
+
+  // --- 1. INWARD QC DERIVED QUEUES ---
+  const inwardDoneRecords = byModule['INWARD_QC'] || [];
+  const tpQcRecords = byModule['TP_QC'] || [];
+  const inspectedGrnDocNos = useMemo(
+    () => new Set(inwardDoneRecords.map((r) => (r.refDocNo || '').trim().toLowerCase())),
+    [inwardDoneRecords]
+  );
+  const pendingInwardGrns = useMemo(
+    () =>
+      storeTxns.filter(
+        (t) =>
+          t.txnType === 'GRN' &&
+          t.status !== 'INSPECTED' &&
+          !inspectedGrnDocNos.has((t.docNo || '').trim().toLowerCase())
+      ),
+    [storeTxns, inspectedGrnDocNos]
+  );
+
+  // --- 2. REJECTION REVIEW DERIVED QUEUES ---
+  const reviewedRejections = byModule['REJECTION_REVIEW'] || [];
+  const reviewedSourceIds = useMemo(
+    () =>
+      new Set(
+        reviewedRejections
+          .map((r) => parseQualityDetails(r.detailsJson).sourceDocId || r.refDocNo)
+          .filter(Boolean)
+      ),
+    [reviewedRejections]
+  );
+  interface PendingRejRow {
+    id: string;
+    sourceType: 'MANUFACTURING' | 'GRN' | 'MANUAL';
+    refDocNo: string;
+    prcNo: string;
+    date: string;
+    itemName: string;
+    processName: string;
+    partyName: string;
+    qty: number;
+    remark: string;
+  }
+  const pendingMfgRejections = useMemo<PendingRejRow[]>(
+    () =>
+      processLogs
+        .filter((l) => Number(l.rejectedQty || 0) > 0 && !reviewedSourceIds.has(l.id))
+        .map((l) => ({
+          id: l.id,
+          sourceType: 'MANUFACTURING',
+          refDocNo: l.prcNo,
+          prcNo: l.prcNo,
+          date: l.logDate,
+          itemName: prcOrders.find((p) => p.prcNo === l.prcNo)?.productName || l.stageName,
+          processName: l.stageName,
+          partyName: l.operatorName || 'Inhouse',
+          qty: Number(l.rejectedQty || 0),
+          remark: l.remark || '',
+        })),
+    [processLogs, prcOrders, reviewedSourceIds]
+  );
+  const pendingGrnRejections = useMemo<PendingRejRow[]>(
+    () =>
+      storeTxns
+        .filter((t) => t.txnType === 'GRN' && Number(t.rejectedQty || 0) > 0 && !reviewedSourceIds.has(t.id))
+        .map((t) => ({
+          id: t.id,
+          sourceType: 'GRN',
+          refDocNo: t.docNo,
+          prcNo: '',
+          date: t.txnDate,
+          itemName: t.itemName,
+          processName: 'Inward QC',
+          partyName: t.partyName || '-',
+          qty: Number(t.rejectedQty || 0),
+          remark: t.remark || '',
+        })),
+    [storeTxns, reviewedSourceIds]
+  );
+  const pendingManualRejections = useMemo<PendingRejRow[]>(
+    () =>
+      storeTxns
+        .filter((t) => t.txnType === 'MANUAL_REJECTION' && !reviewedSourceIds.has(t.id))
+        .map((t) => ({
+          id: t.id,
+          sourceType: 'MANUAL',
+          refDocNo: t.docNo,
+          prcNo: '',
+          date: t.txnDate,
+          itemName: t.itemName,
+          processName: 'Store Manual Rejection',
+          partyName: t.partyName || 'Main Store',
+          qty: Number(t.qty || t.rejectedQty || 0),
+          remark: t.remark || '',
+        })),
+    [storeTxns, reviewedSourceIds]
+  );
+
+  // --- 3. SAR / IPR ---
+  const runningJobsPrcs = useMemo(
+    () => prcOrders.filter((p) => p.status === 'IN_PROGRESS' || p.status === 'PLANNING'),
+    [prcOrders]
+  );
+  const sarIprReports = useMemo(() => {
+    const all = [...(byModule['SAR'] || []), ...(byModule['IPR'] || [])];
+    if (sarTypeFilter === 'ALL') return all;
+    return all.filter((r) => effectiveQcModule(r) === sarTypeFilter);
+  }, [byModule, sarTypeFilter]);
+
+  // --- 4. VENDOR INSPECTION ---
+  const vendorCompleted = byModule['VENDOR_INSPECTION'] || [];
+  const inspectedChallanNos = useMemo(
+    () => new Set(vendorCompleted.map((v) => (v.refDocNo || '').trim().toLowerCase())),
+    [vendorCompleted]
+  );
+  const pendingVendorChallans = useMemo(
+    () =>
+      outsourceChallans.filter(
+        (c) => !inspectedChallanNos.has((c.challanNo || '').trim().toLowerCase())
+      ),
+    [outsourceChallans, inspectedChallanNos]
+  );
+
+  // --- 5. PDI ---
+  const pdiDoneRecords = byModule['PDI'] || [];
+  const pdiDonePrcs = useMemo(
+    () => new Set(pdiDoneRecords.map((p) => (p.prcNo || '').trim().toLowerCase())),
+    [pdiDoneRecords]
+  );
+  const pendingPdiPrcs = useMemo(
+    () =>
+      prcOrders.filter(
+        (p) =>
+          p.status !== 'SHORT_CLOSED' &&
+          !pdiDonePrcs.has((p.prcNo || '').trim().toLowerCase())
+      ),
+    [prcOrders, pdiDonePrcs]
+  );
+
+  // --- 6. FINAL INSPECTION (FIR) ---
+  const firRecords = byModule['FINAL_INSPECTION'] || [];
+  const firInprogress = useMemo(
+    () => firRecords.filter((f) => (f.subStatus || '').toUpperCase() === 'INPROGRESS' || f.result === 'PENDING'),
+    [firRecords]
+  );
+  const firCompleted = useMemo(
+    () => firRecords.filter((f) => (f.subStatus || '').toUpperCase() === 'COMPLETED' || (f.subStatus !== 'INPROGRESS' && f.result !== 'PENDING')),
+    [firRecords]
+  );
+  const firInwardPrcs = useMemo(
+    () => prcOrders.filter((p) => p.status !== 'COMPLETED' && p.status !== 'SHORT_CLOSED'),
+    [prcOrders]
+  );
+
+  // --- 7. GAUGES STOCK ---
+  const allGauges = byModule['GAUGE_STOCK'] || [];
+  const filteredGauges = useMemo(() => {
+    if (gaugeTab === 'DUE_CALIBRATION') {
+      return allGauges.filter((g) => isGaugeDueForCalibration(parseQualityDetails(g.detailsJson).dueDate, 30));
+    }
+    return allGauges.filter((g) => (g.subStatus || 'IN_STOCK') === gaugeTab);
+  }, [allGauges, gaugeTab]);
+
+  // --- 8. QC CHALLAN ---
+  const allQcChallans = byModule['QC_CHALLAN'] || [];
+  const filteredQcChallans = useMemo(
+    () =>
+      allQcChallans.filter((c) =>
+        challanTab === 'PENDING' ? c.subStatus !== 'COMPLETED' : c.subStatus === 'COMPLETED'
+      ),
+    [allQcChallans, challanTab]
+  );
+
+  // Cross-module save handlers
+  const handleSaveQcDoc = async (id: string | null, payload: Partial<QcRecord>, label: string) => {
+    const fullPayload = {
+      reportNo: payload.reportNo || nextNo('QC'),
+      inspectionDate: payload.inspectionDate || todayIsoDate(),
+      prcNo: payload.prcNo || '',
+      batchNo: payload.batchNo || '',
+      heatNo: payload.heatNo || '',
+      productName: payload.productName || '',
+      customerName: payload.customerName || '',
+      testCategory: payload.testCategory || payload.qcModule || 'INWARD_QC',
+      testMethod: payload.testMethod || 'VISUAL_DIMENSIONAL',
+      standardSpec: payload.standardSpec || 'GVPL QAP / ISO 9001',
+      shellPressureBar: payload.shellPressureBar ?? 0,
+      seatPressureBar: payload.seatPressureBar ?? 0,
+      pneumaticPressureBar: payload.pneumaticPressureBar ?? 0,
+      holdTimeSec: payload.holdTimeSec ?? 0,
+      inspectedQty: payload.inspectedQty ?? 0,
+      acceptedQty: payload.acceptedQty ?? 0,
+      rejectedQty: payload.rejectedQty ?? 0,
+      inspectorName: payload.inspectorName || 'GVPL QC Engineer',
+      result: payload.result || 'PASS',
+      remarks: payload.remarks || '',
+      qcModule: payload.qcModule || 'INWARD_QC',
+      subStatus: payload.subStatus || 'COMPLETED',
+      refDocNo: payload.refDocNo || '',
+      partyName: payload.partyName || '',
+      processName: payload.processName || '',
+      machineName: payload.machineName || '',
+      operatorName: payload.operatorName || '',
+      inspectionTime: payload.inspectionTime || '',
+      samplingQty: payload.samplingQty ?? 0,
+      decision: payload.decision || '',
+      detailsJson: payload.detailsJson || '',
+      reportImageThumb: payload.reportImageThumb || '',
+    };
+    await saveRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, id, fullPayload, label, fullPayload.reportNo);
+  };
+
+  const handleCompleteInwardQc = async (input: {
+    grn: StoreTxnRecord;
+    reportNo: string;
+    okQty: number;
+    rejQty: number;
+    shortQty: number;
+    location: string;
+    remark: string;
+    parameters: ReturnType<typeof parseQualityDetails>['parameters'];
+    reportImageThumb: string;
+  }) => {
+    const { grn, reportNo, okQty, rejQty, shortQty, location, remark, parameters, reportImageThumb } = input;
+    const details = serializeQualityDetails({
+      grnId: grn.id,
+      grnType: grn.grnType,
+      poNo: grn.poNo,
+      challanNo: grn.challanInvNo,
+      challanDate: grn.challanInvDate,
+      location,
+      uom: grn.uom,
+      price: grn.price,
+      shortQty,
+      parameters,
+    });
+    await handleSaveQcDoc(
+      null,
+      {
+        reportNo,
+        inspectionDate: todayIsoDate(),
+        qcModule: 'INWARD_QC',
+        subStatus: 'INWARD_DONE',
+        testCategory: 'INWARD_QC',
+        testMethod: 'INWARD_GATE_QC',
+        refDocNo: grn.docNo,
+        productName: grn.itemName,
+        partyName: grn.partyName,
+        batchNo: grn.heatBatchNo,
+        inspectedQty: grn.qty,
+        acceptedQty: okQty,
+        rejectedQty: rejQty,
+        result: rejQty > 0 && okQty === 0 ? 'FAIL' : 'PASS',
+        detailsJson: details,
+        reportImageThumb,
+        remarks: remark,
+      },
+      'Inward QC'
+    );
+    // Sync back to Store GRN & adjust Item Master stock delta
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+      grn.id,
+      {
+        ...grn,
+        acceptedQty: okQty,
+        rejectedQty: rejQty,
+        rack: location || grn.rack,
+        status: 'INSPECTED',
+        remark: remark || grn.remark,
+      },
+      'Store GRN',
+      grn.docNo
+    );
+    const stockDelta = okQty - Number(grn.qty || 0);
+    if (stockDelta !== 0) {
+      await adjustItemStock(grn.itemName, stockDelta);
+    }
+    notify(`Inward QC ${reportNo} completed & synced with Store GRN ${grn.docNo}`, 'success');
+  };
+
+  const handleCompleteFirLot = async (lot: QcRecord, okQty: number, rejQty: number, remarks: string) => {
+    await handleSaveQcDoc(
+      lot.id,
+      {
+        ...lot,
+        subStatus: 'COMPLETED',
+        acceptedQty: okQty,
+        rejectedQty: rejQty,
+        result: okQty > 0 ? 'PASS' : 'FAIL',
+        remarks,
+      },
+      'Final Inspection'
+    );
+    const matchedPrc = prcOrders.find((p) => p.prcNo.toLowerCase() === (lot.prcNo || '').toLowerCase());
+    if (matchedPrc && okQty > 0) {
+      const nextDone = Number(matchedPrc.completedQty || 0) + okQty;
+      const nextPendingQc = Math.max(0, Number(matchedPrc.pendingQcQty || 0) - okQty);
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PRCS,
+        matchedPrc.id,
+        {
+          ...matchedPrc,
+          completedQty: nextDone,
+          pendingQcQty: nextPendingQc,
+          status: nextDone >= matchedPrc.qty ? 'COMPLETED' : matchedPrc.status,
+        },
+        'Production',
+        matchedPrc.prcNo
+      );
+      await adjustItemStock(lot.productName, okQty);
+    }
+    notify(`Final Inspection ${lot.reportNo} completed. Credited +${okQty} Finish Goods stock.`, 'success');
+  };
+
+  const handleSendGaugeWithChallan = async (payload: {
+    gauge: QcRecord;
+    challanNo: string;
+    challanType: string;
+    partyName: string;
+    handoverTo: string;
+    remark: string;
+  }) => {
+    const { gauge, challanNo, challanType, partyName, handoverTo, remark } = payload;
+    const gDetails = parseQualityDetails(gauge.detailsJson);
+    const nextGaugeStatus = challanType === 'Calibration' ? 'IN_CALIBRATION' : 'ISSUED';
+    await handleSaveQcDoc(
+      gauge.id,
+      {
+        ...gauge,
+        subStatus: nextGaugeStatus,
+        partyName,
+        remarks: remark || gauge.remarks,
+      },
+      'Gauges Stock'
+    );
+    const chDetails = serializeQualityDetails({
+      gaugeCode: gDetails.gaugeCode || gauge.refDocNo,
+      challanType,
+      handoverTo,
+      issueTo: partyName,
+      linkedGaugeRecordId: gauge.id,
+    });
+    await handleSaveQcDoc(
+      null,
+      {
+        reportNo: challanNo,
+        inspectionDate: todayIsoDate(),
+        qcModule: 'QC_CHALLAN',
+        subStatus: 'PENDING',
+        testCategory: 'QC_CHALLAN',
+        testMethod: challanType,
+        refDocNo: gDetails.gaugeCode || gauge.refDocNo,
+        productName: gauge.productName,
+        partyName,
+        operatorName: handoverTo,
+        inspectedQty: 1,
+        acceptedQty: 0,
+        rejectedQty: 0,
+        result: 'PENDING',
+        detailsJson: chDetails,
+        remarks: remark,
+      },
+      'QC Challan'
+    );
+    notify(`QC Challan ${challanNo} issued and Gauge moved to ${nextGaugeStatus.replace('_', ' ')}`, 'success');
+  };
+
+  const handleCompleteQcChallan = async (
+    challan: QcRecord,
+    certNo: string,
+    calDate: string,
+    dueDate: string,
+    remark: string
+  ) => {
+    const cDet = parseQualityDetails(challan.detailsJson);
+    await handleSaveQcDoc(
+      challan.id,
+      {
+        ...challan,
+        subStatus: 'COMPLETED',
+        acceptedQty: 1,
+        result: 'PASS',
+        detailsJson: serializeQualityDetails({ ...cDet, certNo, calDate, dueDate }),
+        remarks: remark || challan.remarks,
+      },
+      'QC Challan'
+    );
+    if (cDet.linkedGaugeRecordId) {
+      const linkedGauge = allGauges.find((g) => g.id === cDet.linkedGaugeRecordId);
+      if (linkedGauge) {
+        const gd = parseQualityDetails(linkedGauge.detailsJson);
+        await handleSaveQcDoc(
+          linkedGauge.id,
+          {
+            ...linkedGauge,
+            subStatus: 'IN_STOCK',
+            detailsJson: serializeQualityDetails({
+              ...gd,
+              certNo: certNo || gd.certNo,
+              calDate: calDate || gd.calDate,
+              dueDate: dueDate || gd.dueDate,
+            }),
+          },
+          'Gauges Stock'
+        );
+      }
+    }
+    notify(`QC Challan ${challan.reportNo} completed & Gauge returned to In Stock`, 'success');
+  };
+
+  const navTabs: Array<{ key: QualitySectionKey; label: string; badge?: number }> = [
+    { key: 'INWARD_QC', label: 'Inward QC', badge: pendingInwardGrns.length },
+    { key: 'REJECTION_REVIEW', label: 'Rejection Review', badge: pendingMfgRejections.length + pendingGrnRejections.length + pendingManualRejections.length },
+    { key: 'SAR_IPR', label: 'SAR / IPR', badge: runningJobsPrcs.length },
+    { key: 'VENDOR_INSPECTION', label: 'Vendor Inspection', badge: pendingVendorChallans.length },
+    { key: 'PDI', label: 'PDI', badge: pendingPdiPrcs.length },
+    { key: 'FINAL_INSPECTION', label: 'Final Inspection', badge: firInprogress.length },
+    { key: 'GAUGES_STOCK', label: 'Gauges & Inst.', badge: allGauges.filter((g) => isGaugeDueForCalibration(parseQualityDetails(g.detailsJson).dueDate, 30)).length },
+    { key: 'QC_CHALLAN', label: 'QC Challan', badge: allQcChallans.filter((c) => c.subStatus !== 'COMPLETED').length },
+    { key: 'HYDRO_NDT', label: 'Hydro / NDT Tests' },
+  ];
+
+  // Shared print/delete actions for QcRecord grids
+  const qcRowActions = (row: QcRecord, extra?: React.ReactNode) => (
+    <div className="flex items-center gap-1">
+      {extra}
+      <button
+        type="button"
+        title={`Print ${row.reportNo}`}
+        onClick={() => openOfficialQualitySuitePrint(row, companyInfo)}
+        className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
+      >
+        <Printer className="w-3.5 h-3.5" />
+      </button>
+      {isAdmin && (
+        <button
+          type="button"
+          title={`Delete ${row.reportNo}`}
+          onClick={() =>
+            window.confirm(`Delete ${row.reportNo}?`) &&
+            void deleteRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality', row.reportNo)
+          }
+          className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+        </button>
+      )}
+    </div>
+  );
+
+  // Column definitions
+  const pendingInwardCols: ColumnDef<StoreTxnRecord>[] = [
+    { key: 'docNo', label: 'GRN No.', mono: true, accessor: (r) => r.docNo },
+    { key: 'txnDate', label: 'GRN Date', mono: true, accessor: (r) => r.txnDate },
+    { key: 'partyName', label: 'Party / Supplier', accessor: (r) => r.partyName || '-' },
+    { key: 'itemName', label: 'Item Name', accessor: (r) => r.itemName },
+    { key: 'poNo', label: 'PO / Challan', mono: true, accessor: (r) => `${r.poNo || '-'} / ${r.challanInvNo || '-'}` },
+    { key: 'heatBatchNo', label: 'Batch / Heat', mono: true, accessor: (r) => r.heatBatchNo || '-' },
+    { key: 'qty', label: 'GRN Qty', align: 'right', mono: true, accessor: (r) => `${formatQty3(r.qty)} ${r.uom}` },
+  ];
+
+  const inwardDoneCols: ColumnDef<QcRecord>[] = [
+    { key: 'reportNo', label: 'IIR No.', mono: true, accessor: (r) => r.reportNo },
+    { key: 'inspectionDate', label: 'Date', mono: true, accessor: (r) => r.inspectionDate },
+    { key: 'refDocNo', label: 'GRN No.', mono: true, accessor: (r) => r.refDocNo || '-' },
+    { key: 'partyName', label: 'Supplier', accessor: (r) => r.partyName || '-' },
+    { key: 'productName', label: 'Item', accessor: (r) => r.productName },
+    { key: 'okRej', label: 'OK / Rej / Short', align: 'right', mono: true, accessor: (r) => `${r.acceptedQty} / ${r.rejectedQty} / ${parseQualityDetails(r.detailsJson).shortQty || 0}` },
+    { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
+  ];
+
+  const tpQcCols: ColumnDef<QcRecord>[] = [
+    { key: 'reportNo', label: 'T.P. QC No.', mono: true, accessor: (r) => r.reportNo },
+    { key: 'inspectionDate', label: 'Date', mono: true, accessor: (r) => r.inspectionDate },
+    { key: 'productName', label: 'Item', accessor: (r) => r.productName },
+    { key: 'partyName', label: 'T.P. Agency / Lab', accessor: (r) => r.partyName || '-' },
+    { key: 'testMethod', label: 'Test Type', accessor: (r) => r.testMethod },
+    { key: 'batchNo', label: 'Batch', mono: true, accessor: (r) => r.batchNo || '-' },
+    { key: 'result', label: 'Status', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
+  ];
+
+  const reviewedRejCols: ColumnDef<QcRecord>[] = [
+    { key: 'reportNo', label: 'Review No.', mono: true, accessor: (r) => r.reportNo },
+    { key: 'inspectionDate', label: 'Date', mono: true, accessor: (r) => r.inspectionDate },
+    { key: 'refDocNo', label: 'Source Ref', mono: true, accessor: (r) => r.refDocNo || r.prcNo || '-' },
+    { key: 'productName', label: 'Item', accessor: (r) => r.productName },
+    { key: 'qty', label: 'Qty', align: 'right', mono: true, accessor: (r) => String(r.inspectedQty) },
+    { key: 'decision', label: 'Decision', accessor: (r) => r.decision || '-', render: (r) => <StatusBadge label={r.decision || r.result} /> },
+    { key: 'machine', label: 'Machine / Operator', accessor: (r) => [r.machineName, r.operatorName].filter(Boolean).join(' / ') || '-' },
+  ];
+
+  const sarFilledCols: ColumnDef<QcRecord>[] = [
+    { key: 'reportNo', label: 'Report No.', mono: true, accessor: (r) => r.reportNo },
+    { key: 'mod', label: 'Type', accessor: (r) => effectiveQcModule(r), render: (r) => <StatusBadge label={effectiveQcModule(r)} /> },
+    { key: 'date', label: 'Date & Time', mono: true, accessor: (r) => `${r.inspectionDate} ${r.inspectionTime || ''}` },
+    { key: 'prcNo', label: 'PRC No.', mono: true, accessor: (r) => r.prcNo || '-' },
+    { key: 'productName', label: 'Product', accessor: (r) => r.productName },
+    { key: 'process', label: 'Process / Machine', accessor: (r) => [r.processName, r.machineName].filter(Boolean).join(' • ') || '-' },
+    { key: 'operator', label: 'Operator', accessor: (r) => r.operatorName || '-' },
+    { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
+  ];
+
+  const gaugeCols: ColumnDef<QcRecord>[] = [
+    { key: 'code', label: 'Gauge Code', mono: true, accessor: (r) => r.refDocNo || r.reportNo },
+    { key: 'name', label: 'Gauge / Instrument Name', accessor: (r) => r.productName },
+    { key: 'cat', label: 'Category', accessor: (r) => parseQualityDetails(r.detailsJson).category || r.testMethod },
+    { key: 'make', label: 'Make / LC', accessor: (r) => { const d = parseQualityDetails(r.detailsJson); return [d.make, d.leastCount].filter(Boolean).join(' • ') || '-'; } },
+    { key: 'cal', label: 'Cal. Date', mono: true, accessor: (r) => parseQualityDetails(r.detailsJson).calDate || '-' },
+    { key: 'due', label: 'Due Date', mono: true, accessor: (r) => parseQualityDetails(r.detailsJson).dueDate || '-' },
+    { key: 'status', label: 'Status', accessor: (r) => r.subStatus || 'IN_STOCK', render: (r) => <StatusBadge label={(r.subStatus || 'IN_STOCK').replace(/_/g, ' ')} /> },
+  ];
+
+  const qcChallanCols: ColumnDef<QcRecord>[] = [
+    { key: 'reportNo', label: 'Challan No.', mono: true, accessor: (r) => r.reportNo },
+    { key: 'date', label: 'Date', mono: true, accessor: (r) => r.inspectionDate },
+    { key: 'type', label: 'Type', accessor: (r) => parseQualityDetails(r.detailsJson).challanType || r.testMethod },
+    { key: 'ref', label: 'Gauge Code', mono: true, accessor: (r) => r.refDocNo || '-' },
+    { key: 'item', label: 'Gauge / Item', accessor: (r) => r.productName },
+    { key: 'party', label: 'Lab / Party / Handover', accessor: (r) => [r.partyName, r.operatorName].filter(Boolean).join(' • ') || '-' },
+    { key: 'status', label: 'Status', accessor: (r) => r.subStatus || 'PENDING', render: (r) => <StatusBadge label={r.subStatus || 'PENDING'} /> },
+  ];
+
+  const currentPendingRejs =
+    rejSource === 'MANUFACTURING'
+      ? pendingMfgRejections
+      : rejSource === 'GRN'
+      ? pendingGrnRejections
+      : pendingManualRejections;
+
+  return (
+    <div className="space-y-4">
+      {/* Top 9-module Quality Suite navigation pills */}
+      <div className="flex flex-wrap gap-1.5 p-2 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
+        {navTabs.map((tab) => {
+          const active = section === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setSection(tab.key)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                active
+                  ? 'bg-[var(--gvpl-accent)] text-white shadow-sm'
+                  : 'bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)] border border-[var(--gvpl-border)]'
+              }`}
+            >
+              <span>{tab.label}</span>
+              {typeof tab.badge === 'number' && tab.badge > 0 && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
+                    active ? 'bg-white/25 text-white' : 'bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]'
+                  }`}
+                >
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 1. INWARD QC */}
+      {section === 'INWARD_QC' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-1.5">
+              {(
+                [
+                  ['PENDING', `Pending Inward (${pendingInwardGrns.length})`],
+                  ['DONE', `Inward Done (${inwardDoneRecords.length})`],
+                  ['TP_QC', `Pending T.P. QC (${tpQcRecords.length})`],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setInwardTab(k)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                    inwardTab === k
+                      ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                      : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            {canWrite && (
+              <button
+                type="button"
+                onClick={() => setShowTpModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add T.P. QC
+              </button>
+            )}
+          </div>
+
+          {inwardTab === 'PENDING' && (
+            <DataGrid
+              rows={pendingInwardGrns}
+              columns={pendingInwardCols}
+              onExport={(f) => exportToCsv('GVPL_Pending_Inward_QC.csv', pendingInwardCols.map((c) => c.label), f.map((r) => pendingInwardCols.map((c) => c.accessor(r))))}
+              renderActions={(row) => (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    title="Print Official Gate Receipt Note"
+                    onClick={() => openOfficialGvplGrnPrint(row, companyInfo, parties)}
+                    className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                  </button>
+                  {canWrite && (
+                    <button
+                      type="button"
+                      onClick={() => setInspectGrn(row)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+                    >
+                      <ClipboardCheck className="w-3.5 h-3.5" /> Inspect
+                    </button>
+                  )}
+                </div>
+              )}
+            />
+          )}
+
+          {inwardTab === 'DONE' && (
+            <DataGrid
+              rows={inwardDoneRecords}
+              columns={inwardDoneCols}
+              onExport={(f) => exportToCsv('GVPL_Inward_QC_Done.csv', inwardDoneCols.map((c) => c.label), f.map((r) => inwardDoneCols.map((c) => c.accessor(r))))}
+              renderActions={(row) => qcRowActions(row)}
+            />
+          )}
+
+          {inwardTab === 'TP_QC' && (
+            <DataGrid
+              rows={tpQcRecords}
+              columns={tpQcCols}
+              addLabel={canWrite ? 'Add T.P. QC' : undefined}
+              onAdd={canWrite ? () => setShowTpModal(true) : undefined}
+              onExport={(f) => exportToCsv('GVPL_TP_QC.csv', tpQcCols.map((c) => c.label), f.map((r) => tpQcCols.map((c) => c.accessor(r))))}
+              renderActions={(row) =>
+                qcRowActions(
+                  row,
+                  canWrite && row.result === 'PENDING' ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleSaveQcDoc(
+                          row.id,
+                          { ...row, subStatus: 'COMPLETED', result: 'PASS', acceptedQty: row.inspectedQty },
+                          'T.P. QC'
+                        )
+                      }
+                      className="px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
+                    >
+                      Mark Pass
+                    </button>
+                  ) : null
+                )
+              }
+            />
+          )}
+        </div>
+      )}
+
+      {/* 2. REJECTION REVIEW */}
+      {section === 'REJECTION_REVIEW' && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {(
+              [
+                ['MANUFACTURING', 'Manufacturing Rejections', pendingMfgRejections.length],
+                ['GRN', 'GRN / Inward Rejections', pendingGrnRejections.length],
+                ['MANUAL', 'Manual Store Rejections', pendingManualRejections.length],
+              ] as const
+            ).map(([k, title, count]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setRejSource(k)}
+                className={`p-3.5 rounded-xl border text-left transition ${
+                  rejSource === k
+                    ? 'border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)]'
+                    : 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:border-[var(--gvpl-accent)]/50'
+                }`}
+              >
+                <div className="text-xs font-semibold text-[var(--gvpl-text-sec)]">{title}</div>
+                <div className="text-2xl font-extrabold font-mono text-[var(--gvpl-text)] mt-1">{count}</div>
+                <div className="text-[11px] text-[var(--gvpl-text-meta)]">Pending disposition review</div>
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => setRejTab('PENDING')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                  rejTab === 'PENDING' ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]' : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)]'
+                }`}
+              >
+                Pending Review ({currentPendingRejs.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRejTab('REVIEWED')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                  rejTab === 'REVIEWED' ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]' : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)]'
+                }`}
+              >
+                Reviewed ({reviewedRejections.length})
+              </button>
+            </div>
+            {canWrite && (
+              <button
+                type="button"
+                onClick={() =>
+                  setRejModalSource({
+                    sourceType: 'MANUAL',
+                    refDocNo: nextNo('REJ'),
+                    itemName: '',
+                    qty: 1,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+              >
+                <Plus className="w-3.5 h-3.5" /> Log Manual Rejection Review
+              </button>
+            )}
+          </div>
+
+          {rejTab === 'PENDING' ? (
+            <DataGrid
+              rows={currentPendingRejs}
+              columns={[
+                { key: 'refDocNo', label: 'Ref / PRC / GRN', mono: true, accessor: (r) => r.refDocNo },
+                { key: 'date', label: 'Date', mono: true, accessor: (r) => r.date },
+                { key: 'itemName', label: 'Item', accessor: (r) => r.itemName },
+                { key: 'processName', label: 'Stage / Source', accessor: (r) => r.processName },
+                { key: 'partyName', label: 'Operator / Supplier', accessor: (r) => r.partyName },
+                { key: 'qty', label: 'Rej Qty', align: 'right', mono: true, accessor: (r) => String(r.qty) },
+              ]}
+              renderActions={(row) =>
+                canWrite ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRejModalSource({
+                        sourceType: row.sourceType,
+                        sourceDocId: row.id,
+                        refDocNo: row.refDocNo,
+                        prcNo: row.prcNo,
+                        itemName: row.itemName,
+                        processName: row.processName,
+                        partyName: row.partyName,
+                        qty: row.qty,
+                      })
+                    }
+                    className="px-2.5 py-1 rounded text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700"
+                  >
+                    Review &amp; Decide
+                  </button>
+                ) : null
+              }
+            />
+          ) : (
+            <DataGrid
+              rows={reviewedRejections}
+              columns={reviewedRejCols}
+              onExport={(f) => exportToCsv('GVPL_Rejection_Review.csv', reviewedRejCols.map((c) => c.label), f.map((r) => reviewedRejCols.map((c) => c.accessor(r))))}
+              renderActions={(row) => qcRowActions(row)}
+            />
+          )}
+        </div>
+      )}
+
+      {/* 3. SAR / IPR */}
+      {section === 'SAR_IPR' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSarTab('RUNNING')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                  sarTab === 'RUNNING' ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]' : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)]'
+                }`}
+              >
+                Running Jobs ({runningJobsPrcs.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSarTab('FILLED')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                  sarTab === 'FILLED' ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]' : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)]'
+                }`}
+              >
+                Filled Reports ({(byModule['SAR']?.length || 0) + (byModule['IPR']?.length || 0)})
+              </button>
+            </div>
+            {sarTab === 'FILLED' && (
+              <div className="flex gap-1">
+                {(['ALL', 'IPR', 'SAR'] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setSarTypeFilter(k)}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold border ${
+                      sarTypeFilter === k ? 'bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] border-[var(--gvpl-accent)]' : 'border-[var(--gvpl-border)]'
+                    }`}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {sarTab === 'RUNNING' ? (
+            <DataGrid
+              rows={runningJobsPrcs}
+              columns={[
+                { key: 'prcNo', label: 'PRC No.', mono: true, accessor: (r) => r.prcNo },
+                { key: 'prcDate', label: 'Date', mono: true, accessor: (r) => r.prcDate },
+                { key: 'productName', label: 'Product / Valve', accessor: (r) => r.productName },
+                { key: 'currentStage', label: 'Current Process', accessor: (r) => r.currentStage },
+                { key: 'batchNo', label: 'Batch No.', mono: true, accessor: (r) => r.batchNo || '-' },
+                { key: 'qty', label: 'PRC Qty', align: 'right', mono: true, accessor: (r) => String(r.qty) },
+              ]}
+              renderActions={(row) =>
+                canWrite ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSarModalState({ mode: 'IPR', prc: row })}
+                      className="px-2 py-1 rounded text-xs font-semibold bg-sky-600 text-white hover:bg-sky-700"
+                    >
+                      Line (IPR)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSarModalState({ mode: 'SAR', prc: row })}
+                      className="px-2 py-1 rounded text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700"
+                    >
+                      First Piece (SAR)
+                    </button>
+                  </div>
+                ) : null
+              }
+            />
+          ) : (
+            <DataGrid
+              rows={sarIprReports}
+              columns={sarFilledCols}
+              onExport={(f) => exportToCsv('GVPL_SAR_IPR_Reports.csv', sarFilledCols.map((c) => c.label), f.map((r) => sarFilledCols.map((c) => c.accessor(r))))}
+              renderActions={(row) => qcRowActions(row)}
+            />
+          )}
+        </div>
+      )}
+
+      {/* 4. VENDOR INSPECTION */}
+      {section === 'VENDOR_INSPECTION' && (
+        <div className="space-y-3">
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => setVendorTab('PENDING')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                vendorTab === 'PENDING' ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]' : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)]'
+              }`}
+            >
+              Pending ({pendingVendorChallans.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setVendorTab('COMPLETED')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                vendorTab === 'COMPLETED' ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]' : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)]'
+              }`}
+            >
+              Completed ({vendorCompleted.length})
+            </button>
+          </div>
+
+          {vendorTab === 'PENDING' ? (
+            <DataGrid
+              rows={pendingVendorChallans}
+              columns={[
+                { key: 'challanNo', label: 'Challan No.', mono: true, accessor: (r) => r.challanNo },
+                { key: 'challanDate', label: 'Date', mono: true, accessor: (r) => r.challanDate },
+                { key: 'vendorName', label: 'Jobwork Vendor', accessor: (r) => r.vendorName },
+                { key: 'prcNo', label: 'PRC No.', mono: true, accessor: (r) => r.prcNo },
+                { key: 'productName', label: 'Item', accessor: (r) => r.productName },
+                { key: 'processName', label: 'Process', accessor: (r) => r.processName },
+                { key: 'qty', label: 'Qty', align: 'right', mono: true, accessor: (r) => String(r.challanQty) },
+              ]}
+              renderActions={(row) =>
+                canWrite ? (
+                  <button
+                    type="button"
+                    onClick={() => setVendorInspectTarget(row)}
+                    className="px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+                  >
+                    Inspect Vendor Lot
+                  </button>
+                ) : null
+              }
+            />
+          ) : (
+            <DataGrid
+              rows={vendorCompleted}
+              columns={[
+                { key: 'reportNo', label: 'Report No.', mono: true, accessor: (r) => r.reportNo },
+                { key: 'inspectionDate', label: 'Date', mono: true, accessor: (r) => r.inspectionDate },
+                { key: 'refDocNo', label: 'Challan No.', mono: true, accessor: (r) => r.refDocNo || '-' },
+                { key: 'partyName', label: 'Vendor', accessor: (r) => r.partyName || '-' },
+                { key: 'productName', label: 'Item', accessor: (r) => r.productName },
+                { key: 'qty', label: 'Acc / Rej', align: 'right', mono: true, accessor: (r) => `${r.acceptedQty} / ${r.rejectedQty}` },
+                { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
+              ]}
+              renderActions={(row) => qcRowActions(row)}
+            />
+          )}
+        </div>
+      )}
+
+      {/* 5. PDI */}
+      {section === 'PDI' && (
+        <div className="space-y-3">
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPdiTab('PENDING')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                pdiTab === 'PENDING' ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]' : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)]'
+              }`}
+            >
+              Pending ({pendingPdiPrcs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setPdiTab('DONE')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                pdiTab === 'DONE' ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]' : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)]'
+              }`}
+            >
+              PDI Done ({pdiDoneRecords.length})
+            </button>
+          </div>
+
+          {pdiTab === 'PENDING' ? (
+            <DataGrid
+              rows={pendingPdiPrcs}
+              columns={[
+                { key: 'prcNo', label: 'PRC No.', mono: true, accessor: (r) => r.prcNo },
+                { key: 'soNo', label: 'SO No.', mono: true, accessor: (r) => r.soNo || '-' },
+                { key: 'customerName', label: 'Customer', accessor: (r) => r.customerName || 'SELF' },
+                { key: 'productName', label: 'Product / Valve', accessor: (r) => r.productName },
+                { key: 'batchNo', label: 'Batch No.', mono: true, accessor: (r) => r.batchNo || '-' },
+                { key: 'qty', label: 'Qty', align: 'right', mono: true, accessor: (r) => String(r.qty) },
+              ]}
+              renderActions={(row) =>
+                canWrite ? (
+                  <button
+                    type="button"
+                    onClick={() => setPdiTarget(row)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" /> PDI Inspect
+                  </button>
+                ) : null
+              }
+            />
+          ) : (
+            <DataGrid
+              rows={pdiDoneRecords}
+              columns={[
+                { key: 'reportNo', label: 'PDI No.', mono: true, accessor: (r) => r.reportNo },
+                { key: 'inspectionDate', label: 'Date', mono: true, accessor: (r) => r.inspectionDate },
+                { key: 'prcNo', label: 'PRC / SO', mono: true, accessor: (r) => `${r.prcNo || '-'} / ${parseQualityDetails(r.detailsJson).soNo || '-'}` },
+                { key: 'customerName', label: 'Customer', accessor: (r) => r.customerName || r.partyName || '-' },
+                { key: 'productName', label: 'Product', accessor: (r) => r.productName },
+                { key: 'qty', label: 'Cleared Qty', align: 'right', mono: true, accessor: (r) => `${r.acceptedQty} / ${r.inspectedQty}` },
+                { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
+              ]}
+              renderActions={(row) => qcRowActions(row)}
+            />
+          )}
+        </div>
+      )}
+
+      {/* 6. FINAL INSPECTION (FIR) */}
+      {section === 'FINAL_INSPECTION' && (
+        <div className="space-y-3">
+          <div className="flex gap-1.5">
+            {(
+              [
+                ['INWARD', `Inward (${firInwardPrcs.length})`],
+                ['INPROGRESS', `Inprogress (${firInprogress.length})`],
+                ['COMPLETED', `Completed (${firCompleted.length})`],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setFirTab(k)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                  firTab === k ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]' : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)]'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          {firTab === 'INWARD' && (
+            <DataGrid
+              rows={firInwardPrcs}
+              columns={[
+                { key: 'prcNo', label: 'PRC No.', mono: true, accessor: (r) => r.prcNo },
+                { key: 'productName', label: 'Valve / Product', accessor: (r) => r.productName },
+                { key: 'currentStage', label: 'Process From', accessor: (r) => r.currentStage },
+                { key: 'qty', label: 'PRC Qty', align: 'right', mono: true, accessor: (r) => String(r.qty) },
+                { key: 'pending', label: 'Pending Qty', align: 'right', mono: true, accessor: (r) => String(Math.max(0, r.qty - r.completedQty)) },
+              ]}
+              renderActions={(row) =>
+                canWrite ? (
+                  <button
+                    type="button"
+                    onClick={() => setFirAddLotPrc(row)}
+                    className="px-2.5 py-1 rounded text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+                  >
+                    + Add Lot [Pending: {Math.max(0, row.qty - row.completedQty)}]
+                  </button>
+                ) : null
+              }
+            />
+          )}
+
+          {firTab === 'INPROGRESS' && (
+            <DataGrid
+              rows={firInprogress}
+              columns={[
+                { key: 'reportNo', label: 'FIR No.', mono: true, accessor: (r) => r.reportNo },
+                { key: 'refDocNo', label: 'Lot No.', mono: true, accessor: (r) => r.refDocNo || '-' },
+                { key: 'prcNo', label: 'PRC No.', mono: true, accessor: (r) => r.prcNo || '-' },
+                { key: 'productName', label: 'Product', accessor: (r) => r.productName },
+                { key: 'qty', label: 'Lot Qty', align: 'right', mono: true, accessor: (r) => String(r.inspectedQty) },
+              ]}
+              renderActions={(row) =>
+                qcRowActions(
+                  row,
+                  canWrite ? (
+                    <button
+                      type="button"
+                      onClick={() => setFirCompleteTarget(row)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Complete Lot
+                    </button>
+                  ) : null
+                )
+              }
+            />
+          )}
+
+          {firTab === 'COMPLETED' && (
+            <DataGrid
+              rows={firCompleted}
+              columns={[
+                { key: 'reportNo', label: 'FIR No.', mono: true, accessor: (r) => r.reportNo },
+                { key: 'inspectionDate', label: 'Date', mono: true, accessor: (r) => r.inspectionDate },
+                { key: 'prcNo', label: 'PRC / Lot', mono: true, accessor: (r) => `${r.prcNo || '-'} / ${r.refDocNo || '-'}` },
+                { key: 'productName', label: 'Product', accessor: (r) => r.productName },
+                { key: 'qty', label: 'OK / Rej', align: 'right', mono: true, accessor: (r) => `${r.acceptedQty} / ${r.rejectedQty}` },
+                { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
+              ]}
+              renderActions={(row) => qcRowActions(row)}
+            />
+          )}
+        </div>
+      )}
+
+      {/* 7. GAUGES & INST. STOCK (7 LIFECYCLE TABS) */}
+      {section === 'GAUGES_STOCK' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-1">
+              {GAUGE_TABS.map((gt) => {
+                const count =
+                  gt.key === 'DUE_CALIBRATION'
+                    ? allGauges.filter((g) => isGaugeDueForCalibration(parseQualityDetails(g.detailsJson).dueDate, 30)).length
+                    : allGauges.filter((g) => (g.subStatus || 'IN_STOCK') === gt.key).length;
+                return (
+                  <button
+                    key={gt.key}
+                    type="button"
+                    onClick={() => setGaugeTab(gt.key)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border ${
+                      gaugeTab === gt.key
+                        ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                        : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+                    }`}
+                  >
+                    {gt.label} ({count})
+                  </button>
+                );
+              })}
+            </div>
+            {canWrite && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingGauge(null);
+                  setGaugeFormOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+              >
+                <Gauge className="w-3.5 h-3.5" /> Add Gauge / Instrument
+              </button>
+            )}
+          </div>
+
+          <DataGrid
+            rows={filteredGauges}
+            columns={gaugeCols}
+            onExport={(f) => exportToCsv('GVPL_Gauges_Stock.csv', gaugeCols.map((c) => c.label), f.map((r) => gaugeCols.map((c) => c.accessor(r))))}
+            renderActions={(row) =>
+              qcRowActions(
+                row,
+                canWrite ? (
+                  <>
+                    <button
+                      type="button"
+                      title="Issue / Send for Calibration (QC Challan)"
+                      onClick={() => setSendGaugeTarget(row)}
+                      className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Edit Gauge"
+                      onClick={() => {
+                        setEditingGauge(row);
+                        setGaugeFormOpen(true);
+                      }}
+                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                ) : null
+              )
+            }
+          />
+        </div>
+      )}
+
+      {/* 8. QC CHALLAN */}
+      {section === 'QC_CHALLAN' && (
+        <div className="space-y-3">
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => setChallanTab('PENDING')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                challanTab === 'PENDING' ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]' : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)]'
+              }`}
+            >
+              Pending ({allQcChallans.filter((c) => c.subStatus !== 'COMPLETED').length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setChallanTab('COMPLETED')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                challanTab === 'COMPLETED' ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]' : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)]'
+              }`}
+            >
+              Completed ({allQcChallans.filter((c) => c.subStatus === 'COMPLETED').length})
+            </button>
+          </div>
+
+          <DataGrid
+            rows={filteredQcChallans}
+            columns={qcChallanCols}
+            onExport={(f) => exportToCsv('GVPL_QC_Challans.csv', qcChallanCols.map((c) => c.label), f.map((r) => qcChallanCols.map((c) => c.accessor(r))))}
+            renderActions={(row) =>
+              qcRowActions(
+                row,
+                canWrite && row.subStatus !== 'COMPLETED' ? (
+                  <button
+                    type="button"
+                    onClick={() => setCompleteChallanTarget(row)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white"
+                  >
+                    <FileText className="w-3.5 h-3.5" /> Receive &amp; Complete
+                  </button>
+                ) : null
+              )
+            }
+          />
+        </div>
+      )}
+
+      {/* 9. HYDRO / NDT TESTS (EXISTING API 598 / NDT SUITE) */}
+      {section === 'HYDRO_NDT' && hydroNdtTab}
+
+      {/* MODALS */}
+      <InwardQcInspectModal
+        grn={inspectGrn}
+        reportNo={nextNo('IIR')}
+        gaugeOptions={gaugeOptions}
+        onClose={() => setInspectGrn(null)}
+        onSave={handleCompleteInwardQc}
+      />
+
+      <TpQcCreateModal
+        open={showTpModal}
+        reportNo={nextNo('TPQC')}
+        items={items}
+        parties={parties}
+        onClose={() => setShowTpModal(false)}
+        onSave={(rec) => handleSaveQcDoc(null, rec, 'T.P. QC')}
+      />
+
+      {rejModalSource && (
+        <RejectionReviewModal
+          open={Boolean(rejModalSource)}
+          source={rejModalSource}
+          reportNo={nextNo('REJ')}
+          items={items}
+          employees={employees}
+          configMasters={configMasters}
+          onClose={() => setRejModalSource(null)}
+          onSave={(rec) => handleSaveQcDoc(null, rec, 'Rejection Review')}
+        />
+      )}
+
+      {sarModalState && (
+        <SarIprInspectionModal
+          open={Boolean(sarModalState)}
+          mode={sarModalState.mode}
+          prc={sarModalState.prc}
+          reportNo={nextNo(sarModalState.mode)}
+          employees={employees}
+          configMasters={configMasters}
+          gaugeOptions={gaugeOptions}
+          onClose={() => setSarModalState(null)}
+          onSave={(rec) => handleSaveQcDoc(null, rec, sarModalState.mode)}
+        />
+      )}
+
+      <VendorInspectionModal
+        challan={vendorInspectTarget}
+        reportNo={nextNo('VQC')}
+        gaugeOptions={gaugeOptions}
+        onClose={() => setVendorInspectTarget(null)}
+        onSave={(rec) => handleSaveQcDoc(null, rec, 'Vendor Inspection')}
+      />
+
+      <PdiInspectionModal
+        prc={pdiTarget}
+        reportNo={nextNo('PDI')}
+        gaugeOptions={gaugeOptions}
+        onClose={() => setPdiTarget(null)}
+        onSave={(rec) => handleSaveQcDoc(null, rec, 'PDI')}
+      />
+
+      <FinalInspectionLotModal
+        prc={firAddLotPrc}
+        reportNo={nextNo('FIR')}
+        onClose={() => setFirAddLotPrc(null)}
+        onSave={(rec) => handleSaveQcDoc(null, rec, 'Final Inspection')}
+      />
+
+      <FinalInspectionCompleteModal
+        lot={firCompleteTarget}
+        onClose={() => setFirCompleteTarget(null)}
+        onComplete={handleCompleteFirLot}
+      />
+
+      {gaugeFormOpen && (
+        <GaugeStockFormModal
+          open={gaugeFormOpen}
+          editing={editingGauge}
+          reportNo={nextNo('GAU')}
+          onClose={() => {
+            setGaugeFormOpen(false);
+            setEditingGauge(null);
+          }}
+          onSave={(id, payload) => handleSaveQcDoc(id, payload, 'Gauges Stock')}
+        />
+      )}
+
+      <GaugeSendChallanModal
+        gauge={sendGaugeTarget}
+        challanNo={nextNo('QCH')}
+        parties={parties}
+        employees={employees}
+        onClose={() => setSendGaugeTarget(null)}
+        onSend={handleSendGaugeWithChallan}
+      />
+
+      <CompleteQcChallanModal
+        challan={completeChallanTarget}
+        onClose={() => setCompleteChallanTarget(null)}
+        onComplete={handleCompleteQcChallan}
+      />
+    </div>
+  );
+};

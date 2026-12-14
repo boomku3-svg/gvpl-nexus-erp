@@ -77,6 +77,7 @@ fun StoreModuleScreen(
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
     val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
+    val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val canWriteStore = remember(session) { viewModel.canCurrentUserWrite("Store") }
@@ -507,6 +508,10 @@ fun StoreModuleScreen(
             parties = parties,
             itemsList = itemsList,
             locations = locations,
+            configMasters = configMasters,
+            onQuickAddItem = { viewModel.saveItem(it) },
+            onQuickAddParty = { viewModel.saveParty(it) },
+            onQuickAddConfig = { viewModel.saveConfigMaster(it) },
             onNavigateToCreator = { label, dest, sub ->
                 showGrnDialog = false
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
@@ -525,6 +530,11 @@ fun StoreModuleScreen(
             employees = employees,
             txns = allTxns,
             prcs = allPrcs,
+            parties = parties,
+            configMasters = configMasters,
+            onQuickAddItem = { viewModel.saveItem(it) },
+            onQuickAddParty = { viewModel.saveParty(it) },
+            onQuickAddConfig = { viewModel.saveConfigMaster(it) },
             onNavigateToCreator = { label, dest, sub ->
                 showIssueMode = null
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
@@ -552,6 +562,11 @@ fun StoreModuleScreen(
             nextIndentNo = GvplPurchaseCatalog.nextPurchaseDocNo(allPurchaseDocs, "INDENT", selectedFy),
             today = viewModel.todayStr(),
             itemsList = itemsList,
+            parties = parties,
+            configMasters = configMasters,
+            onQuickAddItem = { viewModel.saveItem(it) },
+            onQuickAddParty = { viewModel.saveParty(it) },
+            onQuickAddConfig = { viewModel.saveConfigMaster(it) },
             onNavigateToCreator = { label, dest, sub ->
                 showPrDialog = false
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
@@ -576,6 +591,10 @@ fun StoreModuleScreen(
             today = viewModel.todayStr(),
             itemsList = itemsList,
             parties = parties,
+            configMasters = configMasters,
+            onQuickAddItem = { viewModel.saveItem(it) },
+            onQuickAddParty = { viewModel.saveParty(it) },
+            onQuickAddConfig = { viewModel.saveConfigMaster(it) },
             onNavigateToCreator = { label, dest, sub ->
                 simpleEntryType = null
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)

@@ -79,6 +79,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
     val allDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    val pendingIndentPrefill by viewModel.pendingIndentPrefill.collectAsStateWithLifecycle()
     val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
@@ -182,6 +183,26 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
 
     val fy = selectedFy
     val today = viewModel.todayStr()
+
+    LaunchedEffect(pendingIndentPrefill, fy) {
+        val draft = pendingIndentPrefill ?: return@LaunchedEffect
+        viewModel.consumeIndentPrefill()
+        section = "INDENT"
+        val qtyVal = if (draft.qty > 0.0) draft.qty else 10.0
+        val matchedItem = itemsList.firstOrNull { it.itemName.equals(draft.itemName, ignoreCase = true) }
+        editingIndent = PurchaseDocRecord(
+            docType = "INDENT",
+            docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allDocs, "INDENT", fy),
+            docDate = today,
+            deliveryDate = today,
+            itemName = draft.itemName,
+            uom = draft.uom.ifBlank { matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS" },
+            orderQty = qtyVal,
+            pendingQty = qtyVal,
+            status = "PENDING",
+            remark = draft.remark
+        )
+    }
 
     LaunchedEffect(agentDraftAction, fy) {
         val act = agentDraftAction ?: return@LaunchedEffect
@@ -857,6 +878,11 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         PurchaseIndentDialog(
             initial = ind,
             itemsList = itemsList,
+            configMasters = configMasters,
+            parties = parties,
+            onQuickAddItem = { viewModel.saveItem(it) },
+            onQuickAddConfig = { viewModel.saveConfigMaster(it) },
+            onQuickAddParty = { viewModel.saveParty(it) },
             onNavigateToCreator = { label, dest, sub ->
                 editingIndent = null
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
@@ -875,6 +901,9 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
             parties = parties,
             itemsList = itemsList,
             configMasters = configMasters,
+            onQuickAddItem = { viewModel.saveItem(it) },
+            onQuickAddConfig = { viewModel.saveConfigMaster(it) },
+            onQuickAddParty = { viewModel.saveParty(it) },
             onNavigateToCreator = { label, dest, sub ->
                 editingRfq = null
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
@@ -916,6 +945,8 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
             itemsList = itemsList,
             configMasters = configMasters,
             onQuickAddParty = { viewModel.saveParty(it) },
+            onQuickAddItem = { viewModel.saveItem(it) },
+            onQuickAddConfig = { viewModel.saveConfigMaster(it) },
             onNavigateToCreator = { label, dest, sub ->
                 editingPo = null
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)

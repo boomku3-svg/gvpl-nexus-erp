@@ -5,11 +5,22 @@ import type {
   CompanyInfo,
   DispatchRecord,
   ItemRecord,
+  MachineDowntimeRecord,
   OutsourceChallanRecord,
   PartyRecord,
   PrcRecord,
   QcRecord,
+  SalesDocRecord,
 } from '../types/erp';
+import { effectiveQcModule, parseQualityDetails } from './qualityHelpers';
+import { effectiveRecordType, effectiveWorkflowStage, parseMaintenanceSpares } from './maintenanceHelpers';
+import {
+  amountToInrWords,
+  lineTaxableAmount,
+  parseChallanBatches,
+  parseSalesLines,
+  type OrderMonitorLine,
+} from './salesHelpers';
 
 export const GVPL_LETTERHEAD_DATA_URI: string = letterheadDataUri;
 export const GVPL_WATERMARK_DATA_URI: string = watermarkDataUri;
@@ -490,3 +501,633 @@ export function openOfficialDispatchPrint(dsp: DispatchRecord, company: CompanyI
   const html = wrapStandardA4Sheet(`Dispatch ${dsp.dispatchNo}`, 'Packing List & Dispatch Gate Pass', dsp.dispatchNo, dsp.dispatchDate, company, body);
   openBrandedPrintPopup(html, `Dispatch ${dsp.dispatchNo}`);
 }
+
+export function openOfficialQualitySuitePrint(qc: QcRecord, company: CompanyInfo | null): void {
+  const mod = effectiveQcModule(qc);
+  if (mod === 'HYDRO_NDT') {
+    openOfficialQcCertPrint(qc, company);
+    return;
+  }
+  const d = parseQualityDetails(qc.detailsJson);
+  const titleMap: Record<string, string> = {
+    INWARD_QC: 'Inward Quality Inspection Report (IIR)',
+    TP_QC: 'Third-Party Quality Inspection Report',
+    REJECTION_REVIEW: 'Rejection Review & Disposition Report',
+    SAR: 'First Piece Inspection Report (SAR)',
+    IPR: 'In-Process Line Inspection Report (IPR)',
+    VENDOR_INSPECTION: 'Vendor Jobwork Inspection Report',
+    PDI: 'Pre-Dispatch Inspection Report (PDI)',
+    FINAL_INSPECTION: 'Final Inspection Report (FIR)',
+    GAUGE_STOCK: 'Gauge & Measuring Instrument Record',
+    QC_CHALLAN: 'QC Calibration / Testing Challan',
+  };
+  const docTitle = titleMap[mod] || 'Quality Inspection Report';
+  const params = d.parameters || [];
+
+  const paramTable = params.length > 0
+    ? `
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Parameter</th>
+            <th>Specification / Tol</th>
+            <th>Instrument</th>
+            <th>Reading / Samples (S1-S5)</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${params
+            .map((p, idx) => {
+              const samples = [p.s1, p.s2, p.s3, p.s4, p.s5].filter(Boolean).join(' / ');
+              const readingStr = [p.reading, samples].filter(Boolean).join(' | ') || '-';
+              const specStr = [p.specification, p.tolMin || p.tolMax ? `(${p.tolMin || ''}..${p.tolMax || ''})` : '']
+                .filter(Boolean)
+                .join(' ');
+              return `
+                <tr>
+                  <td class="c mono">${idx + 1}</td>
+                  <td class="b">${esc(p.parameter || '-')}</td>
+                  <td>${esc(specStr || '-')}</td>
+                  <td>${esc(p.instrument || '-')}</td>
+                  <td class="mono">${esc(readingStr)}</td>
+                  <td class="c b">${esc(p.result || 'OK')}</td>
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    `
+    : '';
+
+  const imgHtml = qc.reportImageThumb
+    ? `<div style="margin-top:10px;border:1px solid #CBD5E1;padding:6px;text-align:center;">
+         <div style="font-weight:700;font-size:10px;margin-bottom:4px;">Attached Inspection Report Scan</div>
+         <img src="${qc.reportImageThumb}" alt="QC Report Attachment" style="max-width:100%;max-height:280px;object-fit:contain;" />
+       </div>`
+    : '';
+
+  const body = `
+    <table>
+      <tr>
+        <th>Module / Status</th>
+        <td class="b">${esc(mod.replace(/_/g, ' '))} (${esc(qc.subStatus || qc.result)})</td>
+        <th>Ref / PRC / Challan</th>
+        <td class="mono">${esc(qc.refDocNo || qc.prcNo || '-')}</td>
+      </tr>
+      <tr>
+        <th>Item / Product</th>
+        <td class="b">${esc(qc.productName || '-')}</td>
+        <th>Party / Customer / Vendor</th>
+        <td>${esc(qc.partyName || qc.customerName || '-')}</td>
+      </tr>
+      <tr>
+        <th>Batch / Heat / Rev</th>
+        <td class="mono">${esc([qc.batchNo, qc.heatNo, d.revNo].filter(Boolean).join(' / ') || '-')}</td>
+        <th>Process / Machine / Operator</th>
+        <td>${esc([qc.processName, qc.machineName, qc.operatorName].filter(Boolean).join(' | ') || '-')}</td>
+      </tr>
+      <tr>
+        <th>Inspected / Accepted / Rejected</th>
+        <td class="mono b">${Number(qc.inspectedQty || 0)} / ${Number(qc.acceptedQty || 0)} / ${Number(qc.rejectedQty || 0)} ${esc(d.uom || '')}</td>
+        <th>Decision / Result</th>
+        <td class="b">${esc(qc.decision || qc.result || '-')}</td>
+      </tr>
+      ${
+        mod === 'GAUGE_STOCK' || mod === 'QC_CHALLAN'
+          ? `<tr>
+               <th>Gauge Code / Make / LC</th>
+               <td class="mono">${esc([d.gaugeCode, d.make, d.leastCount].filter(Boolean).join(' | ') || '-')}</td>
+               <th>Cert No. / Cal Date / Due Date</th>
+               <td class="mono">${esc([d.certNo, d.calDate, d.dueDate].filter(Boolean).join(' | ') || '-')}</td>
+             </tr>`
+          : ''
+      }
+      <tr>
+        <th>Inspector &amp; Time</th>
+        <td>${esc([qc.inspectorName, qc.inspectionTime].filter(Boolean).join(' @ ') || 'GVPL QC')}</td>
+        <th>Remarks</th>
+        <td>${esc(qc.remarks || '-')}</td>
+      </tr>
+    </table>
+    ${paramTable}
+    ${imgHtml}
+  `;
+
+  const html = wrapStandardA4Sheet(
+    `${docTitle} ${qc.reportNo}`,
+    docTitle,
+    qc.reportNo,
+    qc.inspectionDate,
+    company,
+    body
+  );
+  openBrandedPrintPopup(html, `${docTitle} ${qc.reportNo}`);
+}
+
+export function openOfficialMaintenancePrint(
+  reportTitle: string,
+  subtitle: string,
+  headers: string[],
+  rows: string[][],
+  company: CompanyInfo | null
+): void {
+  const ths = headers.map((h) => `<th>${esc(h)}</th>`).join('');
+  const trs = rows.length
+    ? rows
+        .map((cols) => `<tr>${cols.map((c) => `<td>${esc(c || '-')}</td>`).join('')}</tr>`)
+        .join('')
+    : `<tr><td colspan="${Math.max(1, headers.length)}" class="c" style="padding:16px;color:#64748b;">No maintenance records matched this filter.</td></tr>`;
+
+  const today = new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
+  const body = `
+    <div style="margin-bottom:8px;font-size:10.5px;color:#334155;">
+      <strong>Scope:</strong> ${esc(subtitle)} &nbsp;|&nbsp; <strong>Records:</strong> ${rows.length}
+    </div>
+    <table>
+      <thead><tr>${ths}</tr></thead>
+      <tbody>${trs}</tbody>
+    </table>
+  `;
+  const html = wrapStandardA4Sheet(
+    reportTitle,
+    reportTitle,
+    'MNT-REG',
+    today,
+    company,
+    body
+  ).replace('size: A4 portrait;', 'size: A4 landscape;');
+  openBrandedPrintPopup(html, reportTitle);
+}
+
+export function openOfficialBreakdownSlipPrint(
+  rec: MachineDowntimeRecord,
+  company: CompanyInfo | null
+): void {
+  const isPm = effectiveRecordType(rec) === 'PM_PLAN';
+  const spares = parseMaintenanceSpares(rec.sparesJson);
+  const spareRows = spares.length
+    ? spares
+        .map(
+          (sp, idx) => `<tr>
+            <td class="c">${idx + 1}</td>
+            <td class="b">${esc(sp.itemName)}</td>
+            <td class="mono">${esc(sp.itemCode || '-')}</td>
+            <td class="r mono">${Number(sp.qty || 0).toFixed(2)} ${esc(sp.uom || 'NOS')}</td>
+            <td>${esc(sp.source)}</td>
+          </tr>`
+        )
+        .join('')
+    : `<tr><td colspan="5" class="c" style="color:#64748b;">No spare parts recorded.</td></tr>`;
+
+  const title = isPm ? 'Preventive Maintenance Work Sheet' : 'Machine Breakdown Maintenance Slip';
+  const stageLabel = isPm ? effectiveWorkflowStage(rec) : rec.status;
+  const body = `
+    <table>
+      <tr><th>Machine</th><td class="b">${esc(rec.machineName)}</td><th>Process / Dept</th><td>${esc(rec.department || '-')}</td></tr>
+      <tr><th>${isPm ? 'Preventive Activity' : 'Idle / Breakdown Reason'}</th><td>${esc(isPm ? rec.activityName || '-' : rec.idleReason || rec.category)}</td><th>${isPm ? 'Frequency' : 'PRC No.'}</th><td class="mono">${esc(isPm ? rec.frequency || '-' : rec.prcNo || '-')}</td></tr>
+      <tr><th>${isPm ? 'Last / Due Date' : 'Breakdown Time'}</th><td class="mono">${esc(isPm ? `${rec.lastMaintenanceDate || '-'} / ${rec.dueDate || '-'}` : rec.startTime || rec.logDate)}</td><th>${isPm ? 'Schedule Date' : 'End Time / Downtime'}</th><td class="mono">${esc(isPm ? rec.scheduleDate || '-' : `${rec.endTime || 'Open'} (${rec.downtimeMinutes || 0} min)`)}</td></tr>
+      <tr><th>Technician / Agency</th><td>${esc([rec.assignedTo, rec.vendorName].filter(Boolean).join(' / ') || rec.reportedBy || '-')}</td><th>Status / Stage</th><td class="b">${esc(stageLabel)}</td></tr>
+    </table>
+    <table>
+      <tr><th style="width:24%;">Root Cause / Symptoms</th><td>${esc(rec.rootCause || rec.remark || '-')}</td></tr>
+      <tr><th>Corrective Action / Checklist</th><td>${esc(rec.actionTaken || '-')}</td></tr>
+      <tr><th>Remarks</th><td>${esc(rec.remark || '-')}</td></tr>
+    </table>
+    <table>
+      <thead><tr><th style="width:36px;">#</th><th>Spare Part Used</th><th>Item Code</th><th class="r">Qty</th><th>Fulfillment</th></tr></thead>
+      <tbody>${spareRows}</tbody>
+    </table>
+  `;
+  const html = wrapStandardA4Sheet(
+    `${title} ${rec.logNo}`,
+    title,
+    rec.logNo || 'MNT',
+    rec.logDate || '',
+    company,
+    body
+  );
+  openBrandedPrintPopup(html, `${title} ${rec.logNo}`);
+}
+
+export function openOfficialSalesQuotationPrint(
+  doc: SalesDocRecord,
+  company: CompanyInfo | null,
+  customer?: PartyRecord | null
+): void {
+  const lines = parseSalesLines(doc.itemsJson);
+  const curr = doc.currency || 'INR';
+  const totalQty = lines.reduce((s, l) => s + (l.qty || 0), 0);
+  const rowsHtml = lines.length
+    ? lines
+        .map((l, idx) => {
+          const amt = lineTaxableAmount(l);
+          return `<tr>
+            <td class="c">${idx + 1}</td>
+            <td>
+              <div class="b">${esc(l.itemName)}</div>
+              ${l.partDrgNo ? `<div style="font-size:9.5px;color:#475569;">Part / Drg: ${esc(l.partDrgNo)}</div>` : ''}
+              ${l.materialGrade ? `<div style="font-size:9.5px;color:#475569;">Grade: ${esc(l.materialGrade)}</div>` : ''}
+              ${l.remark ? `<div style="font-size:9.5px;color:#475569;">Note: ${esc(l.remark)}</div>` : ''}
+            </td>
+            <td class="c mono">${esc(l.hsnCode || '84818030')}</td>
+            <td class="r mono">${Number(l.qty || 0).toFixed(2)} ${esc(l.uom || 'NOS')}</td>
+            <td class="r mono">${Number(l.price || 0).toFixed(2)}</td>
+            <td class="r mono">${Number(l.discPercent || 0).toFixed(1)}%</td>
+            <td class="r mono">${Number(l.gstPercent || 0).toFixed(1)}%</td>
+            <td class="r mono b">${amt.toFixed(2)}</td>
+          </tr>`;
+        })
+        .join('')
+    : `<tr><td colspan="8" class="c" style="color:#64748b;">No quotation items.</td></tr>`;
+
+  const termsHtml = (doc.termsAndConditions || '')
+    .split('\n')
+    .map((line: string) => line.trim())
+    .filter(Boolean)
+    .map((line: string) => `<div>${esc(line)}</div>`)
+    .join('');
+
+  const body = `
+    <table>
+      <tr>
+        <th style="width:16%;">Customer (M/s.)</th>
+        <td style="width:38%;" class="b">${esc(doc.customerName)}</td>
+        <th style="width:18%;">Quotation / Rev.</th>
+        <td class="mono b">${esc(doc.docNo)} (Rev. ${esc(doc.revNo || '00')})</td>
+      </tr>
+      <tr>
+        <th>Customer Address</th>
+        <td>${esc(customer?.address ? `${customer.address}${customer.city ? `, ${customer.city}` : ''}` : customer?.city || '-')}</td>
+        <th>Reference Enq.</th>
+        <td class="mono">${esc(doc.sourceDocNo || '-')}</td>
+      </tr>
+      <tr>
+        <th>Customer GSTIN</th>
+        <td class="mono">${esc(doc.customerGstin || customer?.gstin || '-')}</td>
+        <th>Currency / GST Type</th>
+        <td class="mono">${esc(curr)} / ${esc((doc.gstType || 'LOCAL').replace(/_/g, ' '))}</td>
+      </tr>
+      <tr>
+        <th>Sales Executive</th>
+        <td>${esc(doc.createdByName || '-')}</td>
+        <th>Status / Valid Till</th>
+        <td>${esc(doc.status)} ${doc.deliveryDate ? `| ${esc(doc.deliveryDate)}` : ''}</td>
+      </tr>
+    </table>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:30px;">#</th>
+          <th>Description of Goods</th>
+          <th style="width:74px;">HSN</th>
+          <th class="r" style="width:74px;">Qty</th>
+          <th class="r" style="width:74px;">Rate (${esc(curr)})</th>
+          <th class="r" style="width:52px;">Disc</th>
+          <th class="r" style="width:52px;">GST</th>
+          <th class="r" style="width:92px;">Taxable Amt</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+        <tr>
+          <td colspan="3" class="r b">Total Quantity</td>
+          <td class="r mono b">${totalQty.toFixed(2)}</td>
+          <td colspan="3" class="r b">Sub Total</td>
+          <td class="r mono b">${Number(doc.subTotal || 0).toFixed(2)}</td>
+        </tr>
+      </tbody>
+    </table>
+    <table>
+      <tr>
+        <td style="width:58%;vertical-align:top;">
+          <div class="b" style="margin-bottom:4px;">Amount in Words (${esc(curr)}):</div>
+          <div style="margin-bottom:8px;">${esc(curr)} ${esc(amountToInrWords(doc.netAmount || 0))}</div>
+          ${doc.remark ? `<div><strong>Remarks:</strong> ${esc(doc.remark)}</div>` : ''}
+        </td>
+        <td style="width:42%;padding:0;">
+          <table style="margin:0;border:none;">
+            <tr><td>Freight</td><td class="r mono">${Number(doc.freightAmount || 0).toFixed(2)}</td></tr>
+            <tr><td>Packing &amp; Forwarding</td><td class="r mono">${Number(doc.packingAmount || 0).toFixed(2)}</td></tr>
+            ${doc.cgstAmount ? `<tr><td>CGST</td><td class="r mono">${Number(doc.cgstAmount).toFixed(2)}</td></tr>` : ''}
+            ${doc.sgstAmount ? `<tr><td>SGST</td><td class="r mono">${Number(doc.sgstAmount).toFixed(2)}</td></tr>` : ''}
+            ${doc.igstAmount ? `<tr><td>IGST</td><td class="r mono">${Number(doc.igstAmount).toFixed(2)}</td></tr>` : ''}
+            <tr><td>Round Off</td><td class="r mono">${Number(doc.roundOffAmount || 0).toFixed(2)}</td></tr>
+            <tr style="background:#f1f5f9;"><td class="b">Net Payable (${esc(curr)})</td><td class="r mono b">${Number(doc.netAmount || 0).toFixed(2)}</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+    ${
+      termsHtml
+        ? `<table>
+             <thead><tr><th>Commercial Terms &amp; Conditions</th></tr></thead>
+             <tbody><tr><td style="font-size:9.6px;line-height:1.45;">${termsHtml}</td></tr></tbody>
+           </table>`
+        : ''
+    }
+  `;
+
+  const html = wrapStandardA4Sheet(
+    `Quotation ${doc.docNo}`,
+    'Sales Quotation',
+    `${doc.docNo} (Rev ${doc.revNo || '00'})`,
+    doc.docDate,
+    company,
+    body
+  );
+  openBrandedPrintPopup(html, `Sales Quotation ${doc.docNo}`);
+}
+
+export function openOfficialSalesOrderPrint(
+  doc: SalesDocRecord,
+  company: CompanyInfo | null,
+  customer?: PartyRecord | null
+): void {
+  const lines = parseSalesLines(doc.itemsJson);
+  const curr = doc.currency || 'INR';
+  const totalQty = lines.reduce((s, l) => s + (l.qty || 0), 0);
+  const rowsHtml = lines.length
+    ? lines
+        .map((l, idx) => {
+          const amt = lineTaxableAmount(l);
+          return `<tr>
+            <td class="c">${idx + 1}</td>
+            <td>
+              <div class="b">${esc(l.itemName)}</div>
+              ${l.partDrgNo ? `<div style="font-size:9.5px;color:#475569;">Part / Drg: ${esc(l.partDrgNo)}</div>` : ''}
+              ${l.materialGrade ? `<div style="font-size:9.5px;color:#475569;">Grade: ${esc(l.materialGrade)}</div>` : ''}
+            </td>
+            <td class="c mono">${esc(l.hsnCode || '84818030')}</td>
+            <td class="c mono">${esc(l.deliveryDate || doc.deliveryDate || '-')}</td>
+            <td class="r mono">${Number(l.qty || 0).toFixed(2)} ${esc(l.uom || 'NOS')}</td>
+            <td class="r mono">${Number(l.price || 0).toFixed(2)}</td>
+            <td class="r mono">${Number(l.gstPercent || 0).toFixed(1)}%</td>
+            <td class="r mono b">${amt.toFixed(2)}</td>
+          </tr>`;
+        })
+        .join('')
+    : `<tr><td colspan="8" class="c" style="color:#64748b;">No order items.</td></tr>`;
+
+  const body = `
+    <table>
+      <tr>
+        <th style="width:16%;">Customer (M/s.)</th>
+        <td style="width:36%;" class="b">${esc(doc.customerName)}</td>
+        <th style="width:18%;">Sales Order No.</th>
+        <td class="mono b">${esc(doc.docNo)}</td>
+      </tr>
+      <tr>
+        <th>Customer GSTIN</th>
+        <td class="mono">${esc(doc.customerGstin || customer?.gstin || '-')}</td>
+        <th>Cust. PO No. &amp; Date</th>
+        <td class="mono">${esc(doc.refNo || '-')} / ${esc(doc.refDate || '-')}</td>
+      </tr>
+      <tr>
+        <th>Billing / Delivery</th>
+        <td>${esc(customer?.address ? `${customer.address}${customer.city ? `, ${customer.city}` : ''}` : customer?.city || '-')}</td>
+        <th>Quotation Ref. / GST</th>
+        <td class="mono">${esc(doc.sourceDocNo || '-')} | ${esc((doc.gstType || 'LOCAL').replace(/_/g, ' '))}</td>
+      </tr>
+      <tr>
+        <th>Order Status</th>
+        <td class="b">${esc(doc.status)}</td>
+        <th>Target Delivery</th>
+        <td class="mono">${esc(doc.deliveryDate || '-')}</td>
+      </tr>
+    </table>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:28px;">#</th>
+          <th>Item Description</th>
+          <th style="width:72px;">HSN</th>
+          <th style="width:78px;">Delivery</th>
+          <th class="r" style="width:74px;">Order Qty</th>
+          <th class="r" style="width:72px;">Rate (${esc(curr)})</th>
+          <th class="r" style="width:48px;">GST</th>
+          <th class="r" style="width:92px;">Amount</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+        <tr>
+          <td colspan="4" class="r b">Total Order Qty</td>
+          <td class="r mono b">${totalQty.toFixed(2)}</td>
+          <td colspan="2" class="r b">Sub Total</td>
+          <td class="r mono b">${Number(doc.subTotal || 0).toFixed(2)}</td>
+        </tr>
+      </tbody>
+    </table>
+    <table>
+      <tr>
+        <td style="width:58%;vertical-align:top;">
+          <div class="b" style="margin-bottom:4px;">Order Value in Words (${esc(curr)}):</div>
+          <div style="margin-bottom:8px;">${esc(curr)} ${esc(amountToInrWords(doc.netAmount || 0))}</div>
+          ${doc.remark ? `<div><strong>Order Notes:</strong> ${esc(doc.remark)}</div>` : ''}
+        </td>
+        <td style="width:42%;padding:0;">
+          <table style="margin:0;border:none;">
+            <tr><td>Freight</td><td class="r mono">${Number(doc.freightAmount || 0).toFixed(2)}</td></tr>
+            <tr><td>Packing &amp; Forwarding</td><td class="r mono">${Number(doc.packingAmount || 0).toFixed(2)}</td></tr>
+            ${doc.cgstAmount ? `<tr><td>CGST</td><td class="r mono">${Number(doc.cgstAmount).toFixed(2)}</td></tr>` : ''}
+            ${doc.sgstAmount ? `<tr><td>SGST</td><td class="r mono">${Number(doc.sgstAmount).toFixed(2)}</td></tr>` : ''}
+            ${doc.igstAmount ? `<tr><td>IGST</td><td class="r mono">${Number(doc.igstAmount).toFixed(2)}</td></tr>` : ''}
+            <tr><td>Round Off</td><td class="r mono">${Number(doc.roundOffAmount || 0).toFixed(2)}</td></tr>
+            <tr style="background:#f1f5f9;"><td class="b">Net Order Value (${esc(curr)})</td><td class="r mono b">${Number(doc.netAmount || 0).toFixed(2)}</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  `;
+
+  const html = wrapStandardA4Sheet(
+    `Sales Order ${doc.docNo}`,
+    'Sales Order Acknowledgement',
+    doc.docNo,
+    doc.docDate,
+    company,
+    body
+  );
+  openBrandedPrintPopup(html, `Sales Order ${doc.docNo}`);
+}
+
+export function openOfficialDeliveryChallanPrint(
+  dc: DispatchRecord,
+  company: CompanyInfo | null,
+  customer?: PartyRecord | null
+): void {
+  const lines = parseSalesLines(dc.itemsJson);
+  const batches = parseChallanBatches(dc.batchDetailsJson);
+  const itemRows = lines.length
+    ? lines
+        .map(
+          (l, idx) => `<tr>
+            <td class="c">${idx + 1}</td>
+            <td>
+              <div class="b">${esc(l.itemName)}</div>
+              ${l.partDrgNo ? `<div style="font-size:9.5px;color:#475569;">Part / Drg: ${esc(l.partDrgNo)}</div>` : ''}
+              ${l.remark ? `<div style="font-size:9.5px;color:#475569;">${esc(l.remark)}</div>` : ''}
+            </td>
+            <td class="c mono">${esc(l.hsnCode || '84818030')}</td>
+            <td class="r mono b">${Number(l.qty || 0).toFixed(2)}</td>
+            <td class="c">${esc(l.uom || 'NOS')}</td>
+          </tr>`
+        )
+        .join('')
+    : `<tr>
+         <td class="c">1</td>
+         <td class="b">${esc(dc.productName || 'Finished Valves')}</td>
+         <td class="c mono">84818030</td>
+         <td class="r mono b">${Number(dc.totalQty || 0).toFixed(2)}</td>
+         <td class="c">NOS</td>
+       </tr>`;
+
+  const batchTable = batches.length
+    ? `<table>
+         <thead><tr><th>Store Location</th><th>Batch / Heat No.</th><th class="r">Available Stock</th><th class="r">Dispatched Qty</th></tr></thead>
+         <tbody>
+           ${batches
+             .map(
+               (b) => `<tr>
+                 <td>${esc(b.location)}</td>
+                 <td class="mono b">${esc(b.batchNo)}</td>
+                 <td class="r mono">${Number(b.stock || 0).toFixed(2)}</td>
+                 <td class="r mono b">${Number(b.boxQty || 0).toFixed(2)}</td>
+               </tr>`
+             )
+             .join('')}
+         </tbody>
+       </table>`
+    : '';
+
+  const body = `
+    <table>
+      <tr>
+        <th style="width:16%;">Consignee / Customer</th>
+        <td style="width:36%;" class="b">${esc(dc.customerName)}</td>
+        <th style="width:18%;">Sales Order No.</th>
+        <td class="mono b">${esc(dc.soNo || '-')}</td>
+      </tr>
+      <tr>
+        <th>Customer GSTIN</th>
+        <td class="mono">${esc(dc.customerGstin || customer?.gstin || '-')}</td>
+        <th>PO No. &amp; Date</th>
+        <td class="mono">${esc(dc.poNo || '-')} / ${esc(dc.poDate || '-')}</td>
+      </tr>
+      <tr>
+        <th>Ship To</th>
+        <td>${esc(dc.shipTo || customer?.address || customer?.city || '-')}</td>
+        <th>Transporter / LR</th>
+        <td>${esc(dc.transportName || '-')} ${dc.lrNo ? `| LR: ${esc(dc.lrNo)}` : ''}</td>
+      </tr>
+      <tr>
+        <th>Vehicle No.</th>
+        <td class="mono">${esc(dc.vehicleNo || '-')}</td>
+        <th>Boxes / Net / Gross Wt</th>
+        <td class="mono">${dc.boxCount || 1} Box | ${Number(dc.netWeightKg || 0).toFixed(2)} / ${Number(dc.grossWeightKg || 0).toFixed(2)} kg</td>
+      </tr>
+    </table>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:34px;">#</th>
+          <th>Description of Goods</th>
+          <th style="width:90px;">HSN Code</th>
+          <th class="r" style="width:96px;">Dispatched Qty</th>
+          <th style="width:66px;">UOM</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${itemRows}
+        <tr>
+          <td colspan="3" class="r b">Total Dispatched Quantity</td>
+          <td class="r mono b">${Number(dc.totalQty || 0).toFixed(2)}</td>
+          <td class="c b">NOS</td>
+        </tr>
+      </tbody>
+    </table>
+    ${batchTable}
+    ${dc.remark ? `<table><tr><th style="width:18%;">Remarks</th><td>${esc(dc.remark)}</td></tr></table>` : ''}
+  `;
+
+  const html = wrapStandardA4Sheet(
+    `Delivery Challan ${dc.dispatchNo}`,
+    'Delivery Challan',
+    dc.dispatchNo,
+    dc.dispatchDate,
+    company,
+    body
+  );
+  openBrandedPrintPopup(html, `Delivery Challan ${dc.dispatchNo}`);
+}
+
+export function openOfficialOrderMonitoringPrint(
+  rows: OrderMonitorLine[],
+  fyLabel: string,
+  company: CompanyInfo | null
+): void {
+  const trs = rows.length
+    ? rows
+        .map(
+          (r, idx) => `<tr>
+            <td class="c">${idx + 1}</td>
+            <td class="mono b">${esc(r.order.docNo)}</td>
+            <td class="mono">${esc(r.order.docDate)}</td>
+            <td>${esc(r.order.customerName)}</td>
+            <td class="mono">${esc(r.order.refNo || '-')}</td>
+            <td class="b">${esc(r.line.itemName)}</td>
+            <td class="r mono">${r.stockQty.toFixed(2)}</td>
+            <td class="r mono b">${r.orderQty.toFixed(2)}</td>
+            <td class="r mono">${r.wipQty.toFixed(2)}</td>
+            <td class="r mono">${r.dispatchQty.toFixed(2)}</td>
+            <td class="r mono ${r.pendingQty > 0 ? 'fail' : 'pass'}">${r.pendingQty.toFixed(2)}</td>
+            <td class="c mono">${esc(r.effectiveDeliveryDate || '-')}</td>
+            <td class="c mono ${r.dueDays !== null && r.dueDays < 0 && r.pendingQty > 0 ? 'fail' : ''}">${r.dueDays === null ? '-' : `${r.dueDays}d`}</td>
+          </tr>`
+        )
+        .join('')
+    : `<tr><td colspan="13" class="c" style="padding:14px;color:#64748b;">No Sales Orders match this filter.</td></tr>`;
+
+  const today = new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
+  const body = `
+    <div style="margin-bottom:8px;font-size:10.5px;color:#334155;">
+      <strong>Financial Year:</strong> FY ${esc(fyLabel)} &nbsp;|&nbsp;
+      <strong>Total Order Lines:</strong> ${rows.length} &nbsp;|&nbsp;
+      <strong>Pending Qty:</strong> ${rows.reduce((s, r) => s + r.pendingQty, 0).toFixed(2)}
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:28px;">#</th>
+          <th>SO No.</th>
+          <th>Date</th>
+          <th>Customer</th>
+          <th>Cust. PO</th>
+          <th>Finish Goods</th>
+          <th class="r">Stock</th>
+          <th class="r">Order</th>
+          <th class="r">WIP</th>
+          <th class="r">Disp.</th>
+          <th class="r">Pending</th>
+          <th>Delivery</th>
+          <th>Due</th>
+        </tr>
+      </thead>
+      <tbody>${trs}</tbody>
+    </table>
+  `;
+
+  const html = wrapStandardA4Sheet(
+    `Sales Order Monitoring FY ${fyLabel}`,
+    'Sales Order Monitoring Register',
+    `SOM-${fyLabel}`,
+    today,
+    company,
+    body
+  ).replace('size: A4 portrait;', 'size: A4 landscape;');
+  openBrandedPrintPopup(html, `Sales Order Monitoring FY ${fyLabel}`);
+}
+

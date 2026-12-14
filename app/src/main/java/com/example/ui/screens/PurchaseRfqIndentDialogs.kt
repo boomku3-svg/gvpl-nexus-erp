@@ -52,6 +52,11 @@ import com.example.ui.theme.LocalGvplTheme
 fun PurchaseIndentDialog(
     initial: PurchaseDocRecord,
     itemsList: List<ItemRecord>,
+    configMasters: List<ConfigMasterRecord> = emptyList(),
+    parties: List<PartyRecord> = emptyList(),
+    onQuickAddItem: (ItemRecord) -> Unit = {},
+    onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
+    onQuickAddParty: (PartyRecord) -> Unit = {},
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PurchaseDocRecord) -> Unit
@@ -64,6 +69,7 @@ fun PurchaseIndentDialog(
     var qty by remember { mutableStateOf(if (initial.orderQty == 0.0) "" else initial.orderQty.toString()) }
     var status by remember { mutableStateOf(initial.status.ifBlank { "PENDING" }) }
     var remark by remember { mutableStateOf(initial.remark) }
+    var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val itemNames = remember(itemsList) { itemsList.map { it.itemName }.distinct().sorted() }
 
@@ -129,8 +135,8 @@ fun PurchaseIndentDialog(
                 if (rec != null && rec.uom.isNotBlank()) uom = rec.uom
             },
             allowCustom = true,
-            addNewLabel = "+ Add Item in Item Master",
-            onAddNew = { onNavigateToCreator("Purchase Indent", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
+            addNewLabel = "+ Add New Item to Item Master",
+            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.SubItem("RAW_MATERIAL", q) },
             testTag = "indent_item_search_picker"
         )
         ErpTextField(itemName, { itemName = it }, "Item Description *")
@@ -144,6 +150,20 @@ fun PurchaseIndentDialog(
         }
         ErpTextField(remark, { remark = it }, "Requisition Remark", singleLine = false, minLines = 2)
     }
+
+    quickTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = configMasters,
+            allItems = itemsList,
+            allParties = parties,
+            onSaveConfig = onQuickAddConfig,
+            onSaveItem = onQuickAddItem,
+            onSaveParty = onQuickAddParty,
+            onCreated = { created, _ -> itemName = created },
+            onDismiss = { quickTarget = null }
+        )
+    }
 }
 
 @Composable
@@ -152,6 +172,9 @@ fun PurchaseRfqFormDialog(
     parties: List<PartyRecord>,
     itemsList: List<ItemRecord>,
     configMasters: List<ConfigMasterRecord>,
+    onQuickAddItem: (ItemRecord) -> Unit = {},
+    onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
+    onQuickAddParty: (PartyRecord) -> Unit = {},
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PurchaseDocRecord) -> Unit
@@ -177,6 +200,7 @@ fun PurchaseRfqFormDialog(
     var showLineEditor by remember { mutableStateOf(false) }
     var editingLineIndex by remember { mutableStateOf<Int?>(null) }
     var showTermsEditor by remember { mutableStateOf(false) }
+    var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val suppliers = remember(parties) {
         parties.filter { it.partyType != "CUSTOMER" }.map { it.companyName }.distinct().sorted()
@@ -232,8 +256,8 @@ fun PurchaseRfqFormDialog(
                 if (p != null && p.gstin.isNotBlank()) gstin = p.gstin
             },
             allowCustom = true,
-            addNewLabel = "+ Add Supplier in Account Master",
-            onAddNew = { onNavigateToCreator("Purchase Enquiry", ErpDestination.ACCOUNT_MASTER, "SUPPLIER") },
+            addNewLabel = "+ Add Supplier Inline",
+            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.Customer("SUPPLIER", q) },
             testTag = "rfq_supplier_search_picker"
         )
         ErpTextField(partyName, { partyName = it }, "Supplier Name *")
@@ -320,7 +344,11 @@ fun PurchaseRfqFormDialog(
             initial = existing ?: PurchaseLineItem(id = "ln_${lines.size + 1}"),
             itemsList = itemsList,
             isRfqMode = true,
+            parties = parties,
             configMasters = configMasters,
+            onQuickAddItem = onQuickAddItem,
+            onQuickAddConfig = onQuickAddConfig,
+            onQuickAddParty = onQuickAddParty,
             onNavigateToCreator = { label, dest, sub ->
                 showLineEditor = false
                 onNavigateToCreator(label, dest, sub)
@@ -351,6 +379,20 @@ fun PurchaseRfqFormDialog(
                 termsText = it
                 showTermsEditor = false
             }
+        )
+    }
+
+    quickTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = configMasters,
+            allItems = itemsList,
+            allParties = parties,
+            onSaveConfig = onQuickAddConfig,
+            onSaveItem = onQuickAddItem,
+            onSaveParty = onQuickAddParty,
+            onCreated = { created, _ -> partyName = created },
+            onDismiss = { quickTarget = null }
         )
     }
 }

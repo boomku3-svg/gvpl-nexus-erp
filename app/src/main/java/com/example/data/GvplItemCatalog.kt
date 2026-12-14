@@ -168,10 +168,48 @@ object ImageThumbHelper {
 }
 
 object GvplItemCatalog {
-    val defaultUnits = listOf("NOS", "KGS", "KG", "SET", "MTR", "BOX", "LTR", "PCS", "PKT", "PAIR")
+    val defaultUnits = listOf("NOS", "KGS", "KG", "SET", "MTR", "BOX", "LTR", "PCS", "PKT", "PAIR", "TON")
     val mfgStatuses = listOf("Regular", "Made to Order", "Prototype", "Discontinued")
-    val packingTypes = listOf("Box", "Wooden Crate", "Pallet", "Poly Bag", "Carton", "Loose", "Bundle")
+    val packingTypes = listOf("No", "Box", "Wooden Crate", "Pallet", "Poly Bag", "Carton", "Loose", "Bundle")
     val colourCodeOptions = listOf("", "GREEN", "RED", "BLUE", "YELLOW", "WHITE", "ORANGE", "BLACK", "SILVER", "BROWN")
+    val rootCategoryNames = listOf(
+        "Finish Goods",
+        "Consumable",
+        "Raw Material",
+        "Semi Finish",
+        "Machineries",
+        "Gauges & Instruments",
+        "Packing Material"
+    )
+    val gstRateOptions = listOf(
+        "0" to "NILL (0%)",
+        "5" to "5 %",
+        "12" to "12 %",
+        "18" to "18 %",
+        "28" to "28 %"
+    )
+
+    fun uomDisplayLabel(code: String): String = when (code.trim().uppercase()) {
+        "NOS" -> "[NOS] Numbers"
+        "KGS", "KG" -> "[KGS] Kilograms"
+        "SET" -> "[SET] Sets"
+        "MTR" -> "[MTR] Meters"
+        "BOX" -> "[BOX] Boxes"
+        "LTR" -> "[LTR] Liters"
+        "PCS" -> "[PCS] Pieces"
+        "PKT" -> "[PKT] Packets"
+        "PAIR" -> "[PAIR] Pairs"
+        "TON" -> "[TON] Metric Tons"
+        else -> code.trim().uppercase().let { if (it.isBlank()) "" else "[$it] $it" }
+    }
+
+    fun formatGstLabel(raw: String): String {
+        val num = raw.trim().toDoubleOrNull() ?: 0.0
+        val clean = if (num == num.toLong().toDouble()) num.toLong().toString() else num.toString()
+        return gstRateOptions.firstOrNull { it.first == clean }?.second ?: "$clean %"
+    }
+
+    fun formatBomQty(qty: Double): String = String.format(Locale.US, "%.3f", qty)
 
     fun formatTimestamp(ts: Timestamp?): String {
         if (ts == null) return "-"

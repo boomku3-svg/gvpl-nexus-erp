@@ -2,7 +2,7 @@ import { ERP_CONSTANTS, type DiagnosticIssue, type ErpDestination } from '../typ
 import type { WorkspaceIntegritySnapshot } from './referentialIntegrity';
 
 export interface AgentAction {
-  type: 'NAVIGATE' | 'OPEN_PR' | 'OPEN_PRC' | 'OPEN_OUTSOURCE' | 'OPEN_QC' | 'OPEN_AUTOFIX';
+  type: 'NAVIGATE' | 'OPEN_PR' | 'OPEN_PRC' | 'OPEN_OUTSOURCE' | 'OPEN_QC' | 'OPEN_MAINTENANCE' | 'OPEN_SALES' | 'OPEN_AUTOFIX';
   label: string;
   destination?: ErpDestination;
   subSection?: string;
@@ -44,11 +44,17 @@ export function buildErpAgentContextSummary(
     .slice(0, 10)
     .map((d) => `[${d.severity}] ${d.title}: ${d.beforeSummary} -> ${d.afterSummary}`);
 
+  const openSalesOrders = (snapshot.salesDocs || [])
+    .filter((s) => s.docType === 'SALES_ORDER' && s.status !== 'COMPLETED' && s.status !== 'SHORT_CLOSED' && s.status !== 'CANCELLED')
+    .slice(0, 8)
+    .map((s) => `${s.docNo} ${s.customerName} status=${s.status} net=${s.netAmount}`);
+
   return [
     `Active Financial Year: ${financialYear}`,
-    `Totals: Items=${snapshot.items.length}, Parties=${snapshot.parties.length}, ConfigMasters=${snapshot.configMasters.length}, PRCs=${snapshot.prcOrders.length}, PO/RFQ/Indent=${snapshot.purchaseDocs.length}, StoreTxns=${snapshot.storeTxns.length}, QC=${snapshot.qcRecords.length}, Dispatches=${snapshot.dispatchRecords.length}`,
+    `Totals: Items=${snapshot.items.length}, Parties=${snapshot.parties.length}, ConfigMasters=${snapshot.configMasters.length}, PRCs=${snapshot.prcOrders.length}, PO/RFQ/Indent=${snapshot.purchaseDocs.length}, StoreTxns=${snapshot.storeTxns.length}, QC=${snapshot.qcRecords.length}, SalesDocs=${(snapshot.salesDocs || []).length}, Dispatches=${snapshot.dispatchRecords.length}`,
     `Low Stock Items (${lowStock.length}): ${lowStock.join('; ') || 'None'}`,
     `Open POs (${openPos.length}): ${openPos.join('; ') || 'None'}`,
+    `Open Sales Orders (${openSalesOrders.length}): ${openSalesOrders.join('; ') || 'None'}`,
     `Active PRCs (${activePrcs.length}): ${activePrcs.join('; ') || 'None'}`,
     `Pending Outsource Challans (${openOutsource.length}): ${openOutsource.join('; ') || 'None'}`,
     `QC Holds/Fails (${pendingQc.length}): ${pendingQc.join('; ') || 'None'}`,
@@ -72,8 +78,10 @@ function buildSystemInstruction(agentEnabled: boolean): string {
     '{"type":"OPEN_PRC","label":"Open SOP Desk to plan PRC","payload":{"productName":"...","qty":10}}, ' +
     '{"type":"OPEN_OUTSOURCE","label":"Create Outsource Challan","payload":{"prcNo":"...","processName":"..."}}, ' +
     '{"type":"OPEN_QC","label":"Log QC / Hydro Test","payload":{"prcNo":"..."}}, ' +
+    '{"type":"OPEN_MAINTENANCE","label":"Open Maintenance Suite","payload":{"machineName":"..."}}, ' +
+    '{"type":"OPEN_SALES","label":"Open Sales Suite","payload":{"customerName":"..."}}, ' +
     '{"type":"OPEN_AUTOFIX","label":"Review & Apply ERP Auto-Fix Repairs"}. ' +
-    'Destinations allowed: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, AI_ASSISTANT, AI_SETTINGS, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, PACKING_DISPATCH, OPERATIONS_LOG, ENGINEERING_TOOLS, APP_SETTINGS. ' +
+    'Destinations allowed: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, AI_ASSISTANT, AI_SETTINGS, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, PACKING_DISPATCH, OPERATIONS_LOG, ENGINEERING_TOOLS, APP_SETTINGS. ' +
     'Never fabricate numbers not present in the context.'
   );
 }

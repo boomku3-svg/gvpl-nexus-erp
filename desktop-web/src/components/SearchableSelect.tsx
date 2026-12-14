@@ -193,18 +193,38 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
             {filtered.length === 0 ? (
               <div className="px-3 py-3 text-xs text-[var(--gvpl-text-meta)] text-center space-y-2">
                 <div>{emptyText}</div>
-                {allowCustom && query.trim() && (
+                {onAddNew ? (
                   <button
                     type="button"
                     onClick={() => {
-                      onChange(query.trim());
+                      const q = query.trim();
                       setOpen(false);
                       setQuery('');
+                      onAddNew(q);
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] font-semibold"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white font-semibold hover:opacity-95"
                   >
-                    Use &ldquo;{query.trim()}&rdquo;
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>
+                      {(addNewLabel || 'Add New').replace(/^\+\s*/, '')}
+                      {query.trim() ? `: "${query.trim()}"` : ''}
+                    </span>
                   </button>
+                ) : (
+                  allowCustom &&
+                  query.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChange(query.trim());
+                        setOpen(false);
+                        setQuery('');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] font-semibold"
+                    >
+                      Use &ldquo;{query.trim()}&rdquo;
+                    </button>
+                  )
                 )}
               </div>
             ) : (
@@ -255,8 +275,11 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                 }}
                 className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white hover:opacity-95"
               >
-                <Plus className="w-3.5 h-3.5" />
-                {addNewLabel || '+ Add New'}
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {(addNewLabel || 'Add New').replace(/^\+\s*/, '')}
+                  {query.trim() ? `: "${query.trim()}"` : ''}
+                </span>
               </button>
             </div>
           )}

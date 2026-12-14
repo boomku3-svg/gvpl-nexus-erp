@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
 import com.example.data.ErpDestination
 import com.example.data.GvplPurchaseCatalog
@@ -112,6 +113,10 @@ fun StoreGrnDialog(
     parties: List<PartyRecord>,
     itemsList: List<ItemRecord>,
     locations: List<StoreTxnRecord>,
+    configMasters: List<ConfigMasterRecord> = emptyList(),
+    onQuickAddItem: (ItemRecord) -> Unit = {},
+    onQuickAddParty: (PartyRecord) -> Unit = {},
+    onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (StoreTxnRecord) -> Unit
@@ -141,6 +146,7 @@ fun StoreGrnDialog(
     }
     var price by remember { mutableStateOf((editing?.price ?: firstPoLine?.rate ?: 0.0).let { if (it == 0.0) "" else it.toString() }) }
     var remark by remember { mutableStateOf(editing?.remark ?: fromPo?.remark ?: "") }
+    var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val itemOptions = remember(itemsList) {
         itemsList.sortedBy { it.itemName }.map {
@@ -236,8 +242,8 @@ fun StoreGrnDialog(
             options = partyOptions,
             onSelect = { partyName = it },
             allowCustom = true,
-            addNewLabel = "+ Add Supplier / Party",
-            onAddNew = { onNavigateToCreator("GRN", ErpDestination.ACCOUNT_MASTER, "SUPPLIER") },
+            addNewLabel = "+ Add Supplier Inline",
+            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.Customer("SUPPLIER", q) },
             testTag = "grn_party_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -256,8 +262,8 @@ fun StoreGrnDialog(
                 }
             },
             allowCustom = true,
-            addNewLabel = "+ Add Item in Item Master",
-            onAddNew = { onNavigateToCreator("GRN", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
+            addNewLabel = "+ Add New Item to Item Master",
+            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.SubItem("RAW_MATERIAL", q) },
             testTag = "grn_item_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -280,6 +286,26 @@ fun StoreGrnDialog(
         }
         ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
     }
+
+    quickTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = configMasters,
+            allItems = itemsList,
+            allParties = parties,
+            onSaveConfig = onQuickAddConfig,
+            onSaveItem = onQuickAddItem,
+            onSaveParty = onQuickAddParty,
+            onCreated = { created, _ ->
+                when (target) {
+                    is QuickAddTarget.SubItem -> itemName = created
+                    is QuickAddTarget.Customer -> partyName = created
+                    else -> Unit
+                }
+            },
+            onDismiss = { quickTarget = null }
+        )
+    }
 }
 
 @Composable
@@ -292,6 +318,11 @@ fun StoreIssueDialog(
     employees: List<EmployeeRecord>,
     txns: List<StoreTxnRecord>,
     prcs: List<PrcRecord> = emptyList(),
+    parties: List<PartyRecord> = emptyList(),
+    configMasters: List<ConfigMasterRecord> = emptyList(),
+    onQuickAddItem: (ItemRecord) -> Unit = {},
+    onQuickAddParty: (PartyRecord) -> Unit = {},
+    onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (StoreTxnRecord) -> Unit
@@ -307,6 +338,7 @@ fun StoreIssueDialog(
     var qty by remember { mutableStateOf(forPrc?.qty?.takeIf { it > 0 }?.toString() ?: "") }
     var returnable by remember { mutableStateOf(mode == "TOOL_ISSUE") }
     var remark by remember { mutableStateOf("") }
+    var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val itemOptions = remember(itemsList) {
         itemsList.sortedBy { it.itemName }.map {
@@ -392,8 +424,10 @@ fun StoreIssueDialog(
             options = itemOptions,
             onSelect = { itemName = it },
             allowCustom = true,
-            addNewLabel = "+ Add Item in Item Master",
-            onAddNew = { onNavigateToCreator("Material Issue", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
+            addNewLabel = "+ Add New Item to Item Master",
+            onAddNewWithQuery = { q ->
+                quickTarget = QuickAddTarget.SubItem(if (mode == "TOOL_ISSUE") "CONSUMABLE" else "RAW_MATERIAL", q)
+            },
             testTag = "issue_item_picker"
         )
         if (batchRows.isNotEmpty()) {
@@ -450,6 +484,20 @@ fun StoreIssueDialog(
             Switch(checked = returnable, onCheckedChange = { returnable = it })
         }
         ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
+    }
+
+    quickTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = configMasters,
+            allItems = itemsList,
+            allParties = parties,
+            onSaveConfig = onQuickAddConfig,
+            onSaveItem = onQuickAddItem,
+            onSaveParty = onQuickAddParty,
+            onCreated = { created, _ -> itemName = created },
+            onDismiss = { quickTarget = null }
+        )
     }
 }
 
@@ -511,6 +559,11 @@ fun StorePurchaseRequestDialog(
     nextIndentNo: String,
     today: String,
     itemsList: List<ItemRecord>,
+    parties: List<PartyRecord> = emptyList(),
+    configMasters: List<ConfigMasterRecord> = emptyList(),
+    onQuickAddItem: (ItemRecord) -> Unit = {},
+    onQuickAddParty: (PartyRecord) -> Unit = {},
+    onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSaveIndent: (PurchaseDocRecord) -> Unit
@@ -521,6 +574,7 @@ fun StorePurchaseRequestDialog(
     var qty by remember { mutableStateOf("10") }
     var reqDate by remember { mutableStateOf(today) }
     var remark by remember { mutableStateOf("") }
+    var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val itemOptions = remember(itemsList) {
         itemsList.sortedBy { it.itemName }.map {
@@ -582,8 +636,8 @@ fun StorePurchaseRequestDialog(
                 itemsList.firstOrNull { it.itemName.equals(chosen, true) }?.uom?.takeIf(String::isNotBlank)?.let { uom = it }
             },
             allowCustom = true,
-            addNewLabel = "+ Add Item in Item Master",
-            onAddNew = { onNavigateToCreator("Purchase Request", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
+            addNewLabel = "+ Add New Item to Item Master",
+            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.SubItem("RAW_MATERIAL", q) },
             testTag = "pr_item_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -592,6 +646,20 @@ fun StorePurchaseRequestDialog(
         }
         ErpTextField(reqDate, { reqDate = it }, "Required By Date")
         ErpTextField(remark, { remark = it }, "Store Remark", singleLine = false, minLines = 2)
+    }
+
+    quickTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = configMasters,
+            allItems = itemsList,
+            allParties = parties,
+            onSaveConfig = onQuickAddConfig,
+            onSaveItem = onQuickAddItem,
+            onSaveParty = onQuickAddParty,
+            onCreated = { created, _ -> itemName = created },
+            onDismiss = { quickTarget = null }
+        )
     }
 }
 
@@ -647,6 +715,10 @@ fun StoreSimpleEntryDialog(
     today: String,
     itemsList: List<ItemRecord>,
     parties: List<PartyRecord>,
+    configMasters: List<ConfigMasterRecord> = emptyList(),
+    onQuickAddItem: (ItemRecord) -> Unit = {},
+    onQuickAddParty: (PartyRecord) -> Unit = {},
+    onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (StoreTxnRecord) -> Unit
@@ -660,6 +732,7 @@ fun StoreSimpleEntryDialog(
     var qty by remember { mutableStateOf("") }
     var returnable by remember { mutableStateOf(txnType == "OUT_CHALLAN") }
     var remark by remember { mutableStateOf("") }
+    var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val itemOptions = remember(itemsList) {
         itemsList.sortedBy { it.itemName }.map {
@@ -719,8 +792,8 @@ fun StoreSimpleEntryDialog(
                 options = partyOptions,
                 onSelect = { partyName = it },
                 allowCustom = true,
-                addNewLabel = "+ Add Party / Vendor",
-                onAddNew = { onNavigateToCreator("Out Challan", ErpDestination.ACCOUNT_MASTER, "VENDOR") },
+                addNewLabel = "+ Add Party / Vendor Inline",
+                onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.Customer("VENDOR", q) },
                 testTag = "oc_party_picker"
             )
         }
@@ -730,8 +803,8 @@ fun StoreSimpleEntryDialog(
             options = itemOptions,
             onSelect = { itemName = it },
             allowCustom = true,
-            addNewLabel = "+ Add Item in Item Master",
-            onAddNew = { onNavigateToCreator("Store Entry", ErpDestination.ITEM_MASTER, "RAW_MATERIAL") },
+            addNewLabel = "+ Add New Item to Item Master",
+            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.SubItem("RAW_MATERIAL", q) },
             testTag = "simple_item_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -750,6 +823,26 @@ fun StoreSimpleEntryDialog(
             }
         }
         ErpTextField(remark, { remark = it }, "Reason / Remark", singleLine = false, minLines = 2)
+    }
+
+    quickTarget?.let { target ->
+        QuickAddMasterDialog(
+            target = target,
+            allConfigs = configMasters,
+            allItems = itemsList,
+            allParties = parties,
+            onSaveConfig = onQuickAddConfig,
+            onSaveItem = onQuickAddItem,
+            onSaveParty = onQuickAddParty,
+            onCreated = { created, _ ->
+                when (target) {
+                    is QuickAddTarget.SubItem -> itemName = created
+                    is QuickAddTarget.Customer -> partyName = created
+                    else -> Unit
+                }
+            },
+            onDismiss = { quickTarget = null }
+        )
     }
 }
 
