@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -291,11 +293,11 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                 section = sec,
                 initial = base,
                 allConfigs = configMasters,
-                onNavigateToCreator = { label, dest, sub ->
-                    showAddDialog = false
-                    editingConfig = null
-                    viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = activeSection.key)
-                },
+                allItems = itemsList,
+                allParties = parties,
+                onSaveQuickConfig = { viewModel.saveConfigMaster(it) },
+                onSaveQuickItem = { viewModel.saveItem(it) },
+                onSaveQuickParty = { viewModel.saveParty(it) },
                 onDismiss = {
                     showAddDialog = false
                     editingConfig = null
@@ -320,21 +322,9 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                 allItems = itemsList,
                 allConfigs = configMasters,
                 allParties = parties,
-                onQuickCreateGroup = { groupName ->
-                    val newGrp = ItemRecord(
-                        itemType = "PRODUCT_GROUP",
-                        itemCode = "PG-${101 + itemsList.count { it.itemType == "PRODUCT_GROUP" }}",
-                        itemName = groupName.trim(),
-                        category = "Product Group",
-                        uom = "SET"
-                    )
-                    viewModel.saveItem(newGrp)
-                },
-                onNavigateToCreator = { label, dest, sub ->
-                    showAddDialog = false
-                    editingItem = null
-                    viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = activeSection.key)
-                },
+                onSaveQuickConfig = { viewModel.saveConfigMaster(it) },
+                onSaveQuickItem = { viewModel.saveItem(it) },
+                onSaveQuickParty = { viewModel.saveParty(it) },
                 onDismiss = {
                     showAddDialog = false
                     editingItem = null
@@ -384,6 +374,7 @@ private fun EnquiryTabPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ItemInventoryCard(
     section: ItemMasterSection,
@@ -398,6 +389,7 @@ private fun ItemInventoryCard(
         ImageThumbHelper.decodeDataUrlToBitmap(item.imageThumb)
     }
     val bomLines = remember(item.bomSummary) { BomSerializer.parse(item.bomSummary) }
+    val attachedGroups = remember(item.groupName) { BomSerializer.parseGroups(item.groupName) }
 
     GvplCard(contentPadding = PaddingValues(14.dp)) {
         Row(
@@ -417,9 +409,9 @@ private fun ItemInventoryCard(
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (item.itemCode.isNotBlank()) {
                         Text(item.itemCode, style = MonoCodeStyle, color = t.accentPrimary)
@@ -430,6 +422,9 @@ private fun ItemInventoryCard(
                         StatusBadge(label = "${bomLines.size} BOM PARTS", tone = BadgeTone.INFO)
                     } else if (item.mfgStatus.isNotBlank() && (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH)) {
                         StatusBadge(label = item.mfgStatus, tone = BadgeTone.INFO)
+                    }
+                    if (section == ItemMasterSection.FINISH_GOODS && bomLines.isNotEmpty()) {
+                        StatusBadge(label = "+${bomLines.size} DIRECT BOM PARTS", tone = BadgeTone.SUCCESS)
                     }
                     if (item.netShortage > 0.0) {
                         StatusBadge(label = "SHORTAGE", tone = BadgeTone.DANGER)
@@ -445,8 +440,7 @@ private fun ItemInventoryCard(
                 )
                 val metaLine = listOfNotNull(
                     item.category.takeIf { it.isNotBlank() },
-                    item.materialGrade.takeIf { it.isNotBlank() },
-                    item.groupName.takeIf { it.isNotBlank() }?.let { "Grp: $it" }
+                    item.materialGrade.takeIf { it.isNotBlank() }
                 ).joinToString(" | ")
                 if (metaLine.isNotBlank()) {
                     Text(
@@ -456,6 +450,17 @@ private fun ItemInventoryCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (attachedGroups.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        attachedGroups.forEach { grp ->
+                            StatusBadge(label = "Kit: $grp", tone = BadgeTone.NEUTRAL)
+                        }
+                    }
                 }
             }
             Row {
@@ -518,7 +523,7 @@ private fun ItemInventoryCard(
                 value = "${ErpFormatters.qty(item.weightKg)} kg  |  Min ${ErpFormatters.qty(item.minStockQty)} ${item.uom}",
                 isMono = true
             )
-            if (item.packingType.isNotBlank() && (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH)) {
+            if (item.packingType.isNotBlank() && (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH || section == ItemMasterSection.PACKING_MATERIAL)) {
                 KeyValueLine("Packing Type", item.packingType)
             }
             if (item.remark.isNotBlank()) {

@@ -8,7 +8,7 @@ import type {
   StoreTxnRecord,
 } from '../types/erp';
 import { nextFyScopedDocNo } from '../lib/financialYear';
-import { parseBomLines } from '../lib/imageThumb';
+import { parseBomLines, parseGroupNames } from '../lib/imageThumb';
 import { parsePurchaseLineItems } from './purchaseCatalog';
 
 export const GVPL_STAGE_ORDER: string[] = [
@@ -516,9 +516,11 @@ export function computeMrpRows(
   items
     .filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH')
     .forEach((fg) => {
-      const grpKey = (fg.groupName || '').trim().toLowerCase();
-      const lines = (grpKey ? bomByGroup.get(grpKey) : undefined) || parseBomLines(fg.bomSummary);
-      if (!lines || lines.length === 0) return;
+      const attachedGroups = parseGroupNames(fg.groupName);
+      const groupLines = attachedGroups.flatMap((g) => bomByGroup.get(g.toLowerCase()) || []);
+      const directLines = parseBomLines(fg.bomSummary);
+      const combinedLines = [...groupLines, ...directLines];
+      if (combinedLines.length === 0) return;
 
       const fgKey = fg.itemName.trim().toLowerCase();
       const fgWip = prcs
@@ -528,7 +530,7 @@ export function computeMrpRows(
       const parentNetNeed = Math.max(fgWip, Math.max(0, baseDemand - Number(fg.stockQty || 0)));
       if (parentNetNeed <= 0) return;
 
-      lines.forEach((ln) => {
+      combinedLines.forEach((ln) => {
         const compKey = ln.itemName.trim().toLowerCase();
         const perUnit = Math.max(0, Number(ln.qty) || 1);
         if (!compKey || perUnit <= 0) return;

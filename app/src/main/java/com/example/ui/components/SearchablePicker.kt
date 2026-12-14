@@ -66,47 +66,74 @@ fun ErpSearchableDropdownField(
         options.firstOrNull { it.value.equals(selectedValue, ignoreCase = true) }?.label ?: selectedValue
     }
 
-    Surface(
-        onClick = { pickerOpen = true },
-        shape = RoundedCornerShape(6.dp),
-        color = t.cardSurface,
-        border = BorderStroke(1.dp, if (selectedValue.isNotBlank()) t.accentPrimary.copy(alpha = 0.65f) else t.border),
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .testTag(testTag)
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
+        Surface(
+            onClick = { pickerOpen = true },
+            shape = RoundedCornerShape(6.dp),
+            color = t.cardSurface,
+            border = BorderStroke(1.dp, if (selectedValue.isNotBlank()) t.accentPrimary.copy(alpha = 0.65f) else t.border),
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .weight(1f)
+                .heightIn(min = 52.dp)
+                .testTag(testTag)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = t.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = selectedLabel.ifBlank { placeholder },
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = if (selectedLabel.isNotBlank()) FontWeight.Medium else FontWeight.Normal
-                    ),
-                    color = if (selectedLabel.isNotBlank()) t.textPrimary else t.textMeta,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = selectedLabel.ifBlank { placeholder },
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (selectedLabel.isNotBlank()) FontWeight.Medium else FontWeight.Normal
+                        ),
+                        color = if (selectedLabel.isNotBlank()) t.textPrimary else t.textMeta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = GvplIcons.Search,
+                    contentDescription = "Search $label",
+                    tint = t.accentPrimary,
+                    modifier = Modifier.size(18.dp)
                 )
             }
-            Icon(
-                imageVector = GvplIcons.Search,
-                contentDescription = "Search $label",
-                tint = t.accentPrimary,
-                modifier = Modifier.size(18.dp)
-            )
+        }
+
+        if (onAddNew != null) {
+            Surface(
+                onClick = onAddNew,
+                shape = RoundedCornerShape(6.dp),
+                color = t.accentContainer,
+                border = BorderStroke(1.dp, t.accentBorder),
+                modifier = Modifier
+                    .size(width = 48.dp, height = 52.dp)
+                    .testTag("${testTag}_quick_add_inline")
+            ) {
+                androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = GvplIcons.Plus,
+                        contentDescription = addNewLabel ?: "Quick add $label",
+                        tint = t.accentPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
 

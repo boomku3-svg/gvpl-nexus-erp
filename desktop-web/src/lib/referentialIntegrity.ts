@@ -1,4 +1,5 @@
 import { parsePurchaseLineItems } from '../data/purchaseCatalog';
+import { parseGroupNames } from './imageThumb';
 import {
   FIRESTORE_COLLECTIONS,
   type ConfigMasterRecord,
@@ -114,7 +115,7 @@ export function findLinkedRecordsForMaster(
 
     if (mt === 'ITEM_CATEGORY' || mt === 'SCRAP_GROUP') {
       snapshot.items.forEach((it) => {
-        if (eq(it.category, name) || eq(it.groupName, name)) {
+        if (eq(it.category, name) || parseGroupNames(it.groupName).some((g) => eq(g, name))) {
           push({
             module: 'Item Master',
             collectionName: FIRESTORE_COLLECTIONS.ITEMS,
@@ -384,7 +385,7 @@ export function findLinkedRecordsForMaster(
         const comp = line.split('::')[0]?.trim();
         return eq(comp, name);
       });
-      if (inSummary || eq(other.groupName, name)) {
+      if (inSummary || parseGroupNames(other.groupName).some((g) => eq(g, name))) {
         push({
           module: 'Item Master (BOM / Product Group)',
           collectionName: FIRESTORE_COLLECTIONS.ITEMS,

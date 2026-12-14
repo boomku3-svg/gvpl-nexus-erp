@@ -174,7 +174,7 @@ service cloud.firestore {
           'TEST_TYPE', 'CURRENCY', 'ITEM_CATEGORY', 'MATERIAL_GRADE', 'SCRAP_GROUP',
           'MACHINE', 'GAUGE', 'USER_CATEGORY', 'DEPARTMENT', 'DESIGNATION', 'SHIFT',
           'PROCESS_STAGE', 'REJECTION_REASON', 'IDLE_REASON', 'REWORK_REASON',
-          'NON_FEASIBILITY_REASON'
+          'NON_FEASIBILITY_REASON', 'UOM', 'MFG_STATUS', 'PACKING_TYPE'
         ] &&
         optString(data, 'code', 64) &&
         reqString(data, 'name', 1, 180) &&
@@ -266,7 +266,7 @@ service cloud.firestore {
         optString(data, 'itemCode', 60) &&
         reqString(data, 'itemName', 1, 220) &&
         optString(data, 'category', 100) &&
-        optString(data, 'groupName', 160) &&
+        optString(data, 'groupName', 1000) &&
         optString(data, 'materialGrade', 100) &&
         reqString(data, 'uom', 1, 24) &&
         optString(data, 'hsnCode', 24) &&
@@ -285,7 +285,7 @@ service cloud.firestore {
         optString(data, 'customerName', 180) &&
         optString(data, 'enquiryStatus', 24) &&
         optString(data, 'imageThumb', 85000) &&
-        optString(data, 'bomSummary', 4000) &&
+        optString(data, 'bomSummary', 8000) &&
         optString(data, 'remark', 400) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&

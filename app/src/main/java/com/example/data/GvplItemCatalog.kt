@@ -69,6 +69,33 @@ object BomSerializer {
                 val qtyStr = if (line.qty % 1.0 == 0.0) line.qty.toLong().toString() else line.qty.toString()
                 "$cleanName :: $qtyStr"
             }
+            .take(7800)
+
+    fun parseGroups(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val seen = linkedSetOf<String>()
+        val result = mutableListOf<String>()
+        raw.split('\r', '\n', '|', ';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .forEach { part ->
+                val key = part.lowercase()
+                if (seen.add(key)) result.add(part)
+            }
+        return result
+    }
+
+    fun serializeGroups(groups: List<String>): String {
+        val seen = linkedSetOf<String>()
+        val result = mutableListOf<String>()
+        groups.map { it.replace("|", "/").trim() }
+            .filter { it.isNotEmpty() }
+            .forEach { part ->
+                val key = part.lowercase()
+                if (seen.add(key)) result.add(part)
+            }
+        return result.joinToString(" | ").take(950)
+    }
 }
 
 object ImageThumbHelper {

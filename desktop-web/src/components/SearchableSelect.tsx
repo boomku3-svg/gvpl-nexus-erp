@@ -109,7 +109,32 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
 
   return (
     <div ref={containerRef} className={`relative space-y-1 ${className}`}>
-      {label && <span className="block text-xs font-medium text-[var(--gvpl-text-sec)]">{label}</span>}
+      {(label || (onAddNew && !disabled)) && (
+        <div className="flex items-center justify-between gap-2 min-h-[18px]">
+          {label ? (
+            <span className="text-xs font-medium text-[var(--gvpl-text-sec)] truncate">{label}</span>
+          ) : (
+            <span />
+          )}
+          {onAddNew && !disabled && (
+            <button
+              type="button"
+              onClick={() => {
+                const q = query.trim();
+                setOpen(false);
+                setQuery('');
+                onAddNew(q);
+              }}
+              title={addNewLabel || 'Quick Add'}
+              aria-label={addNewLabel || `Quick Add ${label || 'Option'}`}
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10.5px] font-semibold rounded border border-[var(--gvpl-accent)]/50 bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition shrink-0"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Add</span>
+            </button>
+          )}
+        </div>
+      )}
       <button
         type="button"
         disabled={disabled}

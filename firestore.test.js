@@ -1425,6 +1425,75 @@ test("AI Config: Admin can write shared workspace key & legacy flags; Active mem
   );
 });
 
+test("Item Master Quick-Add Cloud Masters (UOM, MFG_STATUS, PACKING_TYPE) and Multi-Group + Direct BOM Finish Goods", async () => {
+  await seedMembers();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // Dynamic cloud quick-add config masters
+  for (const [id, masterType, name] of [
+    ["cfg_uom_inch", "UOM", "INCH"],
+    ["cfg_mfg_export", "MFG_STATUS", "Export Priority"],
+    ["cfg_pkg_seaworthy", "PACKING_TYPE", "Seaworthy Crate"],
+  ]) {
+    await assertSucceeds(
+      staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc(id).set({
+        masterType,
+        code: name.toUpperCase().slice(0, 16),
+        name,
+        status: "ACTIVE",
+        memberUids: members,
+        createdBy: STAFF_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  }
+
+  // Multi-group Finish Good (>160 chars groupName) + direct valve BOM lines
+  const multiGroups = [
+    "15/20MM GGC B7M",
+    "15MM RB GATE VALVE 800# A-105 SOCKET WELD",
+    "15MM RB GATE TRIM-SS316+",
+    "15/20MM GATE H/W",
+    "15MM SOCKET WELD EXPORT PACKING KIT",
+  ].join(" | ");
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("items").doc("fg_multi_grp").set({
+      itemType: "FINISH_GOODS",
+      itemCode: "GV-15-MULTI",
+      itemName: "15MM RB GATE VALVE 800# A-105 SOCKET WELD COMPLETE ASSEMBLY",
+      category: "GATE VALVE",
+      groupName: multiGroups,
+      materialGrade: "ASTM A 105",
+      uom: "INCH",
+      mfgStatus: "Export Priority",
+      packingType: "Seaworthy Crate",
+      bomSummary: "15MM BODY 800# A-105 :: 1\n15/20MM BONNET 800# A-105 :: 1\n15/20MM GATE GLAND BUSH :: 1",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("config_masters").doc("cfg_uom_bad").set({
+      masterType: "UOM",
+      code: "BAD",
+      name: "BAD",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+
 
 
 

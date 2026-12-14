@@ -71,7 +71,7 @@ object ReferentialIntegrity {
 
                 if (mt == "ITEM_CATEGORY" || mt == "SCRAP_GROUP") {
                     snapshot.items.forEach { it ->
-                        if (eq(it.category, name) || eq(it.groupName, name)) {
+                        if (eq(it.category, name) || BomSerializer.parseGroups(it.groupName).any { eq(it, name) }) {
                             push(LinkedRecordRef("Item Master", "items", it.id, it.itemCode.ifBlank { it.itemName }, "${it.itemName} belongs to \"$name\"", ErpDestination.ITEM_MASTER, it.itemType))
                         }
                     }
@@ -206,7 +206,7 @@ object ReferentialIntegrity {
                     val inSummary = parsePipeLines(other.bomSummary).any { line ->
                         eq(line.split("::").firstOrNull(), name)
                     }
-                    if (inSummary || eq(other.groupName, name)) {
+                    if (inSummary || BomSerializer.parseGroups(other.groupName).any { eq(it, name) }) {
                         push(LinkedRecordRef("Item Master (BOM/Group)", "items", other.id, other.itemCode.ifBlank { other.itemName }, "\"${other.itemName}\" references this item in Group/BOM", ErpDestination.ITEM_MASTER, other.itemType))
                     }
                 }

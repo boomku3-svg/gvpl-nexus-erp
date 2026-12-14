@@ -168,6 +168,35 @@ object ProductionCatalog {
             return if (legacySubstringMatch) c.contains(targetKey) else c == targetKey
         }
 
+        val bomByGroup = items
+            .filter { it.itemType == "PRODUCT_GROUP" && it.bomSummary.isNotBlank() }
+            .associate { it.itemName.trim().lowercase() to BomSerializer.parse(it.bomSummary) }
+
+        val bomComponentDemand = mutableMapOf<String, Double>()
+        items.filter { it.itemType == "FINISH_GOODS" || it.itemType == "SEMI_FINISH" }.forEach { fg ->
+            val groupLines = BomSerializer.parseGroups(fg.groupName)
+                .flatMap { grp -> bomByGroup[grp.lowercase()].orEmpty() }
+            val directLines = BomSerializer.parse(fg.bomSummary)
+            val combinedLines = groupLines + directLines
+            if (combinedLines.isNotEmpty()) {
+                val fgKey = fg.itemName.trim().lowercase()
+                val fgWip = prcs
+                    .filter { p -> p.productName.trim().lowercase() == fgKey && p.status in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD") }
+                    .sumOf { p -> (p.qty - p.completedQty).coerceAtLeast(0.0) }
+                val baseDemand = maxOf(fg.demandQty, fg.minStockQty)
+                val parentNetNeed = maxOf(fgWip, (baseDemand - fg.stockQty).coerceAtLeast(0.0))
+                if (parentNetNeed > 0.0) {
+                    combinedLines.forEach { ln ->
+                        val compKey = ln.itemName.trim().lowercase()
+                        val perUnit = ln.qty.coerceAtLeast(0.0)
+                        if (compKey.isNotEmpty() && perUnit > 0.0) {
+                            bomComponentDemand[compKey] = (bomComponentDemand[compKey] ?: 0.0) + parentNetNeed * perUnit
+                        }
+                    }
+                }
+            }
+        }
+
         return items.filter { it.itemType != "PRODUCT_GROUP" }.map { it ->
             val key = it.itemName.trim().lowercase()
             val wipStock = prcs
@@ -209,7 +238,9 @@ object ProductionCatalog {
                 }
 
             val avail = if (it.stockQty > 0.0) it.stockQty else grnBonus
-            val demand = maxOf(it.demandQty, it.minStockQty)
+            val directDemand = maxOf(it.demandQty, it.minStockQty)
+            val bomDemand = bomComponentDemand[key] ?: 0.0
+            val demand = maxOf(directDemand, bomDemand)
             val netShortage = (demand - (avail + wipStock + prGen + pendingPo)).coerceAtLeast(0.0)
             MrpForecastRow(
                 id = it.id,

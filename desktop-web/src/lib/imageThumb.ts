@@ -46,7 +46,41 @@ export function serializeBomLines(lines: BomLineItem[]): string {
     .filter((l) => l.itemName.trim().length > 0)
     .map((l) => `${l.itemName.replace(/::/g, ' ').trim()} :: ${(l.qty || '1').trim()}`)
     .join('\n')
-    .slice(0, 3900);
+    .slice(0, 7800);
+}
+
+export function parseGroupNames(raw: string | undefined | null): string[] {
+  if (!raw || !raw.trim()) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  raw
+    .split(/[\r\n|;]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .forEach((part) => {
+      const key = part.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(part);
+      }
+    });
+  return result;
+}
+
+export function serializeGroupNames(groups: string[]): string {
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  groups
+    .map((g) => g.replace(/\|/g, '/').trim())
+    .filter(Boolean)
+    .forEach((g) => {
+      const key = g.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        clean.push(g);
+      }
+    });
+  return clean.join(' | ').slice(0, 950);
 }
 
 export function formatAuditStamp(

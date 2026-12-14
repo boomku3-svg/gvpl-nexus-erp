@@ -77,21 +77,33 @@ export const Modal: React.FC<{
   subtitle?: string;
   onClose: () => void;
   maxWidthClass?: string;
+  zIndexClass?: string;
+  disableEscape?: boolean;
   footer?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ open, title, subtitle, onClose, maxWidthClass = 'max-w-2xl', footer, children }) => {
+}> = ({
+  open,
+  title,
+  subtitle,
+  onClose,
+  maxWidthClass = 'max-w-2xl',
+  zIndexClass = 'z-50',
+  disableEscape = false,
+  footer,
+  children,
+}) => {
   useEffect(() => {
-    if (!open) return;
+    if (!open || disableEscape) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, disableEscape, onClose]);
 
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4">
+    <div className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4`}>
       <div
         className={`w-full ${maxWidthClass} max-h-[90vh] flex flex-col rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl overflow-hidden`}
       >

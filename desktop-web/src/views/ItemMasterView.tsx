@@ -3,7 +3,7 @@ import { ClipboardCheck, Database, Edit2, Layers, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
-import { formatAuditStamp, parseBomLines } from '../lib/imageThumb';
+import { formatAuditStamp, parseBomLines, parseGroupNames } from '../lib/imageThumb';
 import { ItemConfigMasterModal, ItemInventoryModal } from './ItemMasterModals';
 import {
   FIRESTORE_COLLECTIONS,
@@ -146,30 +146,46 @@ export const ItemMasterView: React.FC = () => {
       key: 'itemName',
       label: 'Item Name',
       accessor: (r) => r.itemName,
-      render: (r) => (
-        <div className="flex items-center gap-2 min-w-[200px]">
-          {r.imageThumb && (
-            <button
-              type="button"
-              onClick={() => setPreviewItem(r)}
-              title="View product thumbnail"
-              className="shrink-0"
-            >
-              <img
-                src={r.imageThumb}
-                alt={r.itemName}
-                className="w-7 h-7 rounded object-cover border border-[var(--gvpl-border)] bg-white"
-              />
-            </button>
-          )}
-          <div className="min-w-0">
-            <div className="font-medium text-[var(--gvpl-text)]">{r.itemName}</div>
-            {r.customerName && (
-              <div className="text-[10px] text-[var(--gvpl-text-meta)] truncate">Party: {r.customerName}</div>
+      render: (r) => {
+        const groups = parseGroupNames(r.groupName);
+        const directBomCount = parseBomLines(r.bomSummary).length;
+        return (
+          <div className="flex items-center gap-2 min-w-[200px]">
+            {r.imageThumb && (
+              <button
+                type="button"
+                onClick={() => setPreviewItem(r)}
+                title="View product thumbnail"
+                className="shrink-0"
+              >
+                <img
+                  src={r.imageThumb}
+                  alt={r.itemName}
+                  className="w-7 h-7 rounded object-cover border border-[var(--gvpl-border)] bg-white"
+                />
+              </button>
             )}
+            <div className="min-w-0">
+              <div className="font-medium text-[var(--gvpl-text)]">{r.itemName}</div>
+              <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                {r.customerName && (
+                  <span className="text-[10px] text-[var(--gvpl-text-meta)] truncate">Party: {r.customerName}</span>
+                )}
+                {groups.length > 0 && (
+                  <span className="px-1.5 py-0.2 text-[10px] font-semibold rounded bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]">
+                    {groups.length} {groups.length === 1 ? 'Group' : 'Groups'}
+                  </span>
+                )}
+                {directBomCount > 0 && (
+                  <span className="px-1.5 py-0.2 text-[10px] font-semibold rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                    +{directBomCount} BOM parts
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     };
 
     if (itemSubSection === 'RAW_MATERIAL') {
@@ -410,7 +426,12 @@ export const ItemMasterView: React.FC = () => {
           }
           renderActions={(row) => (
             <div className="flex items-center gap-1">
-              {(itemSubSection === 'PRODUCT_GROUP' || itemSubSection === 'SEMI_FINISH' || row.imageThumb) && (
+              {(itemSubSection === 'PRODUCT_GROUP' ||
+                itemSubSection === 'FINISH_GOODS' ||
+                itemSubSection === 'SEMI_FINISH' ||
+                row.imageThumb ||
+                row.bomSummary ||
+                row.groupName) && (
                 <button
                   type="button"
                   title="Inspect BOM / Thumbnail"
@@ -552,13 +573,29 @@ export const ItemMasterView: React.FC = () => {
               <div><strong>Category:</strong> {previewItem.category || '-'}</div>
               <div><strong>Material Grade:</strong> {previewItem.materialGrade || '-'}</div>
               <div><strong>HSN / GST:</strong> <span className="font-mono">{previewItem.hsnCode || '-'} ({previewItem.gstPercent}%)</span></div>
-              {previewItem.groupName && <div className="col-span-2"><strong>Product Group:</strong> {previewItem.groupName}</div>}
+              {parseGroupNames(previewItem.groupName).length > 0 && (
+                <div className="col-span-2 space-y-1">
+                  <strong>Product Groups / Kits:</strong>
+                  <div className="flex flex-wrap gap-1.5">
+                    {parseGroupNames(previewItem.groupName).map((g) => (
+                      <span
+                        key={g}
+                        className="px-2 py-0.5 rounded bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] font-semibold"
+                      >
+                        {g}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
               {previewItem.customerName && <div className="col-span-2"><strong>Customer:</strong> {previewItem.customerName}</div>}
               {previewItem.remark && <div className="col-span-2"><strong>Remark:</strong> {previewItem.remark}</div>}
             </div>
             {previewItem.bomSummary && (
               <div className="rounded-md border border-[var(--gvpl-border)] overflow-hidden">
-                <div className="px-3 py-1.5 bg-[var(--gvpl-header)] font-semibold">BOM Components</div>
+                <div className="px-3 py-1.5 bg-[var(--gvpl-header)] font-semibold">
+                  {previewItem.itemType === 'PRODUCT_GROUP' ? 'Group Kit BOM Components' : 'Direct Valve BOM Components'}
+                </div>
                 <div className="divide-y divide-[var(--gvpl-border)]">
                   {parseBomLines(previewItem.bomSummary).map((line, i) => (
                     <div key={i} className="px-3 py-1.5 flex items-center justify-between">
