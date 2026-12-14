@@ -112,6 +112,14 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     var packingSubTab by remember { mutableStateOf("PACKED") }
     var monitorOnlyOverdue by remember { mutableStateOf(false) }
 
+    LaunchedEffect(activeTab, enquirySubTab, quoteSubTab, orderSubTab, packingSubTab, searchQuery) {
+        viewModel.reportScreenUiState(
+            destination = com.example.data.ErpDestination.SALES,
+            subTab = activeTab.name,
+            searchQuery = searchQuery
+        )
+    }
+
     var editingDocType by remember { mutableStateOf<String?>(null) }
     var editingSalesDoc by remember { mutableStateOf<SalesDocRecord?>(null) }
     var prefillSourceDoc by remember { mutableStateOf<SalesDocRecord?>(null) }

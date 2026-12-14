@@ -165,6 +165,24 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
         )
     }
 
+    LaunchedEffect(selectedReportKey, hubSearch, result.title, result.rows.size) {
+        val previewRows = result.rows.take(12).joinToString("\n") { row ->
+            row.cells.values.joinToString(" | ")
+        }
+        viewModel.reportScreenUiState(
+            destination = com.example.data.ErpDestination.REPORTS,
+            subTab = result.title,
+            searchQuery = hubSearch,
+            extraSummary = buildString {
+                appendLine("Selected Report: ${result.title} (${result.rows.size} rows)")
+                appendLine("Columns: ${result.columns.joinToString(" | ") { it.label }}")
+                if (previewRows.isNotBlank()) {
+                    appendLine("Top Rows:\n$previewRows")
+                }
+            }.trim()
+        )
+    }
+
     val itemOptions = remember(items, selectedReportKey) {
         val isBom = selectedReportKey == "rpt:store:bill_of_material"
         val list = if (isBom) {

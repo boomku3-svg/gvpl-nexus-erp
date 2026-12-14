@@ -41,12 +41,10 @@ export const ERP_CONSTANTS = {
     'Packing & Dispatch',
   ],
   AI_MODELS: [
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-3-flash-preview',
-    'gemini-2.0-flash',
-    'gemini-flash-latest',
+    'gemini-4-hydrogen',
+    'gemini-3.5-flash-lite',
+    'gemini-3.8-flash',
+    'gemini-4-argon',
   ] as const,
 } as const;
 

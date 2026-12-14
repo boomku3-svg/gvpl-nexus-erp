@@ -106,6 +106,7 @@ import com.example.data.ErpDestination
 import com.example.data.ErpRepository
 import com.example.ui.components.AutoFixDiagnosticsDialog
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.GeminiEmblem
 import com.example.ui.components.GvplCard
 import com.example.ui.components.LinkedRecordsBlockerDialog
 import com.example.ui.components.StatusBadge
@@ -119,6 +120,7 @@ import com.example.ui.screens.AuthSignInScreen
 import com.example.ui.screens.ConfigurationScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EngineeringToolsScreen
+import com.example.ui.screens.GeminiScreenCopilotSheet
 import com.example.ui.screens.GlobalErpSearchDialog
 import com.example.ui.screens.InAppUpdateModalDialog
 import com.example.ui.screens.ItemMasterScreen
@@ -624,6 +626,7 @@ private fun AdaptiveErpShell(
 
     var showQrScanner by remember { mutableStateOf(false) }
     var showAiAssistant by remember { mutableStateOf(false) }
+    var showScreenCopilot by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var qrLookupQuery by remember { mutableStateOf("") }
     var showFyDropdown by remember { mutableStateOf(false) }
@@ -755,6 +758,27 @@ private fun AdaptiveErpShell(
                                                     color = if (isPcLayout) t.accentPrimary else t.textPrimary
                                                 )
                                             }
+                                        }
+                                    }
+
+                                    // Top-Bar Gemini Screen Analysis & Report Copilot button
+                                    Surface(
+                                        onClick = { showScreenCopilot = !showScreenCopilot },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (showScreenCopilot) t.accentPrimary else t.headerSurface,
+                                        border = BorderStroke(1.dp, if (showScreenCopilot) t.accentPrimary else t.border),
+                                        modifier = Modifier
+                                            .padding(end = 2.dp)
+                                            .size(40.dp)
+                                            .testTag("topbar_gemini_screen_btn")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            GeminiEmblem(
+                                                size = 20.dp,
+                                                analyzing = false,
+                                                active = showScreenCopilot,
+                                                description = "Open Gemini Screen Analysis & Report Copilot"
+                                            )
                                         }
                                     }
 
@@ -1161,6 +1185,14 @@ private fun AdaptiveErpShell(
                 Box(modifier = Modifier.weight(1f)) {
                     mainScaffold()
                 }
+                if (showScreenCopilot) {
+                    GeminiScreenCopilotSheet(
+                        viewModel = viewModel,
+                        isPcLayout = true,
+                        onOpenAiSettings = { viewModel.navigateTo(ErpDestination.AI_SETTINGS) },
+                        onDismiss = { showScreenCopilot = false }
+                    )
+                }
             }
         } else {
             ModalNavigationDrawer(
@@ -1192,7 +1224,17 @@ private fun AdaptiveErpShell(
                     }
                 }
             ) {
-                mainScaffold()
+                Box(modifier = Modifier.fillMaxSize()) {
+                    mainScaffold()
+                    if (showScreenCopilot) {
+                        GeminiScreenCopilotSheet(
+                            viewModel = viewModel,
+                            isPcLayout = false,
+                            onOpenAiSettings = { viewModel.navigateTo(ErpDestination.AI_SETTINGS) },
+                            onDismiss = { showScreenCopilot = false }
+                        )
+                    }
+                }
             }
         }
     }
@@ -1216,6 +1258,15 @@ private fun AdaptiveErpShell(
             viewModel = viewModel,
             onOpenSettings = { viewModel.navigateTo(ErpDestination.AI_SETTINGS) },
             onDismiss = { showAiAssistant = false }
+        )
+    }
+
+    if (showScreenCopilot) {
+        GeminiScreenCopilotSheet(
+            viewModel = viewModel,
+            isPcLayout = false,
+            onOpenAiSettings = { viewModel.navigateTo(ErpDestination.AI_SETTINGS) },
+            onDismiss = { showScreenCopilot = false }
         )
     }
 

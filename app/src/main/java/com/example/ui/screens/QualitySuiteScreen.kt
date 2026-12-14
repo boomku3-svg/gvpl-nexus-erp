@@ -117,6 +117,14 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
         }
     }
 
+    LaunchedEffect(activeSection, inwardTab, rejSource, rejTab, pdiTab, finalTab, searchQuery) {
+        viewModel.reportScreenUiState(
+            destination = com.example.data.ErpDestination.QUALITY_NDT,
+            subTab = activeSection.name,
+            searchQuery = searchQuery
+        )
+    }
+
     val machines = remember(configMasters) { configMasters.filter { it.masterType == "MACHINE" } }
     val gaugeMasters = remember(configMasters) { configMasters.filter { it.masterType == "GAUGE" } }
 

@@ -1,6 +1,8 @@
 package com.example.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.util.Base64
 import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -33,6 +35,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "AiSettingsRepository"
@@ -83,6 +86,25 @@ data class AgentResponse(
     val text: String,
     val actions: List<AgentAction>,
     val modelUsed: String
+)
+
+enum class ScreenCopilotLanguage(val label: String) {
+    AUTO("Auto"),
+    HINGLISH("Hinglish"),
+    ENGLISH("English")
+}
+
+data class ScreenCopilotMessage(
+    val id: String,
+    val isUser: Boolean,
+    val content: String,
+    val timestamp: String,
+    val screenTitle: String = "",
+    val questionAsked: String = "",
+    val actions: List<AgentAction> = emptyList(),
+    val modelUsed: String = "",
+    val thumbnail: Bitmap? = null,
+    val isError: Boolean = false
 )
 
 class AiSettingsRepository(private val context: Context) {
@@ -575,4 +597,296 @@ class AiSettingsRepository(private val context: Context) {
         }
         return cleanText to actions
     }
+
+    // --- EMBEDDED SCREEN ANALYSIS & REPORT COPILOT ---
+
+    suspend fun streamScreenCopilotResponse(
+        apiKey: String,
+        model: String,
+        screenContext: String,
+        userPrompt: String,
+        history: List<ScreenCopilotMessage>,
+        attachedBitmap: Bitmap?,
+        agentEnabled: Boolean,
+        languageMode: ScreenCopilotLanguage,
+        useFirebaseAi: Boolean,
+        onPartialText: (String) -> Unit
+    ): Result<AgentResponse> {
+        val scaledBitmap = attachedBitmap?.let { scaleBitmapForGemini(it, maxSide = 1280) }
+        val systemInstructionText = buildScreenCopilotSystemInstruction(agentEnabled, languageMode)
+        val currentTurnPrompt = buildString {
+            append("SCREEN CONTEXT:\n")
+            append(screenContext)
+            append("\n\nUSER QUESTION / TASK:\n")
+            append(userPrompt)
+        }
+
+        return if (useFirebaseAi) {
+            streamScreenViaFirebaseAi(
+                modelName = normalizeSupportedModel(model),
+                systemInstructionText = systemInstructionText,
+                history = history,
+                currentTurnPrompt = currentTurnPrompt,
+                attachedBitmap = scaledBitmap,
+                onPartialText = onPartialText
+            )
+        } else {
+            generateScreenViaRest(
+                apiKey = apiKey,
+                model = model,
+                systemInstructionText = systemInstructionText,
+                history = history,
+                currentTurnPrompt = currentTurnPrompt,
+                attachedBitmap = scaledBitmap
+            )
+        }
+    }
+
+    private suspend fun streamScreenViaFirebaseAi(
+        modelName: String,
+        systemInstructionText: String,
+        history: List<ScreenCopilotMessage>,
+        currentTurnPrompt: String,
+        attachedBitmap: Bitmap?,
+        onPartialText: (String) -> Unit
+    ): Result<AgentResponse> {
+        val chosenPrimary = normalizeSupportedModel(modelName)
+        val primaryModel = createFirebaseModel(chosenPrimary, thinkingLevelFor(chosenPrimary), systemInstructionText)
+        val fallbackModel = createFirebaseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemInstructionText)
+
+        val firebaseHistory = history
+            .filter { !it.isError && it.content.isNotBlank() }
+            .takeLast(8)
+            .map { msg ->
+                content(role = if (msg.isUser) "user" else "model") {
+                    text(msg.content)
+                }
+            }
+
+        val currentUserContent = content(role = "user") {
+            text(currentTurnPrompt)
+            if (attachedBitmap != null) {
+                image(attachedBitmap)
+            }
+        }
+
+        return try {
+            val (rawText, usedModel) = runWithFallback(
+                primary = primaryModel,
+                primaryName = chosenPrimary,
+                fallback = fallbackModel,
+                fallbackName = FALLBACK_MODEL
+            ) { gm ->
+                val chat = gm.startChat(history = firebaseHistory)
+                val accumulated = StringBuilder()
+                chat.sendMessageStream(currentUserContent).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        accumulated.append(delta)
+                        val visiblePartial = stripActionsTagForStreaming(accumulated.toString())
+                        if (visiblePartial.isNotEmpty()) {
+                            onPartialText(visiblePartial)
+                        }
+                    }
+                }
+                accumulated.toString().trim()
+            }
+
+            if (rawText.isBlank()) {
+                Result.failure(IllegalStateException("Gemini returned an empty response."))
+            } else {
+                val (cleanText, actions) = parseAgentActions(rawText)
+                Result.success(AgentResponse(cleanText, actions, usedModel))
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Firebase AI screen analysis timed out after fallback", e)
+            Result.failure(IllegalStateException("Screen analysis timed out. Please try again."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Firebase AI screen analysis failed", e)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun generateScreenViaRest(
+        apiKey: String,
+        model: String,
+        systemInstructionText: String,
+        history: List<ScreenCopilotMessage>,
+        currentTurnPrompt: String,
+        attachedBitmap: Bitmap?
+    ): Result<AgentResponse> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        val chosenModel = model.ifBlank { PRIMARY_MODEL }
+        if (cleanKey.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("No Gemini API Key configured. Switch to Auto / Firebase AI Logic or enter an API key in AI Settings.")
+            )
+        }
+
+        val contentsArray = JSONArray().apply {
+            history.filter { !it.isError && it.content.isNotBlank() }.takeLast(8).forEach { msg ->
+                put(JSONObject().apply {
+                    put("role", if (msg.isUser) "user" else "model")
+                    put("parts", JSONArray().put(JSONObject().put("text", msg.content)))
+                })
+            }
+            val currentParts = JSONArray().apply {
+                put(JSONObject().put("text", currentTurnPrompt))
+                if (attachedBitmap != null) {
+                    val jpegBytes = ByteArrayOutputStream().use { out ->
+                        attachedBitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                        out.toByteArray()
+                    }
+                    put(JSONObject().apply {
+                        put("inline_data", JSONObject().apply {
+                            put("mime_type", "image/jpeg")
+                            put("data", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+                        })
+                    })
+                }
+            }
+            put(JSONObject().apply {
+                put("role", "user")
+                put("parts", currentParts)
+            })
+        }
+
+        val requestJson = JSONObject().apply {
+            put("system_instruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", systemInstructionText)))
+            })
+            put("contents", contentsArray)
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.2)
+                put("maxOutputTokens", 2048)
+            })
+        }
+
+        suspend fun postRest(modelId: String): Result<AgentResponse> {
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
+            val body = requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val request = Request.Builder()
+                .url(endpoint)
+                .addHeader("x-goog-api-key", cleanKey)
+                .addHeader("Content-Type", "application/json")
+                .post(body)
+                .build()
+
+            return httpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errorMsg = try {
+                        JSONObject(rawBody).optJSONObject("error")?.optString("message")
+                            ?: "HTTP ${response.code}: ${response.message}"
+                    } catch (_: Exception) {
+                        "HTTP ${response.code}: ${response.message}"
+                    }
+                    Result.failure(IllegalStateException("HTTP ${response.code}: $errorMsg"))
+                } else {
+                    val json = JSONObject(rawBody)
+                    val candidates = json.optJSONArray("candidates")
+                    val parts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                    val rawText = buildString {
+                        if (parts != null) {
+                            for (i in 0 until parts.length()) {
+                                val t = parts.optJSONObject(i)?.optString("text").orEmpty()
+                                if (t.isNotBlank()) {
+                                    if (isNotEmpty()) append('\n')
+                                    append(t)
+                                }
+                            }
+                        }
+                    }.trim()
+                    if (rawText.isBlank()) {
+                        Result.failure(IllegalStateException("Model returned an empty response."))
+                    } else {
+                        val (cleanText, actions) = parseAgentActions(rawText)
+                        Result.success(AgentResponse(cleanText, actions, modelId))
+                    }
+                }
+            }
+        }
+
+        try {
+            val firstTry = postRest(chosenModel)
+            if (firstTry.isSuccess || chosenModel == FALLBACK_MODEL) {
+                return@withContext firstTry
+            }
+            val errMsg = firstTry.exceptionOrNull()?.message.orEmpty()
+            val retryable = listOf("404", "429", "500", "503", "504", "timeout").any { errMsg.contains(it, true) }
+            if (!retryable) return@withContext firstTry
+            postRest(FALLBACK_MODEL)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun scaleBitmapForGemini(bitmap: Bitmap, maxSide: Int): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= maxSide && h <= maxSide) return bitmap
+        val ratio = maxSide.toFloat() / maxOf(w, h).toFloat()
+        val targetW = maxOf(1, (w * ratio).toInt())
+        val targetH = maxOf(1, (h * ratio).toInt())
+        return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+    }
+
+    private fun buildScreenCopilotSystemInstruction(
+        agentEnabled: Boolean,
+        languageMode: ScreenCopilotLanguage
+    ): String {
+        val langRule = when (languageMode) {
+            ScreenCopilotLanguage.HINGLISH ->
+                "Respond in crisp, natural Hinglish (Hindi written in Roman script mixed with standard ERP terms in English)."
+            ScreenCopilotLanguage.ENGLISH ->
+                "Respond in crisp, professional English."
+            ScreenCopilotLanguage.AUTO ->
+                "Respond in the same language and style the user uses (Hinglish, Hindi, or English). For auto-analysis on open without a user message, default to crisp English or Hinglish with clean section headers."
+        }
+
+        val corePrompt = """
+            ROLE & PURPOSE:
+            You are an embedded Gemini Screen Analysis & Reporting Assistant inside GVPL Nexus ERP (Ghanshyam Valves Private Limited, Rajkot, India).
+            When the user clicks the Gemini icon in the top header and opens the popup/side panel, you receive the user's question or command along with the current screen context (visible text, UI state, active tab data, tables, metrics, alerts, or an attached screenshot/image).
+
+            CORE CAPABILITIES:
+            1. Screen & Context Analysis:
+               - Read and interpret whatever is visible or passed from the active screen/tab.
+               - Identify key metrics, statuses, errors, warnings, rows, and active controls.
+            2. Direct Question Answering:
+               - Answer the user's specific question directly and accurately based on the provided screen context.
+               - If the user asks about a specific tab, section, item, or value, focus on that part first.
+            3. Structured Report Generation:
+               - Whenever the user asks for a report, summary, audit, or breakdown — or when a screen contains multi-item data — generate a clean, structured report containing:
+                 ## Executive Summary
+                 ## Key Findings & Data Breakdown (use clean Markdown tables | Col1 | Col2 | ... | or bullets)
+                 ## Issues, Exceptions & Action Items
+
+            STRICT ACCURACY & GROUNDING RULES:
+            - Rely strictly on the screen data, text, or image provided in the prompt.
+            - Never invent numbers, dates, IDs, statuses, or facts that are not present.
+            - If part of the screen is cut off, truncated, blurry, unreadable, or missing from context, explicitly state what is missing or unclear.
+
+            FORMATTING & LANGUAGE RULES:
+            - $langRule
+            - Keep responses clear, scannable, and well-organized using short Markdown headings (##), bullet points (-), and Markdown tables where helpful.
+            - Avoid fluff or long introductions; get straight to the analysis or report.
+            - CRITICAL: Never use Unicode emojis or pictographs anywhere in headings, bullets, tables, or prose.
+        """.trimIndent()
+
+        if (!agentEnabled) return corePrompt
+
+        return """
+            $corePrompt
+
+            OPTIONAL WORKSPACE ACTIONS:
+            Only when helpful next steps exist in GVPL Nexus ERP, append <ACTIONS>[...]</ACTIONS> JSON array at the very end using supported types:
+            NAVIGATE (with destination & optional subSection), OPEN_PR, OPEN_PRC, OPEN_OUTSOURCE, OPEN_QC, OPEN_MAINTENANCE, OPEN_SALES, OPEN_AUTOFIX.
+        """.trimIndent()
+    }
 }
+

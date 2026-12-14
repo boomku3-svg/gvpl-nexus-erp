@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -117,6 +118,14 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
     var selectedDueKeys by remember { mutableStateOf(setOf<String>()) }
     var prodReqSubTab by remember { mutableIntStateOf(0) } // 0=Plan Request, 1=Handover Request, 2=Acceptance
     var reportSubTab by remember { mutableIntStateOf(0) } // 0=Machine Report, 1=Log Book, 2=Breakdown Register
+
+    LaunchedEffect(activeModuleTab, breakdownSubTab, planSubTab, frequencyFilter, searchQuery) {
+        viewModel.reportScreenUiState(
+            destination = com.example.data.ErpDestination.MAINTENANCE,
+            subTab = moduleTabs.getOrElse(activeModuleTab) { "Machine Breakdown" },
+            searchQuery = searchQuery
+        )
+    }
 
     // Dialog states
     var showBreakdownDialog by remember { mutableStateOf(false) }

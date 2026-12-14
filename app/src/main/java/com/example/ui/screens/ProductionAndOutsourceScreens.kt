@@ -139,6 +139,14 @@ fun ProductionScreen(
     var reasonTab by remember { mutableStateOf("REJECTION_REASON") }
     var stageFilterForQr by remember { mutableStateOf("ALL") }
 
+    LaunchedEffect(activeSection, sopStatusTab, outsourceTab, searchQuery) {
+        viewModel.reportScreenUiState(
+            destination = com.example.data.ErpDestination.PRODUCTION,
+            subTab = activeSection,
+            searchQuery = searchQuery
+        )
+    }
+
     // QR Workbench state
     var qrActionTab by remember { mutableStateOf("ADD_LOG") }
     var selectedQrPrcId by remember { mutableStateOf("") }

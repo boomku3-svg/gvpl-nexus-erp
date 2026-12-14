@@ -90,3 +90,48 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background: var(--gvpl-text-meta);
 }
+
+@keyframes gvpl-gemini-breathe {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+    filter: drop-shadow(0 0 2px rgba(59, 130, 246, 0.25));
+  }
+  50% {
+    transform: scale(1.07) rotate(6deg);
+    filter: drop-shadow(0 0 7px rgba(14, 165, 233, 0.48));
+  }
+}
+
+@keyframes gvpl-gemini-spin-spark {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+}
+
+.gvpl-gemini-emblem {
+  animation: gvpl-gemini-breathe 3.4s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.gvpl-gemini-emblem-analyzing {
+  animation: gvpl-gemini-breathe 1.25s ease-in-out infinite;
+}
+
+.gvpl-gemini-spark-accent {
+  animation: gvpl-gemini-spin-spark 2.4s ease-in-out infinite;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gvpl-gemini-emblem,
+  .gvpl-gemini-emblem-analyzing,
+  .gvpl-gemini-spark-accent {
+    animation: none !important;
+  }
+}
+

@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
@@ -51,6 +52,10 @@ import com.example.data.ReferentialIntegrity
 import com.example.data.ResolvedAiCredentials
 import com.example.data.ReturnJumpContext
 import com.example.data.SalesDocRecord
+import com.example.data.ScreenContextBuilder
+import com.example.data.ScreenContextSnapshot
+import com.example.data.ScreenCopilotLanguage
+import com.example.data.ScreenCopilotMessage
 import com.example.data.SharedAiConfig
 import com.example.data.ShiftAttendanceRecord
 import com.example.data.StoreCatalog
@@ -534,6 +539,26 @@ class ErpViewModel(
     private val _aiStreamingText = MutableStateFlow<String?>(null)
     val aiStreamingText: StateFlow<String?> = _aiStreamingText.asStateFlow()
 
+    // Embedded Top-Bar Gemini Screen Analysis & Report Copilot state
+    private val _screenSubSectionHint = MutableStateFlow("")
+    private val _screenFilterHint = MutableStateFlow("")
+    private val _screenExtraSummaryHint = MutableStateFlow("")
+
+    private val _screenCopilotMessages = MutableStateFlow<List<ScreenCopilotMessage>>(emptyList())
+    val screenCopilotMessages: StateFlow<List<ScreenCopilotMessage>> = _screenCopilotMessages.asStateFlow()
+
+    private val _screenCopilotGenerating = MutableStateFlow(false)
+    val screenCopilotGenerating: StateFlow<Boolean> = _screenCopilotGenerating.asStateFlow()
+
+    private val _screenCopilotStreamingText = MutableStateFlow<String?>(null)
+    val screenCopilotStreamingText: StateFlow<String?> = _screenCopilotStreamingText.asStateFlow()
+
+    private val _screenCopilotLanguage = MutableStateFlow(ScreenCopilotLanguage.AUTO)
+    val screenCopilotLanguage: StateFlow<ScreenCopilotLanguage> = _screenCopilotLanguage.asStateFlow()
+
+    private val _lastAnalyzedScreenKey = MutableStateFlow("")
+    val lastAnalyzedScreenKey: StateFlow<String> = _lastAnalyzedScreenKey.asStateFlow()
+
     private val _deleteBlockerState = MutableStateFlow<DeleteBlockerState?>(null)
     val deleteBlockerState: StateFlow<DeleteBlockerState?> = _deleteBlockerState.asStateFlow()
 
@@ -673,6 +698,16 @@ class ErpViewModel(
     }
 
     fun navigateTo(destination: ErpDestination, subSection: String? = null) {
+        val targetDest = when (destination) {
+            ErpDestination.OUTSOURCE -> ErpDestination.PRODUCTION
+            ErpDestination.PACKING_DISPATCH -> ErpDestination.SALES
+            else -> destination
+        }
+        if (targetDest != _activeDestination.value) {
+            _screenSubSectionHint.value = ""
+            _screenFilterHint.value = ""
+            _screenExtraSummaryHint.value = ""
+        }
         when (destination) {
             ErpDestination.OUTSOURCE -> {
                 _pendingSubSection.value = subSection?.takeIf { it.isNotBlank() } ?: "OUTSOURCE"
@@ -689,6 +724,18 @@ class ErpViewModel(
                 _activeDestination.value = destination
             }
         }
+    }
+
+    fun reportScreenUiState(
+        destination: ErpDestination,
+        subTab: String = "",
+        searchQuery: String = "",
+        extraSummary: String = ""
+    ) {
+        if (_activeDestination.value != destination) return
+        _screenSubSectionHint.value = subTab
+        _screenFilterHint.value = searchQuery
+        _screenExtraSummaryHint.value = extraSummary
     }
 
     fun navigateToMasterCreator(
@@ -3330,6 +3377,142 @@ class ErpViewModel(
 
     fun clearAiChat() {
         _aiMessages.value = emptyList()
+    }
+
+    fun setScreenCopilotLanguage(language: ScreenCopilotLanguage) {
+        _screenCopilotLanguage.value = language
+    }
+
+    fun clearScreenCopilotChat() {
+        _screenCopilotMessages.value = emptyList()
+        _lastAnalyzedScreenKey.value = ""
+    }
+
+    fun currentScreenContextSnapshot(): ScreenContextSnapshot = ScreenContextBuilder.build(
+        destination = _activeDestination.value,
+        financialYear = selectedFinancialYear.value,
+        companyInfo = companyInfo.value,
+        subSectionHint = _screenSubSectionHint.value,
+        searchHint = _screenFilterHint.value,
+        extraSummaryHint = _screenExtraSummaryHint.value,
+        items = items.value,
+        parties = parties.value,
+        configMasters = configMasters.value,
+        employees = employees.value,
+        members = members.value,
+        purchaseDocs = purchaseDocs.value,
+        storeTxns = storeTxns.value,
+        prcs = prcs.value,
+        processLogs = processLogs.value,
+        outsourceChallans = outsourceChallans.value,
+        qcRecords = qcRecords.value,
+        salesDocs = salesDocs.value,
+        dispatches = dispatches.value,
+        shiftAttendance = shiftAttendance.value,
+        machineDowntime = machineDowntime.value,
+        diagnostics = diagnosticIssues.value,
+        smartAlerts = smartAlerts.value
+    )
+
+    fun analyzeCurrentScreenIfNeeded(force: Boolean = false, attachedBitmap: Bitmap? = null) {
+        if (_screenCopilotGenerating.value) return
+        val snapshot = currentScreenContextSnapshot()
+        if (!force && _screenCopilotMessages.value.isNotEmpty() && _lastAnalyzedScreenKey.value == snapshot.screenKey) {
+            return
+        }
+        val autoPrompt =
+            "Is screen par jo live data aur active controls dikh rahe hain uska Executive Summary, Key Findings / Data Breakdown table, aur koi missing field, mismatch, alert ya next action item ho toh structured report banao."
+        sendScreenCopilotPrompt(
+            prompt = autoPrompt,
+            attachedBitmap = attachedBitmap,
+            isAutoAnalysis = true
+        )
+    }
+
+    fun sendScreenCopilotPrompt(
+        prompt: String,
+        attachedBitmap: Bitmap? = null,
+        isAutoAnalysis: Boolean = false
+    ) {
+        val clean = prompt.trim()
+        if (clean.isBlank() || _screenCopilotGenerating.value) return
+        val resolved = effectiveAiCredentials.value
+        val snapshot = currentScreenContextSnapshot()
+        val nowTime = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+        val previewThumb = attachedBitmap?.let { bmp ->
+            val maxDim = 280f
+            val scale = minOf(1f, maxDim / maxOf(bmp.width, bmp.height).toFloat())
+            if (scale < 1f) {
+                Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * scale).toInt()), maxOf(1, (bmp.height * scale).toInt()), true)
+            } else {
+                bmp
+            }
+        }
+
+        val userDisplayText = if (isAutoAnalysis) "Auto-Analyze Screen: ${snapshot.screenTitle}" else clean
+        val historyForCall = _screenCopilotMessages.value
+        _screenCopilotMessages.value = _screenCopilotMessages.value + ScreenCopilotMessage(
+            id = "u_${System.currentTimeMillis()}",
+            isUser = true,
+            content = userDisplayText,
+            timestamp = nowTime,
+            screenTitle = snapshot.screenTitle,
+            thumbnail = previewThumb
+        )
+        _lastAnalyzedScreenKey.value = snapshot.screenKey
+
+        viewModelScope.launch {
+            _screenCopilotGenerating.value = true
+            _screenCopilotStreamingText.value = null
+            val useAgent = aiSettings.value.agentEnabled &&
+                (sharedAiConfig.value?.aiAgentEnabled ?: true) &&
+                !legacyFlags.value.legacyStaticAiMode
+
+            val result = aiRepository.streamScreenCopilotResponse(
+                apiKey = resolved.apiKey,
+                model = resolved.model,
+                screenContext = snapshot.contextText,
+                userPrompt = clean,
+                history = historyForCall,
+                attachedBitmap = attachedBitmap,
+                agentEnabled = useAgent,
+                languageMode = _screenCopilotLanguage.value,
+                useFirebaseAi = resolved.useFirebaseAi,
+                onPartialText = { partial ->
+                    _screenCopilotStreamingText.value = partial
+                }
+            )
+            _screenCopilotStreamingText.value = null
+            _screenCopilotGenerating.value = false
+
+            val replyTime = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+            val msg = result.fold(
+                onSuccess = { res ->
+                    ScreenCopilotMessage(
+                        id = "a_${System.currentTimeMillis()}",
+                        isUser = false,
+                        content = res.text,
+                        timestamp = replyTime,
+                        screenTitle = snapshot.screenTitle,
+                        questionAsked = if (isAutoAnalysis) "Auto Screen Analysis" else clean,
+                        actions = res.actions,
+                        modelUsed = res.modelUsed
+                    )
+                },
+                onFailure = { err ->
+                    ScreenCopilotMessage(
+                        id = "e_${System.currentTimeMillis()}",
+                        isUser = false,
+                        content = "Screen analysis error (${resolved.model}): ${err.localizedMessage ?: "Verify connection or check AI Settings."}",
+                        timestamp = replyTime,
+                        screenTitle = snapshot.screenTitle,
+                        modelUsed = resolved.model,
+                        isError = true
+                    )
+                }
+            )
+            _screenCopilotMessages.value = _screenCopilotMessages.value + msg
+        }
     }
 
     // --- SHIFT ATTENDANCE, MACHINE DOWNTIME, AUDIT LOGS & FULL BACKUP ---

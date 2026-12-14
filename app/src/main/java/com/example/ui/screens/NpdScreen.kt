@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -110,6 +111,14 @@ fun NpdScreen(viewModel: ErpViewModel) {
     var searchQuery by remember { mutableStateOf("") }
     var approveTarget by remember { mutableStateOf<SalesDocRecord?>(null) }
     var rejectTarget by remember { mutableStateOf<SalesDocRecord?>(null) }
+
+    LaunchedEffect(activeTab, searchQuery) {
+        viewModel.reportScreenUiState(
+            destination = com.example.data.ErpDestination.NPD,
+            subTab = activeTab.label,
+            searchQuery = searchQuery
+        )
+    }
 
     val pendingEnquiries = remember(enquiries) {
         enquiries.filter {

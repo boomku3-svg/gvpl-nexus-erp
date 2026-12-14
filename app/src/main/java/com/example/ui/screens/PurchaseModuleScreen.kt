@@ -115,6 +115,19 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         }
     }
 
+    LaunchedEffect(section, indentStatusTab, rfqStatusTab, poStatusTab, searchQuery) {
+        val statusTab = when (section) {
+            "INDENT" -> indentStatusTab
+            "RFQ" -> rfqStatusTab
+            else -> poStatusTab
+        }
+        viewModel.reportScreenUiState(
+            destination = com.example.data.ErpDestination.PURCHASE,
+            subTab = "$section ($statusTab)",
+            searchQuery = searchQuery
+        )
+    }
+
     val indents = remember(docs) { docs.filter { it.docType == "INDENT" } }
     val rfqs = remember(docs) { docs.filter { it.docType == "RFQ" } }
     val pos = remember(docs) { docs.filter { it.docType == "PO" } }

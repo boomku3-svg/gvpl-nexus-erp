@@ -37,6 +37,8 @@ import {
 } from 'lucide-react';
 import { ErpProvider, useErp } from './context/ErpContext';
 import { AuthGate } from './components/AuthGate';
+import { GeminiEmblem } from './components/GeminiEmblem';
+import { GeminiScreenCopilotPanel } from './components/GeminiScreenCopilotPanel';
 import { Modal, UpdateModal } from './components/UiPrimitives';
 import { LinkedRecordsBlockerModal } from './components/LinkedRecordsBlockerModal';
 import { DashboardView, SmartAlertsView, TeamChatView } from './views/DashboardAndChatViews';
@@ -155,6 +157,8 @@ const ErpWorkspaceShell: React.FC = () => {
     resyncAll,
     unreadChatCount,
     setPermissionTargetKey,
+    screenCopilotOpen,
+    toggleScreenCopilot,
   } = useErp();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -678,6 +682,22 @@ const ErpWorkspaceShell: React.FC = () => {
 
             <button
               type="button"
+              onClick={toggleScreenCopilot}
+              title="Open Gemini Screen Analysis & Report Copilot"
+              aria-label="Gemini Screen Analysis Copilot"
+              aria-pressed={screenCopilotOpen}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-colors ${
+                screenCopilotOpen
+                  ? 'border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] ring-1 ring-[var(--gvpl-accent)]/40'
+                  : 'border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]'
+              }`}
+            >
+              <GeminiEmblem size={17} analyzing={false} active={screenCopilotOpen} />
+              <span className="hidden xl:inline">Gemini</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setDestination('AI_ASSISTANT')}
               title="Open AI ERP Agent & Auto-Fix"
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold ${
@@ -799,31 +819,34 @@ const ErpWorkspaceShell: React.FC = () => {
           </div>
         )}
 
-        {/* Active Module Viewport */}
-        <main className="flex-1 overflow-y-auto p-4 lg:p-5">
-          {destination === 'DASHBOARD' && <DashboardView />}
-          {destination === 'TEAM_CHAT' && <TeamChatView />}
-          {destination === 'ALERTS_CENTER' && <SmartAlertsView />}
-          {destination === 'AI_ASSISTANT' && <AiCopilotView />}
-          {destination === 'CONFIGURATION' && <ConfigurationView />}
-          {destination === 'ACCOUNT_MASTER' && <AccountMasterView />}
-          {destination === 'ITEM_MASTER' && <ItemMasterView />}
-          {destination === 'USER_MASTER' && <UserMasterView />}
-          {destination === 'PURCHASE' && <PurchaseView />}
-          {destination === 'STORE' && <StoreView />}
-          {destination === 'PRODUCTION' && <ProductionView />}
-          {destination === 'OUTSOURCE' && <ProductionView />}
-          {destination === 'QUALITY_NDT' && <QualityNdtView />}
-          {destination === 'MAINTENANCE' && <MaintenanceSuiteView />}
-          {destination === 'SALES' && <SalesSuiteView />}
-          {destination === 'NPD' && <NpdView />}
-          {destination === 'PACKING_DISPATCH' && <SalesSuiteView />}
-          {destination === 'REPORTS' && <ReportHubView />}
-          {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
-          {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
-          {destination === 'AI_SETTINGS' && <AiSettingsPanel />}
-          {destination === 'APP_SETTINGS' && <AppSettingsView onCheckUpdate={() => void runUpdateCheck(false)} />}
-        </main>
+        {/* Active Module Viewport + Docked Gemini Screen Copilot */}
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          <main className="flex-1 overflow-y-auto p-4 lg:p-5">
+            {destination === 'DASHBOARD' && <DashboardView />}
+            {destination === 'TEAM_CHAT' && <TeamChatView />}
+            {destination === 'ALERTS_CENTER' && <SmartAlertsView />}
+            {destination === 'AI_ASSISTANT' && <AiCopilotView />}
+            {destination === 'CONFIGURATION' && <ConfigurationView />}
+            {destination === 'ACCOUNT_MASTER' && <AccountMasterView />}
+            {destination === 'ITEM_MASTER' && <ItemMasterView />}
+            {destination === 'USER_MASTER' && <UserMasterView />}
+            {destination === 'PURCHASE' && <PurchaseView />}
+            {destination === 'STORE' && <StoreView />}
+            {destination === 'PRODUCTION' && <ProductionView />}
+            {destination === 'OUTSOURCE' && <ProductionView />}
+            {destination === 'QUALITY_NDT' && <QualityNdtView />}
+            {destination === 'MAINTENANCE' && <MaintenanceSuiteView />}
+            {destination === 'SALES' && <SalesSuiteView />}
+            {destination === 'NPD' && <NpdView />}
+            {destination === 'PACKING_DISPATCH' && <SalesSuiteView />}
+            {destination === 'REPORTS' && <ReportHubView />}
+            {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
+            {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
+            {destination === 'AI_SETTINGS' && <AiSettingsPanel />}
+            {destination === 'APP_SETTINGS' && <AppSettingsView onCheckUpdate={() => void runUpdateCheck(false)} />}
+          </main>
+          <GeminiScreenCopilotPanel />
+        </div>
       </div>
 
       {/* Global Quick Search Modal */}

@@ -172,6 +172,9 @@ interface ErpContextValue {
   }) => Promise<void>;
   autoFixOpen: boolean;
   setAutoFixOpen: (open: boolean) => void;
+  screenCopilotOpen: boolean;
+  setScreenCopilotOpen: (open: boolean) => void;
+  toggleScreenCopilot: () => void;
   lastAutoFixUndo: AutoFixUndoEntry | null;
   applyAutoFixBatch: (issues: DiagnosticIssue[]) => Promise<number>;
   undoLastAutoFix: () => Promise<number>;
@@ -507,6 +510,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [aiKeyPreference, setAiKeyPreference] = useState<AiKeyPreference>(initialAiPrefs.preference);
   const [sharedAiConfig, setSharedAiConfig] = useState<SharedAiConfig | null>(null);
   const [autoFixOpen, setAutoFixOpen] = useState(false);
+  const [screenCopilotOpen, setScreenCopilotOpen] = useState(false);
+  const toggleScreenCopilot = () => setScreenCopilotOpen((prev) => !prev);
   const [lastAutoFixUndo, setLastAutoFixUndo] = useState<AutoFixUndoEntry | null>(null);
   const [agentDraftAction, setAgentDraftAction] = useState<{ type: string; payload: Record<string, unknown> } | null>(null);
   const [pendingIndentPrefill, setPendingIndentPrefill] = useState<IndentPrefillDraft | null>(null);
@@ -2630,6 +2635,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveSharedAiConfig,
     autoFixOpen,
     setAutoFixOpen,
+    screenCopilotOpen,
+    setScreenCopilotOpen,
+    toggleScreenCopilot,
     lastAutoFixUndo,
     applyAutoFixBatch,
     undoLastAutoFix,

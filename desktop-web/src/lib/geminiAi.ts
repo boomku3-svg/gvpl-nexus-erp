@@ -182,3 +182,192 @@ export async function testGeminiConnection(apiKey: string, model: string): Promi
     return { ok: false, message: err instanceof Error ? err.message : 'Connection failed.' };
   }
 }
+
+export type ScreenCopilotLanguage = 'AUTO' | 'HINGLISH' | 'ENGLISH';
+
+export interface AttachedScreenImage {
+  mimeType: string;
+  dataBase64: string;
+  name?: string;
+}
+
+export interface ScreenCopilotTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  screenTitle?: string;
+  questionAsked?: string;
+  actions?: AgentAction[];
+  modelUsed?: string;
+  imagePreviewUrl?: string;
+  error?: boolean;
+}
+
+export function buildScreenCopilotSystemInstruction(
+  agentEnabled: boolean,
+  languageMode: ScreenCopilotLanguage
+): string {
+  const languageDirective =
+    languageMode === 'HINGLISH'
+      ? 'Respond in crisp, natural Hinglish (Hindi written in clean Roman script mixed with standard ERP technical terms in English).'
+      : languageMode === 'ENGLISH'
+        ? 'Respond in crisp, professional English.'
+        : 'Respond in the same language and style the user uses (Hinglish, Hindi, or English). For auto-analysis on open without a user message, default to crisp English or Hinglish with clear section headers.';
+
+  const corePrompt = [
+    'ROLE & PURPOSE:',
+    'You are an embedded Gemini Screen Analysis & Reporting Assistant inside GVPL Nexus ERP (Ghanshyam Valves Private Limited, Rajkot, India).',
+    'When the user clicks the Gemini icon in the top header and opens the panel, you receive the user question or command along with the current screen context (active tab data, structured ERP tables, visible text, metrics, alerts, and optional attached screenshot/image).',
+    '',
+    'CORE CAPABILITIES:',
+    '1. Screen & Context Analysis: Read and interpret whatever is visible or passed from the active screen/tab. Identify key metrics, statuses, errors, warnings, rows, and active controls.',
+    '2. Direct Question Answering: Answer the user specific question directly and accurately based on the provided screen context. If the user asks about a specific tab, section, item, or value, focus on that part first.',
+    '3. Structured Report Generation: Whenever the user asks for a report, summary, audit, or breakdown — or when a screen contains multi-item data — generate a clean, structured report containing:',
+    '   ## Executive Summary (concise overview of what is on screen)',
+    '   ## Key Findings & Data Breakdown (structured bullets or a clean Markdown table | Col1 | Col2 | ... |)',
+    '   ## Issues, Exceptions & Action Items (missing fields, mismatches, alerts, or recommended next steps)',
+    '',
+    'STRICT ACCURACY & GROUNDING RULES:',
+    '- Rely strictly on the screen data, text, or image provided in the prompt.',
+    '- Never invent numbers, dates, IDs, statuses, or facts that are not present.',
+    '- If part of the screen is cut off, truncated, blurry, unreadable, or missing from context, explicitly state what is missing or unclear.',
+    '',
+    'FORMATTING & LANGUAGE RULES:',
+    `- ${languageDirective}`,
+    '- Keep responses clear, scannable, and well-organized using short Markdown headings (##), bullet points (-), and Markdown tables where helpful.',
+    '- Avoid fluff or long introductions; get straight to the analysis or report.',
+    '- CRITICAL: Never use Unicode emojis or pictographs anywhere in headings, bullets, tables, or prose.',
+  ].join('\n');
+
+  if (!agentEnabled) return corePrompt;
+
+  return (
+    corePrompt +
+    '\n\nOPTIONAL WORKSPACE ACTIONS:\n' +
+    'Only when relevant next steps exist inside the ERP, you may append <ACTIONS>[...]</ACTIONS> JSON array at the very end using supported types: ' +
+    'NAVIGATE (with destination & optional subSection), OPEN_PR, OPEN_PRC, OPEN_OUTSOURCE, OPEN_QC, OPEN_MAINTENANCE, OPEN_SALES, OPEN_AUTOFIX.'
+  );
+}
+
+async function postGeminiGenerateContent(params: {
+  apiKey: string;
+  model: string;
+  systemInstruction: string;
+  contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }>;
+}): Promise<{ rawText: string; status: number }> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 32000);
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: params.systemInstruction }] },
+        contents: params.contents,
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: 2048,
+        },
+      }),
+    });
+    const json = (await resp.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      error?: { message?: string };
+    };
+    if (!resp.ok) {
+      const msg = json.error?.message || `Gemini API error (HTTP ${resp.status})`;
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = resp.status;
+      throw err;
+    }
+    const rawText =
+      json.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n').trim() ||
+      'No response text returned from Gemini.';
+    return { rawText, status: resp.status };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function callGeminiScreenCopilot(params: {
+  apiKey: string;
+  model: string;
+  prompt: string;
+  screenContext: string;
+  history?: ScreenCopilotTurn[];
+  attachedImage?: AttachedScreenImage | null;
+  agentEnabled: boolean;
+  languageMode: ScreenCopilotLanguage;
+}): Promise<AgentResponse> {
+  const apiKey = params.apiKey.trim();
+  if (!apiKey) {
+    throw new Error('No Gemini API key configured. Add a Personal Key or enable Workspace Shared Key in AI Settings.');
+  }
+
+  const primaryModel = params.model || ERP_CONSTANTS.AI_MODELS[0];
+  const fallbackModel = 'gemini-3.5-flash-lite';
+  const systemInstruction = buildScreenCopilotSystemInstruction(params.agentEnabled, params.languageMode);
+
+  const recentHistory = (params.history || [])
+    .filter((t) => !t.error && t.text.trim().length > 0)
+    .slice(-8)
+    .map((t) => ({
+      role: (t.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
+      parts: [{ text: t.text }],
+    }));
+
+  const currentParts: Array<Record<string, unknown>> = [
+    {
+      text: `SCREEN CONTEXT:\n${params.screenContext}\n\nUSER QUESTION / TASK:\n${params.prompt}`,
+    },
+  ];
+  if (params.attachedImage?.dataBase64) {
+    currentParts.push({
+      inlineData: {
+        mimeType: params.attachedImage.mimeType || 'image/jpeg',
+        data: params.attachedImage.dataBase64,
+      },
+    });
+  }
+
+  const contents = [...recentHistory, { role: 'user' as const, parts: currentParts }];
+
+  let usedModel = primaryModel;
+  let rawText = '';
+  try {
+    const out = await postGeminiGenerateContent({
+      apiKey,
+      model: primaryModel,
+      systemInstruction,
+      contents,
+    });
+    rawText = out.rawText;
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const shouldFallback =
+      primaryModel !== fallbackModel &&
+      (isAbort || status === 404 || status === 429 || status === 500 || status === 503 || status === 504);
+    if (!shouldFallback) {
+      throw err instanceof Error ? err : new Error('Gemini screen analysis failed.');
+    }
+    usedModel = fallbackModel;
+    const out = await postGeminiGenerateContent({
+      apiKey,
+      model: fallbackModel,
+      systemInstruction,
+      contents,
+    });
+    rawText = out.rawText;
+  }
+
+  const { cleanText, actions } = parseAgentActions(rawText);
+  return {
+    text: cleanText,
+    actions,
+    modelUsed: usedModel,
+  };
+}
+

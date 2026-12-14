@@ -106,6 +106,14 @@ fun StoreModuleScreen(
         }
     }
 
+    LaunchedEffect(section, grnSubTab, rmSubTab, inspSubTab, search) {
+        viewModel.reportScreenUiState(
+            destination = com.example.data.ErpDestination.STORE,
+            subTab = section,
+            searchQuery = search
+        )
+    }
+
     // Dialog states
     var showLocDialog by remember { mutableStateOf(false) }
     var editingLoc by remember { mutableStateOf<StoreTxnRecord?>(null) }

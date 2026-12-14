@@ -456,6 +456,22 @@ object GvplIcons {
         }
     }
 
+    val ImagePhoto: ImageVector by lazy {
+        geometricIcon("ImagePhoto") {
+            moveTo(4f, 5f); lineTo(20f, 5f); lineTo(20f, 19f); lineTo(4f, 19f); close()
+            moveTo(8.5f, 9f); arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, 3f)
+            arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, -3f)
+            moveTo(5f, 17f); lineTo(10f, 12.5f); lineTo(13.5f, 15.5f); lineTo(16f, 13f); lineTo(19.5f, 17f)
+        }
+    }
+
+    val CopyDoc: ImageVector by lazy {
+        geometricIcon("CopyDoc") {
+            moveTo(9f, 9f); lineTo(19f, 9f); lineTo(19f, 20f); lineTo(9f, 20f); close()
+            moveTo(5f, 15f); lineTo(5f, 4f); lineTo(15f, 4f)
+        }
+    }
+
     val PlusAdd: ImageVector get() = Plus
     val Download: ImageVector get() = ExportCsv
     val DescriptionDoc: ImageVector get() = AuditHistory
