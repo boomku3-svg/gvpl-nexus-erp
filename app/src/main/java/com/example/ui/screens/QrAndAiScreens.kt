@@ -354,17 +354,18 @@ fun AiSettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val aiReady = resolvedCreds.useFirebaseAi || resolvedCreds.apiKey.isNotBlank()
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Gemini AI Settings & Copilot", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
                     Text(
-                        "Use your personal device key or the Admin-shared workspace key to run the GVPL AI Agent.",
+                        "Built-in Firebase AI Logic works automatically with zero API key, or optionally configure a personal or workspace-shared key.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MutedSlateInk
                     )
                 }
                 StatusBadge(
-                    label = if (resolvedCreds.apiKey.isNotBlank()) "READY" else "NO KEY",
-                    tone = if (resolvedCreds.apiKey.isNotBlank()) BadgeTone.SUCCESS else BadgeTone.WARNING
+                    label = if (aiReady) "READY" else "NO KEY",
+                    tone = if (aiReady) BadgeTone.SUCCESS else BadgeTone.WARNING
                 )
             }
 
@@ -527,12 +528,22 @@ fun AiSettingsScreen(
                 ) {
                     Text("Save")
                 }
+                val canTestAi = keyPref == com.example.data.AiKeyPreference.FIREBASE_AI ||
+                    keyPref == com.example.data.AiKeyPreference.AUTO ||
+                    apiKeyInput.isNotBlank() ||
+                    resolvedCreds.apiKey.isNotBlank()
                 OutlinedButton(
                     onClick = {
+                        val useFbTest = keyPref == com.example.data.AiKeyPreference.FIREBASE_AI ||
+                            (keyPref == com.example.data.AiKeyPreference.AUTO && apiKeyInput.isBlank() && resolvedCreds.useFirebaseAi)
                         viewModel.saveAiSettings(apiKeyInput, selectedModel, keyPref, agentEnabledInput)
-                        viewModel.testAiConnection(apiKeyInput, selectedModel)
+                        viewModel.testAiConnection(
+                            apiKey = if (useFbTest) "" else apiKeyInput,
+                            model = selectedModel,
+                            forceFirebaseAi = useFbTest
+                        )
                     },
-                    enabled = !isTesting && (apiKeyInput.isNotBlank() || resolvedCreds.apiKey.isNotBlank()),
+                    enabled = !isTesting && canTestAi,
                     modifier = Modifier
                         .weight(1.2f)
                         .heightIn(min = 48.dp)
@@ -759,6 +770,7 @@ fun AiAssistantDialog(
     val diagnosticIssues by viewModel.diagnosticIssues.collectAsStateWithLifecycle()
     val messages by viewModel.aiMessages.collectAsStateWithLifecycle()
     val isGenerating by viewModel.aiGenerating.collectAsStateWithLifecycle()
+    val streamingText by viewModel.aiStreamingText.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
 
     var promptInput by remember { mutableStateOf("") }
@@ -885,14 +897,15 @@ fun AiAssistantDialog(
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (messages.isEmpty()) {
+                    if (messages.isEmpty() && !isGenerating) {
+                        val aiReady = resolvedCreds.useFirebaseAi || resolvedCreds.apiKey.isNotBlank()
                         item {
                             GvplCard(contentPadding = PaddingValues(14.dp)) {
                                 Text("Ready for Industrial Operations & Agent Actions", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    if (resolvedCreds.apiKey.isBlank()) "Enter your Personal Gemini Key or enable the Workspace Shared Key in AI Settings first, then select a quick brief or ask a question about PRCs, shortages, challans, or QC."
-                                    else "Ask any operational question or tap a quick brief above. Copilot can analyze live KPIs, PRCs, MRP shortages, and propose 1-tap actions.",
+                                    if (!aiReady) "Enter a Personal Gemini Key or switch to Firebase AI Logic in AI Settings first, then select a quick brief or ask a question about PRCs, shortages, challans, or QC."
+                                    else "Ask any operational question or tap a quick brief above. Copilot analyzes live KPIs, PRCs, MRP shortages, and proposes 1-tap actions.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedSlateInk
                                 )
@@ -973,6 +986,27 @@ fun AiAssistantDialog(
                         }
                     }
                     if (isGenerating) {
+                        val activeStream = streamingText
+                        if (!activeStream.isNullOrEmpty()) {
+                            item {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = CrispCardSurface,
+                                    border = BorderStroke(1.dp, GvplBlueBorder)
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(
+                                            text = "GVPL AI Brief (${resolvedCreds.model})",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = ForestGreen
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(activeStream, style = MaterialTheme.typography.bodySmall, color = DeepCharcoalInk)
+                                    }
+                                }
+                            }
+                        }
                         item {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -980,7 +1014,11 @@ fun AiAssistantDialog(
                                 modifier = Modifier.padding(8.dp)
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = GvplRoyalBlue)
-                                Text("Analyzing live GVPL Firestore telemetry...", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
+                                Text(
+                                    if (activeStream.isNullOrEmpty()) "Analyzing live GVPL Firestore telemetry..." else "Streaming response...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedSlateInk
+                                )
                             }
                         }
                     }

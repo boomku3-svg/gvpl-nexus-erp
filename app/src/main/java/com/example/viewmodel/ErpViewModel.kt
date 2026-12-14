@@ -421,7 +421,11 @@ class ErpViewModel(
 
     val effectiveAiCredentials: StateFlow<ResolvedAiCredentials> = combine(aiSettings, sharedAiConfig) { local, shared ->
         aiRepository.resolveEffectiveCredentials(local, shared)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ResolvedAiCredentials("", ErpConstants.AI_MODELS.first(), "Not Configured"))
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000L),
+        ResolvedAiCredentials("", ErpConstants.AI_MODELS.first(), "Firebase AI Logic (Built-in)", useFirebaseAi = true)
+    )
 
     private val _aiTestResult = MutableStateFlow<AiTestResult?>(null)
     val aiTestResult: StateFlow<AiTestResult?> = _aiTestResult.asStateFlow()
@@ -434,6 +438,9 @@ class ErpViewModel(
 
     private val _aiGenerating = MutableStateFlow(false)
     val aiGenerating: StateFlow<Boolean> = _aiGenerating.asStateFlow()
+
+    private val _aiStreamingText = MutableStateFlow<String?>(null)
+    val aiStreamingText: StateFlow<String?> = _aiStreamingText.asStateFlow()
 
     private val _deleteBlockerState = MutableStateFlow<DeleteBlockerState?>(null)
     val deleteBlockerState: StateFlow<DeleteBlockerState?> = _deleteBlockerState.asStateFlow()
@@ -1984,11 +1991,13 @@ class ErpViewModel(
         }
     }
 
-    fun testAiConnection(apiKey: String, model: String) {
+    fun testAiConnection(apiKey: String, model: String, forceFirebaseAi: Boolean = false) {
         viewModelScope.launch {
             _aiTesting.value = true
-            val effectiveKey = apiKey.trim().ifBlank { effectiveAiCredentials.value.apiKey }
-            _aiTestResult.value = aiRepository.testConnection(effectiveKey, model)
+            val resolved = effectiveAiCredentials.value
+            val useFb = forceFirebaseAi || (apiKey.isBlank() && resolved.useFirebaseAi)
+            val effectiveKey = if (useFb) "" else apiKey.trim().ifBlank { resolved.apiKey }
+            _aiTestResult.value = aiRepository.testConnection(effectiveKey, model, useFirebaseAi = useFb)
             _aiTesting.value = false
         }
     }
@@ -2037,18 +2046,24 @@ class ErpViewModel(
         _aiMessages.value = _aiMessages.value + AiChatMessage(isUser = true, content = clean, timestamp = nowTime)
         viewModelScope.launch {
             _aiGenerating.value = true
+            _aiStreamingText.value = null
             val resolved = effectiveAiCredentials.value
             val useAgent = aiSettings.value.agentEnabled &&
                 (sharedAiConfig.value?.aiAgentEnabled ?: true) &&
                 !legacyFlags.value.legacyStaticAiMode
 
-            val result = aiRepository.generateAgentResponse(
+            val result = aiRepository.streamAgentResponse(
                 apiKey = resolved.apiKey,
                 model = resolved.model,
                 erpContextSummary = buildLiveErpContextSnapshot(),
                 userPrompt = clean,
-                agentEnabled = useAgent
+                agentEnabled = useAgent,
+                useFirebaseAi = resolved.useFirebaseAi,
+                onPartialText = { partial ->
+                    _aiStreamingText.value = partial
+                }
             )
+            _aiStreamingText.value = null
             _aiGenerating.value = false
             val replyTime = SimpleDateFormat("HH:mm", Locale.US).format(Date())
             val msg = result.fold(
@@ -2064,7 +2079,7 @@ class ErpViewModel(
                 onFailure = { err ->
                     AiChatMessage(
                         isUser = false,
-                        content = "AI Assistant Error (${resolved.model}): ${err.localizedMessage ?: "Add a Personal Key or Workspace Shared Key in AI Settings."}",
+                        content = "AI Assistant Error (${resolved.model}): ${err.localizedMessage ?: "Verify connection or check AI Settings."}",
                         timestamp = replyTime,
                         modelUsed = resolved.model
                     )

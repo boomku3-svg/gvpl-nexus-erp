@@ -14,6 +14,14 @@ object ErpConstants {
     val FINANCIAL_YEARS: List<String> get() = FinancialYearHelper.buildAvailableFys(emptyList(), null)
 
     val AI_MODELS = listOf(
+        "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-4-argon"
+    )
+
+    // Preserved disabled/legacy model IDs for backwards compatibility with manual key mode
+    val LEGACY_AI_MODELS = listOf(
         "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
         "gemini-3.1-flash-lite",
@@ -1190,7 +1198,8 @@ fun SharedAiConfig.toCreateMap(uid: String, members: List<String>): Map<String, 
 )
 
 enum class AiKeyPreference(val label: String) {
-    AUTO("Auto (Personal first)"),
+    AUTO("Auto (Personal / Workspace / Firebase AI)"),
+    FIREBASE_AI("Firebase AI Logic (Built-in, No Key)"),
     PERSONAL("Personal Key Only"),
     WORKSPACE("Workspace Key Only")
 }
