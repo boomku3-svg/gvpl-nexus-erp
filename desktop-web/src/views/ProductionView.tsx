@@ -77,6 +77,7 @@ export const ProductionView: React.FC = () => {
     outsourceChallans,
     qcRecords,
     allQcRecords,
+    allPrcOrders,
     companyInfo,
     financialYear,
     legacyFlags,
@@ -91,6 +92,7 @@ export const ProductionView: React.FC = () => {
     canWrite,
     saveRecord,
     deleteRecord,
+    syncItemOperationalCounters,
     seedProductionDefaults,
     notify,
   } = useErp();
@@ -459,11 +461,12 @@ export const ProductionView: React.FC = () => {
       const rText = reasonParts.length > 1 ? reasonParts.slice(1).join(' - ').trim() : qrReason.trim();
 
       const nextStageValue = qrTab === 'MOVEMENT' ? qrNextStage : activeQrPrc.currentStage;
-      const newCompleted =
-        qrTab === 'ADD_LOG' || (qrTab === 'MOVEMENT' && nextStageValue === 'Final Inspection')
-          ? Math.min(activeQrPrc.qty, Number(((activeQrPrc.completedQty || 0) + acc).toFixed(3)))
-          : activeQrPrc.completedQty;
+      const isMovingToFir = qrTab === 'MOVEMENT' && nextStageValue === 'Final Inspection';
+      const newCompleted = Number(activeQrPrc.completedQty || 0);
       const newRejected = Number(((activeQrPrc.rejectedQty || 0) + rej).toFixed(3));
+      const nextPendingQc = isMovingToFir
+        ? Number(((activeQrPrc.pendingQcQty || 0) + acc).toFixed(3))
+        : Number(activeQrPrc.pendingQcQty || 0);
       const pendingQty = Math.max(0, Number((activeQrPrc.qty - newCompleted - newRejected).toFixed(3)));
 
       await saveRecord(
@@ -493,62 +496,69 @@ export const ProductionView: React.FC = () => {
         `${activeQrPrc.prcNo} (${qrTab})`
       );
 
+      const updatedPrcPayload: Omit<PrcRecord, 'id'> = {
+        ...activeQrPrc,
+        currentStage: nextStageValue,
+        completedQty: newCompleted,
+        rejectedQty: newRejected,
+        pendingQcQty: nextPendingQc,
+        stageStockQty: qrTab === 'ACCEPT' || isMovingToFir ? acc : pendingQty,
+        status: activeQrPrc.status === 'PLANNING' ? 'IN_PROGRESS' : activeQrPrc.status,
+      };
       await saveRecord(
         FIRESTORE_COLLECTIONS.PRCS,
         activeQrPrc.id,
-        {
-          ...activeQrPrc,
-          currentStage: nextStageValue,
-          completedQty: newCompleted,
-          rejectedQty: newRejected,
-          pendingQcQty:
-            qrTab === 'MOVEMENT' && nextStageValue === 'Final Inspection'
-              ? Number(((activeQrPrc.pendingQcQty || 0) + acc).toFixed(3))
-              : activeQrPrc.pendingQcQty,
-          stageStockQty: qrTab === 'ACCEPT' ? acc : Math.max(0, pendingQty),
-          status:
-            activeQrPrc.status === 'PLANNING'
-              ? 'IN_PROGRESS'
-              : pendingQty <= 0 && nextStageValue === 'Final Inspection'
-              ? 'COMPLETED'
-              : activeQrPrc.status,
-        },
+        updatedPrcPayload,
         'Production',
         activeQrPrc.prcNo
       );
 
-      // If moved to Final Inspection, auto-create a HOLD Final Inspection QC record!
-      if (qrTab === 'MOVEMENT' && nextStageValue === 'Final Inspection') {
+      let nextAllQcs = allQcRecords;
+      // If moved to Final Inspection, auto-create an INPROGRESS Final Inspection QC lot!
+      if (isMovingToFir) {
         const repNo = nextFyScopedDocNo('QC', financialYear, allQcRecords.map((r) => r.reportNo), 3);
+        const firPayload = {
+          reportNo: repNo,
+          inspectionDate: qrLogDate || todayIsoDate(),
+          prcNo: activeQrPrc.prcNo,
+          batchNo: activeQrPrc.batchNo || '',
+          heatNo: activeQrPrc.heatNo || '',
+          productName: activeQrPrc.productName,
+          customerName: activeQrPrc.customerName || 'SELF',
+          qcModule: 'FINAL_INSPECTION',
+          subStatus: 'INPROGRESS',
+          refDocNo: `LOT-${activeQrPrc.prcNo.split('/').pop() || '1'}`,
+          processName: qrStage,
+          machineName: qrMachine || '',
+          operatorName: qrOperator || currentMember?.displayName || 'Operator',
+          testCategory: 'FINAL_INSPECTION',
+          testMethod: 'API 598 FINAL',
+          standardSpec: 'API 598 / ASME B16.34',
+          shellPressureBar: 207,
+          seatPressureBar: 152,
+          pneumaticPressureBar: 6,
+          holdTimeSec: 60,
+          inspectedQty: acc,
+          acceptedQty: 0,
+          rejectedQty: 0,
+          inspectorName: currentMember?.displayName || 'GVPL QC',
+          result: 'PENDING' as const,
+          remarks: `Auto-queued from Production Movement (${activeQrPrc.prcNo})`,
+        };
         await saveRecord(
           FIRESTORE_COLLECTIONS.QC_RECORDS,
           null,
-          {
-            reportNo: repNo,
-            inspectionDate: qrLogDate || todayIsoDate(),
-            prcNo: activeQrPrc.prcNo,
-            batchNo: activeQrPrc.batchNo || '',
-            heatNo: activeQrPrc.heatNo || '',
-            productName: activeQrPrc.productName,
-            customerName: activeQrPrc.customerName || 'SELF',
-            testCategory: 'FINAL_INSPECTION',
-            testMethod: 'API 598 FINAL',
-            standardSpec: 'API 598 / ASME B16.34',
-            shellPressureBar: 207,
-            seatPressureBar: 152,
-            pneumaticPressureBar: 6,
-            holdTimeSec: 60,
-            inspectedQty: acc,
-            acceptedQty: 0,
-            rejectedQty: 0,
-            inspectorName: currentMember?.displayName || 'GVPL QC',
-            result: 'HOLD',
-            remarks: `Auto-queued from Production Movement (${activeQrPrc.prcNo})`,
-          },
+          firPayload,
           'Quality & NDT',
           repNo
         );
+        nextAllQcs = [{ id: `tmp_${repNo}`, ...firPayload } as unknown as (typeof allQcRecords)[number], ...allQcRecords];
       }
+
+      const nextAllPrcs = allPrcOrders.map((p) =>
+        p.id === activeQrPrc.id ? { ...p, ...updatedPrcPayload } : p
+      );
+      await syncItemOperationalCounters({ prcOrders: nextAllPrcs, qcRecords: nextAllQcs });
 
       setQrRemark('');
       setQrReason('');

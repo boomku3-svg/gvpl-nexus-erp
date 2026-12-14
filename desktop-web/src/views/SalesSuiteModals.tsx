@@ -382,7 +382,7 @@ export const SalesDocumentModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
 
   const customers = useMemo(
-    () => parties.filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD'),
+    () => parties.filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD' || p.partyType === 'BOTH'),
     [parties]
   );
 
@@ -451,6 +451,10 @@ export const SalesDocumentModal: React.FC<{
       if (matched.gstin) {
         setCustomerGstin(matched.gstin);
         setGstType(matched.gstin.startsWith('24') ? 'LOCAL' : 'INTERSTATE');
+      } else {
+        setCustomerGstin('');
+        const st = (matched.state || '').trim().toLowerCase();
+        setGstType(!st || st === 'gujarat' || st === 'gj' ? 'LOCAL' : 'INTERSTATE');
       }
       if (matched.currency) setCurrency(matched.currency);
       if (matched.salesExecutive && !salesExecutive) setSalesExecutive(matched.salesExecutive);
@@ -1289,7 +1293,7 @@ export const DeliveryChallanModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
 
   const customers = useMemo(
-    () => parties.filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD'),
+    () => parties.filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD' || p.partyType === 'BOTH'),
     [parties]
   );
   const transports = useMemo(
@@ -1420,7 +1424,7 @@ export const DeliveryChallanModal: React.FC<{
           remark: remark.trim(),
         },
         initial?.id || null,
-        !initial?.id
+        true
       );
       onClose();
     } catch (err) {

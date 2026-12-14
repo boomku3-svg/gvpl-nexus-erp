@@ -94,7 +94,7 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
       { value: 'SELF', label: 'SELF (Stock Production)', sublabel: 'Internal stock order', badge: 'SELF' },
     ];
     parties
-      .filter((p) => p.partyType === 'CUSTOMER')
+      .filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'BOTH')
       .forEach((p) => {
         base.push({
           value: p.companyName,
@@ -464,7 +464,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
   }, [configMasters]);
 
   const vendorOptions = useMemo<SearchableOption[]>(() => {
-    const filtered = parties.filter((p) => p.partyType === 'VENDOR' || p.partyType === 'SUPPLIER');
+    const filtered = parties.filter((p) => p.partyType === 'VENDOR' || p.partyType === 'SUPPLIER' || p.partyType === 'BOTH');
     const source = filtered.length ? filtered : parties;
     return source.map((p) => ({
       value: p.companyName,

@@ -81,7 +81,7 @@ function buildSystemInstruction(agentEnabled: boolean): string {
     '{"type":"OPEN_MAINTENANCE","label":"Open Maintenance Suite","payload":{"machineName":"..."}}, ' +
     '{"type":"OPEN_SALES","label":"Open Sales Suite","payload":{"customerName":"..."}}, ' +
     '{"type":"OPEN_AUTOFIX","label":"Review & Apply ERP Auto-Fix Repairs"}. ' +
-    'Destinations allowed: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, AI_ASSISTANT, AI_SETTINGS, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, PACKING_DISPATCH, OPERATIONS_LOG, ENGINEERING_TOOLS, APP_SETTINGS. ' +
+    'Destinations allowed: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, AI_ASSISTANT, AI_SETTINGS, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, NPD, PACKING_DISPATCH, REPORTS, OPERATIONS_LOG, ENGINEERING_TOOLS, APP_SETTINGS. ' +
     'Never fabricate numbers not present in the context.'
   );
 }

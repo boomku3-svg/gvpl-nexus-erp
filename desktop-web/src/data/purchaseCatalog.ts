@@ -3,6 +3,7 @@ import { nextFyScopedDocNo } from '../lib/financialYear';
 
 export interface PurchaseLineItem {
   id: string;
+  itemCode?: string;
   itemType: string;
   itemName: string;
   hsnCode: string;
@@ -212,6 +213,7 @@ export function parsePurchaseLineItems(doc: Partial<PurchaseDocRecord>): Purchas
       if (Array.isArray(parsed) && parsed.length > 0) {
         return parsed.map((item, idx) => ({
           id: item.id || `ln_${idx + 1}`,
+          itemCode: item.itemCode ? String(item.itemCode).trim() : undefined,
           itemType: item.itemType || 'Raw Material',
           itemName: String(item.itemName || '').trim(),
           hsnCode: String(item.hsnCode || '').trim(),
@@ -260,6 +262,7 @@ export function parsePurchaseLineItems(doc: Partial<PurchaseDocRecord>): Purchas
 export function serializePurchaseLineItems(lines: PurchaseLineItem[]): string {
   const compact = lines.map((l, idx) => ({
     id: l.id || `ln_${idx + 1}`,
+    ...(l.itemCode ? { itemCode: l.itemCode.trim() } : {}),
     itemType: l.itemType || 'Raw Material',
     itemName: l.itemName.trim(),
     hsnCode: l.hsnCode.trim(),

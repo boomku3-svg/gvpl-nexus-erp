@@ -544,7 +544,7 @@ service cloud.firestore {
         reqString(data, 'stageName', 1, 100) &&
         optString(data, 'processFrom', 100) &&
         optString(data, 'nextStage', 100) &&
-        data.actionType in ['ACCEPT', 'LOG', 'CHALLAN_REQUEST', 'MOVEMENT'] &&
+        data.actionType in ['ACCEPT', 'LOG', 'ADD_LOG', 'CHALLAN_REQUEST', 'MOVEMENT'] &&
         reqString(data, 'logDate', 4, 32) &&
         optNumber(data, 'acceptedQty') &&
         optNumber(data, 'rejectedQty') &&
@@ -766,7 +766,7 @@ service cloud.firestore {
         reqString(data, 'actorEmail', 3, 180) &&
         optString(data, 'actorName', 120) &&
         reqString(data, 'module', 1, 80) &&
-        data.action in ['CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'EXPORT', 'SETTINGS'] &&
+        data.action in ['CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'REJECT', 'SCHEDULE', 'TRANSFER', 'RESTORE', 'EXPORT', 'SETTINGS'] &&
         optString(data, 'docRef', 120) &&
         reqString(data, 'summary', 1, 500) &&
         isValidMemberUids(data.memberUids) &&

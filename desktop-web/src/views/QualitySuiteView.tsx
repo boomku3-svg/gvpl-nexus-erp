@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardCheck,
@@ -57,6 +57,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     allQcRecords,
     storeTxns,
     prcOrders,
+    allPrcOrders,
     processLogs,
     outsourceChallans,
     items,
@@ -67,9 +68,13 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     financialYear,
     isAdmin,
     canWrite,
+    agentDraftAction,
+    setAgentDraftAction,
     saveRecord,
     deleteRecord,
     adjustItemStock,
+    applyItemStockDeltas,
+    syncItemOperationalCounters,
     notify,
   } = useErp();
 
@@ -109,6 +114,19 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
   const [editingGauge, setEditingGauge] = useState<QcRecord | null>(null);
   const [sendGaugeTarget, setSendGaugeTarget] = useState<QcRecord | null>(null);
   const [completeChallanTarget, setCompleteChallanTarget] = useState<QcRecord | null>(null);
+
+  useEffect(() => {
+    if (!agentDraftAction || agentDraftAction.type !== 'OPEN_QC') return;
+    const mod = String(agentDraftAction.payload?.qcModule || '').toUpperCase();
+    if (mod === 'FINAL_INSPECTION') {
+      setSection('FINAL_INSPECTION');
+    } else if (mod === 'INWARD_QC') {
+      setSection('INWARD_QC');
+    } else if (mod === 'HYDRO_NDT') {
+      setSection('HYDRO_NDT');
+    }
+    setAgentDraftAction(null);
+  }, [agentDraftAction, setAgentDraftAction]);
 
   const nextNo = (prefix: string) =>
     nextFyScopedDocNo(prefix, financialYear, allQcRecords.map((r) => r.reportNo), 3);
@@ -283,16 +301,53 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
   // --- 6. FINAL INSPECTION (FIR) ---
   const firRecords = byModule['FINAL_INSPECTION'] || [];
   const firInprogress = useMemo(
-    () => firRecords.filter((f) => (f.subStatus || '').toUpperCase() === 'INPROGRESS' || f.result === 'PENDING'),
+    () =>
+      firRecords.filter(
+        (f) =>
+          (f.subStatus || '').toUpperCase() === 'INPROGRESS' ||
+          f.result === 'PENDING' ||
+          (f.result === 'HOLD' && !f.subStatus)
+      ),
     [firRecords]
   );
   const firCompleted = useMemo(
-    () => firRecords.filter((f) => (f.subStatus || '').toUpperCase() === 'COMPLETED' || (f.subStatus !== 'INPROGRESS' && f.result !== 'PENDING')),
+    () =>
+      firRecords.filter(
+        (f) =>
+          (f.subStatus || '').toUpperCase() === 'COMPLETED' ||
+          ((f.subStatus || '').toUpperCase() !== 'INPROGRESS' && f.result !== 'PENDING' && f.result !== 'HOLD')
+      ),
     [firRecords]
   );
+  const firOpenQtyByPrc = useMemo(() => {
+    const map = new Map<string, number>();
+    firInprogress.forEach((f) => {
+      const k = (f.prcNo || '').trim().toLowerCase();
+      if (!k) return;
+      const qty = Math.max(0, Number(f.inspectedQty || 0) - Number(f.acceptedQty || 0) - Number(f.rejectedQty || 0));
+      map.set(k, (map.get(k) || 0) + qty);
+    });
+    return map;
+  }, [firInprogress]);
+  const getFirRemainingPending = (p: PrcRecord): number => {
+    const k = (p.prcNo || '').trim().toLowerCase();
+    const baseOpen =
+      Number(p.pendingQcQty || 0) > 0
+        ? Number(p.pendingQcQty || 0)
+        : Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0) - Number(p.rejectedQty || 0));
+    const loggedOpen = firOpenQtyByPrc.get(k) || 0;
+    return Math.max(0, Number((baseOpen - loggedOpen).toFixed(3)));
+  };
   const firInwardPrcs = useMemo(
-    () => prcOrders.filter((p) => p.status !== 'COMPLETED' && p.status !== 'SHORT_CLOSED'),
-    [prcOrders]
+    () =>
+      prcOrders.filter(
+        (p) =>
+          p.status !== 'COMPLETED' &&
+          p.status !== 'SHORT_CLOSED' &&
+          (Number(p.pendingQcQty || 0) > 0 || p.currentStage.trim().toLowerCase() === 'final inspection') &&
+          getFirRemainingPending(p) > 0
+      ),
+    [prcOrders, firOpenQtyByPrc]
   );
 
   // --- 7. GAUGES STOCK ---
@@ -423,37 +478,69 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
   };
 
   const handleCompleteFirLot = async (lot: QcRecord, okQty: number, rejQty: number, remarks: string) => {
-    await handleSaveQcDoc(
-      lot.id,
-      {
-        ...lot,
-        subStatus: 'COMPLETED',
-        acceptedQty: okQty,
-        rejectedQty: rejQty,
-        result: okQty > 0 ? 'PASS' : 'FAIL',
-        remarks,
-      },
-      'Final Inspection'
+    const completedLotPatch: Partial<QcRecord> = {
+      ...lot,
+      qcModule: 'FINAL_INSPECTION',
+      testCategory: lot.testCategory || 'FINAL_INSPECTION',
+      subStatus: 'COMPLETED',
+      acceptedQty: okQty,
+      rejectedQty: rejQty,
+      result: okQty > 0 ? 'PASS' : 'FAIL',
+      remarks,
+    };
+    await handleSaveQcDoc(lot.id, completedLotPatch, 'Final Inspection');
+
+    const nextQcs = allQcRecords.map((q) =>
+      q.id === lot.id ? { ...q, ...completedLotPatch } as QcRecord : q
     );
-    const matchedPrc = prcOrders.find((p) => p.prcNo.toLowerCase() === (lot.prcNo || '').toLowerCase());
-    if (matchedPrc && okQty > 0) {
-      const nextDone = Number(matchedPrc.completedQty || 0) + okQty;
-      const nextPendingQc = Math.max(0, Number(matchedPrc.pendingQcQty || 0) - okQty);
+    let nextPrcs = allPrcOrders;
+
+    const matchedPrc = allPrcOrders.find((p) => p.prcNo.toLowerCase() === (lot.prcNo || '').toLowerCase());
+    if (matchedPrc) {
+      const nextDone = Math.min(matchedPrc.qty, Number(((matchedPrc.completedQty || 0) + okQty).toFixed(3)));
+      const nextRej = Number(((matchedPrc.rejectedQty || 0) + rejQty).toFixed(3));
+      const nextPendingQc = Math.max(0, Number(((matchedPrc.pendingQcQty || 0) - okQty - rejQty).toFixed(3)));
+      const nextStatus: PrcRecord['status'] =
+        nextDone + nextRej >= matchedPrc.qty && nextPendingQc <= 0
+          ? 'COMPLETED'
+          : matchedPrc.status === 'PLANNING'
+          ? 'IN_PROGRESS'
+          : matchedPrc.status;
       await saveRecord(
         FIRESTORE_COLLECTIONS.PRCS,
         matchedPrc.id,
         {
           ...matchedPrc,
           completedQty: nextDone,
+          rejectedQty: nextRej,
           pendingQcQty: nextPendingQc,
-          status: nextDone >= matchedPrc.qty ? 'COMPLETED' : matchedPrc.status,
+          status: nextStatus,
         },
         'Production',
         matchedPrc.prcNo
       );
-      await adjustItemStock(lot.productName, okQty);
+      nextPrcs = allPrcOrders.map((p) =>
+        p.id === matchedPrc.id
+          ? {
+              ...p,
+              completedQty: nextDone,
+              rejectedQty: nextRej,
+              pendingQcQty: nextPendingQc,
+              status: nextStatus,
+            }
+          : p
+      );
     }
-    notify(`Final Inspection ${lot.reportNo} completed. Credited +${okQty} Finish Goods stock.`, 'success');
+    if (okQty > 0 && lot.productName) {
+      await applyItemStockDeltas({ [lot.productName]: okQty });
+    }
+    await syncItemOperationalCounters({ qcRecords: nextQcs, prcOrders: nextPrcs });
+    notify(
+      okQty > 0
+        ? `Final Inspection ${lot.reportNo} completed. Credited +${okQty} Finish Goods stock.`
+        : `Final Inspection ${lot.reportNo} completed (${rejQty} rejected).`,
+      'success'
+    );
   };
 
   const handleSendGaugeWithChallan = async (payload: {
@@ -1170,7 +1257,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'productName', label: 'Valve / Product', accessor: (r) => r.productName },
                 { key: 'currentStage', label: 'Process From', accessor: (r) => r.currentStage },
                 { key: 'qty', label: 'PRC Qty', align: 'right', mono: true, accessor: (r) => String(r.qty) },
-                { key: 'pending', label: 'Pending Qty', align: 'right', mono: true, accessor: (r) => String(Math.max(0, r.qty - r.completedQty)) },
+                { key: 'pending', label: 'Pending Qty', align: 'right', mono: true, accessor: (r) => String(getFirRemainingPending(r)) },
               ]}
               renderActions={(row) =>
                 canWrite ? (
@@ -1179,7 +1266,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                     onClick={() => setFirAddLotPrc(row)}
                     className="px-2.5 py-1 rounded text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
                   >
-                    + Add Lot [Pending: {Math.max(0, row.qty - row.completedQty)}]
+                    + Add Lot [Pending: {getFirRemainingPending(row)}]
                   </button>
                 ) : null
               }

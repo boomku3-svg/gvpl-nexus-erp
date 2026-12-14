@@ -115,6 +115,7 @@ export const StoreView: React.FC = () => {
     companyInfo,
     isAdmin,
     canWrite,
+    canDeleteModule,
     deleteRecord,
     deleteStoreTxnWithReversal,
     saveRecord,
@@ -123,6 +124,8 @@ export const StoreView: React.FC = () => {
     setDestination,
     setPurchaseSubSection,
   } = useErp();
+
+  const canDeleteStore = canDeleteModule('Store');
 
   const [search, setSearch] = useState('');
   const [seeding, setSeeding] = useState(false);
@@ -816,7 +819,7 @@ export const StoreView: React.FC = () => {
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                               </button>
-                              {isAdmin && (
+                              {canDeleteStore && (
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -995,7 +998,7 @@ export const StoreView: React.FC = () => {
                                 <RotateCcw className="w-3 h-3" /> Return
                               </button>
                             )}
-                            {isAdmin && (
+                            {canDeleteStore && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1114,7 +1117,7 @@ export const StoreView: React.FC = () => {
                               <RotateCcw className="w-3 h-3" /> Return
                             </button>
                           )}
-                          {isAdmin && (
+                          {canDeleteStore && (
                             <button
                               type="button"
                               onClick={() =>
@@ -1362,7 +1365,7 @@ export const StoreView: React.FC = () => {
                               Close
                             </button>
                           )}
-                          {isAdmin && (
+                          {canDeleteStore && (
                             <button
                               type="button"
                               title="Delete Purchase Request"
@@ -1507,7 +1510,7 @@ export const StoreView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{r.remark || '-'}</td>
                       <td className="px-3 py-2 text-right">
-                        {isAdmin && (
+                        {canDeleteStore && (
                           <button
                             type="button"
                             onClick={() =>
@@ -1581,7 +1584,7 @@ export const StoreView: React.FC = () => {
                         +{Number(o.qty || 0).toFixed(3)}
                       </td>
                       <td className="px-3 py-2 text-right">
-                        {isAdmin && (
+                        {canDeleteStore && (
                           <button
                             type="button"
                             onClick={() =>
@@ -1681,7 +1684,7 @@ export const StoreView: React.FC = () => {
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
-                            {isAdmin && (
+                            {canDeleteStore && (
                               <button
                                 type="button"
                                 onClick={() =>

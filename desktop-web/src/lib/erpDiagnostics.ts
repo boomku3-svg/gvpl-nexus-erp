@@ -1,13 +1,17 @@
 import { parsePurchaseLineItems, serializePurchaseLineItems } from '../data/purchaseCatalog';
+import { computeExpectedItemCounters, evaluateSalesOrderCompletionUpdates } from './itemCountersSync';
 import {
   FIRESTORE_COLLECTIONS,
   type ConfigMasterRecord,
   type DiagnosticIssue,
+  type DispatchRecord,
   type ItemRecord,
   type OutsourceChallanRecord,
   type PartyRecord,
   type PrcRecord,
   type PurchaseDocRecord,
+  type QcRecord,
+  type SalesDocRecord,
   type StoreTxnRecord,
 } from '../types/erp';
 
@@ -19,6 +23,9 @@ export interface DiagnosticsInput {
   storeTxns: StoreTxnRecord[];
   prcOrders: PrcRecord[];
   outsourceChallans: OutsourceChallanRecord[];
+  qcRecords?: QcRecord[];
+  salesDocs?: SalesDocRecord[];
+  dispatchRecords?: DispatchRecord[];
 }
 
 function norm(v?: string | null): string {
@@ -371,6 +378,115 @@ export function scanErpHealth(input: DiagnosticsInput): DiagnosticIssue[] {
       });
     }
   });
+
+  // 8. Reconcile Item Master poQty, wipQty, pendingQcQty & demandQty against live orders/PRCs/QC/DCs
+  if (input.qcRecords || input.salesDocs || input.dispatchRecords || input.purchaseDocs.length > 0 || input.prcOrders.length > 0) {
+    const expectedCounters = computeExpectedItemCounters({
+      items: input.items,
+      purchaseDocs: input.purchaseDocs,
+      prcOrders: input.prcOrders,
+      qcRecords: input.qcRecords || [],
+      salesDocs: input.salesDocs || [],
+      dispatchRecords: input.dispatchRecords || [],
+      storeTxns: input.storeTxns,
+    });
+    for (const it of input.items) {
+      const exp = expectedCounters.get(it.id);
+      if (!exp) continue;
+      const changed: Record<string, unknown> = {};
+      const prev: Record<string, unknown> = {};
+      if (Math.abs((it.poQty || 0) - exp.poQty) > 0.01) {
+        changed.poQty = exp.poQty;
+        prev.poQty = it.poQty || 0;
+      }
+      if (Math.abs((it.wipQty || 0) - exp.wipQty) > 0.01) {
+        changed.wipQty = exp.wipQty;
+        prev.wipQty = it.wipQty || 0;
+      }
+      if (Math.abs((it.pendingQcQty || 0) - exp.pendingQcQty) > 0.01) {
+        changed.pendingQcQty = exp.pendingQcQty;
+        prev.pendingQcQty = it.pendingQcQty || 0;
+      }
+      if (Math.abs((it.demandQty || 0) - exp.demandQty) > 0.01) {
+        changed.demandQty = exp.demandQty;
+        prev.demandQty = it.demandQty || 0;
+      }
+      if (Object.keys(changed).length > 0) {
+        issues.push({
+          id: `item-counters-${it.id}`,
+          severity: 'WARNING',
+          category: 'STOCK_LEDGER',
+          title: `Operational counter sync: ${it.itemName}`,
+          description: `PO/WIP/QC/Demand counters on ${it.itemName} differ from live Purchase, Production, Quality & Sales documents.`,
+          beforeSummary: `PO:${it.poQty || 0}, WIP:${it.wipQty || 0}, QC:${it.pendingQcQty || 0}, Demand:${it.demandQty || 0}`,
+          afterSummary: `PO:${exp.poQty}, WIP:${exp.wipQty}, QC:${exp.pendingQcQty}, Demand:${exp.demandQty}`,
+          autoFixable: true,
+          patches: [
+            {
+              collectionName: FIRESTORE_COLLECTIONS.ITEMS,
+              docId: it.id,
+              docRef: it.itemCode || it.itemName,
+              fields: changed,
+              previousFields: prev,
+            },
+          ],
+        });
+      }
+    }
+  }
+
+  // 9. Sales Order completion sync vs Delivery Challans
+  if (input.salesDocs && input.dispatchRecords) {
+    const soUpdates = evaluateSalesOrderCompletionUpdates(input.salesDocs, input.dispatchRecords);
+    for (const { so, nextStatus } of soUpdates) {
+      issues.push({
+        id: `so-dc-sync-${so.id}`,
+        severity: 'WARNING',
+        category: 'PURCHASE_SYNC',
+        title: `Sales Order ${so.docNo} status out of sync with Dispatch`,
+        description: `Delivery Challans indicate ${so.docNo} should be marked ${nextStatus}.`,
+        beforeSummary: `Status: ${so.status}`,
+        afterSummary: `Status: ${nextStatus}`,
+        autoFixable: true,
+        patches: [
+          {
+            collectionName: FIRESTORE_COLLECTIONS.SALES_DOCS,
+            docId: so.id,
+            docRef: so.docNo,
+            fields: { status: nextStatus },
+            previousFields: { status: so.status },
+          },
+        ],
+      });
+    }
+  }
+
+  // 10. Legacy Final Inspection records missing qcModule or subStatus
+  for (const q of input.qcRecords || []) {
+    if (q.testCategory === 'FINAL_INSPECTION' && (!q.qcModule || !q.subStatus)) {
+      const nextSubStatus = q.result === 'PASS' || q.result === 'FAIL' ? 'COMPLETED' : 'INPROGRESS';
+      const nextResult = q.result === 'HOLD' && !q.subStatus ? 'PENDING' : q.result;
+      issues.push({
+        id: `qc-fir-norm-${q.id}`,
+        severity: 'WARNING',
+        category: 'PRC_MATH',
+        title: `Normalize legacy FIR record ${q.reportNo}`,
+        description: `Final Inspection QC doc ${q.reportNo} is missing qcModule/subStatus metadata for FIR tabs.`,
+        beforeSummary: `qcModule:${q.qcModule || '-'}, subStatus:${q.subStatus || '-'}, result:${q.result}`,
+        afterSummary: `qcModule:FINAL_INSPECTION, subStatus:${nextSubStatus}, result:${nextResult}`,
+        autoFixable: true,
+        patches: [
+          {
+            collectionName: FIRESTORE_COLLECTIONS.QC_RECORDS,
+            docId: q.id,
+            docRef: q.reportNo,
+            fields: { qcModule: 'FINAL_INSPECTION', subStatus: nextSubStatus, result: nextResult },
+            previousFields: { qcModule: q.qcModule || '', subStatus: q.subStatus || '', result: q.result },
+          },
+        ],
+      });
+    }
+  }
 
   return issues;
 }

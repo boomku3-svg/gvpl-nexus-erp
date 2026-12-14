@@ -316,6 +316,129 @@ object ErpDiagnostics {
             }
         }
 
+        // 8. Reconcile Item Master poQty, wipQty, pendingQcQty & demandQty against live orders/PRCs/QC/DCs
+        if (snapshot.items.isNotEmpty() && (
+                snapshot.purchaseDocs.isNotEmpty() ||
+                    snapshot.prcOrders.isNotEmpty() ||
+                    snapshot.qcRecords.isNotEmpty() ||
+                    snapshot.salesDocs.isNotEmpty() ||
+                    snapshot.dispatchRecords.isNotEmpty()
+                )
+        ) {
+            val expectedCounters = ItemCountersSync.computeExpectedItemCounters(
+                items = snapshot.items,
+                purchaseDocs = snapshot.purchaseDocs,
+                prcOrders = snapshot.prcOrders,
+                qcRecords = snapshot.qcRecords,
+                salesDocs = snapshot.salesDocs,
+                dispatchRecords = snapshot.dispatchRecords,
+                storeTxns = snapshot.storeTxns
+            )
+            snapshot.items.forEach { it ->
+                val exp = expectedCounters[it.id] ?: return@forEach
+                val changed = mutableMapOf<String, Any>()
+                val prev = mutableMapOf<String, Any>()
+                if (abs(it.poQty - exp.poQty) > 0.01) {
+                    changed["poQty"] = exp.poQty
+                    prev["poQty"] = it.poQty
+                }
+                if (abs(it.wipQty - exp.wipQty) > 0.01) {
+                    changed["wipQty"] = exp.wipQty
+                    prev["wipQty"] = it.wipQty
+                }
+                if (abs(it.pendingQcQty - exp.pendingQcQty) > 0.01) {
+                    changed["pendingQcQty"] = exp.pendingQcQty
+                    prev["pendingQcQty"] = it.pendingQcQty
+                }
+                if (abs(it.demandQty - exp.demandQty) > 0.01) {
+                    changed["demandQty"] = exp.demandQty
+                    prev["demandQty"] = it.demandQty
+                }
+                if (changed.isNotEmpty()) {
+                    issues.add(
+                        DiagnosticIssue(
+                            id = "item-counters-${it.id}",
+                            severity = DiagnosticSeverity.WARNING,
+                            category = DiagnosticCategory.STOCK_LEDGER,
+                            title = "Operational counter sync: ${it.itemName}",
+                            description = "PO/WIP/QC/Demand counters on ${it.itemName} differ from live Purchase, Production, Quality & Sales documents.",
+                            beforeSummary = "PO:${it.poQty}, WIP:${it.wipQty}, QC:${it.pendingQcQty}, Demand:${it.demandQty}",
+                            afterSummary = "PO:${exp.poQty}, WIP:${exp.wipQty}, QC:${exp.pendingQcQty}, Demand:${exp.demandQty}",
+                            autoFixable = true,
+                            patches = listOf(
+                                DiagnosticPatch(
+                                    collectionName = "items",
+                                    docId = it.id,
+                                    docRef = it.itemCode.ifBlank { it.itemName },
+                                    fields = changed,
+                                    previousFields = prev
+                                )
+                            )
+                        )
+                    )
+                }
+            }
+        }
+
+        // 9. Sales Order completion sync vs Delivery Challans
+        if (snapshot.salesDocs.isNotEmpty() || snapshot.dispatchRecords.isNotEmpty()) {
+            ItemCountersSync.evaluateSalesOrderCompletionUpdates(snapshot.salesDocs, snapshot.dispatchRecords)
+                .forEach { (so, nextStatus) ->
+                    issues.add(
+                        DiagnosticIssue(
+                            id = "so-dc-sync-${so.id}",
+                            severity = DiagnosticSeverity.WARNING,
+                            category = DiagnosticCategory.PURCHASE_SYNC,
+                            title = "Sales Order ${so.docNo} status out of sync with Dispatch",
+                            description = "Delivery Challans indicate ${so.docNo} should be marked $nextStatus.",
+                            beforeSummary = "Status: ${so.status}",
+                            afterSummary = "Status: $nextStatus",
+                            autoFixable = true,
+                            patches = listOf(
+                                DiagnosticPatch(
+                                    collectionName = "sales_docs",
+                                    docId = so.id,
+                                    docRef = so.docNo,
+                                    fields = mapOf("status" to nextStatus),
+                                    previousFields = mapOf("status" to so.status)
+                                )
+                            )
+                        )
+                    )
+                }
+        }
+
+        // 10. Legacy Final Inspection records missing qcModule or subStatus
+        snapshot.qcRecords.forEach { q ->
+            if (q.testCategory.equals("FINAL_INSPECTION", ignoreCase = true) &&
+                (q.qcModule.isBlank() || q.subStatus.isBlank())
+            ) {
+                val nextSubStatus = if (q.result.equals("PASS", true) || q.result.equals("FAIL", true)) "COMPLETED" else "INPROGRESS"
+                val nextResult = if (q.result.equals("HOLD", true) && q.subStatus.isBlank()) "PENDING" else q.result
+                issues.add(
+                    DiagnosticIssue(
+                        id = "qc-fir-norm-${q.id}",
+                        severity = DiagnosticSeverity.WARNING,
+                        category = DiagnosticCategory.PRC_MATH,
+                        title = "Normalize legacy FIR record ${q.reportNo}",
+                        description = "Final Inspection QC doc ${q.reportNo} is missing qcModule/subStatus metadata for FIR tabs.",
+                        beforeSummary = "qcModule:${q.qcModule.ifBlank { "-" }}, subStatus:${q.subStatus.ifBlank { "-" }}, result:${q.result}",
+                        afterSummary = "qcModule:FINAL_INSPECTION, subStatus:$nextSubStatus, result:$nextResult",
+                        autoFixable = true,
+                        patches = listOf(
+                            DiagnosticPatch(
+                                collectionName = "qc_records",
+                                docId = q.id,
+                                docRef = q.reportNo,
+                                fields = mapOf("qcModule" to "FINAL_INSPECTION", "subStatus" to nextSubStatus, "result" to nextResult),
+                                previousFields = mapOf("qcModule" to q.qcModule, "subStatus" to q.subStatus, "result" to q.result)
+                            )
+                        )
+                    )
+                )
+            }
+        }
+
         return issues
     }
 }

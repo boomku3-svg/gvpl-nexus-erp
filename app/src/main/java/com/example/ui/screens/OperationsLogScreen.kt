@@ -629,16 +629,19 @@ fun OperationsLogScreen(
             onConfirm = {
                 viewModel.saveMachineDowntime(
                     MachineDowntimeRecord(
+                        recordType = "BREAKDOWN",
                         logNo = logNo.trim().ifBlank { nextLogNo },
                         logDate = todayStr,
                         machineName = machine.trim(),
                         department = dept,
                         category = category,
+                        prcNo = "",
                         startTime = startTime.trim(),
                         endTime = endTime.trim(),
                         downtimeMinutes = mins.toIntOrNull()?.coerceAtLeast(0) ?: 0,
                         reportedBy = viewModel.session.value.member?.displayName ?: "Supervisor",
                         rootCause = rootCause.trim(),
+                        idleReason = rootCause.trim(),
                         actionTaken = actionTaken.trim(),
                         status = status
                     )

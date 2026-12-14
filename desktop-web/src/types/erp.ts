@@ -36,6 +36,8 @@ export const ERP_CONSTANTS = {
     'Store',
     'Production',
     'Quality & NDT',
+    'Maintenance',
+    'NPD',
     'Packing & Dispatch',
   ],
   AI_MODELS: [
@@ -97,6 +99,7 @@ export type ErpDestination =
 
 export type ThemeMode = 'LIGHT' | 'DARK' | 'SYSTEM';
 export type AccentPalette = 'ROYAL_BLUE' | 'STEEL_TEAL' | 'FORGE_INDIGO' | 'AMBER_FORGE';
+export type SalesSection = 'ENQUIRY' | 'QUOTATION' | 'ORDER' | 'PACKING' | 'CHALLAN' | 'MONITOR';
 
 export interface NavItemDef {
   id: ErpDestination;
@@ -378,7 +381,7 @@ export interface EmployeeRecord {
 
 export interface PartyRecord {
   id: string;
-  partyType: 'CUSTOMER' | 'LEAD' | 'SUPPLIER' | 'VENDOR';
+  partyType: 'CUSTOMER' | 'LEAD' | 'SUPPLIER' | 'VENDOR' | 'BOTH';
   partyCode: string;
   companyName: string;
   salesExecutive: string;
@@ -677,7 +680,7 @@ export interface DispatchRecord {
   vehicleNo: string;
   lrNo: string;
   boxDetailsText: string;
-  status: 'PACKING' | 'PACKED' | 'READY' | 'DISPATCHED' | 'COMPLETED' | 'DELAYED';
+  status: 'PACKING' | 'PACKED' | 'READY' | 'DISPATCHED' | 'COMPLETED' | 'DELAYED' | 'CANCELLED';
   remark: string;
   recordType?: 'PACKING' | 'DELIVERY_CHALLAN';
   productName?: string;
@@ -785,7 +788,7 @@ export interface AuditLogRecord {
   actorEmail: string;
   actorName: string;
   module: string;
-  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'APPROVE' | 'EXPORT' | 'SETTINGS';
+  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'APPROVE' | 'REJECT' | 'SCHEDULE' | 'TRANSFER' | 'RESTORE' | 'EXPORT' | 'SETTINGS';
   docRef: string;
   summary: string;
   memberUids: string[];

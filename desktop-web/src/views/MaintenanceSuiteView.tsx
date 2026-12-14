@@ -31,6 +31,8 @@ import {
   type ComputedDuePmRow,
   type MaintenanceSpareItem,
 } from '../lib/maintenanceHelpers';
+import { nextStoreDocNo } from '../data/storeCatalog';
+import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
 import { openOfficialBreakdownSlipPrint, openOfficialMaintenancePrint } from '../lib/gvplPrintBrand';
 import {
   AddManualPmModal,
@@ -71,10 +73,11 @@ export const MaintenanceSuiteView: React.FC = () => {
     machineDowntime,
     configMasters,
     items,
-    storeTxns,
-    purchaseDocs,
+    allStoreTxns,
+    allPurchaseDocs,
     saveRecord,
     deleteRecord,
+    applyItemStockDeltas,
     canWriteModule,
     canModifyModule,
     canDeleteModule,
@@ -191,85 +194,110 @@ export const MaintenanceSuiteView: React.FC = () => {
 
   const syncSparesToStoreAndPurchase = async (rec: MachineDowntimeRecord, spares: MaintenanceSpareItem[]) => {
     const todayIso = new Date().toISOString().slice(0, 10);
+    const workingStoreTxns = [...allStoreTxns];
+    const workingPurchaseDocs = [...allPurchaseDocs];
+    const stockDeltas: Record<string, number> = {};
+
     for (const sp of spares) {
       const matched = items.find((i) => i.itemName.toLowerCase() === sp.itemName.trim().toLowerCase());
       if (sp.source === 'STORE_ISSUE') {
-        const docNo = `MI/${fyShort}/${101 + storeTxns.filter((t) => t.txnType === 'TOOL_ISSUE').length}`;
+        const docNo = nextStoreDocNo(workingStoreTxns, 'TOOL_ISSUE', financialYear);
+        const txnPayload = {
+          txnType: 'TOOL_ISSUE',
+          docNo,
+          txnDate: todayIso,
+          partyName: rec.machineName,
+          prcNo: rec.logNo,
+          itemName: sp.itemName,
+          itemCategory: matched?.category || 'Maintenance Spares',
+          uom: sp.uom || matched?.uom || 'NOS',
+          location: 'Main Store',
+          rack: '',
+          heatBatchNo: '',
+          qty: sp.qty,
+          returnQty: 0,
+          acceptedQty: sp.qty,
+          rejectedQty: 0,
+          stockBefore: matched?.stockQty || 0,
+          price: matched?.price || 0,
+          returnable: false,
+          finalStore: false,
+          issuedTo: rec.assignedTo || currentMember?.displayName || 'Maintenance',
+          status: 'ISSUED',
+          remark: `Maintenance spare issued for ${rec.machineName} (${rec.logNo})`,
+        };
         await saveRecord(
           FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
           null,
-          {
-            txnType: 'TOOL_ISSUE',
-            docNo,
-            txnDate: todayIso,
-            partyName: rec.machineName,
-            prcNo: rec.logNo,
-            itemName: sp.itemName,
-            itemCategory: matched?.category || 'Maintenance Spares',
-            uom: sp.uom || matched?.uom || 'NOS',
-            location: 'Main Store',
-            rack: '',
-            heatBatchNo: '',
-            qty: sp.qty,
-            returnQty: 0,
-            acceptedQty: sp.qty,
-            rejectedQty: 0,
-            stockBefore: matched?.stockQty || 0,
-            price: matched?.price || 0,
-            returnable: false,
-            finalStore: false,
-            issuedTo: rec.assignedTo || currentMember?.displayName || 'Maintenance',
-            status: 'ISSUED',
-            remark: `Maintenance spare issued for ${rec.machineName} (${rec.logNo})`,
-          },
+          txnPayload,
           'Maintenance Store Issue',
           docNo
         );
-        if (matched) {
-          const nextStock = Math.max(0, Number(matched.stockQty || 0) - sp.qty);
-          await saveRecord(
-            FIRESTORE_COLLECTIONS.ITEMS,
-            matched.id,
-            { ...matched, stockQty: nextStock },
-            'Spare Stock Deduct',
-            matched.itemName
-          );
+        workingStoreTxns.push({ id: `tmp_${docNo}`, ...txnPayload } as unknown as (typeof workingStoreTxns)[number]);
+        if (matched && sp.qty > 0) {
+          stockDeltas[matched.itemName] = (stockDeltas[matched.itemName] || 0) - sp.qty;
         }
       } else if (sp.source === 'PURCHASE_INDENT') {
-        const indNo = `PR/MNT/${101 + purchaseDocs.filter((d) => d.docType === 'INDENT').length}`;
+        const indNo = nextPurchaseDocNo(workingPurchaseDocs, 'INDENT', financialYear);
         const gst = Number(matched?.gstPercent ?? 18);
         const rate = Number(matched?.price ?? 0);
         const sub = rate * sp.qty;
+        const uom = sp.uom || matched?.uom || 'NOS';
+        const indPayload = {
+          docType: 'INDENT' as const,
+          docNo: indNo,
+          docDate: todayIso,
+          deliveryDate: todayIso,
+          partyName: 'Maintenance Dept',
+          refNo: rec.logNo,
+          refDate: todayIso,
+          itemName: sp.itemName,
+          uom,
+          orderQty: sp.qty,
+          receiveQty: 0,
+          pendingQty: sp.qty,
+          rate,
+          discount: 0,
+          cgstPercent: gst / 2,
+          sgstPercent: gst / 2,
+          igstPercent: 0,
+          subTotal: sub,
+          netAmount: sub * (1 + gst / 100),
+          status: 'PENDING',
+          lineItemsText: serializePurchaseLineItems([
+            {
+              id: `mnt_${Date.now()}_${workingPurchaseDocs.length}`,
+              itemCode: matched?.itemCode || '',
+              itemName: sp.itemName,
+              itemType: matched?.itemType || 'CONSUMABLE',
+              materialGrade: matched?.materialGrade || '',
+              hsnCode: matched?.hsnCode || '',
+              uom,
+              qty: sp.qty,
+              receiveQty: 0,
+              rate,
+              discountPercent: 0,
+              gstPercent: gst,
+              deliveryDate: todayIso,
+              shortClosed: false,
+              remark: `Maintenance Spare for ${rec.machineName} (${rec.logNo})`,
+            },
+          ]),
+          remark: `Maintenance Spare Requirement for ${rec.machineName} (${rec.logNo})`,
+        };
         await saveRecord(
           FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
           null,
-          {
-            docType: 'INDENT',
-            docNo: indNo,
-            docDate: todayIso,
-            deliveryDate: todayIso,
-            partyName: 'Maintenance Dept',
-            refNo: rec.logNo,
-            refDate: todayIso,
-            itemName: sp.itemName,
-            uom: sp.uom || matched?.uom || 'NOS',
-            orderQty: sp.qty,
-            receiveQty: 0,
-            pendingQty: sp.qty,
-            rate,
-            discount: 0,
-            cgstPercent: gst / 2,
-            sgstPercent: gst / 2,
-            igstPercent: 0,
-            subTotal: sub,
-            netAmount: sub * (1 + gst / 100),
-            status: 'PENDING',
-            remark: `Maintenance Spare Requirement for ${rec.machineName} (${rec.logNo})`,
-          },
+          indPayload,
           'Maintenance Purchase Indent',
           indNo
         );
+        workingPurchaseDocs.push({ id: `tmp_${indNo}`, ...indPayload } as unknown as (typeof workingPurchaseDocs)[number]);
       }
+    }
+
+    if (Object.keys(stockDeltas).length > 0) {
+      await applyItemStockDeltas(stockDeltas);
     }
   };
 

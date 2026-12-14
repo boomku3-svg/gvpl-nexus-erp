@@ -44,6 +44,7 @@ import {
   type ReturnJumpContext,
   type SalesDocRecord,
   type SalesPrefillDraft,
+  type SalesSection,
   type SharedAiConfig,
   type ShiftAttendanceRecord,
   type StoreSection,
@@ -56,6 +57,7 @@ import {
 } from '../types/erp';
 import { computeAutoDuePmRows, effectiveRecordType } from '../lib/maintenanceHelpers';
 import { computeDueDays } from '../lib/salesHelpers';
+import { computeExpectedItemCounters } from '../lib/itemCountersSync';
 import {
   initFirebaseHandles,
   resolveActiveFirebaseConfig,
@@ -130,6 +132,8 @@ interface ErpContextValue {
   setStoreSubSection: (s: StoreSection) => void;
   productionSubSection: ProductionSection;
   setProductionSubSection: (s: ProductionSection) => void;
+  salesSubSection: SalesSection;
+  setSalesSubSection: (s: SalesSection) => void;
   permissionTargetKey: string;
   setPermissionTargetKey: (key: string) => void;
   financialYear: string;
@@ -257,6 +261,15 @@ interface ErpContextValue {
   seedStoreDefaults: () => Promise<number>;
   seedProductionDefaults: () => Promise<number>;
   adjustItemStock: (itemName: string, delta: number, absoluteValue?: number) => Promise<void>;
+  applyItemStockDeltas: (deltas: Record<string, number>) => Promise<void>;
+  syncItemOperationalCounters: (overrides?: {
+    purchaseDocs?: PurchaseDocRecord[];
+    prcOrders?: PrcRecord[];
+    qcRecords?: QcRecord[];
+    salesDocs?: SalesDocRecord[];
+    dispatchRecords?: DispatchRecord[];
+    storeTxns?: StoreTxnRecord[];
+  }) => Promise<void>;
   applyGrnToPurchaseOrder: (
     poNo: string,
     receivedLines: Array<{ itemName: string; qty: number }>
@@ -466,13 +479,23 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [destination, setDestination] = useState<ErpDestination>('DASHBOARD');
+  const [destination, setDestinationRaw] = useState<ErpDestination>('DASHBOARD');
   const [itemSubSection, setItemSubSection] = useState<ItemMasterSection>('FINISH_GOODS');
   const [userSubSection, setUserSubSection] = useState<UserMasterSection>('USER_MASTER');
   const [purchaseSubSection, setPurchaseSubSection] = useState<PurchaseSection>('PURCHASE_ORDER');
   const [storeSubSection, setStoreSubSection] = useState<StoreSection>('GRN');
   const [productionSubSection, setProductionSubSection] = useState<ProductionSection>('SOP_DESK');
+  const [salesSubSection, setSalesSubSection] = useState<SalesSection>('ENQUIRY');
   const [permissionTargetKey, setPermissionTargetKey] = useState<string>('');
+
+  const setDestination = (d: ErpDestination) => {
+    setDestinationRaw(d);
+    if (d === 'OUTSOURCE') {
+      setProductionSubSection('OUTSOURCE');
+    } else if (d === 'PACKING_DISPATCH') {
+      setSalesSubSection((prev) => (prev === 'CHALLAN' ? 'CHALLAN' : 'PACKING'));
+    }
+  };
   const [pendingReturnContext, setPendingReturnContext] = useState<ReturnJumpContext | null>(null);
   const [financialYear, setFinancialYear] = useState<string>(initialPrefs.financialYear);
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialPrefs.themeMode);
@@ -1154,6 +1177,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? canPerformModuleAction(currentMember, isAdmin, 'Item Master', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', 'W') ||
           canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Production', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'W') ||
           canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'W') ||
           canPerformModuleAction(currentMember, isAdmin, 'NPD', 'W') ||
           canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M')
@@ -1172,8 +1198,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const clean = sanitizePayloadForCollection(collectionName, payload);
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
 
+      const targetId = id || slugId(collectionName.replace(/_/g, '').slice(0, 4));
       if (id) {
-        const ref = doc(wsCol(handles.db, collectionName), id);
+        const ref = doc(wsCol(handles.db, collectionName), targetId);
         await updateDoc(ref, {
           ...clean,
           memberUids: membersList,
@@ -1182,8 +1209,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await writeAudit(handles.db, user, moduleLabel, 'UPDATE', docRefLabel, `Updated ${docRefLabel} from Desktop`);
         notify(`${docRefLabel} updated in cloud.`, 'success');
       } else {
-        const newId = slugId(collectionName.replace(/_/g, '').slice(0, 4));
-        const ref = doc(wsCol(handles.db, collectionName), newId);
+        const ref = doc(wsCol(handles.db, collectionName), targetId);
         await setDoc(ref, {
           ...clean,
           memberUids: membersList,
@@ -1193,6 +1219,29 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         await writeAudit(handles.db, user, moduleLabel, 'CREATE', docRefLabel, `Created ${docRefLabel} from Desktop`);
         notify(`${docRefLabel} saved to cloud.`, 'success');
+      }
+
+      const upsertDoc = <R extends { id: string }>(list: R[], rec: R): R[] =>
+        id ? list.map((x) => (x.id === targetId ? { ...x, ...rec } : x)) : [rec, ...list];
+
+      if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
+        const nextDocs = upsertDoc(rawPurchaseDocs, { ...(clean as unknown as PurchaseDocRecord), id: targetId });
+        void syncItemOperationalCounters({ purchaseDocs: nextDocs });
+      } else if (collectionName === FIRESTORE_COLLECTIONS.PRCS) {
+        const nextPrcs = upsertDoc(rawPrcOrders, { ...(clean as unknown as PrcRecord), id: targetId });
+        void syncItemOperationalCounters({ prcOrders: nextPrcs });
+      } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
+        const nextQc = upsertDoc(rawQcRecords, { ...(clean as unknown as QcRecord), id: targetId });
+        void syncItemOperationalCounters({ qcRecords: nextQc });
+      } else if (collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS) {
+        const nextSales = upsertDoc(rawSalesDocs, { ...(clean as unknown as SalesDocRecord), id: targetId });
+        void syncItemOperationalCounters({ salesDocs: nextSales });
+      } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
+        const nextDispatches = upsertDoc(rawDispatchRecords, { ...(clean as unknown as DispatchRecord), id: targetId });
+        void syncItemOperationalCounters({ dispatchRecords: nextDispatches });
+      } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS && clean.txnType === 'GRN') {
+        const nextTxns = upsertDoc(rawStoreTxns, { ...(clean as unknown as StoreTxnRecord), id: targetId });
+        void syncItemOperationalCounters({ storeTxns: nextTxns });
       }
 
       // When saving an Employee, keep linked Cloud Member role & active status synchronized
@@ -1398,6 +1447,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (dest === 'PURCHASE') setPurchaseSubSection(sub as PurchaseSection);
     if (dest === 'STORE') setStoreSubSection(sub as StoreSection);
     if (dest === 'PRODUCTION') setProductionSubSection(sub as ProductionSection);
+    if (dest === 'SALES' || dest === 'PACKING_DISPATCH') setSalesSubSection(sub as SalesSection);
   };
 
   const navigateToMasterCreator = (
@@ -1469,6 +1519,19 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       await deleteDoc(doc(wsCol(handles.db, collectionName), id));
       await writeAudit(handles.db, user, moduleLabel, 'DELETE', docRefLabel, `Deleted ${docRefLabel} from Desktop`);
+      if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
+        void syncItemOperationalCounters({ purchaseDocs: rawPurchaseDocs.filter((x) => x.id !== id) });
+      } else if (collectionName === FIRESTORE_COLLECTIONS.PRCS) {
+        void syncItemOperationalCounters({ prcOrders: rawPrcOrders.filter((x) => x.id !== id) });
+      } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
+        void syncItemOperationalCounters({ qcRecords: rawQcRecords.filter((x) => x.id !== id) });
+      } else if (collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS) {
+        void syncItemOperationalCounters({ salesDocs: rawSalesDocs.filter((x) => x.id !== id) });
+      } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
+        void syncItemOperationalCounters({ dispatchRecords: rawDispatchRecords.filter((x) => x.id !== id) });
+      } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS) {
+        void syncItemOperationalCounters({ storeTxns: rawStoreTxns.filter((x) => x.id !== id) });
+      }
       notify(`${docRefLabel} deleted.`, 'info');
       return true;
     } catch (err) {
@@ -1480,15 +1543,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteStoreTxnWithReversal = async (txn: StoreTxnRecord, moduleLabel = 'Store'): Promise<boolean> => {
     if (!handles || !user) return false;
-    if (!isAdmin) {
-      notify('Only GVPL Administrators can delete store transactions.', 'error');
+    if (!canPerformModuleAction(currentMember, isAdmin, 'Store', 'D')) {
+      notify('Access Denied: Store Delete permission is required to reverse & delete store transactions.', 'error');
       return false;
     }
     if (txn.txnType === 'STORE_LOCATION') {
       return deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, txn.id, moduleLabel, txn.docNo);
     }
     try {
-      // Reverse item stock impact before deleting
+      // Reverse item stock impact before deleting using accumulated delta map per item
       const lines: Array<{ itemName: string; qty: number }> = [];
       if (txn.lineItemsText && txn.lineItemsText.trim().startsWith('[')) {
         try {
@@ -1503,18 +1566,32 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (lines.length === 0 && txn.itemName) {
         lines.push({ itemName: txn.itemName, qty: Number(txn.qty) || 0 });
       }
-      for (const ln of lines) {
-        const netOut = Math.max(0, ln.qty - (Number(txn.returnQty) || 0));
-        if (txn.txnType === 'GRN' || txn.txnType === 'OPENING_STOCK') {
-          await adjustItemStock(ln.itemName, -ln.qty);
-        } else if (
-          txn.txnType === 'RM_ISSUE' ||
-          txn.txnType === 'TOOL_ISSUE' ||
-          txn.txnType === 'MANUAL_REJECTION' ||
-          txn.txnType === 'OUT_CHALLAN'
-        ) {
-          await adjustItemStock(ln.itemName, netOut);
+      const stockDeltas: Record<string, number> = {};
+      const addDelta = (name: string, d: number) => {
+        const key = name.trim().toLowerCase();
+        if (!key || !d) return;
+        stockDeltas[key] = Number(((stockDeltas[key] || 0) + d).toFixed(3));
+      };
+      if (txn.txnType === 'STOCK_VERIFICATION' && txn.itemName) {
+        const varianceDelta = Number(((Number(txn.stockBefore) || 0) - (Number(txn.qty) || 0)).toFixed(3));
+        if (varianceDelta !== 0) addDelta(txn.itemName, varianceDelta);
+      } else {
+        for (const ln of lines) {
+          const netOut = Math.max(0, ln.qty - (Number(txn.returnQty) || 0));
+          if (txn.txnType === 'GRN' || txn.txnType === 'OPENING_STOCK') {
+            addDelta(ln.itemName, -ln.qty);
+          } else if (
+            txn.txnType === 'RM_ISSUE' ||
+            txn.txnType === 'TOOL_ISSUE' ||
+            txn.txnType === 'MANUAL_REJECTION' ||
+            txn.txnType === 'OUT_CHALLAN'
+          ) {
+            addDelta(ln.itemName, netOut);
+          }
         }
+      }
+      if (Object.keys(stockDeltas).length > 0) {
+        await applyItemStockDeltas(stockDeltas);
       }
       if (txn.txnType === 'GRN' && txn.poNo) {
         await applyGrnToPurchaseOrder(
@@ -1524,6 +1601,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       await deleteDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), txn.id));
       await writeAudit(handles.db, user, moduleLabel, 'DELETE', txn.docNo, `Deleted & reversed stock for ${txn.txnType} ${txn.docNo}`);
+      void syncItemOperationalCounters({ storeTxns: rawStoreTxns.filter((t) => t.id !== txn.id) });
       notify(`${txn.docNo} deleted and stock balances reversed.`, 'info');
       return true;
     } catch (err) {
@@ -2099,14 +2177,78 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const applyItemStockDeltas = async (deltas: Record<string, number>): Promise<void> => {
+    if (!handles || !user || !canWrite) return;
+    const normalizedDeltas = new Map<string, number>();
+    Object.entries(deltas).forEach(([rawName, d]) => {
+      const k = rawName.trim().toLowerCase();
+      if (!k || !Number.isFinite(d) || d === 0) return;
+      normalizedDeltas.set(k, Number(((normalizedDeltas.get(k) || 0) + d).toFixed(3)));
+    });
+    for (const [k, delta] of normalizedDeltas.entries()) {
+      if (delta === 0) continue;
+      const match = items.find((i) => i.itemName.trim().toLowerCase() === k);
+      if (!match) continue;
+      const nextQty = Math.max(0, Number(((match.stockQty || 0) + delta).toFixed(3)));
+      if (nextQty === match.stockQty) continue;
+      try {
+        await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS), match.id), {
+          stockQty: nextQty,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // non-fatal sync helper
+      }
+    }
+  };
+
+  const syncItemOperationalCounters = async (overrides?: {
+    purchaseDocs?: PurchaseDocRecord[];
+    prcOrders?: PrcRecord[];
+    qcRecords?: QcRecord[];
+    salesDocs?: SalesDocRecord[];
+    dispatchRecords?: DispatchRecord[];
+    storeTxns?: StoreTxnRecord[];
+  }): Promise<void> => {
+    if (!handles || !user || !canWrite) return;
+    const expected = computeExpectedItemCounters({
+      items,
+      purchaseDocs: overrides?.purchaseDocs ?? rawPurchaseDocs,
+      prcOrders: overrides?.prcOrders ?? rawPrcOrders,
+      qcRecords: overrides?.qcRecords ?? rawQcRecords,
+      salesDocs: overrides?.salesDocs ?? rawSalesDocs,
+      dispatchRecords: overrides?.dispatchRecords ?? rawDispatchRecords,
+      storeTxns: overrides?.storeTxns ?? rawStoreTxns,
+    });
+    for (const it of items) {
+      const exp = expected.get(it.id);
+      if (!exp) continue;
+      const patch: Record<string, unknown> = {};
+      if (Math.abs((it.poQty || 0) - exp.poQty) > 0.001) patch.poQty = exp.poQty;
+      if (Math.abs((it.wipQty || 0) - exp.wipQty) > 0.001) patch.wipQty = exp.wipQty;
+      if (Math.abs((it.pendingQcQty || 0) - exp.pendingQcQty) > 0.001) patch.pendingQcQty = exp.pendingQcQty;
+      if (Math.abs((it.demandQty || 0) - exp.demandQty) > 0.001) patch.demandQty = exp.demandQty;
+      if (Object.keys(patch).length === 0) continue;
+      try {
+        await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS), it.id), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // non-fatal sync helper
+      }
+    }
+  };
+
   const adjustItemStock = async (itemName: string, delta: number, absoluteValue?: number): Promise<void> => {
     if (!handles || !user || !canWrite) return;
+    if (absoluteValue === undefined) {
+      await applyItemStockDeltas({ [itemName]: delta });
+      return;
+    }
     const match = items.find((i) => i.itemName.trim().toLowerCase() === itemName.trim().toLowerCase());
     if (!match) return;
-    const nextQty =
-      absoluteValue !== undefined
-        ? Math.max(0, Number(absoluteValue.toFixed(3)))
-        : Math.max(0, Number(((match.stockQty || 0) + delta).toFixed(3)));
+    const nextQty = Math.max(0, Number(absoluteValue.toFixed(3)));
     if (nextQty === match.stockQty) return;
     try {
       await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS), match.id), {
@@ -2161,6 +2303,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedByName: currentMember?.displayName || user.displayName || 'GVPL',
         updatedAt: serverTimestamp(),
       });
+      const updatedDocs = rawPurchaseDocs.map((d) =>
+        d.id === po.id
+          ? {
+              ...d,
+              receiveQty: Number(totalRecv.toFixed(3)),
+              pendingQty,
+              status: nextStatus,
+              lineItemsText: serializePurchaseLineItems(updatedLines),
+            }
+          : d
+      );
+      void syncItemOperationalCounters({ purchaseDocs: updatedDocs });
     } catch {
       // non-fatal sync helper
     }
@@ -2448,6 +2602,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setStoreSubSection,
     productionSubSection,
     setProductionSubSection,
+    salesSubSection,
+    setSalesSubSection,
     permissionTargetKey,
     setPermissionTargetKey,
     financialYear,
@@ -2546,6 +2702,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     seedStoreDefaults,
     seedProductionDefaults,
     adjustItemStock,
+    applyItemStockDeltas,
+    syncItemOperationalCounters,
     applyGrnToPurchaseOrder,
   };
 

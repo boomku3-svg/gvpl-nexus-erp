@@ -900,7 +900,7 @@ export const OutChallanModal: React.FC<{
   editing: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ open, editing, onClose }) => {
-  const { allStoreTxns, parties, items, financialYear, saveRecord, adjustItemStock } = useErp();
+  const { allStoreTxns, parties, items, financialYear, saveRecord, applyItemStockDeltas } = useErp();
   const [docNo, setDocNo] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [partyName, setPartyName] = useState('');
@@ -1011,9 +1011,12 @@ export const OutChallanModal: React.FC<{
         docNo.trim()
       );
       if (!editing) {
+        const deltas: Record<string, number> = {};
         for (const ln of lines) {
-          await adjustItemStock(ln.itemName, -(Number(ln.qty) || 0));
+          const qVal = Number(ln.qty) || 0;
+          if (ln.itemName && qVal !== 0) deltas[ln.itemName] = (deltas[ln.itemName] || 0) - qVal;
         }
+        await applyItemStockDeltas(deltas);
       }
       onClose();
     } catch (err) {

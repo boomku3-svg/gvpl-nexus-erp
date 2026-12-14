@@ -98,6 +98,8 @@ object ErpConstants {
         "Store",
         "Production",
         "Quality & NDT",
+        "Maintenance",
+        "NPD",
         "Packing & Dispatch"
     )
 

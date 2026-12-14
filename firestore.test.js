@@ -2189,5 +2189,92 @@ test("NPD Engineering Feasibility: NON_FEASIBILITY_REASON master, Enquiry Feasib
   );
 });
 
+test("Process Log ADD_LOG action, expanded Audit Log actions (REJECT/SCHEDULE/TRANSFER/RESTORE), and Final Inspection FIR QC flow", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID, { email: "jaydip@gevalves.in" }).firestore();
+  const now = new Date(Date.now() - 1500);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // 1. QR Production ADD_LOG process log succeeds
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("process_logs").doc("log_add_1").set({
+      prcId: "prc_5",
+      prcNo: "PRC/26-27/5",
+      productName: "25MM BONNET 800# A-105",
+      batchNo: "CE001",
+      stageName: "Finish Machining",
+      processFrom: "Finish Machining",
+      nextStage: "Final Inspection",
+      actionType: "ADD_LOG",
+      logDate: "14-12-2026",
+      acceptedQty: 40,
+      rejectedQty: 2,
+      pendingQty: 0,
+      operatorName: "Kishan Bhai",
+      machineName: "CNC1",
+      shiftName: "Day Shift",
+      remark: "Moved to Final Inspection queue",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Final Inspection FIR lot starts INPROGRESS and completes cleanly
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("fir_1").set({
+      reportNo: "FIR/26-27/1",
+      inspectionDate: "14-12-2026",
+      prcNo: "PRC/26-27/5",
+      batchNo: "CE001",
+      productName: "25MM BONNET 800# A-105",
+      testCategory: "FINAL_INSPECTION",
+      testMethod: "VISUAL_AND_DIMENSIONAL",
+      inspectedQty: 40,
+      acceptedQty: 0,
+      rejectedQty: 0,
+      inspectorName: "Jaydip QC",
+      result: "HOLD",
+      qcModule: "FINAL_INSPECTION",
+      subStatus: "INPROGRESS",
+      remark: "Awaiting Final Inspection",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("fir_1").update({
+      acceptedQty: 38,
+      rejectedQty: 2,
+      result: "PASS",
+      subStatus: "COMPLETED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // 3. Expanded Audit Log actions succeed for REJECT, SCHEDULE, TRANSFER, RESTORE
+  for (const action of ["REJECT", "SCHEDULE", "TRANSFER", "RESTORE"]) {
+    await assertSucceeds(
+      adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("audit_logs").doc(`audit_${action.toLowerCase()}`).set({
+        logTime: "2026-12-14 10:00:00",
+        actorEmail: "boomku3@gmail.com",
+        actorName: "Admin",
+        module: "Quality & Maintenance",
+        action,
+        docRef: "DOC-001",
+        summary: `Verified audit action ${action}`,
+        memberUids: members,
+        createdBy: ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  }
+});
+
 
 

@@ -48,7 +48,7 @@ import { UserMasterView } from './views/UserMasterView';
 import { PurchaseView } from './views/PurchaseView';
 import { StoreView } from './views/StoreView';
 import { ProductionView } from './views/ProductionView';
-import { DispatchView, QualityNdtView } from './views/ManufacturingAndQualityViews';
+import { QualityNdtView } from './views/ManufacturingAndQualityViews';
 import { MaintenanceSuiteView } from './views/MaintenanceSuiteView';
 import { SalesSuiteView } from './views/SalesSuiteView';
 import { NpdView } from './views/NpdView';
@@ -120,6 +120,7 @@ const ErpWorkspaceShell: React.FC = () => {
     setStoreSubSection,
     productionSubSection,
     setProductionSubSection,
+    setSalesSubSection,
     canAccessModule,
     isAdmin,
     canWrite,
@@ -816,7 +817,7 @@ const ErpWorkspaceShell: React.FC = () => {
           {destination === 'MAINTENANCE' && <MaintenanceSuiteView />}
           {destination === 'SALES' && <SalesSuiteView />}
           {destination === 'NPD' && <NpdView />}
-          {destination === 'PACKING_DISPATCH' && <DispatchView />}
+          {destination === 'PACKING_DISPATCH' && <SalesSuiteView />}
           {destination === 'REPORTS' && <ReportHubView />}
           {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
           {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
@@ -893,9 +894,11 @@ const ErpWorkspaceShell: React.FC = () => {
         onJumpToLink={(dest, sub) => {
           setDestination(dest);
           if (dest === 'ITEM_MASTER' && sub) setItemSubSection(sub as never);
-          if (dest === 'PRODUCTION' && sub) setProductionSubSection(sub as never);
+          if (dest === 'USER_MASTER' && sub) setUserSubSection(sub as never);
+          if ((dest === 'PRODUCTION' || dest === 'OUTSOURCE') && sub) setProductionSubSection(sub as never);
           if (dest === 'STORE' && sub) setStoreSubSection(sub as never);
           if (dest === 'PURCHASE' && sub) setPurchaseSubSection(sub as never);
+          if ((dest === 'SALES' || dest === 'PACKING_DISPATCH') && sub) setSalesSubSection(sub as never);
         }}
       />
 

@@ -511,7 +511,7 @@ export const PurchaseRfqFormModal: React.FC<{
             label="Supplier Name"
             value={supplierName}
             options={parties
-              .filter((p) => p.partyType === 'SUPPLIER' || p.partyType === 'VENDOR')
+              .filter((p) => p.partyType === 'SUPPLIER' || p.partyType === 'VENDOR' || p.partyType === 'BOTH')
               .map((p) => ({
                 value: p.companyName,
                 label: p.companyName,

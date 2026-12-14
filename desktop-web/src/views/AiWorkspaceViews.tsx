@@ -53,6 +53,9 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
     allStoreTxns,
     allPrcOrders,
     allOutsourceChallans,
+    allQcRecords,
+    allSalesDocs,
+    allDispatchRecords,
     applyAutoFixBatch,
     undoLastAutoFix,
     lastAutoFixUndo,
@@ -69,8 +72,11 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
       storeTxns: allStoreTxns,
       prcOrders: allPrcOrders,
       outsourceChallans: allOutsourceChallans,
+      qcRecords: allQcRecords,
+      salesDocs: allSalesDocs,
+      dispatchRecords: allDispatchRecords,
     });
-  }, [open, items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans]);
+  }, [open, items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans, allQcRecords, allSalesDocs, allDispatchRecords]);
 
   const fixableIds = useMemo(() => issues.filter((i) => i.autoFixable).map((i) => i.id), [issues]);
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
@@ -252,6 +258,9 @@ export const AiCopilotView: React.FC = () => {
     allStoreTxns,
     allPrcOrders,
     allOutsourceChallans,
+    allQcRecords,
+    allSalesDocs,
+    allDispatchRecords,
     resolvedAiKey,
     sharedAiConfig,
     legacyFlags,
@@ -289,8 +298,11 @@ export const AiCopilotView: React.FC = () => {
         storeTxns: allStoreTxns,
         prcOrders: allPrcOrders,
         outsourceChallans: allOutsourceChallans,
+        qcRecords: allQcRecords,
+        salesDocs: allSalesDocs,
+        dispatchRecords: allDispatchRecords,
       }),
-    [items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans]
+    [items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans, allQcRecords, allSalesDocs, allDispatchRecords]
   );
 
   const executeAgentAction = (act: AgentAction) => {
@@ -337,6 +349,7 @@ export const AiCopilotView: React.FC = () => {
       if (act.destination === 'PURCHASE' && act.subSection) setPurchaseSubSection(act.subSection as never);
       if (act.destination === 'STORE' && act.subSection) setStoreSubSection(act.subSection as never);
       if (act.destination === 'PRODUCTION' && act.subSection) setProductionSubSection(act.subSection as never);
+      if (act.destination === 'OUTSOURCE') setProductionSubSection('OUTSOURCE');
     }
   };
 

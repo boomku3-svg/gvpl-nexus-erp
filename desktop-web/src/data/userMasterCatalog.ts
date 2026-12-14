@@ -355,18 +355,20 @@ export function buildRolePermissionPreset(
       } else if (preset === 'staff') {
         if (['account_master', 'item_master', 'purchase', 'store', 'sales'].includes(mod.id)) {
           map[page.key] = 'RWM';
-        } else if (['configuration', 'production', 'quality'].includes(mod.id)) {
+        } else if (['configuration', 'production', 'quality', 'npd', 'maintenance'].includes(mod.id)) {
           map[page.key] = 'R';
         }
       } else if (preset === 'operator') {
         if (['production', 'maintenance'].includes(mod.id)) {
           map[page.key] = 'RW';
-        } else if (['item_master', 'store'].includes(mod.id)) {
+        } else if (['item_master', 'store', 'npd'].includes(mod.id)) {
           map[page.key] = 'R';
         }
       } else if (preset === 'qc') {
         if (mod.id === 'quality') {
           map[page.key] = 'RWMD';
+        } else if (mod.id === 'npd') {
+          map[page.key] = 'RWM';
         } else if (['item_master', 'production', 'store'].includes(mod.id)) {
           map[page.key] = 'R';
         }
@@ -526,7 +528,7 @@ export function canAccessDestination(
   destination: ErpDestination
 ): boolean {
   if (isAdmin) return true;
-  if (!member || !member.active) return false;
+  if (!member || !member.active || member.role === 'pending') return false;
   const mapping = DESTINATION_MODULE_PREFIX[destination];
   if (!mapping) return true;
   const perms = member.permissions || {};

@@ -43,6 +43,7 @@ import com.example.data.SalesDocRecord
 import com.example.data.SalesLineItem
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
+import com.example.ui.components.ErpFormatters
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
@@ -94,7 +95,7 @@ fun SalesLineItemEditorDialog(
             SearchableOption(
                 value = it.itemName,
                 label = it.itemName,
-                sublabel = "${it.itemCode.ifBlank { it.itemType }} | Grade: ${it.materialGrade.ifBlank { "-" }} | Stock: ${it.stockQty.toInt()} ${it.uom}",
+                sublabel = "${it.itemCode.ifBlank { it.itemType }} | Grade: ${it.materialGrade.ifBlank { "-" }} | Stock: ${ErpFormatters.qty(it.stockQty)} ${it.uom}",
                 badge = "Rs ${it.price.toInt()}"
             )
         }
@@ -116,13 +117,15 @@ fun SalesLineItemEditorDialog(
         }
     }
 
+    val parsedLineQty = (if (mode == "ENQUIRY") moqText.toDoubleOrNull() else qtyText.toDoubleOrNull()) ?: 0.0
+
     ErpFormDialog(
         title = if (initial == null) "Add Item Line" else "Update Item Line",
         confirmLabel = "Save Item",
         onDismiss = onDismiss,
-        confirmEnabled = itemName.isNotBlank(),
+        confirmEnabled = itemName.isNotBlank() && parsedLineQty > 0.0,
         onConfirm = {
-            val qVal = (if (mode == "ENQUIRY") moqText.toDoubleOrNull() else qtyText.toDoubleOrNull()) ?: 1.0
+            val qVal = parsedLineQty
             onSave(
                 SalesLineItem(
                     itemId = itemId,
@@ -398,8 +401,10 @@ fun SalesDocumentFormDialog(
                 customers.firstOrNull { it.companyName.equals(chosen, true) }?.let { p ->
                     customerGstin = p.gstin
                     currency = p.currency.ifBlank { "INR" }
-                    if (p.state.isNotBlank() && !p.state.equals("Gujarat", true)) {
-                        gstType = "INTERSTATE"
+                    if (gstType != "WITHOUT_GST") {
+                        val isGujarat = p.state.equals("Gujarat", true) || p.gstin.startsWith("24")
+                        val hasStateInfo = p.state.isNotBlank() || p.gstin.length >= 2
+                        gstType = if (hasStateInfo && !isGujarat) "INTERSTATE" else "LOCAL"
                     }
                 }
             },
@@ -801,7 +806,7 @@ fun SalesPackingFormDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(row.batchNo, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
-                                Text("Stock: ${row.currentStock.toInt()}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                Text("Stock: ${ErpFormatters.qty(row.currentStock)}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
                             }
                             ErpTextField(
                                 value = if (row.packingQty == 0.0) "" else row.packingQty.toInt().toString(),
@@ -834,7 +839,7 @@ fun SalesPackingFormDialog(
         ) {
             Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Total Qty (Nos)", fontWeight = FontWeight.Bold, color = t.textPrimary)
-                Text("${computedTotalQty.toInt()} NOS", fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                Text("${ErpFormatters.qty(computedTotalQty)} NOS", fontWeight = FontWeight.Bold, color = t.accentPrimary)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

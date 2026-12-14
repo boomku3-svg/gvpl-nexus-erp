@@ -619,7 +619,7 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
                                 }
                             }
                             if (canDeleteDispatch) {
-                                IconButton(onClick = { viewModel.deleteRecord("dispatches", dsp.id, dsp.dispatchNo) }) {
+                                IconButton(onClick = { viewModel.deleteDispatchWithReversal(dsp) }) {
                                     Icon(GvplIcons.TrashDelete, contentDescription = "Delete dispatch", tint = MutedCrimson, modifier = Modifier.size(18.dp))
                                 }
                             }

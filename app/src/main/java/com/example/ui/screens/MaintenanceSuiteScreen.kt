@@ -163,25 +163,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
     }
 
     fun syncSparesToStoreOrPurchase(rec: MachineDowntimeRecord, spares: List<MaintenanceSpareItem>) {
-        spares.forEach { sp ->
-            when (sp.source) {
-                "STORE_ISSUE" -> viewModel.issueMaintenanceSpareFromStore(
-                    itemName = sp.itemName,
-                    qty = sp.qty,
-                    uom = sp.uom,
-                    machineName = rec.machineName,
-                    refDocNo = rec.logNo.ifBlank { "MNT" },
-                    issuedTo = rec.assignedTo.ifBlank { session.member?.displayName ?: "Maintenance" }
-                )
-                "PURCHASE_INDENT" -> viewModel.createMaintenancePurchaseIndent(
-                    itemName = sp.itemName,
-                    qty = sp.qty,
-                    uom = sp.uom,
-                    machineName = rec.machineName,
-                    refDocNo = rec.logNo.ifBlank { "MNT" }
-                )
-            }
-        }
+        viewModel.syncMaintenanceSparesBatch(rec, spares)
     }
 
     val q = searchQuery.trim().lowercase()

@@ -32,7 +32,7 @@ export const StoreGrnFormModal: React.FC<{
     items,
     financialYear,
     saveRecord,
-    adjustItemStock,
+    applyItemStockDeltas,
     applyGrnToPurchaseOrder,
     navigateToMasterCreator,
     notify,
@@ -244,9 +244,12 @@ export const StoreGrnFormModal: React.FC<{
 
       // Cross-module automatic sync for new GRN: update Item Master stock + linked PO receiveQty/status
       if (!editing) {
+        const deltas: Record<string, number> = {};
         for (const ln of activeLines) {
-          await adjustItemStock(ln.itemName, Number(ln.qty) || 0);
+          const qVal = Number(ln.qty) || 0;
+          if (ln.itemName && qVal !== 0) deltas[ln.itemName] = (deltas[ln.itemName] || 0) + qVal;
         }
+        await applyItemStockDeltas(deltas);
         const poTarget = selectedPoNo.trim() || first.poNo || '';
         if (poTarget) {
           await applyGrnToPurchaseOrder(

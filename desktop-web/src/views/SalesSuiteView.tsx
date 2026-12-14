@@ -35,6 +35,9 @@ import {
   todayIsoDate,
   type OrderMonitorLine,
 } from '../lib/salesHelpers';
+import { evaluateSalesOrderCompletionUpdates } from '../lib/itemCountersSync';
+import { nextPrcNumber } from '../data/productionCatalog';
+import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
 import {
   openOfficialDeliveryChallanPrint,
   openOfficialOrderMonitoringPrint,
@@ -68,15 +71,21 @@ export const SalesSuiteView: React.FC = () => {
   const {
     companyInfo,
     financialYear,
+    salesSubSection,
+    setSalesSubSection,
     salesDocs,
     allSalesDocs,
     dispatchRecords: dispatches,
+    allDispatchRecords,
     items,
     parties,
     prcOrders: prcs,
-    purchaseDocs,
+    allPrcOrders,
+    allPurchaseDocs,
     saveRecord,
     deleteRecord,
+    applyItemStockDeltas,
+    syncItemOperationalCounters,
     canWriteModule,
     canModifyModule,
     canDeleteModule,
@@ -89,7 +98,7 @@ export const SalesSuiteView: React.FC = () => {
   const canModify = canModifyModule('Packing & Dispatch');
   const canDelete = canDeleteModule('Packing & Dispatch');
 
-  const [activeTab, setActiveTab] = useState<SalesTab>('ENQUIRY');
+  const activeTab: SalesTab = salesSubSection;
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [overdueOnly, setOverdueOnly] = useState(false);
@@ -109,7 +118,7 @@ export const SalesSuiteView: React.FC = () => {
   useEffect(() => {
     if (!pendingSalesPrefill) return;
     const src = pendingSalesPrefill.sourceEnquiry;
-    setActiveTab('QUOTATION');
+    setSalesSubSection('QUOTATION');
     const nextNo = nextSalesDocNo('SQ', fyShort, allSalesDocs);
     setEditingDoc({
       ...src,
@@ -124,7 +133,7 @@ export const SalesSuiteView: React.FC = () => {
     });
     setDocModalMode(pendingSalesPrefill.mode);
     setPendingSalesPrefill(null);
-  }, [pendingSalesPrefill, setPendingSalesPrefill, fyShort, allSalesDocs]);
+  }, [pendingSalesPrefill, setPendingSalesPrefill, setSalesSubSection, fyShort, allSalesDocs]);
 
   const enquiries = useMemo(() => salesDocs.filter((d) => d.docType === 'ENQUIRY'), [salesDocs]);
   const quotations = useMemo(() => salesDocs.filter((d) => d.docType === 'QUOTATION'), [salesDocs]);
@@ -240,7 +249,7 @@ export const SalesSuiteView: React.FC = () => {
   );
 
   const switchTab = (tab: SalesTab) => {
-    setActiveTab(tab);
+    setSalesSubSection(tab);
     setStatusFilter('ALL');
   };
 
@@ -314,8 +323,7 @@ export const SalesSuiteView: React.FC = () => {
 
   const handlePlanPrcFromMonitor = async (m: OrderMonitorLine) => {
     const qtyToBuild = Math.max(1, m.pendingQty - m.stockQty - m.wipQty);
-    const nextSeq = prcs.length + 1;
-    const prcNo = `PRC/${fyShort}/${String(nextSeq).padStart(3, '0')}`;
+    const prcNo = nextPrcNumber(allPrcOrders, financialYear);
     const matchedItem = items.find((i) => i.itemName.toLowerCase() === m.line.itemName.toLowerCase());
     await saveRecord(
       FIRESTORE_COLLECTIONS.PRCS,
@@ -326,19 +334,25 @@ export const SalesSuiteView: React.FC = () => {
         targetDate: m.effectiveDeliveryDate || todayIsoDate(),
         customerName: m.order.customerName,
         soNo: m.order.docNo,
+        soDate: m.order.docDate || todayIsoDate(),
         custPoNo: m.order.refNo || '',
         productName: m.line.itemName,
         valveCategory: matchedItem?.category?.toLowerCase().includes('cast') ? 'CAST' : 'FORGED',
+        prcType: 'REGULAR',
         mfgRoute: 'REGULAR',
+        revisionNo: 'R0',
         qty: qtyToBuild,
         completedQty: 0,
         rejectedQty: 0,
+        pendingQcQty: 0,
+        stageStockQty: qtyToBuild,
         currentStage: 'Cutting',
         batchNo: `B-${prcNo.split('/').pop()}`,
         heatNo: '',
-        orderValueInr: qtyToBuild * (m.line.price || matchedItem?.price || 0),
+        orderValue: qtyToBuild * (m.line.price || matchedItem?.price || 0),
         status: 'PLANNING',
         instruction: `Planned directly from Sales Order ${m.order.docNo}`,
+        remark: '',
       },
       'Plan PRC from Sales Order',
       prcNo
@@ -348,9 +362,12 @@ export const SalesSuiteView: React.FC = () => {
 
   const handleRaisePurchaseIndent = async (m: OrderMonitorLine) => {
     const shortQty = Math.max(1, m.pendingQty - m.stockQty - m.wipQty);
-    const nextSeq = purchaseDocs.filter((p) => p.docType === 'INDENT').length + 1;
-    const docNo = `PI/${fyShort}/${String(nextSeq).padStart(3, '0')}`;
+    const docNo = nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear);
     const matchedItem = items.find((i) => i.itemName.toLowerCase() === m.line.itemName.toLowerCase());
+    const gst = m.line.gstPercent || matchedItem?.gstPercent || 18;
+    const rate = matchedItem?.price || 0;
+    const subTotal = shortQty * rate;
+    const uom = m.line.uom || matchedItem?.uom || 'NOS';
     await saveRecord(
       FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
       null,
@@ -361,15 +378,38 @@ export const SalesSuiteView: React.FC = () => {
         deliveryDate: m.effectiveDeliveryDate || todayIsoDate(),
         partyName: m.order.customerName,
         itemName: m.line.itemName,
-        materialGrade: m.line.materialGrade || matchedItem?.materialGrade || '',
-        uom: m.line.uom || matchedItem?.uom || 'NOS',
+        uom,
         orderQty: shortQty,
-        receivedQty: 0,
-        rate: matchedItem?.price || 0,
-        gstPercent: m.line.gstPercent || 18,
-        netAmount: shortQty * (matchedItem?.price || 0),
+        receiveQty: 0,
+        pendingQty: shortQty,
+        rate,
+        discount: 0,
+        cgstPercent: gst / 2,
+        sgstPercent: gst / 2,
+        igstPercent: 0,
+        subTotal,
+        netAmount: subTotal * (1 + gst / 100),
         status: 'PENDING',
         refNo: m.order.docNo,
+        lineItemsText: serializePurchaseLineItems([
+          {
+            id: `so_${Date.now()}`,
+            itemCode: matchedItem?.itemCode || m.line.itemCode || '',
+            itemName: m.line.itemName,
+            itemType: matchedItem?.itemType || 'FINISH_GOODS',
+            materialGrade: m.line.materialGrade || matchedItem?.materialGrade || '',
+            hsnCode: matchedItem?.hsnCode || m.line.hsnCode || '',
+            uom,
+            qty: shortQty,
+            receiveQty: 0,
+            rate,
+            discountPercent: 0,
+            gstPercent: gst,
+            deliveryDate: m.effectiveDeliveryDate || todayIsoDate(),
+            shortClosed: false,
+            remark: `From Sales Order ${m.order.docNo}`,
+          },
+        ]),
         remark: `Auto-raised from Sales Order ${m.order.docNo} shortage`,
       },
       'Raise Purchase Indent from Sales',
@@ -392,11 +432,33 @@ export const SalesSuiteView: React.FC = () => {
     notify(`Saved Packing ${payload.dispatchNo}`, 'success');
   };
 
+  const reconcileDispatchesAndSalesOrders = async (nextDispatches: DispatchRecord[]) => {
+    const soUpdates = evaluateSalesOrderCompletionUpdates(allSalesDocs, nextDispatches);
+    const nextSalesDocs = [...allSalesDocs];
+    for (const { so, nextStatus } of soUpdates) {
+      const { id: soId, ...restSo } = so;
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.SALES_DOCS,
+        soId,
+        { ...restSo, status: nextStatus },
+        nextStatus === 'COMPLETED' ? 'Auto-Complete Sales Order' : 'Reopen Sales Order',
+        so.docNo
+      );
+      const idx = nextSalesDocs.findIndex((s) => s.id === soId);
+      if (idx >= 0) nextSalesDocs[idx] = { ...nextSalesDocs[idx], status: nextStatus };
+    }
+    await syncItemOperationalCounters({ dispatchRecords: nextDispatches, salesDocs: nextSalesDocs });
+  };
+
   const handleSaveChallan = async (
     payload: Omit<DispatchRecord, 'id' | 'memberUids' | 'createdBy'>,
     existingId: string | null,
     syncStockAndOrder: boolean
   ) => {
+    const prevChallan = existingId
+      ? allDispatchRecords.find((d) => d.id === existingId) || dispatches.find((d) => d.id === existingId) || null
+      : null;
+
     await saveRecord(
       FIRESTORE_COLLECTIONS.DISPATCHES,
       existingId,
@@ -405,49 +467,59 @@ export const SalesSuiteView: React.FC = () => {
       payload.dispatchNo
     );
 
-    if (syncStockAndOrder) {
-      // 1. Deduct Finish Goods stock in Item Master
-      const dcLines = parseSalesLines(payload.itemsJson);
-      for (const line of dcLines) {
-        const matched = items.find(
-          (i) => (line.itemId && i.id === line.itemId) || i.itemName.toLowerCase() === line.itemName.toLowerCase()
-        );
-        if (matched && line.qty > 0) {
-          const { id: itemId, ...restItem } = matched;
-          await saveRecord(
-            FIRESTORE_COLLECTIONS.ITEMS,
-            itemId,
-            { ...restItem, stockQty: Math.max(0, (matched.stockQty || 0) - line.qty) },
-            'DC Stock Deduction',
-            matched.itemName
-          );
-        }
-      }
+    const nextDispatches = existingId
+      ? allDispatchRecords.map((d) => (d.id === existingId ? { ...d, ...payload } : d))
+      : [{ id: `tmp_${payload.dispatchNo}`, ...payload } as DispatchRecord, ...allDispatchRecords];
 
-      // 2. Auto-complete linked Sales Order if all ordered qty is dispatched
-      if (payload.soNo) {
-        const linkedSo = orders.find((o) => o.docNo.toLowerCase() === payload.soNo.toLowerCase());
-        if (linkedSo && linkedSo.status !== 'COMPLETED' && linkedSo.status !== 'SHORT_CLOSED') {
-          const soLines = parseSalesLines(linkedSo.itemsJson);
-          const totalOrdered = soLines.reduce((s, l) => s + (l.qty || 0), 0);
-          const prevDispatched = challans
-            .filter((c) => c.soNo.toLowerCase() === linkedSo.docNo.toLowerCase())
-            .reduce((s, c) => s + (c.totalQty || 0), 0);
-          if (totalOrdered > 0 && prevDispatched + (payload.totalQty || 0) >= totalOrdered) {
-            const { id: soId, ...restSo } = linkedSo;
-            await saveRecord(
-              FIRESTORE_COLLECTIONS.SALES_DOCS,
-              soId,
-              { ...restSo, status: 'COMPLETED' },
-              'Auto-Complete Sales Order',
-              linkedSo.docNo
-            );
-          }
+    if (syncStockAndOrder) {
+      const deltas: Record<string, number> = {};
+      if (prevChallan && prevChallan.status !== 'CANCELLED') {
+        const prevLines = parseSalesLines(prevChallan.itemsJson);
+        if (prevLines.length > 0) {
+          prevLines.forEach((l) => {
+            if (l.itemName && l.qty > 0) deltas[l.itemName] = (deltas[l.itemName] || 0) + l.qty;
+          });
+        } else if (prevChallan.productName && prevChallan.totalQty > 0) {
+          deltas[prevChallan.productName] = (deltas[prevChallan.productName] || 0) + prevChallan.totalQty;
         }
       }
+      if (payload.status !== 'CANCELLED') {
+        const nextLines = parseSalesLines(payload.itemsJson);
+        nextLines.forEach((l) => {
+          if (l.itemName && l.qty > 0) deltas[l.itemName] = (deltas[l.itemName] || 0) - l.qty;
+        });
+      }
+      await applyItemStockDeltas(deltas);
+      await reconcileDispatchesAndSalesOrders(nextDispatches);
     }
 
     notify(`Saved Delivery Challan ${payload.dispatchNo}`, 'success');
+  };
+
+  const handleDeleteChallan = async (c: DispatchRecord) => {
+    if (!window.confirm(`Delete Delivery Challan ${c.dispatchNo} and restore Finish Goods stock?`)) return;
+    const deleted = await deleteRecord(
+      FIRESTORE_COLLECTIONS.DISPATCHES,
+      c.id,
+      'Delivery Challan',
+      c.dispatchNo
+    );
+    if (!deleted) return;
+    if (c.status !== 'CANCELLED') {
+      const deltas: Record<string, number> = {};
+      const dcLines = parseSalesLines(c.itemsJson);
+      if (dcLines.length > 0) {
+        dcLines.forEach((l) => {
+          if (l.itemName && l.qty > 0) deltas[l.itemName] = (deltas[l.itemName] || 0) + l.qty;
+        });
+      } else if (c.productName && c.totalQty > 0) {
+        deltas[c.productName] = (deltas[c.productName] || 0) + c.totalQty;
+      }
+      await applyItemStockDeltas(deltas);
+    }
+    const nextDispatches = allDispatchRecords.filter((d) => d.id !== c.id);
+    await reconcileDispatchesAndSalesOrders(nextDispatches);
+    notify(`Deleted ${c.dispatchNo} and restored FG stock.`, 'success');
   };
 
   const handleExportCurrentTab = () => {
@@ -1169,7 +1241,7 @@ export const SalesSuiteView: React.FC = () => {
                           {canDelete && (
                             <button
                               type="button"
-                              onClick={() => deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, c.id, 'Delivery Challan', c.dispatchNo)}
+                              onClick={() => void handleDeleteChallan(c)}
                               className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

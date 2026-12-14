@@ -31,6 +31,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,7 @@ import com.example.data.SalesDocRecord
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErpFormatters
 import com.example.ui.components.GvplCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
@@ -81,6 +83,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     val allConfigs by viewModel.configMasters.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSalesPrefill by viewModel.pendingSalesPrefill.collectAsStateWithLifecycle()
+    val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
 
     val fyShort = remember(selectedFy) { selectedFy.takeLast(5).ifBlank { "26-27" } }
     val canWrite = viewModel.canCurrentUserWrite("Packing & Dispatch")
@@ -125,11 +128,24 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
         prefillSourceDoc = source
     }
 
-    androidx.compose.runtime.LaunchedEffect(pendingSalesPrefill) {
+    LaunchedEffect(pendingSalesPrefill) {
         val src = pendingSalesPrefill ?: return@LaunchedEffect
         viewModel.consumeSalesPrefill()
         activeTab = SalesSuiteTab.QUOTATION
         openSalesEditor("QUOTATION", null, src)
+    }
+
+    LaunchedEffect(pendingSubSection) {
+        val sub = pendingSubSection?.uppercase() ?: return@LaunchedEffect
+        viewModel.consumePendingSubSection()
+        when (sub) {
+            "ENQUIRY" -> activeTab = SalesSuiteTab.ENQUIRY
+            "QUOTATION" -> activeTab = SalesSuiteTab.QUOTATION
+            "ORDER" -> activeTab = SalesSuiteTab.ORDER
+            "PACKING", "PACKING_DISPATCH" -> activeTab = SalesSuiteTab.PACKING
+            "CHALLAN", "DELIVERY_CHALLAN" -> activeTab = SalesSuiteTab.CHALLAN
+            "MONITORING" -> activeTab = SalesSuiteTab.MONITORING
+        }
     }
 
     Column(
@@ -338,7 +354,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                     }
                                     lines.take(3).forEach { ln ->
                                         Text(
-                                            "- ${ln.itemName} (MOQ ${ln.moqQty.toInt()} | Annual ${ln.annualVol.toInt()} | Drg ${ln.drawingReceipt})",
+                                            "- ${ln.itemName} (MOQ ${ErpFormatters.qty(ln.moqQty)} | Annual ${ErpFormatters.qty(ln.annualVol)} | Drg ${ln.drawingReceipt})",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = t.textSecondary,
                                             maxLines = 2,
@@ -412,7 +428,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                     }
                                     lines.take(3).forEach { ln ->
                                         Text(
-                                            "- ${ln.itemName} (${ln.qty.toInt()} × ${ln.price})",
+                                            "- ${ln.itemName} (${ErpFormatters.qty(ln.qty)} × ${ln.price})",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = t.textSecondary,
                                             maxLines = 2,
@@ -501,11 +517,11 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 Text(ml.line.itemName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall, color = t.textPrimary)
                                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    StatusBadge("Stock: ${ml.stockQty.toInt()}", BadgeTone.INFO)
-                                                    StatusBadge("Order: ${ml.orderQty.toInt()}", BadgeTone.INFO)
-                                                    StatusBadge("WIP: ${ml.wipQty.toInt()}", BadgeTone.WARNING)
-                                                    StatusBadge("Disp: ${ml.dispatchQty.toInt()}", BadgeTone.SUCCESS)
-                                                    StatusBadge("Pend: ${ml.pendingQty.toInt()}", if (ml.pendingQty > 0) BadgeTone.DANGER else BadgeTone.SUCCESS)
+                                                    StatusBadge("Stock: ${ErpFormatters.qty(ml.stockQty)}", BadgeTone.INFO)
+                                                    StatusBadge("Order: ${ErpFormatters.qty(ml.orderQty)}", BadgeTone.INFO)
+                                                    StatusBadge("WIP: ${ErpFormatters.qty(ml.wipQty)}", BadgeTone.WARNING)
+                                                    StatusBadge("Disp: ${ErpFormatters.qty(ml.dispatchQty)}", BadgeTone.SUCCESS)
+                                                    StatusBadge("Pend: ${ErpFormatters.qty(ml.pendingQty)}", if (ml.pendingQty > 0) BadgeTone.DANGER else BadgeTone.SUCCESS)
                                                     ml.dueDays?.let { d ->
                                                         StatusBadge(if (d < 0) "Overdue ${-d}d" else "Due ${d}d", if (d < 0) BadgeTone.DANGER else BadgeTone.NEUTRAL)
                                                     }
@@ -516,12 +532,12 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                                         OutlinedButton(
                                                             onClick = { viewModel.createPrcFromSalesOrder(so, ml.line, ml.pendingQty) },
                                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                                        ) { Text("Plan PRC (${ml.pendingQty.toInt()})", style = MaterialTheme.typography.labelSmall) }
+                                                        ) { Text("Plan PRC (${ErpFormatters.qty(ml.pendingQty)})", style = MaterialTheme.typography.labelSmall) }
                                                         if (shortQty > 0) {
                                                             OutlinedButton(
                                                                 onClick = { viewModel.createPurchaseIndentFromSalesOrder(so, ml.line, shortQty) },
                                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                                            ) { Text("Raise Indent (${shortQty.toInt()})", style = MaterialTheme.typography.labelSmall) }
+                                                            ) { Text("Raise Indent (${ErpFormatters.qty(shortQty)})", style = MaterialTheme.typography.labelSmall) }
                                                         }
                                                     }
                                                 }
@@ -586,9 +602,9 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                         StatusBadge(pk.status, if (pk.status == "COMPLETED") BadgeTone.SUCCESS else BadgeTone.INFO)
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        StatusBadge("Qty/Box: ${pk.qtyPerBox.toInt()}", BadgeTone.NEUTRAL)
+                                        StatusBadge("Qty/Box: ${ErpFormatters.qty(pk.qtyPerBox)}", BadgeTone.NEUTRAL)
                                         StatusBadge("Boxes: ${pk.boxCount}", BadgeTone.INFO)
-                                        StatusBadge("Total Qty: ${pk.totalQty.toInt()}", BadgeTone.SUCCESS)
+                                        StatusBadge("Total Qty: ${ErpFormatters.qty(pk.totalQty)}", BadgeTone.SUCCESS)
                                         if (pk.soNo.isNotBlank()) StatusBadge("SO: ${pk.soNo}", BadgeTone.INFO)
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -603,7 +619,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             }
                                         }
                                         if (canDelete) {
-                                            IconButton(onClick = { viewModel.deleteRecord("dispatches", pk.id, pk.dispatchNo) }) {
+                                            IconButton(onClick = { viewModel.deleteDispatchWithReversal(pk) }) {
                                                 Icon(GvplIcons.TrashDelete, contentDescription = "Delete packing", tint = t.dangerInk)
                                             }
                                         }
@@ -631,7 +647,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             Text("${dc.dispatchNo} | ${dc.dispatchDate}", fontWeight = FontWeight.Bold)
                                             Text(dc.customerName, style = MaterialTheme.typography.bodyMedium, color = t.accentPrimary)
                                         }
-                                        StatusBadge("${dc.totalQty.toInt()} Qty | ${dc.boxCount} Box", BadgeTone.SUCCESS)
+                                        StatusBadge("${ErpFormatters.qty(dc.totalQty)} Qty | ${dc.boxCount} Box", BadgeTone.SUCCESS)
                                     }
                                     if (dc.soNo.isNotBlank() || dc.transportName.isNotBlank()) {
                                         Text(
@@ -645,7 +661,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                         )
                                     }
                                     dcLines.take(2).forEach { ln ->
-                                        Text("- ${ln.itemName} (${ln.qty.toInt()} ${ln.uom})", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                        Text("- ${ln.itemName} (${ErpFormatters.qty(ln.qty)} ${ln.uom})", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         OutlinedButton(onClick = {
@@ -662,7 +678,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             }
                                         }
                                         if (canDelete) {
-                                            IconButton(onClick = { viewModel.deleteRecord("dispatches", dc.id, dc.dispatchNo) }) {
+                                            IconButton(onClick = { viewModel.deleteDispatchWithReversal(dc) }) {
                                                 Icon(GvplIcons.TrashDelete, contentDescription = "Delete challan", tint = t.dangerInk)
                                             }
                                         }
@@ -692,11 +708,11 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                     }
                                     Text(ml.line.itemName, style = MaterialTheme.typography.bodySmall, color = t.accentPrimary)
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        StatusBadge("Stock ${ml.stockQty.toInt()}", BadgeTone.INFO)
-                                        StatusBadge("Ord ${ml.orderQty.toInt()}", BadgeTone.INFO)
-                                        StatusBadge("WIP ${ml.wipQty.toInt()}", BadgeTone.WARNING)
-                                        StatusBadge("Disp ${ml.dispatchQty.toInt()}", BadgeTone.SUCCESS)
-                                        StatusBadge("Pend ${ml.pendingQty.toInt()}", if (ml.pendingQty > 0) BadgeTone.DANGER else BadgeTone.SUCCESS)
+                                        StatusBadge("Stock ${ErpFormatters.qty(ml.stockQty)}", BadgeTone.INFO)
+                                        StatusBadge("Ord ${ErpFormatters.qty(ml.orderQty)}", BadgeTone.INFO)
+                                        StatusBadge("WIP ${ErpFormatters.qty(ml.wipQty)}", BadgeTone.WARNING)
+                                        StatusBadge("Disp ${ErpFormatters.qty(ml.dispatchQty)}", BadgeTone.SUCCESS)
+                                        StatusBadge("Pend ${ErpFormatters.qty(ml.pendingQty)}", if (ml.pendingQty > 0) BadgeTone.DANGER else BadgeTone.SUCCESS)
                                     }
                                 }
                             }
