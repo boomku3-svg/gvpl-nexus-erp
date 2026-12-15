@@ -27,12 +27,18 @@ import com.example.data.DiagnosticIssue
 import com.example.data.DiagnosticPatch
 import com.example.data.DispatchRecord
 import com.example.data.EmployeeRecord
+import com.example.auth.DriveAuthAttempt
+import com.example.auth.extractDriveTokenFromIntent
+import com.example.auth.requestGoogleDriveAuthorization
+import com.example.data.DriveFileItem
+import com.example.data.DriveVaultState
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
 import com.example.data.ErpDiagnostics
 import com.example.data.ErpRepository
 import com.example.data.ErpSmartAlert
 import com.example.data.FactoryExpenseRecord
+import com.example.data.GoogleDriveService
 import com.example.data.StorageTransferProgress
 import com.example.data.StorageUsageReport
 import com.example.data.FinancialYearHelper
@@ -4221,6 +4227,196 @@ class ErpViewModel(
 
     private val _customStorageTestStatus = MutableStateFlow<String?>(null)
     val customStorageTestStatus: StateFlow<String?> = _customStorageTestStatus.asStateFlow()
+
+    private val _driveVaultState = MutableStateFlow(DriveVaultState())
+    val driveVaultState: StateFlow<DriveVaultState> = _driveVaultState.asStateFlow()
+
+    fun handleDriveTokenObtained(token: String, silent: Boolean = false) {
+        GoogleDriveService.setAccessToken(token)
+        _driveVaultState.value = _driveVaultState.value.copy(
+            connected = true,
+            connecting = false,
+            loadingFiles = true,
+            lastStatus = "Connected to Google Drive"
+        )
+        viewModelScope.launch {
+            val quotaRes = GoogleDriveService.fetchQuotaAndUser(token)
+            val listRes = GoogleDriveService.listGvplFiles(token)
+            val quota = quotaRes.getOrNull()
+            val (folderUrl, files) = listRes.getOrElse { "" to emptyList() }
+            _driveVaultState.value = _driveVaultState.value.copy(
+                connected = quotaRes.isSuccess || listRes.isSuccess,
+                connecting = false,
+                loadingFiles = false,
+                folderUrl = folderUrl,
+                quota = quota ?: _driveVaultState.value.quota,
+                files = files,
+                lastStatus = when {
+                    quota != null && quota.limitBytes > 0L ->
+                        "Google Drive Connected (${quota.email.ifBlank { quota.displayName }} • ${GoogleDriveService.formatStorageBytes(quota.limitBytes)})"
+                    quotaRes.isFailure ->
+                        "Drive error: ${quotaRes.exceptionOrNull()?.localizedMessage}"
+                    else -> "Connected to Google Drive (${GoogleDriveService.GVPL_FOLDER_NAME})"
+                }
+            )
+            if (!silent) {
+                quota?.let {
+                    showMessage("Google Drive connected: ${it.email.ifBlank { it.displayName }} (${GoogleDriveService.formatStorageBytes(it.limitBytes)})")
+                } ?: listRes.exceptionOrNull()?.let { err ->
+                    showMessage("Google Drive connected with warning: ${err.localizedMessage}")
+                }
+            }
+        }
+    }
+
+    fun connectGoogleDrive(
+        context: Context,
+        launchResolution: (androidx.activity.result.IntentSenderRequest) -> Unit,
+        onConnected: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val existing = GoogleDriveService.getValidAccessToken()
+            if (existing != null) {
+                handleDriveTokenObtained(existing, silent = true)
+                onConnected(existing)
+                return@launch
+            }
+            _driveVaultState.value = _driveVaultState.value.copy(
+                connecting = true,
+                lastStatus = "Requesting Google Drive permission..."
+            )
+            requestGoogleDriveAuthorization(context).fold(
+                onSuccess = { attempt ->
+                    when (attempt) {
+                        is DriveAuthAttempt.Token -> {
+                            handleDriveTokenObtained(attempt.accessToken)
+                            onConnected(attempt.accessToken)
+                        }
+                        is DriveAuthAttempt.NeedsResolution -> {
+                            _driveVaultState.value = _driveVaultState.value.copy(
+                                connecting = true,
+                                lastStatus = "Approve Google Drive access in prompt..."
+                            )
+                            launchResolution(attempt.intentSenderRequest)
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _driveVaultState.value = _driveVaultState.value.copy(
+                        connecting = false,
+                        lastStatus = "Drive connection failed: ${err.localizedMessage}"
+                    )
+                    showMessage("Google Drive connect failed: ${err.localizedMessage}")
+                }
+            )
+        }
+    }
+
+    fun onDriveResolutionResult(context: Context, data: Intent?, onConnected: (String) -> Unit = {}) {
+        extractDriveTokenFromIntent(context, data).fold(
+            onSuccess = { token ->
+                handleDriveTokenObtained(token)
+                onConnected(token)
+            },
+            onFailure = { err ->
+                _driveVaultState.value = _driveVaultState.value.copy(
+                    connecting = false,
+                    lastStatus = "Drive authorization cancelled or failed"
+                )
+                showMessage(err.localizedMessage ?: "Google Drive permission cancelled.")
+            }
+        )
+    }
+
+    fun refreshGoogleDriveVault(context: Context? = null) {
+        val token = GoogleDriveService.getValidAccessToken()
+        if (token == null) {
+            if (context != null) {
+                viewModelScope.launch {
+                    requestGoogleDriveAuthorization(context).getOrNull()?.let { attempt ->
+                        if (attempt is DriveAuthAttempt.Token) {
+                            handleDriveTokenObtained(attempt.accessToken, silent = true)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        handleDriveTokenObtained(token, silent = true)
+    }
+
+    fun uploadUriToGoogleDrive(
+        context: Context,
+        uri: Uri,
+        categoryPrefix: String = "",
+        refNo: String = "",
+        onUploaded: (attachmentUrl: String, file: DriveFileItem) -> Unit = { _, _ -> }
+    ) {
+        val token = GoogleDriveService.getValidAccessToken()
+        if (token == null) {
+            showMessage("Connect Google Drive (5 TB) first to upload PDFs.")
+            return
+        }
+        viewModelScope.launch {
+            _driveVaultState.value = _driveVaultState.value.copy(
+                uploading = true,
+                lastStatus = "Uploading file to Google Drive..."
+            )
+            GoogleDriveService.uploadUriToDrive(
+                context = context,
+                accessToken = token,
+                uri = uri,
+                categoryPrefix = categoryPrefix,
+                refNo = refNo
+            ).fold(
+                onSuccess = { file ->
+                    val attachmentUrl = GoogleDriveService.buildDriveAttachmentUrl(file)
+                    _driveVaultState.value = _driveVaultState.value.copy(
+                        uploading = false,
+                        files = listOf(file) + _driveVaultState.value.files.filterNot { it.id == file.id },
+                        lastStatus = "Uploaded ${file.name} (${GoogleDriveService.formatStorageBytes(file.sizeBytes)})"
+                    )
+                    showMessage("Saved to Google Drive: ${file.name}")
+                    onUploaded(attachmentUrl, file)
+                },
+                onFailure = { err ->
+                    _driveVaultState.value = _driveVaultState.value.copy(
+                        uploading = false,
+                        lastStatus = "Upload failed: ${err.localizedMessage}"
+                    )
+                    showMessage("Google Drive upload failed: ${err.localizedMessage}")
+                }
+            )
+        }
+    }
+
+    fun deleteDriveFile(file: DriveFileItem) {
+        val token = GoogleDriveService.getValidAccessToken()
+        if (token == null) {
+            showMessage("Connect Google Drive first.")
+            return
+        }
+        viewModelScope.launch {
+            GoogleDriveService.deleteFile(token, file.id).fold(
+                onSuccess = {
+                    _driveVaultState.value = _driveVaultState.value.copy(
+                        files = _driveVaultState.value.files.filterNot { it.id == file.id },
+                        lastStatus = "Deleted ${file.name} from Google Drive"
+                    )
+                    showMessage("Removed ${file.name} from Google Drive")
+                },
+                onFailure = { err ->
+                    showMessage("Delete failed: ${err.localizedMessage}")
+                }
+            )
+        }
+    }
+
+    fun disconnectGoogleDrive() {
+        GoogleDriveService.clearSession()
+        _driveVaultState.value = DriveVaultState(lastStatus = "Disconnected from Google Drive")
+        showMessage("Google Drive disconnected for this session.")
+    }
 
     fun refreshStorageUsage() {
         viewModelScope.launch {

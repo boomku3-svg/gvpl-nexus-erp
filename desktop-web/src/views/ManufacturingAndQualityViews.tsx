@@ -1,11 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Camera, Edit2, Printer, Trash2 } from 'lucide-react';
+import { Edit2, Printer, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
+import { DriveAttachmentControl, DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
 import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { nextFyScopedDocNo } from '../lib/financialYear';
-import { compressImageFileToDataUrl } from '../lib/phase3Engines';
 import {
   openOfficialDispatchPrint,
   openOfficialQcCertPrint,
@@ -147,11 +147,7 @@ const HydroNdtSubView: React.FC = () => {
       render: (r) => (
         <div className="flex items-center gap-1.5">
           <StatusBadge label={r.result} />
-          {r.photoProofDataUrl && (
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-              Photo
-            </span>
-          )}
+          <DriveRowAttachmentChip value={r.photoProofDataUrl} />
         </div>
       ),
     },
@@ -329,34 +325,14 @@ const HydroNdtSubView: React.FC = () => {
           <Field label="Accepted Qty" value={acceptedQty} onChange={setAcceptedQty} type="number" />
         </div>
         <TextAreaField label="Inspection Remarks" value={remarks} onChange={setRemarks} rows={2} />
-        <div className="mt-2 flex flex-wrap items-center gap-3 p-2.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-xs font-semibold cursor-pointer hover:border-[var(--gvpl-accent)]">
-            <Camera className="w-3.5 h-3.5" />
-            {photoProofDataUrl ? 'Change Hydro/NDT Photo' : 'Attach Gauge / Hydro Photo Proof'}
-            <input
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={async (e) => {
-                const f = e.target.files?.[0];
-                if (!f) return;
-                try {
-                  const dataUrl = await compressImageFileToDataUrl(f, 520, 0.72);
-                  setPhotoProofDataUrl(dataUrl);
-                } catch {
-                  notify('Unable to compress photo.', 'error');
-                }
-              }}
-            />
-          </label>
-          {photoProofDataUrl && (
-            <div className="flex items-center gap-2">
-              <img src={photoProofDataUrl} alt="QC Proof" className="h-10 w-10 rounded object-cover border border-[var(--gvpl-border)]" />
-              <button type="button" onClick={() => setPhotoProofDataUrl('')} className="text-xs text-rose-600 font-semibold">
-                Remove
-              </button>
-            </div>
-          )}
+        <div className="mt-2">
+          <DriveAttachmentControl
+            value={photoProofDataUrl}
+            onChange={setPhotoProofDataUrl}
+            categoryPrefix="QC_HYDRO_NDT"
+            refNo={reportNo}
+            label="Attach Hydro / NDT Report PDF or Gauge Photo (5 TB Drive)"
+          />
         </div>
       </Modal>
       <ItemQuickAddModal
@@ -496,11 +472,7 @@ export const DispatchView: React.FC = () => {
       render: (r) => (
         <div className="flex items-center gap-1.5">
           <StatusBadge label={r.status} />
-          {r.photoProofDataUrl && (
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-              Photo
-            </span>
-          )}
+          <DriveRowAttachmentChip value={r.photoProofDataUrl} />
         </div>
       ),
     },
@@ -691,34 +663,14 @@ export const DispatchView: React.FC = () => {
           <Field label="LR / Docket No." value={lrNo} onChange={setLrNo} mono />
           <SelectField label="Status" value={status} options={['PACKING', 'READY', 'DISPATCHED', 'DELAYED']} onChange={(v) => setStatus(v as DispatchRecord['status'])} />
         </div>
-        <div className="mt-3 flex flex-wrap items-center gap-3 p-2.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-xs font-semibold cursor-pointer hover:border-[var(--gvpl-accent)]">
-            <Camera className="w-3.5 h-3.5" />
-            {photoProofDataUrl ? 'Change Crate/LR Photo' : 'Attach Crate / Loading / LR Photo'}
-            <input
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={async (e) => {
-                const f = e.target.files?.[0];
-                if (!f) return;
-                try {
-                  const dataUrl = await compressImageFileToDataUrl(f, 520, 0.72);
-                  setPhotoProofDataUrl(dataUrl);
-                } catch {
-                  notify('Unable to compress photo.', 'error');
-                }
-              }}
-            />
-          </label>
-          {photoProofDataUrl && (
-            <div className="flex items-center gap-2">
-              <img src={photoProofDataUrl} alt="Dispatch Proof" className="h-10 w-10 rounded object-cover border border-[var(--gvpl-border)]" />
-              <button type="button" onClick={() => setPhotoProofDataUrl('')} className="text-xs text-rose-600 font-semibold">
-                Remove
-              </button>
-            </div>
-          )}
+        <div className="mt-3">
+          <DriveAttachmentControl
+            value={photoProofDataUrl}
+            onChange={setPhotoProofDataUrl}
+            categoryPrefix="DISPATCH_LR"
+            refNo={dispatchNo}
+            label="Attach Crate / LR / Packing Slip PDF or Photo (5 TB Drive)"
+          />
         </div>
       </Modal>
       <ItemQuickAddModal

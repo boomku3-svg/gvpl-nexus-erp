@@ -1,12 +1,8 @@
 package com.example.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
@@ -23,7 +18,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,18 +26,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.PartyRecord
-import com.example.data.Phase3Engines
 import com.example.data.Phase4Engines
 import com.example.data.PrcRecord
 import com.example.data.QaComplianceRecord
 import com.example.data.SalesDocRecord
 import com.example.data.ValveSerialRecord
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.DriveAttachmentCardViewer
+import com.example.ui.components.DriveAttachmentPickerField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -59,10 +53,12 @@ import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
+import com.example.viewmodel.ErpViewModel
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QualityCompliancePhase4Section(
+    viewModel: ErpViewModel,
     mode: String, // CALIBRATION | TPI_INSPECTION | DOC_VAULT
     records: List<QaComplianceRecord>,
     prcs: List<PrcRecord>,
@@ -297,8 +293,11 @@ fun QualityCompliancePhase4Section(
                         }
                     }
 
-                    if (rec.photoProofDataUrl.startsWith("data:image/")) {
-                        Text("Attachment stored in Cloud Vault", style = MaterialTheme.typography.labelSmall, color = t.successInk)
+                    if (rec.photoProofDataUrl.isNotBlank()) {
+                        DriveAttachmentCardViewer(
+                            value = rec.photoProofDataUrl,
+                            onOpenError = { viewModel.showMessage(it) }
+                        )
                     }
                     if (rec.remark.isNotBlank()) {
                         Text(rec.remark, style = MaterialTheme.typography.bodySmall, color = t.textMeta)
@@ -324,6 +323,7 @@ fun QualityCompliancePhase4Section(
 
     if (showDialog) {
         QaComplianceDialog(
+            viewModel = viewModel,
             mode = mode,
             initial = editing,
             prcs = prcs,
@@ -351,6 +351,7 @@ private fun computeCalibrationBadge(rec: QaComplianceRecord): String {
 
 @Composable
 private fun QaComplianceDialog(
+    viewModel: ErpViewModel,
     mode: String,
     initial: QaComplianceRecord?,
     prcs: List<PrcRecord>,
@@ -360,7 +361,6 @@ private fun QaComplianceDialog(
     onDismiss: () -> Unit,
     onSave: (QaComplianceRecord) -> Unit
 ) {
-    val context = LocalContext.current
     var docNo by remember(initial?.id) { mutableStateOf(initial?.docNo ?: "") }
     var title by remember(initial?.id) { mutableStateOf(initial?.title ?: "") }
     var category by remember(initial?.id) { mutableStateOf(initial?.category ?: if (mode == "CALIBRATION") "Pressure Gauge" else "") }
@@ -390,12 +390,6 @@ private fun QaComplianceDialog(
         )
     }
     var remark by remember(initial?.id) { mutableStateOf(initial?.remark ?: "") }
-
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 520, 72)?.let { photoDataUrl = it }
-        }
-    }
 
     val prcOpts = remember(prcs) { prcs.map { SearchableOption(it.prcNo, it.prcNo, it.productName) } }
     val soOpts = remember(salesDocs) {
@@ -503,13 +497,14 @@ private fun QaComplianceDialog(
             }
         }
         ErpTextField(remark, { remark = it }, "Remarks / Audit Note")
-        OutlinedButton(
-            onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
-        ) {
-            Icon(GvplIcons.ImagePhoto, contentDescription = "Attach scan/photo", modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (photoDataUrl.isBlank()) "Attach Certificate / Drawing Scan (Optional)" else "Attachment Saved ✓ (Tap to Replace)")
-        }
+        DriveAttachmentPickerField(
+            viewModel = viewModel,
+            value = photoDataUrl,
+            onValueChange = { photoDataUrl = it },
+            categoryPrefix = mode,
+            refNo = docNo,
+            label = "Attach PDF / Certificate / Drawing (5 TB Drive)",
+            testTagPrefix = "qa_p4_${mode.lowercase()}"
+        )
     }
 }

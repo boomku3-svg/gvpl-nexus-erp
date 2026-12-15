@@ -49,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppSettingsState
 import com.example.data.CloudStorageManager
 import com.example.data.CustomFirebaseConfig
+import com.example.data.GoogleDriveService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.GvplCard
@@ -74,9 +75,11 @@ fun StorageAndPlansHubSection(
     val usageLoading by viewModel.storageUsageLoading.collectAsStateWithLifecycle()
     val transferProgress by viewModel.storageTransferProgress.collectAsStateWithLifecycle()
     val customTestStatus by viewModel.customStorageTestStatus.collectAsStateWithLifecycle()
+    val driveState by viewModel.driveVaultState.collectAsStateWithLifecycle()
     val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
 
     var showPlansDialog by remember { mutableStateOf(false) }
+    var driveCategory by remember { mutableStateOf("PDF_VAULT") }
 
     var customProjectId by remember(settings.customFirebaseProjectId) { mutableStateOf(settings.customFirebaseProjectId) }
     var customApiKey by remember(settings.customFirebaseApiKey) { mutableStateOf(settings.customFirebaseApiKey) }
@@ -98,6 +101,20 @@ fun StorageAndPlansHubSection(
         storageBucket = customBucket.trim()
     )
 
+    val driveResolutionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onDriveResolutionResult(context, result.data)
+    }
+
+    val drivePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.uploadUriToGoogleDrive(context, uri, categoryPrefix = driveCategory)
+        }
+    }
+
     val restoreJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -110,6 +127,7 @@ fun StorageAndPlansHubSection(
         if (usageReport.measuredAt.isBlank()) {
             viewModel.refreshStorageUsage()
         }
+        viewModel.refreshGoogleDriveVault(context)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -210,6 +228,216 @@ fun StorageAndPlansHubSection(
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Icon(GvplIcons.RefreshSync, contentDescription = "Refresh storage usage", modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+
+        // 1B. Google Drive (5 TB) PDF & Engineering Vault
+        GvplCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Google Drive (5 TB) PDF Vault",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = t.textPrimary
+                    )
+                    Text(
+                        text = "Save heavy PDFs (GA Drawings, MTCs, Purchase Bills, Invoices, TPI) directly in your GVPL_ERP_PDFs Drive folder so Firestore 1 GB stays empty.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textSecondary
+                    )
+                }
+                StatusBadge(
+                    label = if (driveState.connected) "CONNECTED" else "NOT LINKED",
+                    tone = if (driveState.connected) BadgeTone.SUCCESS else BadgeTone.INFO
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = t.border)
+            Spacer(Modifier.height(10.dp))
+
+            val quota = driveState.quota
+            if (quota != null) {
+                KeyValueLine("Drive Account", quota.email.ifBlank { quota.displayName })
+                val limitStr = if (quota.limitBytes > 0L) GoogleDriveService.formatStorageBytes(quota.limitBytes) else "Unlimited"
+                KeyValueLine(
+                    "Drive Storage Plan",
+                    "${GoogleDriveService.formatStorageBytes(quota.usageBytes)} / $limitStr",
+                    isMono = true
+                )
+                KeyValueLine("Saved ERP PDFs", "${driveState.files.size} files in ${GoogleDriveService.GVPL_FOLDER_NAME}", isMono = true)
+                if (quota.limitBytes > 0L) {
+                    Spacer(Modifier.height(6.dp))
+                    val pct = (quota.usageBytes.toFloat() / quota.limitBytes.toFloat()).coerceIn(0.01f, 1f)
+                    LinearProgressIndicator(
+                        progress = { pct },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = t.successInk,
+                        trackColor = t.headerSurface
+                    )
+                }
+            } else if (driveState.lastStatus.isNotBlank()) {
+                Text(
+                    text = driveState.lastStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.textSecondary
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            if (!driveState.connected) {
+                Button(
+                    onClick = {
+                        viewModel.connectGoogleDrive(
+                            context = context,
+                            launchResolution = { req -> driveResolutionLauncher.launch(req) }
+                        )
+                    },
+                    enabled = !driveState.connecting,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("storage_connect_drive_btn"),
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
+                ) {
+                    Icon(GvplIcons.DownloadCloud, contentDescription = "Connect Google Drive", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (driveState.connecting) "Connecting Google Drive..." else "Connect Google Drive (5 TB)")
+                }
+            } else {
+                com.example.ui.components.ErpDropdownField(
+                    label = "Upload PDF Category",
+                    selectedValue = driveCategory,
+                    options = listOf("PDF_VAULT", "GA_DRAWING", "VENDOR_MTC", "PURCHASE_BILL", "SALES_INVOICE", "CALIBRATION_TPI"),
+                    onSelect = { driveCategory = it }
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { drivePdfLauncher.launch(arrayOf("application/pdf", "image/*")) },
+                        enabled = !driveState.uploading,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("storage_drive_upload_pdf_btn"),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                    ) {
+                        Icon(GvplIcons.AuditHistory, contentDescription = "Upload PDF to Drive", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (driveState.uploading) "Uploading..." else "Upload PDF to Drive")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.refreshGoogleDriveVault(context) },
+                        enabled = !driveState.loadingFiles,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("storage_drive_refresh_btn"),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Icon(GvplIcons.RefreshSync, contentDescription = "Refresh Drive files", modifier = Modifier.size(16.dp))
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (driveState.folderUrl.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                GoogleDriveService.openDriveUrl(context, driveState.folderUrl).onFailure {
+                                    viewModel.showMessage(it.localizedMessage ?: "Cannot open Drive folder")
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                                .testTag("storage_drive_open_folder_btn"),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text("Open Drive Folder")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.disconnectGoogleDrive() },
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .testTag("storage_drive_disconnect_btn"),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text("Disconnect")
+                    }
+                }
+
+                if (driveState.files.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Recent Files in ${GoogleDriveService.GVPL_FOLDER_NAME}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = t.textSecondary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        driveState.files.take(10).forEach { file ->
+                            Surface(
+                                color = t.headerSurface,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = file.name,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = t.textPrimary
+                                        )
+                                        Text(
+                                            text = "${GoogleDriveService.formatStorageBytes(file.sizeBytes)} • ${file.mimeType}",
+                                            style = MonoCodeStyle,
+                                            color = t.textSecondary
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                GoogleDriveService.openDriveUrl(context, file.webViewLink).onFailure {
+                                                    viewModel.showMessage(it.localizedMessage ?: "Cannot open file")
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 40.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp)
+                                        ) {
+                                            Text("Open", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        androidx.compose.material3.IconButton(
+                                            onClick = { viewModel.deleteDriveFile(file) }
+                                        ) {
+                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete Drive file", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

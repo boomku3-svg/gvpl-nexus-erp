@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Award, CheckCircle2, Edit2, FileCheck2, FileText, Plus, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { Award, CheckCircle2, Edit2, FileCheck2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
+import { DriveAttachmentControl, DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { exportToCsv } from '../lib/csv';
@@ -28,7 +29,6 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
     canDeleteModule,
     saveRecord,
     deleteRecord,
-    notify,
   } = useErp();
 
   const canDelete = canDeleteModule('Quality & NDT');
@@ -109,20 +109,6 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
       }),
     [modeRecords, mode, statusFilter, q]
   );
-
-  const handleImageUpload = (file: File | undefined) => {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = typeof reader.result === 'string' ? reader.result : '';
-      if (url.length > 145000) {
-        notify('Image must be under ~100KB for Firestore cloud storage. Please choose a smaller scan.', 'error');
-        return;
-      }
-      setPhotoProofDataUrl(url);
-    };
-    reader.readAsDataURL(file);
-  };
 
   const handleSave = async () => {
     if (!title.trim() && !gaugeCode.trim()) {
@@ -394,7 +380,12 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-2"><StatusBadge label={effStatus.replace('_', ' ')} /></td>
+                    <td className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusBadge label={effStatus.replace('_', ' ')} />
+                        <DriveRowAttachmentChip value={rec.photoProofDataUrl} />
+                      </div>
+                    </td>
                     <td className="px-3 py-2 text-right">
                       <div className="inline-flex items-center gap-1">
                         {canWrite && mode === 'TPI_INSPECTION' && rec.status !== 'RELEASED' && (
@@ -565,16 +556,13 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
 
           <Field label="Remarks" value={remark} onChange={setRemark} />
 
-          <div className="flex items-center justify-between p-2.5 rounded-lg border border-dashed border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
-            <div className="text-[11px] text-[var(--gvpl-text-sec)] flex items-center gap-1.5">
-              <FileText className="w-3.5 h-3.5" />
-              {photoProofDataUrl ? 'Certificate / Drawing Scan attached ✓' : 'Attach small Certificate / Drawing image (<100KB)'}
-            </div>
-            <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] cursor-pointer font-semibold">
-              <Upload className="w-3 h-3" /> Upload
-              <input type="file" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e.target.files?.[0])} />
-            </label>
-          </div>
+          <DriveAttachmentControl
+            value={photoProofDataUrl}
+            onChange={setPhotoProofDataUrl}
+            categoryPrefix={mode}
+            refNo={docNo}
+            label="Attach Certificate / GA Drawing / TPI PDF (5 TB Google Drive)"
+          />
 
           <div className="flex justify-end gap-2 pt-2 border-t border-[var(--gvpl-border)]">
             <button type="button" onClick={() => setModalOpen(false)} className="px-3.5 py-1.5 rounded-lg border border-[var(--gvpl-border)] font-semibold">

@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Camera, Edit2, Plus, Printer, Trash2 } from 'lucide-react';
+import { AlertTriangle, Edit2, Plus, Printer, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
+import { DriveAttachmentControl, DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
 import { FIRESTORE_COLLECTIONS, type CapaRecord } from '../types/erp';
 import { formatDmy } from '../lib/enterpriseEngines';
-import { compressImageFileToDataUrl } from '../lib/phase3Engines';
 import { printCapa8DWeb } from '../lib/thermalLabelsAndMtcPrint';
 import { Modal } from '../components/UiPrimitives';
 
@@ -175,11 +175,9 @@ export const Capa8DTab: React.FC = () => {
                 </td>
                 <td className="p-2.5 max-w-[220px]">
                   <div className="truncate">{c.rootCause5Why || '-'}</div>
-                  {c.photoProofDataUrl && (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 mt-0.5">
-                      <Camera className="w-3 h-3" /> Photo Attached
-                    </span>
-                  )}
+                  <div className="mt-0.5">
+                    <DriveRowAttachmentChip value={c.photoProofDataUrl} />
+                  </div>
                 </td>
                 <td className="p-2.5 text-center">
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${c.status === 'CLOSED' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}`}>
@@ -256,33 +254,13 @@ export const Capa8DTab: React.FC = () => {
             <div><label className="font-semibold">D5/D6: Corrective Action</label><textarea rows={2} value={correctiveAction} onChange={(e) => setCorrectiveAction(e.target.value)} className="w-full mt-1 p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
             <div><label className="font-semibold">D7: Preventive Action</label><textarea rows={2} value={preventiveAction} onChange={(e) => setPreventiveAction(e.target.value)} className="w-full mt-1 p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
           </div>
-          <div className="flex items-center gap-3 p-2.5 rounded border border-slate-200 dark:border-slate-700">
-            <div className="flex-1">
-              <label className="font-semibold block">Defect / Gauge Photo Evidence Proof (Compressed &lt;120 KB)</label>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (!f) return;
-                  try {
-                    const url = await compressImageFileToDataUrl(f, 520, 0.7);
-                    setPhotoProofDataUrl(url);
-                    notify('Photo evidence attached.', 'success');
-                  } catch (err) {
-                    notify(err instanceof Error ? err.message : 'Photo upload failed.', 'error');
-                  }
-                }}
-                className="text-xs mt-1"
-              />
-            </div>
-            {photoProofDataUrl && (
-              <div className="flex items-center gap-2">
-                <img src={photoProofDataUrl} alt="Defect Proof" className="h-14 w-14 object-cover rounded border" />
-                <button type="button" onClick={() => setPhotoProofDataUrl('')} className="text-rose-600 font-semibold">Clear</button>
-              </div>
-            )}
-          </div>
+          <DriveAttachmentControl
+            value={photoProofDataUrl}
+            onChange={setPhotoProofDataUrl}
+            categoryPrefix="CAPA_8D"
+            refNo={editing?.capaNo || ''}
+            label="Defect / 8D Report / Gauge Proof PDF or Photo (5 TB Drive)"
+          />
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setOpen(false)} className="px-3 py-1.5 rounded border border-slate-300">Cancel</button>
             <button type="button" onClick={() => void handleSave()} className="px-4 py-1.5 rounded bg-rose-600 text-white font-semibold">Save CAPA 8D</button>

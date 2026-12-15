@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { onAuthStateChanged, type Auth, type User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -73,6 +73,9 @@ import { computeAutoDuePmRows, effectiveRecordType } from '../lib/maintenanceHel
 import { computeDueDays } from '../lib/salesHelpers';
 import { computeExpectedItemCounters } from '../lib/itemCountersSync';
 import {
+  clearGoogleDriveToken,
+  connectGoogleDrivePopup,
+  getStoredGoogleDriveToken,
   initFirebaseHandles,
   resolveActiveFirebaseConfig,
   saveStoredFirebaseConfig,
@@ -80,6 +83,7 @@ import {
   signOutFirebase,
   type FirebaseHandles,
   type FirebaseWebConfig,
+  type GoogleDriveTokenSession,
 } from '../lib/firebase';
 import { authenticConfigDefaults, authenticGvplParties, authenticItemMasterDefaults, DEFAULT_COMPANY_INFO } from '../data/gvplCatalogs';
 import {
@@ -117,6 +121,10 @@ interface ErpContextValue {
   // Config & Auth
   firebaseConfig: FirebaseWebConfig | null;
   activeDb: Firestore | null;
+  activeAuth: Auth | null;
+  driveSession: GoogleDriveTokenSession | null;
+  connectGoogleDrive: () => Promise<GoogleDriveTokenSession>;
+  disconnectGoogleDrive: () => void;
   configureFirebase: (cfg: FirebaseWebConfig) => Promise<void>;
   accessStatus: AccessStatus;
   user: User | null;
@@ -620,6 +628,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [firebaseConfig, setFirebaseConfig] = useState<FirebaseWebConfig | null>(() => resolveActiveFirebaseConfig());
   const [handles, setHandles] = useState<FirebaseHandles | null>(null);
   const [user, setUser] = useState<User | null>(null);
+  const [driveSession, setDriveSession] = useState<GoogleDriveTokenSession | null>(() => getStoredGoogleDriveToken());
   const [accessStatus, setAccessStatus] = useState<AccessStatus>(() =>
     resolveActiveFirebaseConfig() ? 'LOADING' : 'CONFIG_REQUIRED'
   );
@@ -1247,7 +1256,29 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     clearListeners();
     await signOutFirebase(handles.auth);
+    setDriveSession(null);
     notify('Signed out of GVPL Nexus ERP.', 'info');
+  };
+
+  const connectGoogleDrive = async (): Promise<GoogleDriveTokenSession> => {
+    if (!handles?.auth) {
+      throw new Error('Firebase authentication is not ready yet.');
+    }
+    const existing = getStoredGoogleDriveToken();
+    if (existing) {
+      setDriveSession(existing);
+      return existing;
+    }
+    const session = await connectGoogleDrivePopup(handles.auth);
+    setDriveSession(session);
+    notify(`Google Drive connected (${session.email || '5 TB Vault Ready'}).`, 'success');
+    return session;
+  };
+
+  const disconnectGoogleDrive = () => {
+    clearGoogleDriveToken();
+    setDriveSession(null);
+    notify('Google Drive disconnected for this browser session.', 'info');
   };
 
   const refreshAccess = async () => {
@@ -3110,6 +3141,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const value: ErpContextValue = {
     firebaseConfig,
     activeDb: handles?.db ?? null,
+    activeAuth: handles?.auth ?? null,
+    driveSession,
+    connectGoogleDrive,
+    disconnectGoogleDrive,
     configureFirebase,
     accessStatus,
     user,

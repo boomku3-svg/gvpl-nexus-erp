@@ -3,9 +3,11 @@ package com.example.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import androidx.activity.result.IntentSenderRequest
 import java.security.MessageDigest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -13,6 +15,10 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.data.GoogleDriveService
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -21,6 +27,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthCredential
 import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -390,8 +397,83 @@ fun signOutFromErp(
                 if (isFirebaseReady(context)) {
                     Firebase.auth.signOut()
                 }
+                GoogleDriveService.clearSession()
                 onSignOutComplete()
             }
         }
     }
 }
+
+const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+
+sealed class DriveAuthAttempt {
+    data class Token(val accessToken: String) : DriveAuthAttempt()
+    data class NeedsResolution(val intentSenderRequest: IntentSenderRequest) : DriveAuthAttempt()
+}
+
+suspend fun requestGoogleDriveAuthorization(context: Context): Result<DriveAuthAttempt> {
+    val activity = context.findActivity()
+        ?: return Result.failure(IllegalStateException("Activity context required to connect Google Drive."))
+
+    // 1. Primary official Android AuthorizationClient flow
+    try {
+        val authRequest = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
+            .build()
+        val authResult = Identity.getAuthorizationClient(activity).authorize(authRequest).await()
+        if (authResult.hasResolution() && authResult.pendingIntent != null) {
+            return Result.success(
+                DriveAuthAttempt.NeedsResolution(
+                    IntentSenderRequest.Builder(authResult.pendingIntent!!.intentSender).build()
+                )
+            )
+        }
+        val token = authResult.accessToken
+        if (!token.isNullOrBlank()) {
+            return Result.success(DriveAuthAttempt.Token(token))
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("DriveAuth", "AuthorizationClient unavailable/failed (${e.message}), trying Firebase OAuth fallback")
+    }
+
+    // 2. Fallback via Firebase OAuthProvider (works even if APK signing key differs)
+    return try {
+        val provider = OAuthProvider.newBuilder("google.com")
+            .setScopes(listOf(DRIVE_FILE_SCOPE))
+            .addCustomParameter("include_granted_scopes", "true")
+            .build()
+        val currentUser = if (isFirebaseReady(context)) Firebase.auth.currentUser else null
+        val authResult = if (currentUser != null) {
+            currentUser.startActivityForReauthenticateWithProvider(activity, provider).await()
+        } else {
+            Firebase.auth.startActivityForSignInWithProvider(activity, provider).await()
+        }
+        val accessToken = (authResult.credential as? OAuthCredential)?.accessToken
+        if (!accessToken.isNullOrBlank()) {
+            Result.success(DriveAuthAttempt.Token(accessToken))
+        } else {
+            Result.failure(IllegalStateException("Google Drive access token was not granted."))
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(IllegalStateException(buildSigningKeyMismatchMessage(context, e.localizedMessage.orEmpty()), e))
+    }
+}
+
+fun extractDriveTokenFromIntent(context: Context, data: Intent?): Result<String> {
+    return try {
+        val authResult = Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data)
+        val token = authResult.accessToken
+        if (!token.isNullOrBlank()) {
+            Result.success(token)
+        } else {
+            Result.failure(IllegalStateException("Google Drive permission was not granted."))
+        }
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+}
+

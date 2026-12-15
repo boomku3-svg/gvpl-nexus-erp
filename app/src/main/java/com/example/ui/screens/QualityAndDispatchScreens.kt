@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -37,13 +34,15 @@ import com.example.data.DispatchRecord
 import com.example.data.EmployeeRecord
 import com.example.data.ErpDestination
 import com.example.data.FinancialYearHelper
+import com.example.data.GoogleDriveService
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
-import com.example.data.Phase3Engines
 import com.example.data.PrcRecord
 import com.example.data.QcRecord
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.DriveAttachmentCardViewer
+import com.example.ui.components.DriveAttachmentPickerField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -201,7 +200,10 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
                                 StatusBadge(label = qc.testMethod, tone = BadgeTone.INFO)
                                 StatusBadge(label = qc.result)
                                 if (qc.photoProofDataUrl.isNotBlank()) {
-                                    StatusBadge(label = "Photo Proof", tone = BadgeTone.SUCCESS)
+                                    StatusBadge(
+                                        label = if (GoogleDriveService.parseDriveAttachment(qc.photoProofDataUrl) != null) "PDF (Drive)" else "Photo Proof",
+                                        tone = BadgeTone.SUCCESS
+                                    )
                                 }
                             }
                             Spacer(Modifier.height(4.dp))
@@ -253,6 +255,13 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
                     if (qc.remarks.isNotBlank()) {
                         KeyValueLine("Remarks", qc.remarks)
                     }
+                    if (qc.photoProofDataUrl.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        DriveAttachmentCardViewer(
+                            value = qc.photoProofDataUrl,
+                            onOpenError = { viewModel.showMessage(it) }
+                        )
+                    }
                 }
             }
         }
@@ -272,6 +281,7 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
             inspectorName = session.member?.displayName ?: "QA Engineer"
         )
         QcFormDialog(
+            viewModel = viewModel,
             initial = base,
             prcs = prcPool,
             employees = employees,
@@ -296,6 +306,7 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
 
 @Composable
 private fun QcFormDialog(
+    viewModel: ErpViewModel,
     initial: QcRecord,
     prcs: List<PrcRecord>,
     employees: List<EmployeeRecord>,
@@ -325,12 +336,6 @@ private fun QcFormDialog(
     var result by remember { mutableStateOf(initial.result) }
     var remarks by remember { mutableStateOf(initial.remarks) }
     var photoProofDataUrl by remember { mutableStateOf(initial.photoProofDataUrl) }
-    val context = LocalContext.current
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 520, 70)?.let { photoProofDataUrl = it }
-        }
-    }
 
     val prcOptions = remember(prcs) {
         prcs.filter { it.prcNo.isNotBlank() }.map { p ->
@@ -469,24 +474,15 @@ private fun QcFormDialog(
             ErpDropdownField("Result", result, listOf("PASS", "HOLD", "FAIL"), { result = it }, modifier = Modifier.weight(0.8f))
         }
         ErpTextField(remarks, { remarks = it }, "Observations / Zero-Leakage Notes", singleLine = false, minLines = 2)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            androidx.compose.material3.OutlinedButton(
-                onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                modifier = Modifier.testTag("qc_photo_proof_btn")
-            ) {
-                Text(if (photoProofDataUrl.isNotBlank()) "Change Gauge/Test Photo" else "Attach Hydro/NDT Photo")
-            }
-            if (photoProofDataUrl.isNotBlank()) {
-                StatusBadge(label = "Photo Attached", tone = BadgeTone.SUCCESS)
-                androidx.compose.material3.TextButton(onClick = { photoProofDataUrl = "" }) {
-                    Text("Remove")
-                }
-            }
-        }
+        DriveAttachmentPickerField(
+            viewModel = viewModel,
+            value = photoProofDataUrl,
+            onValueChange = { photoProofDataUrl = it },
+            categoryPrefix = "QC_HYDRO_NDT",
+            refNo = reportNo,
+            label = "Attach Hydro / NDT Report PDF or Gauge Photo (5 TB Drive)",
+            testTagPrefix = "qc_hydro"
+        )
     }
 }
 
@@ -629,7 +625,10 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
                                 Text(dsp.dispatchNo, style = MonoCodeStyle, color = GvplRoyalBlue)
                                 StatusBadge(label = dsp.status)
                                 if (dsp.photoProofDataUrl.isNotBlank()) {
-                                    StatusBadge(label = "Photo Proof", tone = BadgeTone.SUCCESS)
+                                    StatusBadge(
+                                        label = if (GoogleDriveService.parseDriveAttachment(dsp.photoProofDataUrl) != null) "PDF (Drive)" else "Photo Proof",
+                                        tone = BadgeTone.SUCCESS
+                                    )
                                 }
                             }
                             Spacer(Modifier.height(4.dp))
@@ -676,6 +675,13 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
                     if (dsp.boxDetailsText.isNotBlank()) {
                         KeyValueLine("Box Breakdown", dsp.boxDetailsText)
                     }
+                    if (dsp.photoProofDataUrl.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        DriveAttachmentCardViewer(
+                            value = dsp.photoProofDataUrl,
+                            onOpenError = { viewModel.showMessage(it) }
+                        )
+                    }
                 }
             }
         }
@@ -693,6 +699,7 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
             soNo = defaultPrc?.soNo ?: ""
         )
         DispatchFormDialog(
+            viewModel = viewModel,
             initial = base,
             prcs = prcPool,
             parties = parties,
@@ -721,6 +728,7 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
 
 @Composable
 private fun DispatchFormDialog(
+    viewModel: ErpViewModel,
     initial: DispatchRecord,
     prcs: List<PrcRecord>,
     parties: List<PartyRecord>,
@@ -751,12 +759,6 @@ private fun DispatchFormDialog(
     var status by remember { mutableStateOf(initial.status) }
     var photoProofDataUrl by remember { mutableStateOf(initial.photoProofDataUrl) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
-    val context = LocalContext.current
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 520, 70)?.let { photoProofDataUrl = it }
-        }
-    }
 
     val customerOptions = remember(parties) {
         parties.filter { it.partyType == "CUSTOMER" || it.partyType == "BOTH" || it.partyType.isBlank() }
@@ -901,24 +903,15 @@ private fun DispatchFormDialog(
         }
         ErpTextField(lrNo, { lrNo = it }, "LR / Consignment No.")
         ErpTextField(boxDetails, { boxDetails = it }, "Box-Wise Packing List Details", singleLine = false, minLines = 3)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            androidx.compose.material3.OutlinedButton(
-                onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                modifier = Modifier.testTag("dispatch_photo_proof_btn")
-            ) {
-                Text(if (photoProofDataUrl.isNotBlank()) "Change Crate/LR Photo" else "Attach Crate / LR Photo")
-            }
-            if (photoProofDataUrl.isNotBlank()) {
-                StatusBadge(label = "Photo Attached", tone = BadgeTone.SUCCESS)
-                androidx.compose.material3.TextButton(onClick = { photoProofDataUrl = "" }) {
-                    Text("Remove")
-                }
-            }
-        }
+        DriveAttachmentPickerField(
+            viewModel = viewModel,
+            value = photoProofDataUrl,
+            onValueChange = { photoProofDataUrl = it },
+            categoryPrefix = "DISPATCH_LR",
+            refNo = dispatchNo,
+            label = "Attach Crate / LR / Packing PDF or Photo (5 TB Drive)",
+            testTagPrefix = "dispatch_lr"
+        )
     }
 
     quickTarget?.let { target ->

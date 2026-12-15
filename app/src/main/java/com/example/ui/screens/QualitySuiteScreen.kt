@@ -274,6 +274,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             Capa8DSectionScreen(viewModel)
         } else if (activeSection in listOf(QualitySection.CALIBRATION, QualitySection.TPI_INSPECTION, QualitySection.DOC_VAULT)) {
             QualityCompliancePhase4Section(
+                viewModel = viewModel,
                 mode = activeSection.key,
                 records = qaComplianceRecords,
                 prcs = prcs,

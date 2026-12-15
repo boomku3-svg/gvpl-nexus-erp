@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material3.AlertDialog
@@ -53,8 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CapaRecord
-import com.example.data.Phase3Engines
 import com.example.services.ShareAndLabelService
+import com.example.ui.components.DriveAttachmentCardViewer
+import com.example.ui.components.DriveAttachmentPickerField
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
 import java.text.SimpleDateFormat
@@ -180,9 +176,10 @@ fun Capa8DSectionScreen(viewModel: ErpViewModel) {
                         Text("5-Why Root Cause: ${capa.rootCause5Why}", style = MaterialTheme.typography.bodySmall)
                     }
                     if (capa.photoProofDataUrl.isNotBlank()) {
-                        Surface(color = extras.successBg, shape = RoundedCornerShape(6.dp)) {
-                            Text("Photo Evidence Attached", modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                        }
+                        DriveAttachmentCardViewer(
+                            value = capa.photoProofDataUrl,
+                            onOpenError = { viewModel.showMessage(it) }
+                        )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { ShareAndLabelService.printCapa8DPdf(context, company, capa) }) {
@@ -208,6 +205,7 @@ fun Capa8DSectionScreen(viewModel: ErpViewModel) {
 
     if (showCreate || editing != null) {
         Capa8DFormDialog(
+            viewModel = viewModel,
             initial = editing,
             onDismiss = {
                 showCreate = false
@@ -224,11 +222,11 @@ fun Capa8DSectionScreen(viewModel: ErpViewModel) {
 
 @Composable
 private fun Capa8DFormDialog(
+    viewModel: ErpViewModel,
     initial: CapaRecord?,
     onDismiss: () -> Unit,
     onSave: (CapaRecord) -> Unit
 ) {
-    val context = LocalContext.current
     val today = remember { SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date()) }
     var recordType by remember { mutableStateOf(initial?.recordType ?: "COMPLAINT") }
     var customerName by remember { mutableStateOf(initial?.customerName ?: "") }
@@ -247,12 +245,6 @@ private fun Capa8DFormDialog(
     var ownerName by remember { mutableStateOf(initial?.ownerName ?: "QA Head") }
     var targetDate by remember { mutableStateOf(initial?.targetDate ?: today) }
     var photoDataUrl by remember { mutableStateOf(initial?.photoProofDataUrl ?: "") }
-
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 520, 70)?.let { photoDataUrl = it }
-        }
-    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -296,14 +288,15 @@ private fun Capa8DFormDialog(
                     OutlinedTextField(value = ownerName, onValueChange = { ownerName = it }, label = { Text("CAPA Owner") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = targetDate, onValueChange = { targetDate = it }, label = { Text("Target Date") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
-                OutlinedButton(
-                    onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.PhotoCamera, contentDescription = "Attach Defect Photo Proof", modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (photoDataUrl.isNotBlank()) "Photo Evidence Attached (Tap to Replace)" else "Attach Defect / Gauge Photo Proof")
-                }
+                DriveAttachmentPickerField(
+                    viewModel = viewModel,
+                    value = photoDataUrl,
+                    onValueChange = { photoDataUrl = it },
+                    categoryPrefix = "CAPA_8D",
+                    refNo = initial?.capaNo ?: "",
+                    label = "Defect / 8D Report / Gauge Proof PDF or Photo (5 TB Drive)",
+                    testTagPrefix = "capa_8d"
+                )
             }
         },
         confirmButton = {

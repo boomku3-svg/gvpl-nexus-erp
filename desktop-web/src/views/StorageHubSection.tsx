@@ -7,9 +7,13 @@ import {
   Database,
   Download,
   ExternalLink,
+  FileText,
+  FolderOpen,
   HardDrive,
   RefreshCw,
   ShieldCheck,
+  Trash2,
+  Unplug,
   Upload,
   X,
 } from 'lucide-react';
@@ -17,6 +21,15 @@ import { useErp } from '../context/ErpContext';
 import { StatusBadge } from '../components/UiPrimitives';
 import { ERP_CONSTANTS } from '../types/erp';
 import type { FirebaseWebConfig } from '../lib/firebase';
+import {
+  deleteGvplDriveFile,
+  fetchDriveQuotaAndUser,
+  formatStorageBytes,
+  listGvplDriveFiles,
+  uploadFileToGoogleDrive,
+  type DriveFileItem,
+  type DriveQuotaInfo,
+} from '../lib/googleDrive';
 import {
   buildOfficialFirebaseUrls,
   exportCompleteWorkspaceJson,
@@ -41,6 +54,9 @@ import {
 export const StorageHubSection: React.FC = () => {
   const {
     activeDb,
+    driveSession,
+    connectGoogleDrive,
+    disconnectGoogleDrive,
     firebaseConfig,
     configureFirebase,
     isAdmin,
@@ -53,6 +69,14 @@ export const StorageHubSection: React.FC = () => {
   const [usage, setUsage] = useState<StorageUsageReport | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [showPlansModal, setShowPlansModal] = useState(false);
+
+  const [driveQuota, setDriveQuota] = useState<DriveQuotaInfo | null>(null);
+  const [driveFiles, setDriveFiles] = useState<DriveFileItem[]>([]);
+  const [driveFolderUrl, setDriveFolderUrl] = useState('');
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [driveUploading, setDriveUploading] = useState(false);
+  const [driveCategory, setDriveCategory] = useState('PDF_VAULT');
+  const driveUploadInputRef = useRef<HTMLInputElement | null>(null);
 
   const [backupCfg, setBackupCfg] = useState<FirebaseWebConfig>(() => getSavedBackupFirebaseConfig());
   const [testStatus, setTestStatus] = useState<string>('');
@@ -93,6 +117,77 @@ export const StorageHubSection: React.FC = () => {
       void refreshUsage();
     }
   }, [activeDb]);
+
+  const loadDriveVault = async (token: string) => {
+    setDriveLoading(true);
+    try {
+      const [quotaInfo, listInfo] = await Promise.all([
+        fetchDriveQuotaAndUser(token),
+        listGvplDriveFiles(token),
+      ]);
+      setDriveQuota(quotaInfo);
+      setDriveFolderUrl(listInfo.folderUrl);
+      setDriveFiles(listInfo.files);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to fetch Google Drive quota/files.', 'error');
+    } finally {
+      setDriveLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (driveSession?.accessToken) {
+      void loadDriveVault(driveSession.accessToken);
+    } else {
+      setDriveQuota(null);
+      setDriveFiles([]);
+      setDriveFolderUrl('');
+    }
+  }, [driveSession?.accessToken]);
+
+  const handleConnectDrive = async () => {
+    setDriveLoading(true);
+    try {
+      const session = await connectGoogleDrive();
+      await loadDriveVault(session.accessToken);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Google Drive connection failed.', 'error');
+    } finally {
+      setDriveLoading(false);
+    }
+  };
+
+  const handleDriveVaultUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setDriveUploading(true);
+    try {
+      const session = driveSession?.accessToken ? driveSession : await connectGoogleDrive();
+      const uploaded = await uploadFileToGoogleDrive(session.accessToken, file, {
+        categoryPrefix: driveCategory,
+      });
+      setDriveFiles((prev) => [uploaded, ...prev.filter((f) => f.id !== uploaded.id)]);
+      notify(`Uploaded ${uploaded.name} (${formatStorageBytes(uploaded.sizeBytes)}) to Google Drive.`, 'success');
+      await loadDriveVault(session.accessToken);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Google Drive upload failed.', 'error');
+    } finally {
+      setDriveUploading(false);
+    }
+  };
+
+  const handleDeleteDriveFile = async (file: DriveFileItem) => {
+    if (!driveSession?.accessToken) return;
+    if (!window.confirm(`Delete "${file.name}" from Google Drive GVPL_ERP_PDFs?`)) return;
+    try {
+      await deleteGvplDriveFile(driveSession.accessToken, file.id);
+      setDriveFiles((prev) => prev.filter((f) => f.id !== file.id));
+      notify(`Deleted ${file.name} from Google Drive.`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Delete failed.', 'error');
+    }
+  };
 
   const activeProjectId = firebaseConfig?.projectId || ERP_CONSTANTS.DEFAULT_PROJECT_ID;
   const usageMb = usage ? usage.estimatedBytes / (1024 * 1024) : 0;
@@ -330,6 +425,165 @@ export const StorageHubSection: React.FC = () => {
             </div>
           )}
         </div>
+      </div>
+
+      {/* 1B. Google Drive (5 TB) PDF & Engineering Vault */}
+      <div className="rounded-lg border border-emerald-500/40 bg-[var(--gvpl-card)] p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-[var(--gvpl-text)] flex items-center gap-2">
+              <FolderOpen className="w-4 h-4 text-emerald-600" />
+              Google Drive (5 TB) PDF &amp; Engineering Vault
+            </h3>
+            <p className="text-xs text-[var(--gvpl-text-sec)] mt-0.5">
+              All heavy PDFs (GA Drawings, Vendor MTCs, Purchase Bills, Tax Invoices, NABL Certs, TPI Reports) save directly to your{' '}
+              <span className="font-mono font-semibold">GVPL_ERP_PDFs</span> folder on Google Drive. Firestore stores only lightweight links so 1 GB stays free.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge label={driveSession ? 'DRIVE CONNECTED' : 'NOT CONNECTED'} />
+            {driveSession ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void loadDriveVault(driveSession.accessToken)}
+                  disabled={driveLoading}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text)] hover:border-emerald-500"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${driveLoading ? 'animate-spin' : ''}`} />
+                  Refresh Drive
+                </button>
+                {driveFolderUrl && (
+                  <button
+                    type="button"
+                    onClick={() => openValidatedHttpsUrl(driveFolderUrl)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-emerald-500/50 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Open Folder
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={disconnectGoogleDrive}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text-sec)] hover:text-rose-600"
+                >
+                  <Unplug className="w-3.5 h-3.5" />
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleConnectDrive()}
+                disabled={driveLoading}
+                data-testid="storage_connect_drive_btn"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-60"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                {driveLoading ? 'Connecting...' : 'Connect Google Drive (5 TB)'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {driveQuota && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="p-3 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--gvpl-text-meta)]">Drive Account</div>
+              <div className="font-semibold text-[var(--gvpl-text)] mt-1 truncate">{driveQuota.email || driveQuota.displayName}</div>
+              <div className="text-[11px] text-emerald-600 mt-0.5 font-semibold">Folder: GVPL_ERP_PDFs</div>
+            </div>
+            <div className="p-3 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--gvpl-text-meta)]">Live Drive Storage Plan</div>
+              <div className="font-mono font-bold text-[var(--gvpl-text)] mt-1">
+                {formatStorageBytes(driveQuota.usageBytes)} / {driveQuota.limitBytes > 0 ? formatStorageBytes(driveQuota.limitBytes) : 'Unlimited'}
+              </div>
+              <div className="text-[11px] text-[var(--gvpl-text-sec)] mt-0.5">
+                {driveQuota.limitBytes > 0
+                  ? `${((driveQuota.usageBytes / driveQuota.limitBytes) * 100).toFixed(2)}% used • In Drive: ${formatStorageBytes(driveQuota.usageInDriveBytes)}`
+                  : 'Google Workspace / Unlimited Quota'}
+              </div>
+            </div>
+            <div className="p-3 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--gvpl-text-meta)]">ERP PDFs Saved</div>
+              <div className="font-mono font-bold text-[var(--gvpl-text)] mt-1">{driveFiles.length} files</div>
+              <div className="text-[11px] text-[var(--gvpl-text-sec)] mt-0.5">
+                0 MB used in 1 GB Firestore for PDF files
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 p-3 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] text-xs">
+          <select
+            value={driveCategory}
+            onChange={(e) => setDriveCategory(e.target.value)}
+            className="px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] font-semibold"
+          >
+            <option value="PDF_VAULT">General ERP PDF</option>
+            <option value="GA_DRAWING">GA Drawing / WPS</option>
+            <option value="VENDOR_MTC">Vendor MTC / Lab Report</option>
+            <option value="PURCHASE_BILL">Purchase Bill / PO PDF</option>
+            <option value="SALES_INVOICE">Sales Invoice / Challan</option>
+            <option value="CALIBRATION_TPI">NABL Cal / TPI Certificate</option>
+          </select>
+          <button
+            type="button"
+            disabled={driveUploading}
+            onClick={() => driveUploadInputRef.current?.click()}
+            data-testid="storage_drive_upload_pdf_btn"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white font-semibold hover:opacity-95 disabled:opacity-50"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            {driveUploading ? 'Uploading to 5 TB Drive...' : 'Upload PDF / Image to Google Drive'}
+          </button>
+          <input
+            ref={driveUploadInputRef}
+            type="file"
+            accept="application/pdf,image/*,.pdf"
+            className="hidden"
+            onChange={(e) => void handleDriveVaultUpload(e)}
+          />
+          <span className="text-[11px] text-[var(--gvpl-text-sec)]">
+            Supports large PDFs (10 MB - 500 MB+) directly to your 5 TB Drive.
+          </span>
+        </div>
+
+        {driveFiles.length > 0 && (
+          <div className="rounded-md border border-[var(--gvpl-border)] divide-y divide-[var(--gvpl-border)] max-h-60 overflow-y-auto">
+            {driveFiles.map((file) => (
+              <div key={file.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-[var(--gvpl-bg)]/60">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileText className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[var(--gvpl-text)] truncate">{file.name}</div>
+                    <div className="text-[10px] font-mono text-[var(--gvpl-text-sec)]">
+                      {formatStorageBytes(file.sizeBytes)} • {file.mimeType}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openValidatedHttpsUrl(file.webViewLink)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--gvpl-border)] font-semibold text-[var(--gvpl-accent)] hover:border-[var(--gvpl-accent)]"
+                  >
+                    <ExternalLink className="w-3 h-3" /> Open
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteDriveFile(file)}
+                    className="p-1.5 rounded text-rose-600 hover:bg-rose-500/10"
+                    title="Delete from Google Drive"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* 2. Custom Firebase Storage API, Auto Data Transfer & Failover Switch */}

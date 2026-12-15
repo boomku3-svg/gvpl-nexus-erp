@@ -102,13 +102,87 @@ export async function initFirebaseHandles(config: FirebaseWebConfig): Promise<Fi
   return activeHandles;
 }
 
+const DRIVE_TOKEN_KEY = 'gvpl_gdrive_token_v1';
+export const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+
+export interface GoogleDriveTokenSession {
+  accessToken: string;
+  expiresAt: number;
+  email: string;
+}
+
+export function getStoredGoogleDriveToken(): GoogleDriveTokenSession | null {
+  try {
+    const raw = sessionStorage.getItem(DRIVE_TOKEN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GoogleDriveTokenSession>;
+    if (!parsed.accessToken || typeof parsed.expiresAt !== 'number') return null;
+    if (Date.now() >= parsed.expiresAt - 30_000) {
+      sessionStorage.removeItem(DRIVE_TOKEN_KEY);
+      return null;
+    }
+    return {
+      accessToken: parsed.accessToken,
+      expiresAt: parsed.expiresAt,
+      email: parsed.email || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveGoogleDriveToken(accessToken: string, email: string, expiresInSec = 3300): GoogleDriveTokenSession {
+  const session: GoogleDriveTokenSession = {
+    accessToken,
+    expiresAt: Date.now() + expiresInSec * 1000,
+    email,
+  };
+  try {
+    sessionStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify(session));
+  } catch {
+    // ignore storage quota issues
+  }
+  return session;
+}
+
+export function clearGoogleDriveToken(): void {
+  try {
+    sessionStorage.removeItem(DRIVE_TOKEN_KEY);
+    sessionStorage.removeItem('gvpl_gdrive_folder_id_v1');
+  } catch {
+    // ignore
+  }
+}
+
 export async function signInWithGooglePopup(auth: Auth): Promise<User> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   const result = await signInWithPopup(auth, provider);
+  const cred = GoogleAuthProvider.credentialFromResult(result);
+  if (cred?.accessToken) {
+    saveGoogleDriveToken(cred.accessToken, result.user.email || '');
+  }
   return result.user;
 }
 
+export async function connectGoogleDrivePopup(auth: Auth): Promise<GoogleDriveTokenSession> {
+  const provider = new GoogleAuthProvider();
+  provider.addScope(GOOGLE_DRIVE_FILE_SCOPE);
+  provider.setCustomParameters({
+    prompt: 'consent select_account',
+    include_granted_scopes: 'true',
+  });
+  const result = await signInWithPopup(auth, provider);
+  const cred = GoogleAuthProvider.credentialFromResult(result);
+  const accessToken = cred?.accessToken;
+  if (!accessToken) {
+    throw new Error('Google Drive access token was not returned. Please allow Drive access in the Google popup.');
+  }
+  return saveGoogleDriveToken(accessToken, result.user.email || '');
+}
+
 export async function signOutFirebase(auth: Auth): Promise<void> {
+  clearGoogleDriveToken();
   await signOut(auth);
 }
+
