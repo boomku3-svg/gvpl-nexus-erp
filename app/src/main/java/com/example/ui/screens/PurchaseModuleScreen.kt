@@ -128,9 +128,12 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         )
     }
 
-    val indents = remember(docs) { docs.filter { it.docType == "INDENT" } }
-    val rfqs = remember(docs) { docs.filter { it.docType == "RFQ" } }
-    val pos = remember(docs) { docs.filter { it.docType == "PO" } }
+    val effectiveDocs = remember(docs, allDocs) {
+        if (allDocs.isNotEmpty()) allDocs else docs
+    }
+    val indents = remember(effectiveDocs) { effectiveDocs.filter { it.docType == "INDENT" } }
+    val rfqs = remember(effectiveDocs) { effectiveDocs.filter { it.docType == "RFQ" } }
+    val pos = remember(effectiveDocs) { effectiveDocs.filter { it.docType == "PO" } }
 
     val filteredIndents = remember(indents, indentStatusTab, searchQuery) {
         indents.filter { d ->
