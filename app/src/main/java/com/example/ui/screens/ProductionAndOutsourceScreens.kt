@@ -659,7 +659,10 @@ fun ProductionScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(filteredStages.chunked(2)) { pair ->
+                    items(
+                        items = filteredStages.chunked(2),
+                        key = { pair -> pair.joinToString("|") { it.stageName } }
+                    ) { pair ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             pair.forEach { card ->
                                 Surface(

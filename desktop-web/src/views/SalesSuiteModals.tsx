@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Download,
@@ -20,6 +20,12 @@ import {
 } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
+import {
+  clearLocalDraft,
+  DraftRestoredBanner,
+  loadLocalDraft,
+  useDraftAutoSave,
+} from '../lib/formDrafts';
 import {
   DEFAULT_GVPL_QUOTATION_TERMS,
   GST_RATE_OPTIONS,
@@ -95,8 +101,16 @@ export const SalesLineItemDrawer: React.FC<{
     return [...fg, ...rest];
   }, [items]);
 
+  const initSessionRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    const sk = `${mode}:${initial?.itemId || initial?.itemName || 'new'}`;
+    if (initSessionRef.current === sk) return;
+    initSessionRef.current = sk;
     setError(null);
     if (initial) {
       setItemId(initial.itemId);
@@ -139,7 +153,7 @@ export const SalesLineItemDrawer: React.FC<{
       setDeliveryDate(todayIsoDate());
       setRemark('');
     }
-  }, [open, initial]);
+  }, [open, initial, mode]);
 
   if (!open) return null;
 
@@ -215,7 +229,7 @@ export const SalesLineItemDrawer: React.FC<{
 
   return (
     <>
-      <div className="fixed inset-0 z-[65] flex justify-end bg-slate-950/50 backdrop-blur-[1px]">
+      <div className="fixed inset-0 z-[65] flex justify-end bg-slate-950/55">
         <div className="w-full max-w-lg h-full bg-[var(--gvpl-card)] border-l border-[var(--gvpl-border)] shadow-2xl flex flex-col">
           <div className="flex items-center justify-between px-5 py-3.5 bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)]">
             <div>
@@ -414,71 +428,195 @@ export const SalesDocumentModal: React.FC<{
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [creditOverride, setCreditOverride] = useState(false);
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const sessionKey = `sales_doc:${mode}:${initial?.id || 'new'}`;
 
   const customers = useMemo(
     () => parties.filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD' || p.partyType === 'BOTH'),
     [parties]
   );
 
+  const buildCleanSalesDocValues = useCallback(() => {
+    if (initial) {
+      const parsedMeta = parseSalesOrderMeta(initial.termsAndConditions);
+      return {
+        docNo: initial.docNo || defaultDocNo,
+        docDate: initial.docDate || todayIsoDate(),
+        customerId: initial.sourceDocId || '',
+        customerName: initial.customerName || '',
+        customerGstin: initial.customerGstin || '',
+        currency: initial.currency || 'INR',
+        gstType: (initial.gstType || 'LOCAL') as 'LOCAL' | 'INTERSTATE' | 'WITHOUT_GST',
+        revisionNo: initial.revNo || '00',
+        refDocNo: initial.sourceDocNo || '',
+        customerPoNo: initial.refNo || '',
+        customerPoDate: initial.refDate || '',
+        deliveryDate: initial.deliveryDate || todayIsoDate(),
+        salesExecutive: initial.createdByName || currentMember?.displayName || '',
+        feasibleStatus: (initial.feasibleStatus || 'PENDING') as 'PENDING' | 'FEASIBLE' | 'NOT_FEASIBLE',
+        status: (initial.status || 'PENDING') as SalesDocRecord['status'],
+        freightAmount: String(initial.freightAmount || 0),
+        packingAmount: String(initial.packingAmount || 0),
+        orderMode: parsedMeta.orderMode,
+        specialReqs: parsedMeta.specialRequirements,
+        customSpecNote: parsedMeta.customSpecNote,
+        clientSuppliedItems: parsedMeta.clientSuppliedItems,
+        termsText: stripSalesOrderMeta(initial.termsAndConditions) || DEFAULT_GVPL_QUOTATION_TERMS,
+        remark: initial.remark || '',
+        lines: parseSalesLines(initial.itemsJson),
+      };
+    }
+    return {
+      docNo: defaultDocNo,
+      docDate: todayIsoDate(),
+      customerId: '',
+      customerName: '',
+      customerGstin: '',
+      currency: 'INR',
+      gstType: 'LOCAL' as 'LOCAL' | 'INTERSTATE' | 'WITHOUT_GST',
+      revisionNo: '00',
+      refDocNo: '',
+      customerPoNo: '',
+      customerPoDate: '',
+      deliveryDate: todayIsoDate(),
+      salesExecutive: currentMember?.displayName || '',
+      feasibleStatus: 'PENDING' as 'PENDING' | 'FEASIBLE' | 'NOT_FEASIBLE',
+      status: 'PENDING' as SalesDocRecord['status'],
+      freightAmount: '0',
+      packingAmount: '0',
+      orderMode: 'STANDARD' as SalesOrderMode,
+      specialReqs: [] as string[],
+      customSpecNote: '',
+      clientSuppliedItems: '',
+      termsText: mode === 'QUOTATION' ? DEFAULT_GVPL_QUOTATION_TERMS : '',
+      remark: '',
+      lines: [] as SalesLineItem[],
+    };
+  }, [initial, defaultDocNo, mode, currentMember]);
+
+  const applySalesDocValues = useCallback((v: ReturnType<typeof buildCleanSalesDocValues>) => {
+    setDocNo(v.docNo);
+    setDocDate(v.docDate);
+    setCustomerId(v.customerId);
+    setCustomerName(v.customerName);
+    setCustomerGstin(v.customerGstin);
+    setCurrency(v.currency);
+    setGstType(v.gstType);
+    setRevisionNo(v.revisionNo);
+    setRefDocNo(v.refDocNo);
+    setCustomerPoNo(v.customerPoNo);
+    setCustomerPoDate(v.customerPoDate);
+    setDeliveryDate(v.deliveryDate);
+    setSalesExecutive(v.salesExecutive);
+    setFeasibleStatus(v.feasibleStatus);
+    setStatus(v.status);
+    setFreightAmount(v.freightAmount);
+    setPackingAmount(v.packingAmount);
+    setOrderMode(v.orderMode);
+    setSpecialReqs(v.specialReqs);
+    setCustomSpecNote(v.customSpecNote);
+    setClientSuppliedItems(v.clientSuppliedItems);
+    setTermsText(v.termsText);
+    setRemark(v.remark);
+    setLines(v.lines);
+  }, []);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === sessionKey) return;
+    initSessionRef.current = sessionKey;
     setError(null);
     setSaving(false);
     setShowTerms(false);
     setShowImportQuo(false);
-    if (initial) {
-      setDocNo(initial.docNo || defaultDocNo);
-      setDocDate(initial.docDate || todayIsoDate());
-      setCustomerId(initial.sourceDocId || '');
-      setCustomerName(initial.customerName || '');
-      setCustomerGstin(initial.customerGstin || '');
-      setCurrency(initial.currency || 'INR');
-      setGstType(initial.gstType || 'LOCAL');
-      setRevisionNo(initial.revNo || '00');
-      setRefDocNo(initial.sourceDocNo || '');
-      setCustomerPoNo(initial.refNo || '');
-      setCustomerPoDate(initial.refDate || '');
-      setDeliveryDate(initial.deliveryDate || todayIsoDate());
-      setSalesExecutive(initial.createdByName || currentMember?.displayName || '');
-      setFeasibleStatus(initial.feasibleStatus || 'PENDING');
-      setStatus(initial.status || 'PENDING');
-      setFreightAmount(String(initial.freightAmount || 0));
-      setPackingAmount(String(initial.packingAmount || 0));
-      const parsedMeta = parseSalesOrderMeta(initial.termsAndConditions);
-      setOrderMode(parsedMeta.orderMode);
-      setSpecialReqs(parsedMeta.specialRequirements);
-      setCustomSpecNote(parsedMeta.customSpecNote);
-      setClientSuppliedItems(parsedMeta.clientSuppliedItems);
-      setTermsText(stripSalesOrderMeta(initial.termsAndConditions) || DEFAULT_GVPL_QUOTATION_TERMS);
-      setRemark(initial.remark || '');
-      setLines(parseSalesLines(initial.itemsJson));
+    setCreditOverride(false);
+    const clean = buildCleanSalesDocValues();
+    baselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(sessionKey);
+    if (saved) {
+      applySalesDocValues({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
     } else {
-      setDocNo(defaultDocNo);
-      setDocDate(todayIsoDate());
-      setCustomerId('');
-      setCustomerName('');
-      setCustomerGstin('');
-      setCurrency('INR');
-      setGstType('LOCAL');
-      setRevisionNo('00');
-      setRefDocNo('');
-      setCustomerPoNo('');
-      setCustomerPoDate('');
-      setDeliveryDate(todayIsoDate());
-      setSalesExecutive(currentMember?.displayName || '');
-      setFeasibleStatus('PENDING');
-      setStatus('PENDING');
-      setFreightAmount('0');
-      setPackingAmount('0');
-      setOrderMode('STANDARD');
-      setSpecialReqs([]);
-      setCustomSpecNote('');
-      setClientSuppliedItems('');
-      setTermsText(mode === 'QUOTATION' ? DEFAULT_GVPL_QUOTATION_TERMS : '');
-      setRemark('');
-      setLines([]);
+      applySalesDocValues(clean);
+      setDraftRestoredAt(null);
     }
-  }, [open, initial, defaultDocNo, mode, currentMember]);
+  }, [open, sessionKey, buildCleanSalesDocValues, applySalesDocValues]);
+
+  const draftSnapshot = useMemo(
+    () => ({
+      docNo,
+      docDate,
+      customerId,
+      customerName,
+      customerGstin,
+      currency,
+      gstType,
+      revisionNo,
+      refDocNo,
+      customerPoNo,
+      customerPoDate,
+      deliveryDate,
+      salesExecutive,
+      feasibleStatus,
+      status,
+      freightAmount,
+      packingAmount,
+      orderMode,
+      specialReqs,
+      customSpecNote,
+      clientSuppliedItems,
+      termsText,
+      remark,
+      lines,
+    }),
+    [
+      docNo,
+      docDate,
+      customerId,
+      customerName,
+      customerGstin,
+      currency,
+      gstType,
+      revisionNo,
+      refDocNo,
+      customerPoNo,
+      customerPoDate,
+      deliveryDate,
+      salesExecutive,
+      feasibleStatus,
+      status,
+      freightAmount,
+      packingAmount,
+      orderMode,
+      specialReqs,
+      customSpecNote,
+      clientSuppliedItems,
+      termsText,
+      remark,
+      lines,
+    ]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: sessionKey,
+    sessionKey,
+    snapshot: draftSnapshot,
+    baselineRef,
+  });
+
+  const handleDiscardDraft = () => {
+    clearLocalDraft(sessionKey);
+    const clean = buildCleanSalesDocValues();
+    baselineRef.current = JSON.stringify(clean);
+    applySalesDocValues(clean);
+    setDraftRestoredAt(null);
+  };
 
   const taxSummary = useMemo(
     () => calculateSalesTaxSummary(lines, Number(freightAmount) || 0, Number(packingAmount) || 0, gstType),
@@ -619,6 +757,7 @@ export const SalesDocumentModal: React.FC<{
         },
         initial?.id || null
       );
+      clearLocalDraft(sessionKey);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save sales document.');
@@ -674,6 +813,7 @@ export const SalesDocumentModal: React.FC<{
         }
       >
         <div className="space-y-4">
+          <DraftRestoredBanner restoredAt={draftRestoredAt} onDiscard={handleDiscardDraft} />
           <InlineFormError message={error} />
 
           {mode === 'SALES_ORDER' && approvedQuotations.length > 0 && (
@@ -1367,6 +1507,10 @@ export const SalesPackingModal: React.FC<{
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const packingSessionKey = `sales_packing:${initial?.id || 'new'}`;
 
   const fgItems = useMemo(
     () => items.filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH'),
@@ -1374,42 +1518,123 @@ export const SalesPackingModal: React.FC<{
   );
   const packingMaterials = useMemo(() => items.filter((i) => i.itemType === 'PACKING_MATERIAL'), [items]);
 
+  const buildCleanPackingValues = useCallback(() => {
+    if (initial) {
+      return {
+        dispatchNo: initial.dispatchNo || defaultNo,
+        dispatchDate: initial.dispatchDate || todayIsoDate(),
+        soNo: initial.soNo || '',
+        customerName: initial.customerName || '',
+        productName: initial.productName || '',
+        packingStandard: initial.packingStandard || 'Export Wooden Box',
+        packingMaterial: initial.packingMaterial || '',
+        qtyPerBox: String(initial.qtyPerBox || 10),
+        boxCount: String(initial.boxCount || 1),
+        netWeightKg: String(initial.netWeightKg || 0),
+        grossWeightKg: String(initial.grossWeightKg || 0),
+        status: (initial.status || 'PACKED') as DispatchRecord['status'],
+        batches: parsePackingBatches(initial.batchDetailsJson),
+        remark: initial.remark || '',
+      };
+    }
+    return {
+      dispatchNo: defaultNo,
+      dispatchDate: todayIsoDate(),
+      soNo: '',
+      customerName: '',
+      productName: '',
+      packingStandard: 'Export Wooden Box',
+      packingMaterial: '',
+      qtyPerBox: '10',
+      boxCount: '1',
+      netWeightKg: '0',
+      grossWeightKg: '0',
+      status: 'PACKED' as DispatchRecord['status'],
+      batches: [] as PackingBatchRow[],
+      remark: '',
+    };
+  }, [initial, defaultNo]);
+
+  const applyPackingValues = useCallback((v: ReturnType<typeof buildCleanPackingValues>) => {
+    setDispatchNo(v.dispatchNo);
+    setDispatchDate(v.dispatchDate);
+    setSoNo(v.soNo);
+    setCustomerName(v.customerName);
+    setProductName(v.productName);
+    setPackingStandard(v.packingStandard);
+    setPackingMaterial(v.packingMaterial);
+    setQtyPerBox(v.qtyPerBox);
+    setBoxCount(v.boxCount);
+    setNetWeightKg(v.netWeightKg);
+    setGrossWeightKg(v.grossWeightKg);
+    setStatus(v.status);
+    setBatches(v.batches);
+    setRemark(v.remark);
+  }, []);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === packingSessionKey) return;
+    initSessionRef.current = packingSessionKey;
     setError(null);
     setSaving(false);
-    if (initial) {
-      setDispatchNo(initial.dispatchNo || defaultNo);
-      setDispatchDate(initial.dispatchDate || todayIsoDate());
-      setSoNo(initial.soNo || '');
-      setCustomerName(initial.customerName || '');
-      setProductName(initial.productName || '');
-      setPackingStandard(initial.packingStandard || 'Export Wooden Box');
-      setPackingMaterial(initial.packingMaterial || '');
-      setQtyPerBox(String(initial.qtyPerBox || 10));
-      setBoxCount(String(initial.boxCount || 1));
-      setNetWeightKg(String(initial.netWeightKg || 0));
-      setGrossWeightKg(String(initial.grossWeightKg || 0));
-      setStatus(initial.status || 'PACKED');
-      setBatches(parsePackingBatches(initial.batchDetailsJson));
-      setRemark(initial.remark || '');
+    const clean = buildCleanPackingValues();
+    baselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(packingSessionKey);
+    if (saved) {
+      applyPackingValues({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
     } else {
-      setDispatchNo(defaultNo);
-      setDispatchDate(todayIsoDate());
-      setSoNo('');
-      setCustomerName('');
-      setProductName('');
-      setPackingStandard('Export Wooden Box');
-      setPackingMaterial('');
-      setQtyPerBox('10');
-      setBoxCount('1');
-      setNetWeightKg('0');
-      setGrossWeightKg('0');
-      setStatus('PACKED');
-      setBatches([]);
-      setRemark('');
+      applyPackingValues(clean);
+      setDraftRestoredAt(null);
     }
-  }, [open, initial, defaultNo]);
+  }, [open, packingSessionKey, buildCleanPackingValues, applyPackingValues]);
+
+  const packingDraftSnapshot = useMemo(
+    () => ({
+      dispatchNo,
+      dispatchDate,
+      soNo,
+      customerName,
+      productName,
+      packingStandard,
+      packingMaterial,
+      qtyPerBox,
+      boxCount,
+      netWeightKg,
+      grossWeightKg,
+      status,
+      batches,
+      remark,
+    }),
+    [
+      dispatchNo,
+      dispatchDate,
+      soNo,
+      customerName,
+      productName,
+      packingStandard,
+      packingMaterial,
+      qtyPerBox,
+      boxCount,
+      netWeightKg,
+      grossWeightKg,
+      status,
+      batches,
+      remark,
+    ]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: packingSessionKey,
+    sessionKey: packingSessionKey,
+    snapshot: packingDraftSnapshot,
+    baselineRef,
+  });
 
   if (!open) return null;
 
@@ -1484,6 +1709,7 @@ export const SalesPackingModal: React.FC<{
         },
         initial?.id || null
       );
+      clearLocalDraft(packingSessionKey);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save packing entry.');
@@ -1510,6 +1736,16 @@ export const SalesPackingModal: React.FC<{
         }
       >
         <div className="space-y-4">
+          <DraftRestoredBanner
+            restoredAt={draftRestoredAt}
+            onDiscard={() => {
+              clearLocalDraft(packingSessionKey);
+              const clean = buildCleanPackingValues();
+              baselineRef.current = JSON.stringify(clean);
+              applyPackingValues(clean);
+              setDraftRestoredAt(null);
+            }}
+          />
           <InlineFormError message={error} />
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -1707,6 +1943,10 @@ export const DeliveryChallanModal: React.FC<{
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [creditOverride, setCreditOverride] = useState(false);
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const challanSessionKey = `delivery_challan:${initial?.id || 'new'}`;
 
   const customers = useMemo(
     () => parties.filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD' || p.partyType === 'BOTH'),
@@ -1717,51 +1957,152 @@ export const DeliveryChallanModal: React.FC<{
     [configMasters]
   );
 
+  const buildCleanChallanValues = useCallback(() => {
+    if (initial) {
+      return {
+        dispatchNo: initial.dispatchNo || defaultNo,
+        dispatchDate: initial.dispatchDate || todayIsoDate(),
+        soNo: initial.soNo || '',
+        customerName: initial.customerName || '',
+        customerGstin: initial.customerGstin || '',
+        poNo: initial.poNo || '',
+        poDate: initial.poDate || '',
+        transportName: initial.transportName || '',
+        vehicleNo: initial.vehicleNo || '',
+        lrNo: initial.lrNo || '',
+        shipTo: initial.shipTo || '',
+        boxCount: String(initial.boxCount || 1),
+        netWeightKg: String(initial.netWeightKg || 0),
+        grossWeightKg: String(initial.grossWeightKg || 0),
+        status: (initial.status || 'DISPATCHED') as DispatchRecord['status'],
+        lines: parseSalesLines(initial.itemsJson),
+        batches: parseChallanBatches(initial.batchDetailsJson),
+        remark: initial.remark || '',
+      };
+    }
+    return {
+      dispatchNo: defaultNo,
+      dispatchDate: todayIsoDate(),
+      soNo: '',
+      customerName: '',
+      customerGstin: '',
+      poNo: '',
+      poDate: '',
+      transportName: '',
+      vehicleNo: '',
+      lrNo: '',
+      shipTo: '',
+      boxCount: '1',
+      netWeightKg: '0',
+      grossWeightKg: '0',
+      status: 'DISPATCHED' as DispatchRecord['status'],
+      lines: [] as SalesLineItem[],
+      batches: [] as ChallanBatchRow[],
+      remark: '',
+    };
+  }, [initial, defaultNo]);
+
+  const applyChallanValues = useCallback((v: ReturnType<typeof buildCleanChallanValues>) => {
+    setDispatchNo(v.dispatchNo);
+    setDispatchDate(v.dispatchDate);
+    setSoNo(v.soNo);
+    setCustomerName(v.customerName);
+    setCustomerGstin(v.customerGstin);
+    setPoNo(v.poNo);
+    setPoDate(v.poDate);
+    setTransportName(v.transportName);
+    setVehicleNo(v.vehicleNo);
+    setLrNo(v.lrNo);
+    setShipTo(v.shipTo);
+    setBoxCount(v.boxCount);
+    setNetWeightKg(v.netWeightKg);
+    setGrossWeightKg(v.grossWeightKg);
+    setStatus(v.status);
+    setLines(v.lines);
+    setBatches(v.batches);
+    setRemark(v.remark);
+  }, []);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === challanSessionKey) return;
+    initSessionRef.current = challanSessionKey;
     setError(null);
     setSaving(false);
     setShowImportSo(false);
-    if (initial) {
-      setDispatchNo(initial.dispatchNo || defaultNo);
-      setDispatchDate(initial.dispatchDate || todayIsoDate());
-      setSoNo(initial.soNo || '');
-      setCustomerName(initial.customerName || '');
-      setCustomerGstin(initial.customerGstin || '');
-      setPoNo(initial.poNo || '');
-      setPoDate(initial.poDate || '');
-      setTransportName(initial.transportName || '');
-      setVehicleNo(initial.vehicleNo || '');
-      setLrNo(initial.lrNo || '');
-      setShipTo(initial.shipTo || '');
-      setBoxCount(String(initial.boxCount || 1));
-      setNetWeightKg(String(initial.netWeightKg || 0));
-      setGrossWeightKg(String(initial.grossWeightKg || 0));
-      setStatus(initial.status || 'DISPATCHED');
-      setLines(parseSalesLines(initial.itemsJson));
-      setBatches(parseChallanBatches(initial.batchDetailsJson));
-      setRemark(initial.remark || '');
+    setCreditOverride(false);
+    const clean = buildCleanChallanValues();
+    baselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(challanSessionKey);
+    if (saved) {
+      applyChallanValues({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
     } else {
-      setDispatchNo(defaultNo);
-      setDispatchDate(todayIsoDate());
-      setSoNo('');
-      setCustomerName('');
-      setCustomerGstin('');
-      setPoNo('');
-      setPoDate('');
-      setTransportName('');
-      setVehicleNo('');
-      setLrNo('');
-      setShipTo('');
-      setBoxCount('1');
-      setNetWeightKg('0');
-      setGrossWeightKg('0');
-      setStatus('DISPATCHED');
-      setLines([]);
-      setBatches([]);
-      setRemark('');
+      applyChallanValues(clean);
+      setDraftRestoredAt(null);
     }
-  }, [open, initial, defaultNo]);
+  }, [open, challanSessionKey, buildCleanChallanValues, applyChallanValues]);
+
+  const challanDraftSnapshot = useMemo(
+    () => ({
+      dispatchNo,
+      dispatchDate,
+      soNo,
+      customerName,
+      customerGstin,
+      poNo,
+      poDate,
+      transportName,
+      vehicleNo,
+      lrNo,
+      shipTo,
+      boxCount,
+      netWeightKg,
+      grossWeightKg,
+      status,
+      lines,
+      batches,
+      remark,
+    }),
+    [
+      dispatchNo,
+      dispatchDate,
+      soNo,
+      customerName,
+      customerGstin,
+      poNo,
+      poDate,
+      transportName,
+      vehicleNo,
+      lrNo,
+      shipTo,
+      boxCount,
+      netWeightKg,
+      grossWeightKg,
+      status,
+      lines,
+      batches,
+      remark,
+    ]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: challanSessionKey,
+    sessionKey: challanSessionKey,
+    snapshot: challanDraftSnapshot,
+    baselineRef,
+  });
+
+  const totalQty = lines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
+  const estimatedDcValue = lines.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.price) || 0), 0);
+  const dcCreditStatus = useMemo(() => {
+    if (!open || !customerName.trim()) return null;
+    return evaluatePartyCreditStatus(customerName, parties, financeVouchers, estimatedDcValue);
+  }, [open, customerName, parties, financeVouchers, estimatedDcValue]);
 
   if (!open) return null;
 
@@ -1794,13 +2135,6 @@ export const DeliveryChallanModal: React.FC<{
     );
     setShowImportSo(false);
   };
-
-  const totalQty = lines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
-  const estimatedDcValue = lines.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.price) || 0), 0);
-  const dcCreditStatus = useMemo(() => {
-    if (!customerName.trim()) return null;
-    return evaluatePartyCreditStatus(customerName, parties, financeVouchers, estimatedDcValue);
-  }, [customerName, parties, financeVouchers, estimatedDcValue]);
 
   const handleSubmit = async () => {
     if (saving) return;
@@ -1857,6 +2191,7 @@ export const DeliveryChallanModal: React.FC<{
         initial?.id || null,
         true
       );
+      clearLocalDraft(challanSessionKey);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save Delivery Challan.');
@@ -1883,6 +2218,16 @@ export const DeliveryChallanModal: React.FC<{
         }
       >
         <div className="space-y-4">
+          <DraftRestoredBanner
+            restoredAt={draftRestoredAt}
+            onDiscard={() => {
+              clearLocalDraft(challanSessionKey);
+              const clean = buildCleanChallanValues();
+              baselineRef.current = JSON.stringify(clean);
+              applyChallanValues(clean);
+              setDraftRestoredAt(null);
+            }}
+          />
           <InlineFormError message={error} />
 
           {salesOrders.length > 0 && (

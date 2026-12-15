@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, QrCode, RotateCcw, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField } from '../components/UiPrimitives';
@@ -16,6 +16,12 @@ import {
 } from '../data/storeCatalog';
 import { FIRESTORE_COLLECTIONS, type PrcRecord, type PurchaseDocRecord, type StoreTxnRecord } from '../types/erp';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
+import {
+  clearLocalDraft,
+  DraftRestoredBanner,
+  loadLocalDraft,
+  useDraftAutoSave,
+} from '../lib/formDrafts';
 
 // ---------------- 1. GRN (GATE INWARD) MODAL — DIRECT OR FROM PENDING PO ----------------
 export const StoreGrnFormModal: React.FC<{
@@ -60,6 +66,10 @@ export const StoreGrnFormModal: React.FC<{
   const [lnQty, setLnQty] = useState('1');
   const [lnPrice, setLnPrice] = useState('0');
   const [lnRemark, setLnRemark] = useState('');
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const grnSessionKey = `store_grn:${editing?.id || fromPo?.id || 'new'}`;
 
   const storeLocations = useMemo(() => {
     const locs = allStoreTxns.filter((t) => t.txnType === 'STORE_LOCATION');
@@ -83,38 +93,23 @@ export const StoreGrnFormModal: React.FC<{
     [purchaseDocs]
   );
 
-  useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setLnItem('');
-    setLnHeat('');
-    setLnQty('1');
-    setLnPrice('0');
-    setLnRemark('');
-
+  const buildCleanGrnValues = useCallback(() => {
     if (editing) {
-      setDocNo(editing.docNo);
-      setTxnDate(toIsoInputDate(editing.txnDate) || todayIsoDate());
-      setGrnType(editing.grnType || 'Purchase');
-      setPartyName(editing.partyName || '');
-      setChallanInvNo(editing.challanInvNo || '');
-      setChallanInvDate(toIsoInputDate(editing.challanInvDate || editing.txnDate) || todayIsoDate());
-      setSelectedPoNo(editing.poNo || '');
-      setDefaultLocation(editing.location || 'Raw Material Area');
-      setDefaultRack(editing.rack || 'RM A-1');
-      setRemark(editing.remark || '');
-      setLines(parseStoreLineItems(editing));
-    } else if (fromPo) {
-      setDocNo(nextStoreDocNo(allStoreTxns, 'GRN', financialYear));
-      setTxnDate(todayIsoDate());
-      setGrnType('Purchase');
-      setPartyName(fromPo.partyName || '');
-      setChallanInvNo('');
-      setChallanInvDate(todayIsoDate());
-      setSelectedPoNo(fromPo.docNo);
-      setDefaultLocation('Raw Material Area');
-      setDefaultRack('RM A-1');
-      setRemark(fromPo.remark || '');
+      return {
+        docNo: editing.docNo,
+        txnDate: toIsoInputDate(editing.txnDate) || todayIsoDate(),
+        grnType: editing.grnType || 'Purchase',
+        partyName: editing.partyName || '',
+        challanInvNo: editing.challanInvNo || '',
+        challanInvDate: toIsoInputDate(editing.challanInvDate || editing.txnDate) || todayIsoDate(),
+        selectedPoNo: editing.poNo || '',
+        defaultLocation: editing.location || 'Raw Material Area',
+        defaultRack: editing.rack || 'RM A-1',
+        remark: editing.remark || '',
+        lines: parseStoreLineItems(editing),
+      };
+    }
+    if (fromPo) {
       const poLines = parsePurchaseLineItems(fromPo);
       const draft: StoreLineItem[] = poLines
         .map((pl, idx) => {
@@ -138,21 +133,110 @@ export const StoreGrnFormModal: React.FC<{
           };
         })
         .filter((l) => l.qty > 0);
-      setLines(draft);
-    } else {
-      setDocNo(nextStoreDocNo(allStoreTxns, 'GRN', financialYear));
-      setTxnDate(todayIsoDate());
-      setGrnType('Purchase');
-      setPartyName('');
-      setChallanInvNo('');
-      setChallanInvDate(todayIsoDate());
-      setSelectedPoNo('');
-      setDefaultLocation('Raw Material Area');
-      setDefaultRack('RM A-1');
-      setRemark('');
-      setLines([]);
+      return {
+        docNo: nextStoreDocNo(allStoreTxns, 'GRN', financialYear),
+        txnDate: todayIsoDate(),
+        grnType: 'Purchase',
+        partyName: fromPo.partyName || '',
+        challanInvNo: '',
+        challanInvDate: todayIsoDate(),
+        selectedPoNo: fromPo.docNo,
+        defaultLocation: 'Raw Material Area',
+        defaultRack: 'RM A-1',
+        remark: fromPo.remark || '',
+        lines: draft,
+      };
     }
-  }, [open, editing, fromPo, financialYear, allStoreTxns]);
+    return {
+      docNo: nextStoreDocNo(allStoreTxns, 'GRN', financialYear),
+      txnDate: todayIsoDate(),
+      grnType: 'Purchase',
+      partyName: '',
+      challanInvNo: '',
+      challanInvDate: todayIsoDate(),
+      selectedPoNo: '',
+      defaultLocation: 'Raw Material Area',
+      defaultRack: 'RM A-1',
+      remark: '',
+      lines: [] as StoreLineItem[],
+    };
+  }, [editing, fromPo, allStoreTxns, financialYear, items]);
+
+  const applyGrnValues = useCallback((v: ReturnType<typeof buildCleanGrnValues>) => {
+    setDocNo(v.docNo);
+    setTxnDate(v.txnDate);
+    setGrnType(v.grnType);
+    setPartyName(v.partyName);
+    setChallanInvNo(v.challanInvNo);
+    setChallanInvDate(v.challanInvDate);
+    setSelectedPoNo(v.selectedPoNo);
+    setDefaultLocation(v.defaultLocation);
+    setDefaultRack(v.defaultRack);
+    setRemark(v.remark);
+    setLines(v.lines);
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === grnSessionKey) return;
+    initSessionRef.current = grnSessionKey;
+    setError(null);
+    setLnItem('');
+    setLnHeat('');
+    setLnQty('1');
+    setLnPrice('0');
+    setLnRemark('');
+    const clean = buildCleanGrnValues();
+    baselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(grnSessionKey);
+    if (saved) {
+      applyGrnValues({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
+    } else {
+      applyGrnValues(clean);
+      setDraftRestoredAt(null);
+    }
+  }, [open, grnSessionKey, buildCleanGrnValues, applyGrnValues]);
+
+  const grnDraftSnapshot = useMemo(
+    () => ({
+      docNo,
+      txnDate,
+      grnType,
+      partyName,
+      challanInvNo,
+      challanInvDate,
+      selectedPoNo,
+      defaultLocation,
+      defaultRack,
+      remark,
+      lines,
+    }),
+    [
+      docNo,
+      txnDate,
+      grnType,
+      partyName,
+      challanInvNo,
+      challanInvDate,
+      selectedPoNo,
+      defaultLocation,
+      defaultRack,
+      remark,
+      lines,
+    ]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: grnSessionKey,
+    sessionKey: grnSessionKey,
+    snapshot: grnDraftSnapshot,
+    baselineRef,
+  });
 
   const addDirectLine = () => {
     if (!lnItem.trim()) {
@@ -261,6 +345,8 @@ export const StoreGrnFormModal: React.FC<{
         await syncItemOperationalCounters({ storeTxns: [...allStoreTxns, optimisticGrn] });
         notify(`GRN ${docNo.trim()} logged into Inward QC Quarantine. Stock releases to Store once QC approves.`, 'success');
       }
+      clearLocalDraft(grnSessionKey);
+      setDraftRestoredAt(null);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save GRN.';
@@ -288,6 +374,16 @@ export const StoreGrnFormModal: React.FC<{
         </>
       }
     >
+      <DraftRestoredBanner
+        restoredAt={draftRestoredAt}
+        onDiscard={() => {
+          clearLocalDraft(grnSessionKey);
+          const clean = buildCleanGrnValues();
+          baselineRef.current = JSON.stringify(clean);
+          applyGrnValues(clean);
+          setDraftRestoredAt(null);
+        }}
+      />
       <InlineFormError message={error} />
       {!editing && (
         <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
@@ -546,21 +642,68 @@ export const StoreIssueFormModal: React.FC<{
   const [batchQtyMap, setBatchQtyMap] = useState<Record<string, string>>({});
   const [manualBatch, setManualBatch] = useState('');
   const [manualQty, setManualQty] = useState('');
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const issueSessionKey = `store_issue:${mode}:${forPrc?.id || 'new'}`;
+
+  const buildCleanIssueValues = useCallback(() => ({
+    docNo: nextStoreDocNo(allStoreTxns, mode, financialYear),
+    txnDate: todayIsoDate(),
+    itemName: forPrc?.productName || '',
+    issuedTo: '',
+    returnable: mode === 'TOOL_ISSUE',
+    remark: forPrc ? `Issued for ${forPrc.prcNo}` : '',
+    batchQtyMap: {} as Record<string, string>,
+    manualBatch: '',
+    manualQty: '',
+  }), [allStoreTxns, mode, financialYear, forPrc]);
+
+  const applyIssueValues = useCallback((v: ReturnType<typeof buildCleanIssueValues>) => {
+    setDocNo(v.docNo);
+    setTxnDate(v.txnDate);
+    setItemName(v.itemName);
+    setIssuedTo(v.issuedTo);
+    setReturnable(v.returnable);
+    setRemark(v.remark);
+    setBatchQtyMap(v.batchQtyMap);
+    setManualBatch(v.manualBatch);
+    setManualQty(v.manualQty);
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === issueSessionKey) return;
+    initSessionRef.current = issueSessionKey;
     setError(null);
     setQrInput('');
-    setDocNo(nextStoreDocNo(allStoreTxns, mode, financialYear));
-    setTxnDate(todayIsoDate());
-    setItemName(forPrc?.productName || '');
-    setIssuedTo('');
-    setReturnable(mode === 'TOOL_ISSUE');
-    setRemark(forPrc ? `Issued for ${forPrc.prcNo}` : '');
-    setBatchQtyMap({});
-    setManualBatch('');
-    setManualQty('');
-  }, [open, mode, forPrc, financialYear, allStoreTxns]);
+    const clean = buildCleanIssueValues();
+    baselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(issueSessionKey);
+    if (saved) {
+      applyIssueValues({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
+    } else {
+      applyIssueValues(clean);
+      setDraftRestoredAt(null);
+    }
+  }, [open, issueSessionKey, buildCleanIssueValues, applyIssueValues]);
+
+  const issueDraftSnapshot = useMemo(
+    () => ({ docNo, txnDate, itemName, issuedTo, returnable, remark, batchQtyMap, manualBatch, manualQty }),
+    [docNo, txnDate, itemName, issuedTo, returnable, remark, batchQtyMap, manualBatch, manualQty]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: issueSessionKey,
+    sessionKey: issueSessionKey,
+    snapshot: issueDraftSnapshot,
+    baselineRef,
+  });
 
   const employeeOptions = useMemo(() => {
     const names = new Map<string, { value: string; label: string; sublabel?: string; badge?: string }>();
@@ -689,6 +832,8 @@ export const StoreIssueFormModal: React.FC<{
         );
       }
       await adjustItemStock(itemName.trim(), -totalIssued);
+      clearLocalDraft(issueSessionKey);
+      setDraftRestoredAt(null);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to issue material.';
@@ -722,6 +867,16 @@ export const StoreIssueFormModal: React.FC<{
         </>
       }
     >
+      <DraftRestoredBanner
+        restoredAt={draftRestoredAt}
+        onDiscard={() => {
+          clearLocalDraft(issueSessionKey);
+          const clean = buildCleanIssueValues();
+          baselineRef.current = JSON.stringify(clean);
+          applyIssueValues(clean);
+          setDraftRestoredAt(null);
+        }}
+      />
       <InlineFormError message={error} />
 
       <div className="p-2.5 rounded-lg border border-dashed border-[var(--gvpl-accent)]/50 bg-[var(--gvpl-accent-soft)]/30 flex items-center gap-2">
@@ -900,9 +1055,15 @@ export const StoreReturnModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
 
   const pendingQty = target ? Math.max(0, Number(((target.qty || 0) - (target.returnQty || 0)).toFixed(3))) : 0;
+  const initSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!target) return;
+    if (!target) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === target.id) return;
+    initSessionRef.current = target.id;
     setReturnNow(String(pendingQty));
     setRemark(target.remark || '');
     setError(null);
@@ -982,9 +1143,15 @@ export const StoreInspectionModal: React.FC<{
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!target) return;
+    if (!target) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === target.id) return;
+    initSessionRef.current = target.id;
     setOkQty(String(target.acceptedQty || target.qty || 0));
     setRejQty(String(target.rejectedQty || 0));
     setRack(target.rack || 'RM A-1');

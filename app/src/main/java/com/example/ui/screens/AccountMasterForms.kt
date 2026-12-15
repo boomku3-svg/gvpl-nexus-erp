@@ -905,12 +905,12 @@ fun VendorProcessesDialog(
     onSave: (PartyRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
-    val processes = remember(vendor.id, vendor.vendorProcesses) {
+    val processes = remember(vendor.id) {
         mutableStateListOf<VendorProcessRateItem>().apply {
             addAll(GvplAccountCatalog.parseVendorProcesses(vendor.vendorProcesses))
         }
     }
-    var selectedProcess by remember(stageOptions) { mutableStateOf(stageOptions.firstOrNull() ?: ErpConstants.PROCESS_STAGES.first()) }
+    var selectedProcess by remember { mutableStateOf(stageOptions.firstOrNull() ?: ErpConstants.PROCESS_STAGES.first()) }
     var rateStr by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("NOS") }
     var remark by remember { mutableStateOf("") }

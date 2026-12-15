@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -587,6 +587,32 @@ function loadAiPrefs(): { apiKey: string; model: string; preference: AiKeyPrefer
   return { apiKey: '', model: ERP_CONSTANTS.AI_MODELS[0], preference: 'AUTO' };
 }
 
+const EMPTY_TOASTS: ToastMessage[] = [];
+let currentToasts: ToastMessage[] = [];
+const toastListeners = new Set<(next: ToastMessage[]) => void>();
+
+function pushErpToast(text: string, tone: 'info' | 'success' | 'error' = 'info') {
+  const id = Date.now() + Math.floor(Math.random() * 1000);
+  currentToasts = [...currentToasts.slice(-3), { id, text, tone }];
+  toastListeners.forEach((fn) => fn(currentToasts));
+  window.setTimeout(() => {
+    currentToasts = currentToasts.filter((t) => t.id !== id);
+    toastListeners.forEach((fn) => fn(currentToasts));
+  }, 3600);
+}
+
+export function useErpToasts(): ToastMessage[] {
+  const [list, setList] = useState<ToastMessage[]>(() => currentToasts);
+  useEffect(() => {
+    toastListeners.add(setList);
+    setList(currentToasts);
+    return () => {
+      toastListeners.delete(setList);
+    };
+  }, []);
+  return list;
+}
+
 export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialPrefs = useMemo(loadPrefs, []);
   const initialAiPrefs = useMemo(loadAiPrefs, []);
@@ -608,19 +634,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [salesSubSection, setSalesSubSection] = useState<SalesSection>('ENQUIRY');
   const [permissionTargetKey, setPermissionTargetKey] = useState<string>('');
 
-  const setDestination = (d: ErpDestination) => {
+  const setDestination = useCallback((d: ErpDestination) => {
     setDestinationRaw(d);
     if (d === 'OUTSOURCE') {
       setProductionSubSection('OUTSOURCE');
     } else if (d === 'PACKING_DISPATCH') {
       setSalesSubSection((prev) => (prev === 'CHALLAN' ? 'CHALLAN' : 'PACKING'));
     }
-  };
+  }, []);
   const [pendingReturnContext, setPendingReturnContext] = useState<ReturnJumpContext | null>(null);
   const [financialYear, setFinancialYear] = useState<string>(initialPrefs.financialYear);
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialPrefs.themeMode);
   const [accentPalette, setAccentPalette] = useState<AccentPalette>(initialPrefs.accentPalette);
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const [personalAiKey, setPersonalAiKey] = useState<string>(initialAiPrefs.apiKey);
   const [personalAiModel, setPersonalAiModel] = useState<string>(initialAiPrefs.model);
@@ -628,7 +653,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [sharedAiConfig, setSharedAiConfig] = useState<SharedAiConfig | null>(null);
   const [autoFixOpen, setAutoFixOpen] = useState(false);
   const [screenCopilotOpen, setScreenCopilotOpen] = useState(false);
-  const toggleScreenCopilot = () => setScreenCopilotOpen((prev) => !prev);
+  const toggleScreenCopilot = useCallback(() => setScreenCopilotOpen((prev) => !prev), []);
   const [lastAutoFixUndo, setLastAutoFixUndo] = useState<AutoFixUndoEntry | null>(null);
   const [agentDraftAction, setAgentDraftAction] = useState<{ type: string; payload: Record<string, unknown> } | null>(null);
   const [pendingIndentPrefill, setPendingIndentPrefill] = useState<IndentPrefillDraft | null>(null);
@@ -677,14 +702,14 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [bankingComplianceRecords, setBankingComplianceRecords] = useState<BankingComplianceRecord[]>([]);
 
   const unsubsRef = useRef<Unsubscribe[]>([]);
+  const bootstrappedUidRef = useRef<string | null>(null);
+  const lastSyncUiUpdateRef = useRef<number>(0);
+  const lastPresenceWriteRef = useRef<number>(0);
+  const lastPresenceOnlineRef = useRef<boolean | null>(null);
 
-  const notify = (text: string, tone: 'info' | 'success' | 'error' = 'info') => {
-    const id = Date.now() + Math.floor(Math.random() * 1000);
-    setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3600);
-  };
+  const notify = useCallback((text: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    pushErpToast(text, tone);
+  }, []);
 
   // Persist & apply theme/palette/FY to root HTML element
   useEffect(() => {
@@ -735,6 +760,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [firebaseConfig]);
 
   const clearListeners = () => {
+    bootstrappedUidRef.current = null;
     unsubsRef.current.forEach((u) => {
       try {
         u();
@@ -751,8 +777,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isBootstrappedAdminUser = (u: User | null) =>
     Boolean(u && u.emailVerified && u.email?.toLowerCase() === ERP_CONSTANTS.BOOTSTRAPPED_ADMIN_EMAIL);
 
-  const bootstrapAndSubscribe = async (h: FirebaseHandles, u: User) => {
+  const bootstrapAndSubscribe = async (h: FirebaseHandles, u: User, force = false) => {
+    if (!force && bootstrappedUidRef.current === u.uid && unsubsRef.current.length > 0) {
+      return;
+    }
     clearListeners();
+    bootstrappedUidRef.current = u.uid;
     setAuthError(null);
     const db = h.db;
     const isBootAdmin = isBootstrappedAdminUser(u);
@@ -841,6 +871,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         // Update online presence
         try {
+          lastPresenceWriteRef.current = Date.now();
+          lastPresenceOnlineRef.current = true;
           await updateDoc(myMemberRef, {
             online: true,
             lastSeenText: nowDisplayTime(),
@@ -855,7 +887,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAccessStatus('ACTIVE');
 
       const recordSyncOk = (key: string) => {
-        setLastSyncedAt(nowDisplayTime());
+        const now = Date.now();
+        if (now - lastSyncUiUpdateRef.current >= 2000) {
+          lastSyncUiUpdateRef.current = now;
+          setLastSyncedAt(nowDisplayTime());
+        }
         setSyncErrors((prev) => {
           if (!(key in prev)) return prev;
           const next = { ...prev };
@@ -1077,11 +1113,21 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [handles]);
 
-  // Periodic & lifecycle online presence heartbeat
+  // Periodic & lifecycle online presence heartbeat (throttled to avoid Alt+Tab write storms)
   useEffect(() => {
     if (!handles || !user || accessStatus !== 'ACTIVE') return;
     const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, user.uid);
     const markOnline = (online: boolean) => {
+      const now = Date.now();
+      if (online) {
+        if (lastPresenceOnlineRef.current === true && now - lastPresenceWriteRef.current < 90000) {
+          return;
+        }
+        lastPresenceWriteRef.current = now;
+      } else {
+        if (lastPresenceOnlineRef.current === false) return;
+      }
+      lastPresenceOnlineRef.current = online;
       updateDoc(ref, { online, lastSeenText: nowDisplayTime(), updatedAt: serverTimestamp() }).catch(() => {});
     };
     const onFocusOrVisible = () => {
@@ -1093,7 +1139,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     window.addEventListener('pagehide', onPageHide);
-    const timer = window.setInterval(() => markOnline(true), 45000);
+    const timer = window.setInterval(() => markOnline(true), 90000);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocusOrVisible);
@@ -1206,14 +1252,14 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshAccess = async () => {
     if (handles && user) {
-      await bootstrapAndSubscribe(handles, user);
+      await bootstrapAndSubscribe(handles, user, true);
     }
   };
 
   const resyncAll = async () => {
     if (!handles || !user) return;
     notify('Re-syncing live GVPL Cloud workspace...', 'info');
-    await bootstrapAndSubscribe(handles, user);
+    await bootstrapAndSubscribe(handles, user, true);
     notify('Live Cloud listeners refreshed.', 'success');
   };
 
@@ -3107,7 +3153,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setThemeMode,
     accentPalette,
     setAccentPalette,
-    toasts,
+    toasts: EMPTY_TOASTS,
     notify,
     sharedAiConfig,
     legacyFlags,

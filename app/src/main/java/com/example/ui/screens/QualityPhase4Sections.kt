@@ -361,26 +361,26 @@ private fun QaComplianceDialog(
     onSave: (QaComplianceRecord) -> Unit
 ) {
     val context = LocalContext.current
-    var docNo by remember(initial) { mutableStateOf(initial?.docNo ?: "") }
-    var title by remember(initial) { mutableStateOf(initial?.title ?: "") }
-    var category by remember(initial) { mutableStateOf(initial?.category ?: if (mode == "CALIBRATION") "Pressure Gauge" else "") }
-    var gaugeCode by remember(initial) { mutableStateOf(initial?.gaugeCode ?: "") }
-    var nablCertNo by remember(initial) { mutableStateOf(initial?.nablCertNo ?: "") }
-    var agencyName by remember(initial) { mutableStateOf(initial?.agencyName ?: if (mode == "TPI_INSPECTION") "TUV India / IBR" else "") }
-    var lastDate by remember(initial) { mutableStateOf(initial?.lastDate?.ifBlank { Phase4Engines.todayStr() } ?: Phase4Engines.todayStr()) }
-    var dueDate by remember(initial) { mutableStateOf(initial?.dueDate ?: "") }
-    var prcNo by remember(initial) { mutableStateOf(initial?.prcNo ?: "") }
-    var soNo by remember(initial) { mutableStateOf(initial?.soNo ?: "") }
-    var customerName by remember(initial) { mutableStateOf(initial?.customerName ?: "") }
-    var valveSerialNo by remember(initial) { mutableStateOf(initial?.valveSerialNo ?: "") }
-    var qapStage by remember(initial) { mutableStateOf(initial?.qapStage ?: "Hydrostatic Witness (API 598)") }
-    var releaseNoteNo by remember(initial) { mutableStateOf(initial?.releaseNoteNo ?: "") }
-    var drawingRev by remember(initial) { mutableStateOf(initial?.drawingRev ?: "R0") }
-    var docCategory by remember(initial) { mutableStateOf(initial?.docCategory ?: "GA_DRAWING") }
-    var effectiveDate by remember(initial) { mutableStateOf(initial?.effectiveDate?.ifBlank { Phase4Engines.todayStr() } ?: Phase4Engines.todayStr()) }
-    var ownerName by remember(initial) { mutableStateOf(initial?.ownerName ?: "QA Head") }
-    var photoDataUrl by remember(initial) { mutableStateOf(initial?.photoProofDataUrl ?: "") }
-    var status by remember(initial, mode) {
+    var docNo by remember(initial?.id) { mutableStateOf(initial?.docNo ?: "") }
+    var title by remember(initial?.id) { mutableStateOf(initial?.title ?: "") }
+    var category by remember(initial?.id) { mutableStateOf(initial?.category ?: if (mode == "CALIBRATION") "Pressure Gauge" else "") }
+    var gaugeCode by remember(initial?.id) { mutableStateOf(initial?.gaugeCode ?: "") }
+    var nablCertNo by remember(initial?.id) { mutableStateOf(initial?.nablCertNo ?: "") }
+    var agencyName by remember(initial?.id) { mutableStateOf(initial?.agencyName ?: if (mode == "TPI_INSPECTION") "TUV India / IBR" else "") }
+    var lastDate by remember(initial?.id) { mutableStateOf(initial?.lastDate?.ifBlank { Phase4Engines.todayStr() } ?: Phase4Engines.todayStr()) }
+    var dueDate by remember(initial?.id) { mutableStateOf(initial?.dueDate ?: "") }
+    var prcNo by remember(initial?.id) { mutableStateOf(initial?.prcNo ?: "") }
+    var soNo by remember(initial?.id) { mutableStateOf(initial?.soNo ?: "") }
+    var customerName by remember(initial?.id) { mutableStateOf(initial?.customerName ?: "") }
+    var valveSerialNo by remember(initial?.id) { mutableStateOf(initial?.valveSerialNo ?: "") }
+    var qapStage by remember(initial?.id) { mutableStateOf(initial?.qapStage ?: "Hydrostatic Witness (API 598)") }
+    var releaseNoteNo by remember(initial?.id) { mutableStateOf(initial?.releaseNoteNo ?: "") }
+    var drawingRev by remember(initial?.id) { mutableStateOf(initial?.drawingRev ?: "R0") }
+    var docCategory by remember(initial?.id) { mutableStateOf(initial?.docCategory ?: "GA_DRAWING") }
+    var effectiveDate by remember(initial?.id) { mutableStateOf(initial?.effectiveDate?.ifBlank { Phase4Engines.todayStr() } ?: Phase4Engines.todayStr()) }
+    var ownerName by remember(initial?.id) { mutableStateOf(initial?.ownerName ?: "QA Head") }
+    var photoDataUrl by remember(initial?.id) { mutableStateOf(initial?.photoProofDataUrl ?: "") }
+    var status by remember(initial?.id, mode) {
         mutableStateOf(
             initial?.status ?: when (mode) {
                 "CALIBRATION" -> "VALID"
@@ -389,7 +389,7 @@ private fun QaComplianceDialog(
             }
         )
     }
-    var remark by remember(initial) { mutableStateOf(initial?.remark ?: "") }
+    var remark by remember(initial?.id) { mutableStateOf(initial?.remark ?: "") }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {

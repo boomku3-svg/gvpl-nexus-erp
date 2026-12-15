@@ -1,8 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Edit2, ImagePlus, Layers, Plus, Trash2, X } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
+import {
+  clearLocalDraft,
+  DraftRestoredBanner,
+  loadLocalDraft,
+  useDraftAutoSave,
+} from '../lib/formDrafts';
 import {
   compressImageToThumbnail,
   parseBomLines,
@@ -152,6 +158,10 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
   const quickAddCallbackRef = useRef<((val: string, meta?: { gstPercent?: number }) => void) | null>(null);
   const [editingKitGroup, setEditingKitGroup] = useState<string | null>(null);
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const itemSessionKey = open ? `item_inventory:${section}:${editing?.id || 'new'}` : '';
 
   const hsnList = useMemo(() => configMasters.filter((c) => c.masterType === 'HSN'), [configMasters]);
   const gradeList = useMemo(() => configMasters.filter((c) => c.masterType === 'MATERIAL_GRADE'), [configMasters]);
@@ -192,49 +202,144 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
     [items, section]
   );
 
-  useEffect(() => {
-    if (!open) return;
-    setFormError(null);
-    setQuickAddTarget(null);
-    setEditingKitGroup(null);
+  const resetCleanItemForm = useCallback(() => {
+    const engMeta = parseEngMeta(editing?.bomSummary);
+    const defShort = Math.max(0, (editing?.minStockQty ?? 0) - (editing?.stockQty ?? 0));
+    const init = {
+      itemCode: editing?.itemCode || '',
+      itemName: editing?.itemName || '',
+      attachedGroups: parseGroupNames(editing?.groupName),
+      customerName: editing?.customerName || '',
+      materialGrade: editing?.materialGrade || '',
+      category: editing?.category || '',
+      uom: editing?.uom || (section === 'RAW_MATERIAL' ? 'KGS' : section === 'PRODUCT_GROUP' ? 'SET' : 'NOS'),
+      hsnCode: editing?.hsnCode || '',
+      gstPercent: String(editing?.gstPercent ?? (section === 'FINISH_GOODS' || section === 'RAW_MATERIAL' ? 18 : 0)),
+      price: String(editing?.price ?? 0),
+      weightKg: String(editing?.weightKg ?? 0),
+      minStockQty: String(editing?.minStockQty ?? 0),
+      stockQty: String(editing?.stockQty ?? 0),
+      mfgStatus: editing?.mfgStatus ?? (section === 'FINISH_GOODS' || section === 'SEMI_FINISH' ? 'Regular' : ''),
+      makeBrand: editing?.makeBrand || '',
+      packingType: editing?.packingType || 'No',
+      enquiryStatus: editing?.enquiryStatus || defaultEnquiryStatus,
+      remark: editing?.remark || '',
+      imageThumb: editing?.imageThumb || '',
+      valveType: engMeta.valveType || '',
+      valveSize: engMeta.size || '15MM',
+      pressureClass: engMeta.pressureClass || '800#',
+      endConnection: engMeta.endConnection || 'SW (Socket Weld)',
+      rmWeightKgPerPc: engMeta.rmWeightKgPerPc > 0 ? String(engMeta.rmWeightKgPerPc) : '',
+      routingDays: engMeta.totalRoutingDays > 0 ? String(engMeta.totalRoutingDays) : '',
+      routingSteps: engMeta.routingSteps || [],
+      bomLines: parseBomLines(editing?.bomSummary),
+    };
     setEditingBomIdx(null);
     setEditingBomItemName('');
     setGroupPick('');
-    setItemCode(editing?.itemCode || '');
-    setItemName(editing?.itemName || '');
-    setAttachedGroups(parseGroupNames(editing?.groupName));
-    setCustomerName(editing?.customerName || '');
-    setMaterialGrade(editing?.materialGrade || '');
-    setCategory(editing?.category || '');
-    setUom(editing?.uom || (section === 'RAW_MATERIAL' ? 'KGS' : section === 'PRODUCT_GROUP' ? 'SET' : 'NOS'));
-    setHsnCode(editing?.hsnCode || '');
-    setGstPercent(String(editing?.gstPercent ?? (section === 'FINISH_GOODS' || section === 'RAW_MATERIAL' ? 18 : 0)));
-    setPrice(String(editing?.price ?? 0));
-    setWeightKg(String(editing?.weightKg ?? 0));
-    setMinStockQty(String(editing?.minStockQty ?? 0));
-    setStockQty(String(editing?.stockQty ?? 0));
-    setMfgStatus(editing?.mfgStatus ?? (section === 'FINISH_GOODS' || section === 'SEMI_FINISH' ? 'Regular' : ''));
-    setMakeBrand(editing?.makeBrand || '');
-    setPackingType(editing?.packingType || 'No');
-    setEnquiryStatus(editing?.enquiryStatus || defaultEnquiryStatus);
-    setRemark(editing?.remark || '');
-    setImageThumb(editing?.imageThumb || '');
-    setImageInfo(editing?.imageThumb ? 'Cloud thumbnail attached' : '');
-    const engMeta = parseEngMeta(editing?.bomSummary);
-    setValveType(engMeta.valveType || '');
-    setValveSize(engMeta.size || '15MM');
-    setPressureClass(engMeta.pressureClass || '800#');
-    setEndConnection(engMeta.endConnection || 'SW (Socket Weld)');
-    setRmWeightKgPerPc(engMeta.rmWeightKgPerPc > 0 ? String(engMeta.rmWeightKgPerPc) : '');
-    setRoutingDays(engMeta.totalRoutingDays > 0 ? String(engMeta.totalRoutingDays) : '');
-    setRoutingSteps(engMeta.routingSteps || []);
-    setBomLines(parseBomLines(editing?.bomSummary));
+    setItemCode(init.itemCode);
+    setItemName(init.itemName);
+    setAttachedGroups(init.attachedGroups);
+    setCustomerName(init.customerName);
+    setMaterialGrade(init.materialGrade);
+    setCategory(init.category);
+    setUom(init.uom);
+    setHsnCode(init.hsnCode);
+    setGstPercent(init.gstPercent);
+    setPrice(init.price);
+    setWeightKg(init.weightKg);
+    setMinStockQty(init.minStockQty);
+    setStockQty(init.stockQty);
+    setMfgStatus(init.mfgStatus);
+    setMakeBrand(init.makeBrand);
+    setPackingType(init.packingType);
+    setEnquiryStatus(init.enquiryStatus);
+    setRemark(init.remark);
+    setImageThumb(init.imageThumb);
+    setImageInfo(init.imageThumb ? 'Cloud thumbnail attached' : '');
+    setValveType(init.valveType);
+    setValveSize(init.valveSize);
+    setPressureClass(init.pressureClass);
+    setEndConnection(init.endConnection);
+    setRmWeightKgPerPc(init.rmWeightKgPerPc);
+    setRoutingDays(init.routingDays);
+    setRoutingSteps(init.routingSteps);
+    setBomLines(init.bomLines);
     setBomPickItem('');
     setBomPickQty('1');
     setRaiseIndentAfterSave(false);
-    const defShort = Math.max(0, (editing?.minStockQty ?? 0) - (editing?.stockQty ?? 0));
     setIndentQty(String(defShort > 0 ? defShort : 10));
-  }, [open, editing, section, defaultEnquiryStatus]);
+    setDraftRestoredAt(null);
+    baselineRef.current = JSON.stringify(init);
+  }, [editing, section, defaultEnquiryStatus]);
+
+  useEffect(() => {
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === itemSessionKey) return;
+    initSessionRef.current = itemSessionKey;
+    setFormError(null);
+    setQuickAddTarget(null);
+    setEditingKitGroup(null);
+    resetCleanItemForm();
+    const stored = loadLocalDraft<Record<string, unknown>>(itemSessionKey);
+    if (stored?.data) {
+      const d = stored.data;
+      if (typeof d.itemCode === 'string') setItemCode(d.itemCode);
+      if (typeof d.itemName === 'string') setItemName(d.itemName);
+      if (Array.isArray(d.attachedGroups)) setAttachedGroups(d.attachedGroups as string[]);
+      if (typeof d.customerName === 'string') setCustomerName(d.customerName);
+      if (typeof d.materialGrade === 'string') setMaterialGrade(d.materialGrade);
+      if (typeof d.category === 'string') setCategory(d.category);
+      if (typeof d.uom === 'string') setUom(d.uom);
+      if (typeof d.hsnCode === 'string') setHsnCode(d.hsnCode);
+      if (typeof d.gstPercent === 'string') setGstPercent(d.gstPercent);
+      if (typeof d.price === 'string') setPrice(d.price);
+      if (typeof d.weightKg === 'string') setWeightKg(d.weightKg);
+      if (typeof d.minStockQty === 'string') setMinStockQty(d.minStockQty);
+      if (typeof d.stockQty === 'string') setStockQty(d.stockQty);
+      if (typeof d.mfgStatus === 'string') setMfgStatus(d.mfgStatus);
+      if (typeof d.makeBrand === 'string') setMakeBrand(d.makeBrand);
+      if (typeof d.packingType === 'string') setPackingType(d.packingType);
+      if (d.enquiryStatus === 'EXISTING' || d.enquiryStatus === 'NEW_ENQUIRY') setEnquiryStatus(d.enquiryStatus);
+      if (typeof d.remark === 'string') setRemark(d.remark);
+      if (typeof d.imageThumb === 'string') setImageThumb(d.imageThumb);
+      if (typeof d.valveType === 'string') setValveType(d.valveType);
+      if (typeof d.valveSize === 'string') setValveSize(d.valveSize);
+      if (typeof d.pressureClass === 'string') setPressureClass(d.pressureClass);
+      if (typeof d.endConnection === 'string') setEndConnection(d.endConnection);
+      if (typeof d.rmWeightKgPerPc === 'string') setRmWeightKgPerPc(d.rmWeightKgPerPc);
+      if (typeof d.routingDays === 'string') setRoutingDays(d.routingDays);
+      if (Array.isArray(d.routingSteps)) setRoutingSteps(d.routingSteps as ValveRoutingStep[]);
+      if (Array.isArray(d.bomLines)) setBomLines(d.bomLines as BomLineItem[]);
+      setDraftRestoredAt(stored.updatedAt);
+    }
+  }, [open, itemSessionKey, resetCleanItemForm]);
+
+  const itemSnapshot = useMemo(
+    () => ({
+      itemCode, itemName, attachedGroups, customerName, materialGrade, category, uom,
+      hsnCode, gstPercent, price, weightKg, minStockQty, stockQty, mfgStatus, makeBrand,
+      packingType, enquiryStatus, remark, imageThumb, valveType, valveSize, pressureClass,
+      endConnection, rmWeightKgPerPc, routingDays, routingSteps, bomLines,
+    }),
+    [
+      itemCode, itemName, attachedGroups, customerName, materialGrade, category, uom,
+      hsnCode, gstPercent, price, weightKg, minStockQty, stockQty, mfgStatus, makeBrand,
+      packingType, enquiryStatus, remark, imageThumb, valveType, valveSize, pressureClass,
+      endConnection, rmWeightKgPerPc, routingDays, routingSteps, bomLines,
+    ]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: itemSessionKey,
+    sessionKey: itemSessionKey,
+    snapshot: itemSnapshot,
+    baselineRef,
+  });
 
   const openQuickAdd = (
     target: QuickAddTarget,
@@ -503,6 +608,7 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
           'Item Master'
         );
       }
+      clearLocalDraft(itemSessionKey);
       onClose();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to save item.');
@@ -652,6 +758,13 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
           </>
         }
       >
+        <DraftRestoredBanner
+          restoredAt={draftRestoredAt}
+          onDiscard={() => {
+            clearLocalDraft(itemSessionKey);
+            resetCleanItemForm();
+          }}
+        />
         <InlineFormError message={formError} />
 
         {section === 'PRODUCT_GROUP' ? (
@@ -1268,8 +1381,15 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
     return Array.from(new Set([...ERP_CONSTANTS.PROCESS_STAGES, ...custom]));
   }, [configMasters]);
 
+  const initConfigSessionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initConfigSessionRef.current = null;
+      return;
+    }
+    const sessionKey = `${masterType}:${editing?.id || 'new'}`;
+    if (initConfigSessionRef.current === sessionKey) return;
+    initConfigSessionRef.current = sessionKey;
     setFormError(null);
     setQuickAddTarget(null);
     setCode(editing?.code || '');

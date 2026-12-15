@@ -384,7 +384,11 @@ private fun GeminiScreenCopilotContent(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(snapshot.quickPrompts) { qp ->
+            items(
+                count = snapshot.quickPrompts.size,
+                key = { idx -> "${idx}_${snapshot.quickPrompts[idx]}" }
+            ) { idx ->
+                val qp = snapshot.quickPrompts[idx]
                 Surface(
                     onClick = { if (!isGenerating && aiReady) viewModel.sendScreenCopilotPrompt(qp, attachedBitmap) },
                     shape = RoundedCornerShape(16.dp),

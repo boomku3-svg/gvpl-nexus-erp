@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
@@ -202,8 +202,15 @@ export const BreakdownFormModal: React.FC<{
     [parties]
   );
 
+  const initSessionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    const sessionKey = initial?.id || 'new';
+    if (initSessionRef.current === sessionKey) return;
+    initSessionRef.current = sessionKey;
     setError(null);
     setSaving(false);
     setStartTime(initial?.startTime || nowDisplayDateTime());
@@ -409,8 +416,14 @@ export const ResolveBreakdownModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
 
+  const initResolveRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!record) return;
+    if (!record) {
+      initResolveRef.current = null;
+      return;
+    }
+    if (initResolveRef.current === record.id) return;
+    initResolveRef.current = record.id;
     const defEnd = record.endTime || nowDisplayDateTime();
     setEndTime(defEnd);
     const calc = computeDowntimeMinutes(record.startTime, defEnd);
@@ -521,8 +534,15 @@ export const PreventiveActivityModal: React.FC<{
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const initActRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initActRef.current = null;
+      return;
+    }
+    const sessionKey = initial?.id || 'new';
+    if (initActRef.current === sessionKey) return;
+    initActRef.current = sessionKey;
     setError(null);
     setSaving(false);
     setName(initial?.name || '');
@@ -656,8 +676,15 @@ export const SchedulePmModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
 
+  const initSchedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!rows?.length) return;
+    if (!rows?.length) {
+      initSchedRef.current = null;
+      return;
+    }
+    const sessionKey = rows.map((r) => r.id).sort().join(',');
+    if (initSchedRef.current === sessionKey) return;
+    initSchedRef.current = sessionKey;
     setScheduleDate(todayDmy());
     setAssignedTo(rows[0].assignedTo || '');
     setVendorName('');
@@ -763,8 +790,14 @@ export const AddManualPmModal: React.FC<{
   const machines = useMemo(() => configMasters.filter((c) => c.masterType === 'MACHINE'), [configMasters]);
   const activities = useMemo(() => configMasters.filter((c) => c.masterType === 'MAINTENANCE_ACTIVITY'), [configMasters]);
 
+  const initManualRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initManualRef.current = false;
+      return;
+    }
+    if (initManualRef.current) return;
+    initManualRef.current = true;
     const t = todayDmy();
     setMachineName('');
     setActivityName('');
@@ -906,8 +939,14 @@ export const HandoverCompleteModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
 
+  const initHandoverRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!record) return;
+    if (!record) {
+      initHandoverRef.current = null;
+      return;
+    }
+    if (initHandoverRef.current === record.id) return;
+    initHandoverRef.current = record.id;
     setActionTaken(record.actionTaken || 'Preventive checklist verified and machine tested OK.');
     setDurationMins(String(record.downtimeMinutes || 30));
     setRemark(record.remark || '');

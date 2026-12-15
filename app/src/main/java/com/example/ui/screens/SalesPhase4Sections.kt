@@ -306,28 +306,28 @@ private fun CrmAndWarrantyDialog(
     onDismiss: () -> Unit,
     onSave: (CrmServiceRecord) -> Unit
 ) {
-    var customerName by remember(initial) { mutableStateOf(initial?.customerName ?: "") }
-    var contactPerson by remember(initial) { mutableStateOf(initial?.contactPerson ?: "") }
-    var phone by remember(initial) { mutableStateOf(initial?.phone ?: "") }
-    var quotationNo by remember(initial) { mutableStateOf(initial?.quotationNo ?: "") }
-    var soNo by remember(initial) { mutableStateOf(initial?.soNo ?: "") }
-    var valveSerialNo by remember(initial) { mutableStateOf(initial?.valveSerialNo ?: "") }
-    var productName by remember(initial) { mutableStateOf(initial?.productName ?: "") }
-    var stage by remember(initial, mode) {
+    var customerName by remember(initial?.id) { mutableStateOf(initial?.customerName ?: "") }
+    var contactPerson by remember(initial?.id) { mutableStateOf(initial?.contactPerson ?: "") }
+    var phone by remember(initial?.id) { mutableStateOf(initial?.phone ?: "") }
+    var quotationNo by remember(initial?.id) { mutableStateOf(initial?.quotationNo ?: "") }
+    var soNo by remember(initial?.id) { mutableStateOf(initial?.soNo ?: "") }
+    var valveSerialNo by remember(initial?.id) { mutableStateOf(initial?.valveSerialNo ?: "") }
+    var productName by remember(initial?.id) { mutableStateOf(initial?.productName ?: "") }
+    var stage by remember(initial?.id, mode) {
         mutableStateOf(initial?.stage ?: if (mode == "CRM_FOLLOWUP") "LEAD" else "UNDER_WARRANTY")
     }
-    var expectedValue by remember(initial) { mutableStateOf(if ((initial?.expectedValue ?: 0.0) > 0) initial!!.expectedValue.toString() else "") }
-    var followUpDate by remember(initial) { mutableStateOf(initial?.followUpDate?.ifBlank { Phase4Engines.todayStr() } ?: Phase4Engines.todayStr()) }
-    var lostReason by remember(initial) { mutableStateOf(initial?.lostReason ?: "") }
-    var warrantyStartDate by remember(initial) { mutableStateOf(initial?.warrantyStartDate?.ifBlank { Phase4Engines.todayStr() } ?: Phase4Engines.todayStr()) }
-    var warrantyEndDate by remember(initial) { mutableStateOf(initial?.warrantyEndDate ?: "") }
-    var serviceType by remember(initial) { mutableStateOf(initial?.serviceType ?: "Warranty Inspection") }
-    var assignedTo by remember(initial) { mutableStateOf(initial?.assignedTo ?: "") }
-    var serviceCost by remember(initial) { mutableStateOf(if ((initial?.serviceCost ?: 0.0) > 0) initial!!.serviceCost.toString() else "0") }
-    var status by remember(initial, mode) {
+    var expectedValue by remember(initial?.id) { mutableStateOf(if ((initial?.expectedValue ?: 0.0) > 0) initial!!.expectedValue.toString() else "") }
+    var followUpDate by remember(initial?.id) { mutableStateOf(initial?.followUpDate?.ifBlank { Phase4Engines.todayStr() } ?: Phase4Engines.todayStr()) }
+    var lostReason by remember(initial?.id) { mutableStateOf(initial?.lostReason ?: "") }
+    var warrantyStartDate by remember(initial?.id) { mutableStateOf(initial?.warrantyStartDate?.ifBlank { Phase4Engines.todayStr() } ?: Phase4Engines.todayStr()) }
+    var warrantyEndDate by remember(initial?.id) { mutableStateOf(initial?.warrantyEndDate ?: "") }
+    var serviceType by remember(initial?.id) { mutableStateOf(initial?.serviceType ?: "Warranty Inspection") }
+    var assignedTo by remember(initial?.id) { mutableStateOf(initial?.assignedTo ?: "") }
+    var serviceCost by remember(initial?.id) { mutableStateOf(if ((initial?.serviceCost ?: 0.0) > 0) initial!!.serviceCost.toString() else "0") }
+    var status by remember(initial?.id, mode) {
         mutableStateOf(initial?.status ?: if (mode == "CRM_FOLLOWUP") "OPEN" else "ACTIVE")
     }
-    var remark by remember(initial) { mutableStateOf(initial?.remark ?: "") }
+    var remark by remember(initial?.id) { mutableStateOf(initial?.remark ?: "") }
 
     val custOpts = remember(customers) {
         customers.map { SearchableOption(it.companyName, it.companyName, it.mobile) }

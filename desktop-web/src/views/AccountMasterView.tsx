@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
   Building2,
@@ -39,6 +39,12 @@ import {
   saveGstApiKey,
   type GstOnlineLookupResult,
 } from '../lib/gstLookup';
+import {
+  clearLocalDraft,
+  DraftRestoredBanner,
+  loadLocalDraft,
+  useDraftAutoSave,
+} from '../lib/formDrafts';
 
 type PrimaryTab = 'CUSTOMER' | 'SUPPLIER' | 'VENDOR';
 type CustomerSubTab = 'CUSTOMER' | 'LEAD';
@@ -92,6 +98,8 @@ export const AccountMasterView: React.FC = () => {
   const [partyError, setPartyError] = useState<string | null>(null);
   const [savingSub, setSavingSub] = useState(false);
   const [subError, setSubError] = useState<string | null>(null);
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const partyBaselineRef = useRef<string | null>(null);
 
   const runOnlineGstLookup = async (rawCode: string) => {
     const clean = rawCode.trim().toUpperCase().replace(/\s+/g, '');
@@ -175,28 +183,120 @@ export const AccountMasterView: React.FC = () => {
     [parties, activePartyType]
   );
 
+  const partyDraftKey = formOpen ? `party_form:${editing?.id || activePartyType}` : '';
+
+  const buildCleanPartySnapshot = useCallback((p: PartyRecord | null) => ({
+    companyName: p?.companyName || '',
+    partyCode: p?.partyCode || '',
+    salesExecutive: p?.salesExecutive || 'None',
+    contactPerson: p?.contactPerson || '',
+    designation: p?.designation || '',
+    mobile: p?.mobile || '',
+    whatsapp: p?.whatsapp || '',
+    email: p?.email || '',
+    creditDays: String(p?.creditDays ?? 30),
+    registrationType: p?.registrationType || 'Registerd',
+    gstin: p?.gstin || '',
+    pan: p?.pan || '',
+    distanceKm: String(p?.distanceKm ?? 0),
+    currency: p?.currency || 'INR',
+    country: p?.country || 'India',
+    state: p?.state || 'Gujarat',
+    city: p?.city || 'Rajkot',
+    pincode: p?.pincode || '360024',
+    address: p?.address || '',
+  }), []);
+
+  const applyPartySnapshot = useCallback((v: ReturnType<typeof buildCleanPartySnapshot>) => {
+    setCompanyName(v.companyName);
+    setPartyCode(v.partyCode);
+    setSalesExecutive(v.salesExecutive);
+    setContactPerson(v.contactPerson);
+    setDesignation(v.designation);
+    setMobile(v.mobile);
+    setWhatsapp(v.whatsapp);
+    setEmail(v.email);
+    setCreditDays(v.creditDays);
+    setRegistrationType(v.registrationType);
+    setGstin(v.gstin);
+    setPan(v.pan);
+    setDistanceKm(v.distanceKm);
+    setCurrency(v.currency);
+    setCountry(v.country);
+    setState(v.state);
+    setCity(v.city);
+    setPincode(v.pincode);
+    setAddress(v.address);
+  }, []);
+
+  const partyDraftSnapshot = useMemo(
+    () => ({
+      companyName,
+      partyCode,
+      salesExecutive,
+      contactPerson,
+      designation,
+      mobile,
+      whatsapp,
+      email,
+      creditDays,
+      registrationType,
+      gstin,
+      pan,
+      distanceKm,
+      currency,
+      country,
+      state,
+      city,
+      pincode,
+      address,
+    }),
+    [
+      companyName,
+      partyCode,
+      salesExecutive,
+      contactPerson,
+      designation,
+      mobile,
+      whatsapp,
+      email,
+      creditDays,
+      registrationType,
+      gstin,
+      pan,
+      distanceKm,
+      currency,
+      country,
+      state,
+      city,
+      pincode,
+      address,
+    ]
+  );
+
+  useDraftAutoSave({
+    open: formOpen,
+    draftKey: partyDraftKey,
+    sessionKey: partyDraftKey,
+    snapshot: partyDraftSnapshot,
+    baselineRef: partyBaselineRef,
+  });
+
   const openPartyForm = (p: PartyRecord | null) => {
     setEditing(p);
-    setCompanyName(p?.companyName || '');
-    setPartyCode(p?.partyCode || '');
-    setSalesExecutive(p?.salesExecutive || 'None');
-    setContactPerson(p?.contactPerson || '');
-    setDesignation(p?.designation || '');
-    setMobile(p?.mobile || '');
-    setWhatsapp(p?.whatsapp || '');
-    setEmail(p?.email || '');
-    setCreditDays(String(p?.creditDays ?? 30));
-    setRegistrationType(p?.registrationType || 'Registerd');
-    setGstin(p?.gstin || '');
-    setPan(p?.pan || '');
-    setDistanceKm(String(p?.distanceKm ?? 0));
-    setCurrency(p?.currency || 'INR');
-    setCountry(p?.country || 'India');
-    setState(p?.state || 'Gujarat');
-    setCity(p?.city || 'Rajkot');
-    setPincode(p?.pincode || '360024');
-    setAddress(p?.address || '');
+    const clean = buildCleanPartySnapshot(p);
+    const key = `party_form:${p?.id || activePartyType}`;
+    partyBaselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(key);
+    if (saved) {
+      applyPartySnapshot({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
+    } else {
+      applyPartySnapshot(clean);
+      setDraftRestoredAt(null);
+    }
     setVerifyRes(null);
+    setGstOnlineRes(null);
     setPartyError(null);
     setFormOpen(true);
   };
@@ -239,6 +339,8 @@ export const AccountMasterView: React.FC = () => {
         active: editing?.active ?? true,
       };
       await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, editing?.id || null, payload, 'Account Master', `${payload.partyType}: ${payload.companyName}`);
+      clearLocalDraft(partyDraftKey);
+      setDraftRestoredAt(null);
       setFormOpen(false);
     } catch (err) {
       setPartyError(err instanceof Error ? err.message : 'Failed to save account.');
@@ -474,6 +576,16 @@ export const AccountMasterView: React.FC = () => {
         }
       >
         <InlineFormError message={partyError} />
+        <DraftRestoredBanner
+          restoredAt={draftRestoredAt}
+          onDiscard={() => {
+            clearLocalDraft(partyDraftKey);
+            const clean = buildCleanPartySnapshot(editing);
+            partyBaselineRef.current = JSON.stringify(clean);
+            applyPartySnapshot(clean);
+            setDraftRestoredAt(null);
+          }}
+        />
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="sm:col-span-2">
             <Field label="Company Name *" value={companyName} onChange={setCompanyName} placeholder="Company Name" />

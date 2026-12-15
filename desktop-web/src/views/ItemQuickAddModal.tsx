@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Edit2, Plus, Trash2, X } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField } from '../components/UiPrimitives';
@@ -119,8 +119,15 @@ export const ItemQuickAddModal: React.FC<{
     return Array.from(new Set(['NOS', 'KGS', 'SET', 'MTR', 'BOX', 'PCS', 'TON', 'LTR', ...cloudUoms]));
   }, [configMasters]);
 
+  const initTargetRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!target) return;
+    if (!target) {
+      initTargetRef.current = null;
+      return;
+    }
+    const sessionKey = `${target.type}:${target.initialQuery || ''}`;
+    if (initTargetRef.current === sessionKey) return;
+    initTargetRef.current = sessionKey;
     setSaving(false);
     setError(null);
     const q = (target.initialQuery || '').trim();
@@ -1150,8 +1157,14 @@ export const GroupKitEditorModal: React.FC<{
     [items]
   );
 
+  const initKitRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!groupName) return;
+    if (!groupName) {
+      initKitRef.current = null;
+      return;
+    }
+    if (initKitRef.current === groupName) return;
+    initKitRef.current = groupName;
     setError(null);
     setEditingIdx(null);
     setEditingItemName('');

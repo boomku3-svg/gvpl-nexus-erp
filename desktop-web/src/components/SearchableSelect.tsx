@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Plus, Search, X } from 'lucide-react';
 
 export interface SearchableOption {
@@ -44,25 +44,42 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  const deferredQuery = useDeferredValue(query);
+  const normalizedValue = (value || '').trim().toLowerCase();
+
+  const indexedOptions = useMemo(
+    () =>
+      options.map((opt) => ({
+        opt,
+        valueLower: opt.value.toLowerCase(),
+        hay: `${opt.label} ${opt.value} ${opt.sublabel || ''} ${opt.badge || ''} ${opt.keywords || ''}`.toLowerCase(),
+      })),
+    [options]
+  );
+
   const selectedOption = useMemo(
-    () => options.find((o) => o.value.toLowerCase() === (value || '').trim().toLowerCase()) || null,
-    [options, value]
+    () => indexedOptions.find((entry) => entry.valueLower === normalizedValue)?.opt || null,
+    [indexedOptions, normalizedValue]
   );
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return options.slice(0, 120);
-    return options
-      .filter((o) => {
-        const hay = `${o.label} ${o.value} ${o.sublabel || ''} ${o.badge || ''} ${o.keywords || ''}`.toLowerCase();
-        return q.split(/\s+/).every((part) => hay.includes(part));
-      })
-      .slice(0, 120);
-  }, [options, query]);
+    const q = deferredQuery.trim().toLowerCase();
+    if (!q) return indexedOptions.slice(0, 120);
+    const parts = q.split(/\s+/);
+    const out: typeof indexedOptions = [];
+    for (let i = 0; i < indexedOptions.length; i++) {
+      const entry = indexedOptions[i];
+      if (parts.every((part) => entry.hay.includes(part))) {
+        out.push(entry);
+        if (out.length >= 120) break;
+      }
+    }
+    return out;
+  }, [indexedOptions, deferredQuery]);
 
   useEffect(() => {
     setHighlightIdx(0);
-  }, [query, open]);
+  }, [deferredQuery, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -95,7 +112,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (filtered[highlightIdx]) {
-        selectOption(filtered[highlightIdx]);
+        selectOption(filtered[highlightIdx].opt);
       } else if (allowCustom && query.trim()) {
         onChange(query.trim());
         setOpen(false);
@@ -228,8 +245,9 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                 )}
               </div>
             ) : (
-              filtered.map((opt, idx) => {
-                const isSelected = opt.value.toLowerCase() === (value || '').trim().toLowerCase();
+              filtered.map((entry, idx) => {
+                const { opt, valueLower } = entry;
+                const isSelected = valueLower === normalizedValue;
                 const isHighlighted = idx === highlightIdx;
                 return (
                   <button

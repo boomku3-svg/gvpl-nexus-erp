@@ -36,8 +36,9 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { ErpProvider, useErp } from './context/ErpContext';
+import { ErpProvider, useErp, useErpToasts } from './context/ErpContext';
 import { AuthGate } from './components/AuthGate';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { GeminiEmblem } from './components/GeminiEmblem';
 import { GeminiScreenCopilotPanel } from './components/GeminiScreenCopilotPanel';
 import { Modal, UpdateModal } from './components/UiPrimitives';
@@ -153,7 +154,6 @@ const ErpWorkspaceShell: React.FC = () => {
     machineDowntime,
     salesDocs,
     dispatchRecords,
-    toasts,
     notify,
     syncStatus,
     syncErrors,
@@ -227,6 +227,7 @@ const ErpWorkspaceShell: React.FC = () => {
   }, []);
 
   const searchHits = useMemo(() => {
+    if (!searchOpen) return [];
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
     const hits: Array<{ title: string; subtitle: string; dest: ErpDestination; rptKey?: string }> = [];
@@ -327,7 +328,7 @@ const ErpWorkspaceShell: React.FC = () => {
         );
     });
     return hits;
-  }, [searchQuery, parties, items, prcOrders, purchaseDocs, machineDowntime, salesDocs, dispatchRecords]);
+  }, [searchOpen, searchQuery, parties, items, prcOrders, purchaseDocs, machineDowntime, salesDocs, dispatchRecords]);
 
   if (accessStatus !== 'ACTIVE') {
     return <AuthGate />;
@@ -837,29 +838,36 @@ const ErpWorkspaceShell: React.FC = () => {
         {/* Active Module Viewport + Docked Gemini Screen Copilot */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
           <main className="flex-1 overflow-y-auto p-4 lg:p-5">
-            {destination === 'DASHBOARD' && <DashboardView />}
-            {destination === 'TEAM_CHAT' && <TeamChatView />}
-            {destination === 'ALERTS_CENTER' && <SmartAlertsView />}
-            {destination === 'AI_ASSISTANT' && <AiCopilotView />}
-            {destination === 'CONFIGURATION' && <ConfigurationView />}
-            {destination === 'ACCOUNT_MASTER' && <AccountMasterView />}
-            {destination === 'ITEM_MASTER' && <ItemMasterView />}
-            {destination === 'USER_MASTER' && <UserMasterView />}
-            {destination === 'PURCHASE' && <PurchaseView />}
-            {destination === 'STORE' && <StoreView />}
-            {destination === 'PRODUCTION' && <ProductionView />}
-            {destination === 'OUTSOURCE' && <ProductionView />}
-            {destination === 'QUALITY_NDT' && <QualityNdtView />}
-            {destination === 'MAINTENANCE' && <MaintenanceSuiteView />}
-            {destination === 'SALES' && <SalesSuiteView />}
-            {destination === 'ACCOUNTS_BILLING' && <AccountsBillingView />}
-            {destination === 'NPD' && <NpdView />}
-            {destination === 'PACKING_DISPATCH' && <SalesSuiteView />}
-            {destination === 'REPORTS' && <ReportHubView />}
-            {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
-            {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
-            {destination === 'AI_SETTINGS' && <AiSettingsPanel />}
-            {destination === 'APP_SETTINGS' && <AppSettingsView onCheckUpdate={() => void runUpdateCheck(false)} />}
+            <ErrorBoundary
+              key={destination}
+              moduleName={currentNav?.title || destination}
+              onResetToDashboard={() => setDestination('DASHBOARD')}
+              compact
+            >
+              {destination === 'DASHBOARD' && <DashboardView />}
+              {destination === 'TEAM_CHAT' && <TeamChatView />}
+              {destination === 'ALERTS_CENTER' && <SmartAlertsView />}
+              {destination === 'AI_ASSISTANT' && <AiCopilotView />}
+              {destination === 'CONFIGURATION' && <ConfigurationView />}
+              {destination === 'ACCOUNT_MASTER' && <AccountMasterView />}
+              {destination === 'ITEM_MASTER' && <ItemMasterView />}
+              {destination === 'USER_MASTER' && <UserMasterView />}
+              {destination === 'PURCHASE' && <PurchaseView />}
+              {destination === 'STORE' && <StoreView />}
+              {destination === 'PRODUCTION' && <ProductionView />}
+              {destination === 'OUTSOURCE' && <ProductionView />}
+              {destination === 'QUALITY_NDT' && <QualityNdtView />}
+              {destination === 'MAINTENANCE' && <MaintenanceSuiteView />}
+              {destination === 'SALES' && <SalesSuiteView />}
+              {destination === 'ACCOUNTS_BILLING' && <AccountsBillingView />}
+              {destination === 'NPD' && <NpdView />}
+              {destination === 'PACKING_DISPATCH' && <SalesSuiteView />}
+              {destination === 'REPORTS' && <ReportHubView />}
+              {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
+              {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
+              {destination === 'AI_SETTINGS' && <AiSettingsPanel />}
+              {destination === 'APP_SETTINGS' && <AppSettingsView onCheckUpdate={() => void runUpdateCheck(false)} />}
+            </ErrorBoundary>
           </main>
           <GeminiScreenCopilotPanel />
         </div>
@@ -945,24 +953,31 @@ const ErpWorkspaceShell: React.FC = () => {
 
       <UniversalQrLookupModal open={qrLookupOpen} onClose={() => setQrLookupOpen(false)} />
 
-      {/* Toasts */}
-      <div className="fixed bottom-4 right-4 z-[70] space-y-2 max-w-sm">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={`px-4 py-2.5 rounded-lg shadow-lg border text-xs font-medium flex items-center gap-2 ${
-              t.tone === 'error'
-                ? 'bg-rose-600 text-white border-rose-700'
-                : t.tone === 'success'
-                ? 'bg-emerald-600 text-white border-emerald-700'
-                : 'bg-slate-900 text-white border-slate-700'
-            }`}
-          >
-            {t.tone === 'error' && <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
-            <span>{t.text}</span>
-          </div>
-        ))}
-      </div>
+      <ToastViewport />
+    </div>
+  );
+};
+
+const ToastViewport: React.FC = () => {
+  const toasts = useErpToasts();
+  if (toasts.length === 0) return null;
+  return (
+    <div className="fixed bottom-4 right-4 z-[70] space-y-2 max-w-sm">
+      {toasts.map((t) => (
+        <div
+          key={t.id}
+          className={`px-4 py-2.5 rounded-lg shadow-lg border text-xs font-medium flex items-center gap-2 ${
+            t.tone === 'error'
+              ? 'bg-rose-600 text-white border-rose-700'
+              : t.tone === 'success'
+              ? 'bg-emerald-600 text-white border-emerald-700'
+              : 'bg-slate-900 text-white border-slate-700'
+          }`}
+        >
+          {t.tone === 'error' && <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
+          <span>{t.text}</span>
+        </div>
+      ))}
     </div>
   );
 };

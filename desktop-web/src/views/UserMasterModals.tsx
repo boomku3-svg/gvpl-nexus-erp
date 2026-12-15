@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Copy, Link2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
@@ -15,6 +15,12 @@ import {
   countGrantedPermissions,
 } from '../data/userMasterCatalog';
 import { todayIsoDate } from '../lib/csv';
+import {
+  clearLocalDraft,
+  DraftRestoredBanner,
+  loadLocalDraft,
+  useDraftAutoSave,
+} from '../lib/formDrafts';
 import {
   FIRESTORE_COLLECTIONS,
   type ConfigMasterRecord,
@@ -55,6 +61,10 @@ export const EmployeeFormModal: React.FC<{
   const [address, setAddress] = useState('');
   const [linkedUid, setLinkedUid] = useState('');
   const [role, setRole] = useState('staff');
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const empSessionKey = open ? `employee:${editing?.id || 'new'}` : '';
 
   const categoryOptions = useMemo(() => {
     const names = configMasters.filter((c) => c.masterType === 'USER_CATEGORY').map((c) => c.name);
@@ -97,24 +107,89 @@ export const EmployeeFormModal: React.FC<{
     [members]
   );
 
+  const resetCleanEmpForm = useCallback(() => {
+    const init = {
+      empCode: editing?.empCode || `EMP-${String(employees.length + 1).padStart(3, '0')}`,
+      name: editing?.name || '',
+      category: editing?.category || '',
+      department: editing?.department || '',
+      designation: editing?.designation || '',
+      phone: editing?.phone || '',
+      emergencyContact: editing?.emergencyContact || '',
+      email: editing?.email || '',
+      joiningDate: editing?.joiningDate || todayIsoDate(),
+      gender: editing?.gender || 'Male',
+      shift: editing?.shift || 'Day Shift',
+      address: editing?.address || '',
+      linkedUid: editing?.linkedUid || '',
+      role: editing?.role || 'staff',
+    };
+    setEmpCode(init.empCode);
+    setName(init.name);
+    setCategory(init.category);
+    setDepartment(init.department);
+    setDesignation(init.designation);
+    setPhone(init.phone);
+    setEmergencyContact(init.emergencyContact);
+    setEmail(init.email);
+    setJoiningDate(init.joiningDate);
+    setGender(init.gender);
+    setShift(init.shift);
+    setAddress(init.address);
+    setLinkedUid(init.linkedUid);
+    setRole(init.role);
+    setDraftRestoredAt(null);
+    baselineRef.current = JSON.stringify(init);
+  }, [editing, employees.length]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === empSessionKey) return;
+    initSessionRef.current = empSessionKey;
     setError(null);
-    setEmpCode(editing?.empCode || `EMP-${String(employees.length + 1).padStart(3, '0')}`);
-    setName(editing?.name || '');
-    setCategory(editing?.category || '');
-    setDepartment(editing?.department || '');
-    setDesignation(editing?.designation || '');
-    setPhone(editing?.phone || '');
-    setEmergencyContact(editing?.emergencyContact || '');
-    setEmail(editing?.email || '');
-    setJoiningDate(editing?.joiningDate || todayIsoDate());
-    setGender(editing?.gender || 'Male');
-    setShift(editing?.shift || 'Day Shift');
-    setAddress(editing?.address || '');
-    setLinkedUid(editing?.linkedUid || '');
-    setRole(editing?.role || 'staff');
-  }, [open, editing, employees.length]);
+    resetCleanEmpForm();
+    const stored = loadLocalDraft<Record<string, unknown>>(empSessionKey);
+    if (stored?.data) {
+      const d = stored.data;
+      if (typeof d.empCode === 'string') setEmpCode(d.empCode);
+      if (typeof d.name === 'string') setName(d.name);
+      if (typeof d.category === 'string') setCategory(d.category);
+      if (typeof d.department === 'string') setDepartment(d.department);
+      if (typeof d.designation === 'string') setDesignation(d.designation);
+      if (typeof d.phone === 'string') setPhone(d.phone);
+      if (typeof d.emergencyContact === 'string') setEmergencyContact(d.emergencyContact);
+      if (typeof d.email === 'string') setEmail(d.email);
+      if (typeof d.joiningDate === 'string') setJoiningDate(d.joiningDate);
+      if (typeof d.gender === 'string') setGender(d.gender);
+      if (typeof d.shift === 'string') setShift(d.shift);
+      if (typeof d.address === 'string') setAddress(d.address);
+      if (typeof d.linkedUid === 'string') setLinkedUid(d.linkedUid);
+      if (typeof d.role === 'string') setRole(d.role);
+      setDraftRestoredAt(stored.updatedAt);
+    }
+  }, [open, empSessionKey, resetCleanEmpForm]);
+
+  const empSnapshot = useMemo(
+    () => ({
+      empCode, name, category, department, designation, phone,
+      emergencyContact, email, joiningDate, gender, shift, address, linkedUid, role,
+    }),
+    [
+      empCode, name, category, department, designation, phone,
+      emergencyContact, email, joiningDate, gender, shift, address, linkedUid, role,
+    ]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: empSessionKey,
+    sessionKey: empSessionKey,
+    snapshot: empSnapshot,
+    baselineRef,
+  });
 
   const handleSave = async () => {
     if (saving) return;
@@ -171,6 +246,7 @@ export const EmployeeFormModal: React.FC<{
         'User Master',
         `${empCode.trim()} - ${name.trim()}`
       );
+      clearLocalDraft(empSessionKey);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save employee.';
@@ -202,6 +278,13 @@ export const EmployeeFormModal: React.FC<{
         </>
       }
     >
+      <DraftRestoredBanner
+        restoredAt={draftRestoredAt}
+        onDiscard={() => {
+          clearLocalDraft(empSessionKey);
+          resetCleanEmpForm();
+        }}
+      />
       <InlineFormError message={error} />
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         <Field label="Emp. Code *" value={empCode} onChange={setEmpCode} placeholder="e.g. EMP-001" mono />
@@ -329,8 +412,15 @@ export const HrConfigMasterModal: React.FC<{
   const [lunchStart, setLunchStart] = useState('13:00');
   const [lunchEnd, setLunchEnd] = useState('14:00');
 
+  const initHrSessionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initHrSessionRef.current = null;
+      return;
+    }
+    const sessionKey = `${masterType}:${editing?.id || 'new'}`;
+    if (initHrSessionRef.current === sessionKey) return;
+    initHrSessionRef.current = sessionKey;
     setError(null);
     setName(editing?.name || '');
     setOverTime(editing?.flagA ? 'Yes' : 'No');
@@ -506,8 +596,15 @@ export const CopyPermissionModal: React.FC<{
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const initCopySessionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initCopySessionRef.current = null;
+      return;
+    }
+    const sessionKey = defaultFromKey || 'open';
+    if (initCopySessionRef.current === sessionKey) return;
+    initCopySessionRef.current = sessionKey;
     setError(null);
     setFromKey(defaultFromKey || subjects[0]?.key || '');
     setToKey('');

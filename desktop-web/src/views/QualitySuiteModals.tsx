@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2, Upload } from 'lucide-react';
 import {
   Field,
@@ -176,6 +176,24 @@ export const InwardQcInspectModal: React.FC<{
   const [thumb, setThumb] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!grn) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === grn.id) return;
+    initSessionRef.current = grn.id;
+    setOkQty(String(grn.qty ?? 0));
+    setRejQty('0');
+    setShortQty('0');
+    setLocation(grn.rack || grn.location || 'RM A-1');
+    setRemark(grn.remark || '');
+    setParams([emptyQcParameterRow()]);
+    setThumb('');
+    setErr(null);
+  }, [grn]);
 
   if (!grn) return null;
 
@@ -282,6 +300,24 @@ export const TpQcCreateModal: React.FC<{
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === 'open') return;
+    initSessionRef.current = 'open';
+    setDate(todayIsoDate());
+    setItemName('');
+    setAgencyName('');
+    setTestType(TP_TEST_TYPES[0]);
+    setBatchNo('');
+    setQty('1');
+    setRemarks('');
+    setErr(null);
+  }, [open]);
 
   const itemOptions = useMemo(
     () => items.map((i) => ({ value: i.itemName, label: i.itemName, sublabel: `${i.itemCode} • ${i.materialGrade || i.itemType}`, badge: `${i.stockQty || 0} ${i.uom}` })),
@@ -387,6 +423,28 @@ export const RejectionReviewModal: React.FC<{
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    const sk = `${source?.sourceType || 'MANUAL'}:${source?.sourceDocId || source?.refDocNo || 'new'}`;
+    if (initSessionRef.current === sk) return;
+    initSessionRef.current = sk;
+    setDate(todayIsoDate());
+    setItemName(source?.itemName || '');
+    setRefDocNo(source?.refDocNo || '');
+    setQty(String(source?.qty ?? 1));
+    setDecision(REJECTION_DECISIONS[0]);
+    setBelongsTo(REJECTION_BELONGS_TO[0]);
+    setReason('');
+    setMachineName('');
+    setOperatorName('');
+    setRemarks('');
+    setErr(null);
+  }, [open, source]);
 
   const itemOptions = useMemo(
     () => items.map((i) => ({ value: i.itemName, label: i.itemName, sublabel: i.itemCode })),
@@ -505,6 +563,27 @@ export const SarIprInspectionModal: React.FC<{
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !prc) {
+      initSessionRef.current = null;
+      return;
+    }
+    const sk = `${mode}:${prc.id}`;
+    if (initSessionRef.current === sk) return;
+    initSessionRef.current = sk;
+    setDate(todayIsoDate());
+    setTimeStr(new Date().toTimeString().slice(0, 5));
+    setProcessName(prc.currentStage || 'CNC Turning');
+    setMachineName('');
+    setOperatorName('');
+    setSamplingQty(mode === 'SAR' ? '1' : '5');
+    setResult('PASS');
+    setParams([emptyQcParameterRow()]);
+    setRemarks('');
+    setErr(null);
+  }, [open, mode, prc]);
 
   const machineOptions = useMemo(
     () => configMasters.filter((c) => c.masterType === 'MACHINE').map((m) => ({ value: m.name, label: m.name, sublabel: m.code })),
@@ -613,6 +692,25 @@ export const VendorInspectionModal: React.FC<{
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!challan) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === challan.id) return;
+    initSessionRef.current = challan.id;
+    setDate(todayIsoDate());
+    setSamplingQty('5');
+    setAcceptedQty(String(challan.challanQty ?? 0));
+    setRejectedQty('0');
+    setResult('PASS');
+    setParams([emptyQcParameterRow()]);
+    setThumb('');
+    setRemarks('');
+    setErr(null);
+  }, [challan]);
 
   if (!challan) return null;
 
@@ -723,6 +821,24 @@ export const PdiInspectionModal: React.FC<{
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!prc) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === prc.id) return;
+    initSessionRef.current = prc.id;
+    setDate(todayIsoDate());
+    setRevNo(prc.revisionNo || 'R0');
+    setSamplingQty('5');
+    setAcceptedQty(String(prc.qty ?? 0));
+    setResult('PASS');
+    setParams([emptyQcParameterRow()]);
+    setRemarks('');
+    setErr(null);
+  }, [prc]);
 
   if (!prc) return null;
 
@@ -813,6 +929,21 @@ export const FinalInspectionLotModal: React.FC<{
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!prc) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === prc.id) return;
+    initSessionRef.current = prc.id;
+    const pend = Math.max(0, prc.qty - prc.completedQty);
+    setLotNo(`LOT-${reportNo.slice(-3)}`);
+    setLotQty(String(pend || prc.qty || 1));
+    setRemarks('');
+    setErr(null);
+  }, [prc, reportNo]);
 
   if (!prc) return null;
 
@@ -892,6 +1023,20 @@ export const FinalInspectionCompleteModal: React.FC<{
   const [remarks, setRemarks] = useState(lot?.remarks || '');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!lot) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === lot.id) return;
+    initSessionRef.current = lot.id;
+    setOkQty(String(lot.inspectedQty ?? 0));
+    setRejQty('0');
+    setRemarks(lot.remarks || '');
+    setErr(null);
+  }, [lot]);
 
   if (!lot) return null;
 
@@ -964,6 +1109,33 @@ export const GaugeStockFormModal: React.FC<{
   const [remarks, setRemarks] = useState(editing?.remarks || '');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    const sk = editing?.id || 'new';
+    if (initSessionRef.current === sk) return;
+    initSessionRef.current = sk;
+    const det = parseQualityDetails(editing?.detailsJson);
+    const baseCal = det.calDate || todayIsoDate();
+    const baseFreq = det.frequencyMonths ?? 12;
+    setGaugeCode(det.gaugeCode || editing?.refDocNo || reportNo);
+    setGaugeName(editing?.productName || '');
+    setCategory(det.category || 'Thread Plug Gauge');
+    setMake(det.make || 'Mitutoyo');
+    setLeastCount(det.leastCount || '0.01 mm');
+    setMfgSrNo(det.mfgSrNo || '');
+    setFreqMonths(String(baseFreq));
+    setCalDate(baseCal);
+    setDueDate(det.dueDate || computeNextDueDate(baseCal, baseFreq));
+    setCertNo(det.certNo || '');
+    setSubStatus(editing?.subStatus || 'IN_STOCK');
+    setRemarks(editing?.remarks || '');
+    setErr(null);
+  }, [open, editing, reportNo]);
 
   return (
     <Modal
@@ -1077,6 +1249,21 @@ export const GaugeSendChallanModal: React.FC<{
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!gauge) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === gauge.id) return;
+    initSessionRef.current = gauge.id;
+    setChallanType(QC_CHALLAN_TYPES[0]);
+    setPartyName('');
+    setHandoverTo('');
+    setRemark('');
+    setErr(null);
+  }, [gauge]);
 
   const partyOptions = useMemo(
     () => parties.map((p) => ({ value: p.companyName, label: p.companyName, sublabel: p.city || p.partyType })),
@@ -1153,6 +1340,22 @@ export const CompleteQcChallanModal: React.FC<{
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!challan) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === challan.id) return;
+    initSessionRef.current = challan.id;
+    const today = todayIsoDate();
+    setCertNo('');
+    setCalDate(today);
+    setDueDate(computeNextDueDate(today, 12));
+    setRemark('');
+    setErr(null);
+  }, [challan]);
 
   if (!challan) return null;
 

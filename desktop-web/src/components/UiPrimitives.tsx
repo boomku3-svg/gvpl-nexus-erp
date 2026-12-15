@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -39,13 +39,13 @@ export function statusTone(status: string): string {
   return 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
 }
 
-export const StatusBadge: React.FC<{ label: string; className?: string }> = ({ label, className = '' }) => (
+export const StatusBadge: React.FC<{ label: string; className?: string }> = React.memo(({ label, className = '' }) => (
   <span
     className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide rounded border ${statusTone(label)} ${className}`}
   >
     {(label || '-').replace(/_/g, ' ')}
   </span>
-);
+));
 
 export const KpiCard: React.FC<{
   title: string;
@@ -53,7 +53,7 @@ export const KpiCard: React.FC<{
   subtitle: string;
   icon: React.ReactNode;
   onClick?: () => void;
-}> = ({ title, value, subtitle, icon, onClick }) => (
+}> = React.memo(({ title, value, subtitle, icon, onClick }) => (
   <div
     onClick={onClick}
     className={`rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 transition ${
@@ -69,7 +69,7 @@ export const KpiCard: React.FC<{
     <div className="mt-2 text-2xl font-bold tabular-nums text-[var(--gvpl-text)]">{value}</div>
     <div className="mt-1 text-xs text-[var(--gvpl-text-meta)] truncate">{subtitle}</div>
   </div>
-);
+));
 
 export const Modal: React.FC<{
   open: boolean;
@@ -103,7 +103,7 @@ export const Modal: React.FC<{
 
   if (!open) return null;
   return (
-    <div className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4`}>
+    <div className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-slate-950/60 p-4`}>
       <div
         className={`w-full ${maxWidthClass} max-h-[90vh] flex flex-col rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl overflow-hidden`}
       >
@@ -269,22 +269,31 @@ export function DataGrid<T extends { id: string }>({
   const [pageSize, setPageSize] = useState(25);
   const [page, setPage] = useState(1);
 
+  const deferredGlobalSearch = useDeferredValue(globalSearch);
+  const deferredColFilters = useDeferredValue(colFilters);
+
   const filtered = useMemo(() => {
-    const g = globalSearch.trim().toLowerCase();
+    const g = deferredGlobalSearch.trim().toLowerCase();
+    const activeColFilters = Object.entries(deferredColFilters)
+      .map(([key, val]) => ({
+        col: columns.find((c) => c.key === key),
+        q: val.trim().toLowerCase(),
+      }))
+      .filter((entry): entry is { col: ColumnDef<T>; q: string } => Boolean(entry.col && entry.q));
+
+    if (!g && activeColFilters.length === 0) return rows;
+
     return rows.filter((row) => {
       if (g) {
         const anyMatch = columns.some((c) => String(c.accessor(row) ?? '').toLowerCase().includes(g));
         if (!anyMatch) return false;
       }
-      for (const [key, val] of Object.entries(colFilters)) {
-        const q = val.trim().toLowerCase();
-        if (!q) continue;
-        const col = columns.find((c) => c.key === key);
-        if (col && !String(col.accessor(row) ?? '').toLowerCase().includes(q)) return false;
+      for (const { col, q } of activeColFilters) {
+        if (!String(col.accessor(row) ?? '').toLowerCase().includes(q)) return false;
       }
       return true;
     });
-  }, [rows, columns, globalSearch, colFilters]);
+  }, [rows, columns, deferredGlobalSearch, deferredColFilters]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -295,7 +304,7 @@ export function DataGrid<T extends { id: string }>({
 
   useEffect(() => {
     setPage(1);
-  }, [globalSearch, colFilters, pageSize, rows.length]);
+  }, [deferredGlobalSearch, deferredColFilters, pageSize]);
 
   const startIdx = filtered.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const endIdx = Math.min(safePage * pageSize, filtered.length);

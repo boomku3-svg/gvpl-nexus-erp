@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Plus, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField } from '../components/UiPrimitives';
@@ -16,6 +16,12 @@ import {
 } from '../data/storeCatalog';
 import { FIRESTORE_COLLECTIONS, type ItemRecord, type StoreTxnRecord } from '../types/erp';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
+import {
+  clearLocalDraft,
+  DraftRestoredBanner,
+  loadLocalDraft,
+  useDraftAutoSave,
+} from '../lib/formDrafts';
 
 // ---------------- 1. ADD / EDIT STORE LOCATION MODAL ----------------
 export const StoreLocationModal: React.FC<{
@@ -31,6 +37,7 @@ export const StoreLocationModal: React.FC<{
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const initSessionRef = useRef<string | null>(null);
 
   const existingStoreAreas = useMemo(() => {
     const base = new Set(['General Store', 'Raw Material Area', 'Final Store', 'Packing Area', 'Tool Crib']);
@@ -41,7 +48,13 @@ export const StoreLocationModal: React.FC<{
   }, [allStoreTxns]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    const sk = editing?.id || 'new';
+    if (initSessionRef.current === sk) return;
+    initSessionRef.current = sk;
     setError(null);
     if (editing) {
       setRack(editing.rack || '');
@@ -156,7 +169,16 @@ export const ItemHistoryModal: React.FC<{
   const [fromDate, setFromDate] = useState(bounds.startIso);
   const [toDate, setToDate] = useState(bounds.endIso);
 
+  const prevItemIdRef = useRef<string | null>(null);
+
   useEffect(() => {
+    const id = item?.id || null;
+    if (!id) {
+      prevItemIdRef.current = null;
+      return;
+    }
+    if (prevItemIdRef.current === id) return;
+    prevItemIdRef.current = id;
     setFromDate(bounds.startIso);
     setToDate(bounds.endIso);
   }, [bounds.startIso, bounds.endIso, item?.id]);
@@ -273,18 +295,63 @@ export const StorePurchaseRequestModal: React.FC<{
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const reqSessionKey = 'store_purchase_req';
+
+  const buildCleanReqValues = useCallback(() => ({
+    docNo: nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear),
+    docDate: todayIsoDate(),
+    itemName: '',
+    uom: 'NOS',
+    qty: '10',
+    deliveryDate: todayIsoDate(),
+    remark: '',
+  }), [allPurchaseDocs, financialYear]);
+
+  const applyReqValues = useCallback((v: ReturnType<typeof buildCleanReqValues>) => {
+    setDocNo(v.docNo);
+    setDocDate(v.docDate);
+    setItemName(v.itemName);
+    setUom(v.uom);
+    setQty(v.qty);
+    setDeliveryDate(v.deliveryDate);
+    setRemark(v.remark);
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
-    setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear));
-    setDocDate(todayIsoDate());
-    setItemName('');
-    setUom('NOS');
-    setQty('10');
-    setDeliveryDate(todayIsoDate());
-    setRemark('');
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === reqSessionKey) return;
+    initSessionRef.current = reqSessionKey;
     setError(null);
-  }, [open, financialYear, allPurchaseDocs]);
+    const clean = buildCleanReqValues();
+    baselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(reqSessionKey);
+    if (saved) {
+      applyReqValues({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
+    } else {
+      applyReqValues(clean);
+      setDraftRestoredAt(null);
+    }
+  }, [open, buildCleanReqValues, applyReqValues]);
+
+  const reqDraftSnapshot = useMemo(
+    () => ({ docNo, docDate, itemName, uom, qty, deliveryDate, remark }),
+    [docNo, docDate, itemName, uom, qty, deliveryDate, remark]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: reqSessionKey,
+    sessionKey: reqSessionKey,
+    snapshot: reqDraftSnapshot,
+    baselineRef,
+  });
 
   const handleSave = async () => {
     if (saving) return;
@@ -366,6 +433,8 @@ export const StorePurchaseRequestModal: React.FC<{
         docNo.trim()
       );
       notify(`Purchase Request ${docNo} sent live to Purchase → Purchase Indent.`, 'success');
+      clearLocalDraft(reqSessionKey);
+      setDraftRestoredAt(null);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create Purchase Request.');
@@ -391,6 +460,16 @@ export const StorePurchaseRequestModal: React.FC<{
         </>
       }
     >
+      <DraftRestoredBanner
+        restoredAt={draftRestoredAt}
+        onDiscard={() => {
+          clearLocalDraft(reqSessionKey);
+          const clean = buildCleanReqValues();
+          baselineRef.current = JSON.stringify(clean);
+          applyReqValues(clean);
+          setDraftRestoredAt(null);
+        }}
+      />
       <InlineFormError message={error} />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Indent No. *" value={docNo} onChange={setDocNo} mono />
@@ -450,9 +529,15 @@ export const StockVerifyModal: React.FC<{
   const [rack, setRack] = useState('RM A-1');
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
+  const initSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!item) return;
+    if (!item) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === item.id) return;
+    initSessionRef.current = item.id;
     setPhysicalQty(String(item.stockQty || 0));
     setRack('RM A-1');
     setRemark('');
@@ -558,9 +643,15 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
+  const initSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === 'open') return;
+    initSessionRef.current = 'open';
     setItemName('');
     setRemark('');
     setRejQtyMap({});
@@ -761,8 +852,15 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
     return locs.map((l) => ({ value: l.rack || l.location, label: `${l.rack || l.itemName} (${l.location})`, sublabel: l.location }));
   }, [allStoreTxns]);
 
+  const initSessionRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === 'open') return;
+    initSessionRef.current = 'open';
     setItemName('');
     setTxnDate(todayIsoDate());
     setRack('RM A-1');
@@ -913,28 +1011,74 @@ export const OutChallanModal: React.FC<{
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const outSessionKey = `store_out_challan:${editing?.id || 'new'}`;
+
+  const buildCleanOutValues = useCallback(() => {
+    if (editing) {
+      return {
+        docNo: editing.docNo,
+        txnDate: toIsoInputDate(editing.txnDate) || todayIsoDate(),
+        partyName: editing.partyName || '',
+        remark: editing.remark || '',
+        lines: parseStoreLineItems(editing),
+      };
+    }
+    return {
+      docNo: nextStoreDocNo(allStoreTxns, 'OUT_CHALLAN', financialYear),
+      txnDate: todayIsoDate(),
+      partyName: '',
+      remark: '',
+      lines: [] as StoreLineItem[],
+    };
+  }, [editing, allStoreTxns, financialYear]);
+
+  const applyOutValues = useCallback((v: ReturnType<typeof buildCleanOutValues>) => {
+    setDocNo(v.docNo);
+    setTxnDate(v.txnDate);
+    setPartyName(v.partyName);
+    setRemark(v.remark);
+    setLines(v.lines);
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === outSessionKey) return;
+    initSessionRef.current = outSessionKey;
     setError(null);
     setLnItem('');
     setLnQty('1');
     setLnRet('Yes');
     setLnRemark('');
-    if (editing) {
-      setDocNo(editing.docNo);
-      setTxnDate(toIsoInputDate(editing.txnDate) || todayIsoDate());
-      setPartyName(editing.partyName || '');
-      setRemark(editing.remark || '');
-      setLines(parseStoreLineItems(editing));
+    const clean = buildCleanOutValues();
+    baselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(outSessionKey);
+    if (saved) {
+      applyOutValues({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
     } else {
-      setDocNo(nextStoreDocNo(allStoreTxns, 'OUT_CHALLAN', financialYear));
-      setTxnDate(todayIsoDate());
-      setPartyName('');
-      setRemark('');
-      setLines([]);
+      applyOutValues(clean);
+      setDraftRestoredAt(null);
     }
-  }, [open, editing, financialYear, allStoreTxns]);
+  }, [open, outSessionKey, buildCleanOutValues, applyOutValues]);
+
+  const outDraftSnapshot = useMemo(
+    () => ({ docNo, txnDate, partyName, remark, lines }),
+    [docNo, txnDate, partyName, remark, lines]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: outSessionKey,
+    sessionKey: outSessionKey,
+    snapshot: outDraftSnapshot,
+    baselineRef,
+  });
 
   const addLine = () => {
     if (!lnItem.trim() || Number(lnQty) <= 0) {
@@ -1018,6 +1162,8 @@ export const OutChallanModal: React.FC<{
         }
         await applyItemStockDeltas(deltas);
       }
+      clearLocalDraft(outSessionKey);
+      setDraftRestoredAt(null);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save Out Challan.');
@@ -1042,6 +1188,16 @@ export const OutChallanModal: React.FC<{
         </>
       }
     >
+      <DraftRestoredBanner
+        restoredAt={draftRestoredAt}
+        onDiscard={() => {
+          clearLocalDraft(outSessionKey);
+          const clean = buildCleanOutValues();
+          baselineRef.current = JSON.stringify(clean);
+          applyOutValues(clean);
+          setDraftRestoredAt(null);
+        }}
+      />
       <InlineFormError message={error} />
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Field label="Challan No. *" value={docNo} onChange={setDocNo} mono />

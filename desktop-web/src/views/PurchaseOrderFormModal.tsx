@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Edit2, FileText, Plus, Trash2, UserPlus } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
@@ -29,6 +29,12 @@ import {
 import { FIRESTORE_COLLECTIONS, type PurchaseDocRecord } from '../types/erp';
 import { PO_APPROVAL_THRESHOLD_INR } from '../lib/enterpriseEngines';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
+import {
+  clearLocalDraft,
+  DraftRestoredBanner,
+  loadLocalDraft,
+  useDraftAutoSave,
+} from '../lib/formDrafts';
 
 function toQuickAddItemType(label: string): 'RAW_MATERIAL' | 'SEMI_FINISH' | 'FINISH_GOODS' | 'CONSUMABLE' | 'PACKING_MATERIAL' {
   const up = label.toUpperCase();
@@ -122,11 +128,12 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
   const [termsModalOpen, setTermsModalOpen] = useState(false);
   const [termsDraft, setTermsDraft] = useState('');
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const poSessionKey = `purchase_order:${editing?.id || prefill?.indentRefNo || 'new'}`;
 
-  useEffect(() => {
-    if (!open) return;
-    setFormError(null);
-    setAddNewPartyMenu(false);
+  const buildCleanPoValues = useCallback(() => {
     const defaultDelAddr =
       companyInfo?.deliveryAddress ||
       companyInfo?.address ||
@@ -134,53 +141,140 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
     const defaultPin = companyInfo?.deliveryPincode || companyInfo?.pincode || '360024';
 
     if (editing) {
-      setDocNo(editing.docNo);
-      setDocDate(toIsoInputDate(editing.docDate) || todayIsoDate());
-      setPartyName(editing.partyName || '');
-      setGstin(editing.gstin || '');
-      setRefNo(editing.refNo || '');
-      setRefDate(toIsoInputDate(editing.refDate) || '');
-      setIndentRefNo(editing.indentRefNo || '');
-      setDeliveryAddress(editing.deliveryAddress || defaultDelAddr);
-      setDeliveryPincode(editing.deliveryPincode || defaultPin);
-      setTcsPercent(String(editing.tcsPercent ?? 0));
-      setTdsPercent(String(editing.tdsPercent ?? 0));
-      setRemark(editing.remark || '');
-      setTermsText(editing.termsText || '');
-      setLines(parsePurchaseLineItems(editing));
-    } else if (prefill) {
-      setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'PO', financialYear));
-      setDocDate(todayIsoDate());
-      setPartyName(prefill.partyName || '');
-      const matched = parties.find((p) => p.companyName.toLowerCase() === (prefill.partyName || '').toLowerCase());
-      setGstin(prefill.gstin || matched?.gstin || '');
-      setRefNo(prefill.refNo || '');
-      setRefDate(todayIsoDate());
-      setIndentRefNo(prefill.indentRefNo || '');
-      setDeliveryAddress(defaultDelAddr);
-      setDeliveryPincode(defaultPin);
-      setTcsPercent('0');
-      setTdsPercent('0');
-      setRemark(prefill.remark || '');
-      setTermsText(prefill.termsText || getDefaultPurchaseTerms(configMasters));
-      setLines(prefill.lines);
-    } else {
-      setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'PO', financialYear));
-      setDocDate(todayIsoDate());
-      setPartyName('');
-      setGstin('');
-      setRefNo('');
-      setRefDate('');
-      setIndentRefNo('');
-      setDeliveryAddress(defaultDelAddr);
-      setDeliveryPincode(defaultPin);
-      setTcsPercent('0');
-      setTdsPercent('0');
-      setRemark('');
-      setTermsText(getDefaultPurchaseTerms(configMasters));
-      setLines([]);
+      return {
+        docNo: editing.docNo,
+        docDate: toIsoInputDate(editing.docDate) || todayIsoDate(),
+        partyName: editing.partyName || '',
+        gstin: editing.gstin || '',
+        refNo: editing.refNo || '',
+        refDate: toIsoInputDate(editing.refDate) || '',
+        indentRefNo: editing.indentRefNo || '',
+        deliveryAddress: editing.deliveryAddress || defaultDelAddr,
+        deliveryPincode: editing.deliveryPincode || defaultPin,
+        tcsPercent: String(editing.tcsPercent ?? 0),
+        tdsPercent: String(editing.tdsPercent ?? 0),
+        remark: editing.remark || '',
+        termsText: editing.termsText || '',
+        lines: parsePurchaseLineItems(editing),
+      };
     }
-  }, [open, editing, prefill, companyInfo, financialYear]);
+    if (prefill) {
+      const matched = parties.find((p) => p.companyName.toLowerCase() === (prefill.partyName || '').toLowerCase());
+      return {
+        docNo: nextPurchaseDocNo(allPurchaseDocs, 'PO', financialYear),
+        docDate: todayIsoDate(),
+        partyName: prefill.partyName || '',
+        gstin: prefill.gstin || matched?.gstin || '',
+        refNo: prefill.refNo || '',
+        refDate: todayIsoDate(),
+        indentRefNo: prefill.indentRefNo || '',
+        deliveryAddress: defaultDelAddr,
+        deliveryPincode: defaultPin,
+        tcsPercent: '0',
+        tdsPercent: '0',
+        remark: prefill.remark || '',
+        termsText: prefill.termsText || getDefaultPurchaseTerms(configMasters),
+        lines: prefill.lines,
+      };
+    }
+    return {
+      docNo: nextPurchaseDocNo(allPurchaseDocs, 'PO', financialYear),
+      docDate: todayIsoDate(),
+      partyName: '',
+      gstin: '',
+      refNo: '',
+      refDate: '',
+      indentRefNo: '',
+      deliveryAddress: defaultDelAddr,
+      deliveryPincode: defaultPin,
+      tcsPercent: '0',
+      tdsPercent: '0',
+      remark: '',
+      termsText: getDefaultPurchaseTerms(configMasters),
+      lines: [] as PurchaseLineItem[],
+    };
+  }, [editing, prefill, companyInfo, parties, allPurchaseDocs, financialYear, configMasters]);
+
+  const applyPoValues = useCallback((v: ReturnType<typeof buildCleanPoValues>) => {
+    setDocNo(v.docNo);
+    setDocDate(v.docDate);
+    setPartyName(v.partyName);
+    setGstin(v.gstin);
+    setRefNo(v.refNo);
+    setRefDate(v.refDate);
+    setIndentRefNo(v.indentRefNo);
+    setDeliveryAddress(v.deliveryAddress);
+    setDeliveryPincode(v.deliveryPincode);
+    setTcsPercent(v.tcsPercent);
+    setTdsPercent(v.tdsPercent);
+    setRemark(v.remark);
+    setTermsText(v.termsText);
+    setLines(v.lines);
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === poSessionKey) return;
+    initSessionRef.current = poSessionKey;
+    setFormError(null);
+    setAddNewPartyMenu(false);
+    const clean = buildCleanPoValues();
+    baselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(poSessionKey);
+    if (saved) {
+      applyPoValues({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
+    } else {
+      applyPoValues(clean);
+      setDraftRestoredAt(null);
+    }
+  }, [open, poSessionKey, buildCleanPoValues, applyPoValues]);
+
+  const poDraftSnapshot = useMemo(
+    () => ({
+      docNo,
+      docDate,
+      partyName,
+      gstin,
+      refNo,
+      refDate,
+      indentRefNo,
+      deliveryAddress,
+      deliveryPincode,
+      tcsPercent,
+      tdsPercent,
+      remark,
+      termsText,
+      lines,
+    }),
+    [
+      docNo,
+      docDate,
+      partyName,
+      gstin,
+      refNo,
+      refDate,
+      indentRefNo,
+      deliveryAddress,
+      deliveryPincode,
+      tcsPercent,
+      tdsPercent,
+      remark,
+      termsText,
+      lines,
+    ]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: poSessionKey,
+    sessionKey: poSessionKey,
+    snapshot: poDraftSnapshot,
+    baselineRef,
+  });
 
   const partyOptions = useMemo(
     () =>
@@ -446,6 +540,8 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
         }
       }
 
+      clearLocalDraft(poSessionKey);
+      setDraftRestoredAt(null);
       onSaved?.(docNo.trim());
       onClose();
     } catch (err) {
@@ -492,6 +588,16 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
           </div>
         }
       >
+        <DraftRestoredBanner
+          restoredAt={draftRestoredAt}
+          onDiscard={() => {
+            clearLocalDraft(poSessionKey);
+            const clean = buildCleanPoValues();
+            baselineRef.current = JSON.stringify(clean);
+            applyPoValues(clean);
+            setDraftRestoredAt(null);
+          }}
+        />
         <InlineFormError message={formError} />
 
         {/* Header Fields */}

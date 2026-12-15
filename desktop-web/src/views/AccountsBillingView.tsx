@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Download, Mail, MessageCircle, Plus, Printer, ReceiptText, Trash2, Wallet } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { FIRESTORE_COLLECTIONS, type DispatchRecord, type FinanceVoucherRecord } from '../types/erp';
@@ -19,6 +19,12 @@ import { printGstTaxInvoiceWeb } from '../lib/thermalLabelsAndMtcPrint';
 import { Modal } from '../components/UiPrimitives';
 import { ExportInvoicesTab, FactoryExpensesTab, MiracleSyncHubSection } from './AccountsPhase3Tabs';
 import { EInvoiceTab, OrderJobCostingTab, PdcBankReconTab, TdsTcsTab } from './AccountsPhase4Tabs';
+import {
+  clearLocalDraft,
+  DraftRestoredBanner,
+  loadLocalDraft,
+  useDraftAutoSave,
+} from '../lib/formDrafts';
 
 type AccountsTab =
   | 'SALES_INVOICES'
@@ -77,6 +83,106 @@ export const AccountsBillingView: React.FC = () => {
   const [paymentMode, setPaymentMode] = useState('NEFT / RTGS');
   const [paymentRef, setPaymentRef] = useState('');
   const [remark, setRemark] = useState('');
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const voucherBaselineRef = useRef<string | null>(null);
+
+  const voucherDraftKey = modalType ? `voucher_form:${modalType}` : '';
+
+  const buildCleanVoucherSnapshot = useCallback(() => ({
+    partyName: '',
+    partyGstin: '',
+    refDocNo: '',
+    soOrPoNo: '',
+    itemDesc: 'Industrial Valves Supply',
+    hsnCode: '84818030',
+    qty: '10',
+    rate: '1250',
+    gstPct: '18',
+    ewayBillNo: '',
+    vehicleNo: '',
+    transportName: '',
+    paymentMode: 'NEFT / RTGS',
+    paymentRef: '',
+    remark: '',
+  }), []);
+
+  const applyVoucherSnapshot = useCallback((v: ReturnType<typeof buildCleanVoucherSnapshot>) => {
+    setPartyName(v.partyName);
+    setPartyGstin(v.partyGstin);
+    setRefDocNo(v.refDocNo);
+    setSoOrPoNo(v.soOrPoNo);
+    setItemDesc(v.itemDesc);
+    setHsnCode(v.hsnCode);
+    setQty(v.qty);
+    setRate(v.rate);
+    setGstPct(v.gstPct);
+    setEwayBillNo(v.ewayBillNo);
+    setVehicleNo(v.vehicleNo);
+    setTransportName(v.transportName);
+    setPaymentMode(v.paymentMode);
+    setPaymentRef(v.paymentRef);
+    setRemark(v.remark);
+  }, []);
+
+  const openVoucherModal = useCallback((type: FinanceVoucherRecord['voucherType']) => {
+    const clean = buildCleanVoucherSnapshot();
+    const key = `voucher_form:${type}`;
+    voucherBaselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(key);
+    if (saved) {
+      applyVoucherSnapshot({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
+    } else {
+      applyVoucherSnapshot(clean);
+      setDraftRestoredAt(null);
+    }
+    setModalType(type);
+  }, [buildCleanVoucherSnapshot, applyVoucherSnapshot]);
+
+  const voucherDraftSnapshot = useMemo(
+    () => ({
+      partyName,
+      partyGstin,
+      refDocNo,
+      soOrPoNo,
+      itemDesc,
+      hsnCode,
+      qty,
+      rate,
+      gstPct,
+      ewayBillNo,
+      vehicleNo,
+      transportName,
+      paymentMode,
+      paymentRef,
+      remark,
+    }),
+    [
+      partyName,
+      partyGstin,
+      refDocNo,
+      soOrPoNo,
+      itemDesc,
+      hsnCode,
+      qty,
+      rate,
+      gstPct,
+      ewayBillNo,
+      vehicleNo,
+      transportName,
+      paymentMode,
+      paymentRef,
+      remark,
+    ]
+  );
+
+  useDraftAutoSave({
+    open: modalType !== null,
+    draftKey: voucherDraftKey,
+    sessionKey: voucherDraftKey,
+    snapshot: voucherDraftSnapshot,
+    baselineRef: voucherBaselineRef,
+  });
 
   const q = search.trim().toLowerCase();
   const salesInvoices = useMemo(
@@ -258,6 +364,8 @@ export const AccountsBillingView: React.FC = () => {
       'Accounts & Billing',
       vNo
     );
+    clearLocalDraft(voucherDraftKey);
+    setDraftRestoredAt(null);
     setModalType(null);
     setRefDocNo('');
     setSoOrPoNo('');
@@ -342,7 +450,7 @@ export const AccountsBillingView: React.FC = () => {
           </p>
         </div>
         <button
-          onClick={() => setModalType(tab === 'PURCHASE_BILLS' ? 'PURCHASE_BILL' : tab === 'RECEIPTS_NOTES' ? 'RECEIPT' : 'SALES_INVOICE')}
+          onClick={() => openVoucherModal(tab === 'PURCHASE_BILLS' ? 'PURCHASE_BILL' : tab === 'RECEIPTS_NOTES' ? 'RECEIPT' : 'SALES_INVOICE')}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"
         >
           <Plus className="w-4 h-4" /> New Voucher
@@ -553,7 +661,7 @@ export const AccountsBillingView: React.FC = () => {
         <div className="space-y-3">
           <div className="flex flex-wrap gap-2">
             {(['RECEIPT', 'PAYMENT', 'CREDIT_NOTE', 'DEBIT_NOTE'] as FinanceVoucherRecord['voucherType'][]).map((t) => (
-              <button key={t} onClick={() => setModalType(t)} className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 text-xs font-semibold hover:bg-slate-50">
+              <button key={t} onClick={() => openVoucherModal(t)} className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 text-xs font-semibold hover:bg-slate-50">
                 + {t.replace('_', ' ')}
               </button>
             ))}
@@ -723,6 +831,16 @@ export const AccountsBillingView: React.FC = () => {
       {/* Create Voucher Modal */}
       <Modal open={modalType !== null} onClose={() => setModalType(null)} title={`Create ${(modalType || '').replace('_', ' ')}`} maxWidthClass="max-w-xl">
         <div className="space-y-3 text-xs">
+          <DraftRestoredBanner
+            restoredAt={draftRestoredAt}
+            onDiscard={() => {
+              clearLocalDraft(voucherDraftKey);
+              const clean = buildCleanVoucherSnapshot();
+              voucherBaselineRef.current = JSON.stringify(clean);
+              applyVoucherSnapshot(clean);
+              setDraftRestoredAt(null);
+            }}
+          />
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="font-semibold">Party Name *</label>

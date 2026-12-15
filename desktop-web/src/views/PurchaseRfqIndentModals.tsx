@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Edit2, FileText, Plus, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
@@ -27,6 +27,12 @@ import {
 } from '../data/purchaseCatalog';
 import { FIRESTORE_COLLECTIONS, type IndentPrefillDraft, type PurchaseDocRecord } from '../types/erp';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
+import {
+  clearLocalDraft,
+  DraftRestoredBanner,
+  loadLocalDraft,
+  useDraftAutoSave,
+} from '../lib/formDrafts';
 
 export type { IndentPrefillDraft };
 
@@ -60,31 +66,80 @@ export const PurchaseIndentModal: React.FC<{
   const [reqQty, setReqQty] = useState('10');
   const [deliveryDate, setDeliveryDate] = useState('');
   const [remark, setRemark] = useState('');
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const indentSessionKey = `purchase_indent:${editing?.id || 'new'}`;
 
-  useEffect(() => {
-    if (!open) return;
-    setError(null);
+  const buildCleanIndentValues = useCallback(() => {
     if (editing) {
       const firstLine = parsePurchaseLineItems(editing)[0];
-      setDocNo(editing.docNo);
-      setDocDate(toIsoInputDate(editing.docDate) || todayIsoDate());
-      setItemType(firstLine?.itemType || 'Raw Material');
-      setItemName(editing.itemName);
-      setUom(editing.uom || 'NOS');
-      setReqQty(String(editing.orderQty || 1));
-      setDeliveryDate(toIsoInputDate(editing.deliveryDate) || '');
-      setRemark(editing.remark || '');
-    } else {
-      setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear));
-      setDocDate(todayIsoDate());
-      setItemType(prefill?.itemType || 'Raw Material');
-      setItemName(prefill?.itemName || '');
-      setUom(prefill?.uom || 'NOS');
-      setReqQty(String(prefill?.qty && prefill.qty > 0 ? prefill.qty : 10));
-      setDeliveryDate(todayIsoDate());
-      setRemark(prefill?.remark || '');
+      return {
+        docNo: editing.docNo,
+        docDate: toIsoInputDate(editing.docDate) || todayIsoDate(),
+        itemType: firstLine?.itemType || 'Raw Material',
+        itemName: editing.itemName,
+        uom: editing.uom || 'NOS',
+        reqQty: String(editing.orderQty || 1),
+        deliveryDate: toIsoInputDate(editing.deliveryDate) || '',
+        remark: editing.remark || '',
+      };
     }
-  }, [open, editing, prefill, financialYear]);
+    return {
+      docNo: nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear),
+      docDate: todayIsoDate(),
+      itemType: prefill?.itemType || 'Raw Material',
+      itemName: prefill?.itemName || '',
+      uom: prefill?.uom || 'NOS',
+      reqQty: String(prefill?.qty && prefill.qty > 0 ? prefill.qty : 10),
+      deliveryDate: todayIsoDate(),
+      remark: prefill?.remark || '',
+    };
+  }, [editing, prefill, allPurchaseDocs, financialYear]);
+
+  const applyIndentValues = useCallback((v: ReturnType<typeof buildCleanIndentValues>) => {
+    setDocNo(v.docNo);
+    setDocDate(v.docDate);
+    setItemType(v.itemType);
+    setItemName(v.itemName);
+    setUom(v.uom);
+    setReqQty(v.reqQty);
+    setDeliveryDate(v.deliveryDate);
+    setRemark(v.remark);
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === indentSessionKey) return;
+    initSessionRef.current = indentSessionKey;
+    setError(null);
+    const clean = buildCleanIndentValues();
+    baselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(indentSessionKey);
+    if (saved) {
+      applyIndentValues({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
+    } else {
+      applyIndentValues(clean);
+      setDraftRestoredAt(null);
+    }
+  }, [open, indentSessionKey, buildCleanIndentValues, applyIndentValues]);
+
+  const indentDraftSnapshot = useMemo(
+    () => ({ docNo, docDate, itemType, itemName, uom, reqQty, deliveryDate, remark }),
+    [docNo, docDate, itemType, itemName, uom, reqQty, deliveryDate, remark]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: indentSessionKey,
+    sessionKey: indentSessionKey,
+    snapshot: indentDraftSnapshot,
+    baselineRef,
+  });
 
   const handleSave = async () => {
     if (saving) return;
@@ -165,6 +220,8 @@ export const PurchaseIndentModal: React.FC<{
         'Purchase Indent',
         docNo.trim()
       );
+      clearLocalDraft(indentSessionKey);
+      setDraftRestoredAt(null);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save Purchase Indent.';
@@ -191,6 +248,16 @@ export const PurchaseIndentModal: React.FC<{
         </>
       }
     >
+      <DraftRestoredBanner
+        restoredAt={draftRestoredAt}
+        onDiscard={() => {
+          clearLocalDraft(indentSessionKey);
+          const clean = buildCleanIndentValues();
+          baselineRef.current = JSON.stringify(clean);
+          applyIndentValues(clean);
+          setDraftRestoredAt(null);
+        }}
+      />
       <InlineFormError message={error} />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Indent No. *" value={docNo} onChange={setDocNo} mono />
@@ -293,36 +360,87 @@ export const PurchaseRfqFormModal: React.FC<{
   // Terms sub-modal
   const [termsOpen, setTermsOpen] = useState(false);
   const [termsDraft, setTermsDraft] = useState('');
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const rfqSessionKey = `purchase_rfq:${editing?.id || prefill?.indentRefNo || 'new'}`;
+
+  const buildCleanRfqValues = useCallback(() => {
+    if (editing) {
+      return {
+        docNo: editing.docNo,
+        docDate: toIsoInputDate(editing.docDate) || todayIsoDate(),
+        supplierName: editing.partyName || '',
+        indentRefNo: editing.indentRefNo || '',
+        remark: editing.remark || '',
+        termsText: editing.termsText || '',
+        lines: parsePurchaseLineItems(editing),
+      };
+    }
+    if (prefill) {
+      return {
+        docNo: nextPurchaseDocNo(allPurchaseDocs, 'RFQ', financialYear),
+        docDate: todayIsoDate(),
+        supplierName: '',
+        indentRefNo: prefill.indentRefNo || '',
+        remark: '',
+        termsText: getDefaultPurchaseTerms(configMasters),
+        lines: prefill.lines,
+      };
+    }
+    return {
+      docNo: nextPurchaseDocNo(allPurchaseDocs, 'RFQ', financialYear),
+      docDate: todayIsoDate(),
+      supplierName: '',
+      indentRefNo: '',
+      remark: '',
+      termsText: getDefaultPurchaseTerms(configMasters),
+      lines: [] as PurchaseLineItem[],
+    };
+  }, [editing, prefill, allPurchaseDocs, financialYear, configMasters]);
+
+  const applyRfqValues = useCallback((v: ReturnType<typeof buildCleanRfqValues>) => {
+    setDocNo(v.docNo);
+    setDocDate(v.docDate);
+    setSupplierName(v.supplierName);
+    setIndentRefNo(v.indentRefNo);
+    setRemark(v.remark);
+    setTermsText(v.termsText);
+    setLines(v.lines);
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
-    setError(null);
-    if (editing) {
-      setDocNo(editing.docNo);
-      setDocDate(toIsoInputDate(editing.docDate) || todayIsoDate());
-      setSupplierName(editing.partyName || '');
-      setIndentRefNo(editing.indentRefNo || '');
-      setRemark(editing.remark || '');
-      setTermsText(editing.termsText || '');
-      setLines(parsePurchaseLineItems(editing));
-    } else if (prefill) {
-      setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'RFQ', financialYear));
-      setDocDate(todayIsoDate());
-      setSupplierName('');
-      setIndentRefNo(prefill.indentRefNo || '');
-      setRemark('');
-      setTermsText(getDefaultPurchaseTerms(configMasters));
-      setLines(prefill.lines);
-    } else {
-      setDocNo(nextPurchaseDocNo(allPurchaseDocs, 'RFQ', financialYear));
-      setDocDate(todayIsoDate());
-      setSupplierName('');
-      setIndentRefNo('');
-      setRemark('');
-      setTermsText(getDefaultPurchaseTerms(configMasters));
-      setLines([]);
+    if (!open) {
+      initSessionRef.current = null;
+      return;
     }
-  }, [open, editing, prefill, financialYear]);
+    if (initSessionRef.current === rfqSessionKey) return;
+    initSessionRef.current = rfqSessionKey;
+    setError(null);
+    const clean = buildCleanRfqValues();
+    baselineRef.current = JSON.stringify(clean);
+    const saved = loadLocalDraft<typeof clean>(rfqSessionKey);
+    if (saved) {
+      applyRfqValues({ ...clean, ...saved.data });
+      setDraftRestoredAt(saved.updatedAt);
+    } else {
+      applyRfqValues(clean);
+      setDraftRestoredAt(null);
+    }
+  }, [open, rfqSessionKey, buildCleanRfqValues, applyRfqValues]);
+
+  const rfqDraftSnapshot = useMemo(
+    () => ({ docNo, docDate, supplierName, indentRefNo, remark, termsText, lines }),
+    [docNo, docDate, supplierName, indentRefNo, remark, termsText, lines]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: rfqSessionKey,
+    sessionKey: rfqSessionKey,
+    snapshot: rfqDraftSnapshot,
+    baselineRef,
+  });
 
   const openItemEditor = (idx: number | null) => {
     setEditIdx(idx);
@@ -463,6 +581,8 @@ export const PurchaseRfqFormModal: React.FC<{
           }
         }
       }
+      clearLocalDraft(rfqSessionKey);
+      setDraftRestoredAt(null);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save Enquiry.';
@@ -503,6 +623,16 @@ export const PurchaseRfqFormModal: React.FC<{
           </div>
         }
       >
+        <DraftRestoredBanner
+          restoredAt={draftRestoredAt}
+          onDiscard={() => {
+            clearLocalDraft(rfqSessionKey);
+            const clean = buildCleanRfqValues();
+            baselineRef.current = JSON.stringify(clean);
+            applyRfqValues(clean);
+            setDraftRestoredAt(null);
+          }}
+        />
         <InlineFormError message={error} />
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Field label="Enquiry No. *" value={docNo} onChange={setDocNo} mono />
@@ -708,9 +838,15 @@ export const RfqQuotationModal: React.FC<{
   const [deliveryDate, setDeliveryDate] = useState(todayIsoDate());
   const [feasible, setFeasible] = useState('YES');
   const [quotRemark, setQuotRemark] = useState('');
+  const initSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!open || !doc) return;
+    if (!open || !doc) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === doc.id) return;
+    initSessionRef.current = doc.id;
     setError(null);
     setMoq(String(doc.moq ?? 1));
     setPrice(String(doc.rate ?? 0));
@@ -809,9 +945,15 @@ export const PoReceiveQtyModal: React.FC<{
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lines, setLines] = useState<PurchaseLineItem[]>([]);
+  const initSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!open || !doc) return;
+    if (!open || !doc) {
+      initSessionRef.current = null;
+      return;
+    }
+    if (initSessionRef.current === doc.id) return;
+    initSessionRef.current = doc.id;
     setError(null);
     setLines(parsePurchaseLineItems(doc));
   }, [open, doc]);

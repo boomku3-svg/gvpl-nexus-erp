@@ -88,7 +88,7 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
       <div className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] px-5 py-4">
           <div className="flex items-center gap-3">

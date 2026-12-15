@@ -414,10 +414,10 @@ private fun GenerateValveSerialsDialog(
     var selectedPrc by remember { mutableStateOf(prcs.firstOrNull()) }
     var prcExpanded by remember { mutableStateOf(false) }
     var gradeExpanded by remember { mutableStateOf(false) }
-    var countText by remember(selectedPrc) { mutableStateOf((selectedPrc?.qty?.toInt()?.coerceIn(1, 50) ?: 5).toString()) }
+    var countText by remember(selectedPrc?.id) { mutableStateOf((selectedPrc?.qty?.toInt()?.coerceIn(1, 50) ?: 5).toString()) }
     var materialGrade by remember { mutableStateOf("ASTM A105") }
-    var bodyHeat by remember(selectedPrc) { mutableStateOf(selectedPrc?.heatNo?.ifBlank { selectedPrc?.batchNo ?: "" } ?: "") }
-    var bonnetHeat by remember(selectedPrc) { mutableStateOf(selectedPrc?.heatNo?.ifBlank { selectedPrc?.batchNo ?: "" } ?: "") }
+    var bodyHeat by remember(selectedPrc?.id) { mutableStateOf(selectedPrc?.heatNo?.ifBlank { selectedPrc?.batchNo ?: "" } ?: "") }
+    var bonnetHeat by remember(selectedPrc?.id) { mutableStateOf(selectedPrc?.heatNo?.ifBlank { selectedPrc?.batchNo ?: "" } ?: "") }
     var trimHeat by remember { mutableStateOf("F6A-STD") }
 
     val preset = remember(materialGrade) { EnterpriseEngines.materialGradeMtcPreset(materialGrade) }

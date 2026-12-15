@@ -912,7 +912,11 @@ fun AiAssistantDialog(
                             }
                         }
                     } else {
-                        items(messages) { msg ->
+                        items(
+                            count = messages.size,
+                            key = { idx -> "${idx}_${messages[idx].timestamp}_${messages[idx].isUser}" }
+                        ) { idx ->
+                            val msg = messages[idx]
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(8.dp),

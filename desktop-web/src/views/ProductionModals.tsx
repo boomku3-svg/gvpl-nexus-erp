@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PackageCheck, Plus, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
@@ -11,6 +11,12 @@ import {
 } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 import { todayIsoDate } from '../lib/csv';
+import {
+  clearLocalDraft,
+  DraftRestoredBanner,
+  loadLocalDraft,
+  useDraftAutoSave,
+} from '../lib/formDrafts';
 import {
   GVPL_STAGE_ORDER,
   nextOutsourceChallanNumber,
@@ -80,6 +86,10 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
   const [instruction, setInstruction] = useState('');
   const [remark, setRemark] = useState('');
   const [orderValue, setOrderValue] = useState('0');
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const prcSessionKey = open ? `prc_editor:${editing?.id || prefill?.soNo || 'new'}` : '';
 
   const processOptions = useMemo(() => {
     const custom = configMasters
@@ -119,60 +129,141 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
       }));
   }, [items]);
 
+  const resetCleanPrcForm = useCallback(() => {
+    const autoNo = editing ? editing.prcNo : nextPrcNumber(allPrcOrders, financialYear);
+    const preItem = prefill?.productName
+      ? items.find((i) => i.itemName.trim().toLowerCase() === prefill.productName?.trim().toLowerCase())
+      : undefined;
+    const defaultQty = prefill?.qty && prefill.qty > 0 ? prefill.qty : 100;
+    const init = editing
+      ? {
+          prcNo: editing.prcNo,
+          prcDate: editing.prcDate || todayIsoDate(),
+          targetDate: editing.targetDate || editing.prcDate || todayIsoDate(),
+          customerName: editing.customerName || 'SELF',
+          soNo: editing.soNo || '',
+          soDate: editing.soDate || '',
+          custPoNo: editing.custPoNo || '',
+          productName: editing.productName || '',
+          valveCategory: editing.valveCategory || 'FORGED',
+          mfgRoute: editing.mfgRoute || 'REGULAR',
+          prcType: (editing.prcType as 'REGULAR' | 'REWORK') || 'REGULAR',
+          batchNo: editing.batchNo || '',
+          heatNo: editing.heatNo || '',
+          qty: String(editing.qty ?? 100),
+          completedQty: String(editing.completedQty ?? 0),
+          currentStage: editing.currentStage || 'Cutting',
+          status: editing.status || ('PLANNING' as PrcRecord['status']),
+          revisionNo: editing.revisionNo || 'R0',
+          instruction: editing.instruction || '',
+          remark: editing.remark || '',
+          orderValue: String(editing.orderValue ?? 0),
+        }
+      : {
+          prcNo: autoNo,
+          prcDate: todayIsoDate(),
+          targetDate: todayIsoDate(),
+          customerName: prefill?.customerName || 'SELF',
+          soNo: prefill?.soNo || '',
+          soDate: '',
+          custPoNo: '',
+          productName: prefill?.productName || '',
+          valveCategory: prefill?.valveCategory || (preItem?.category?.toUpperCase().includes('CAST') ? 'CAST' : 'FORGED'),
+          mfgRoute: prefill?.mfgRoute || 'REGULAR',
+          prcType: prefill?.prcType || ('REGULAR' as const),
+          batchNo: `B-${autoNo.split('/').pop() || '01'}`,
+          heatNo: '',
+          qty: String(defaultQty),
+          completedQty: '0',
+          currentStage: 'Cutting',
+          status: 'PLANNING' as PrcRecord['status'],
+          revisionNo: 'R0',
+          instruction: prefill?.mfgRoute === 'NPD' ? 'NPD Sample Development Batch' : '',
+          remark: prefill?.remark || '',
+          orderValue: String(preItem ? Math.round((preItem.price || 0) * defaultQty) : 0),
+        };
+    setPrcNo(init.prcNo);
+    setPrcDate(init.prcDate);
+    setTargetDate(init.targetDate);
+    setCustomerName(init.customerName);
+    setSoNo(init.soNo);
+    setSoDate(init.soDate);
+    setCustPoNo(init.custPoNo);
+    setProductName(init.productName);
+    setValveCategory(init.valveCategory);
+    setMfgRoute(init.mfgRoute);
+    setPrcType(init.prcType);
+    setBatchNo(init.batchNo);
+    setHeatNo(init.heatNo);
+    setQty(init.qty);
+    setCompletedQty(init.completedQty);
+    setCurrentStage(init.currentStage);
+    setStatus(init.status);
+    setRevisionNo(init.revisionNo);
+    setInstruction(init.instruction);
+    setRemark(init.remark);
+    setOrderValue(init.orderValue);
+    setDraftRestoredAt(null);
+    baselineRef.current = JSON.stringify(init);
+  }, [editing, prefill, financialYear, allPrcOrders, items]);
+
   useEffect(() => {
-    if (!open) return;
-    setFormError(null);
-    if (editing) {
-      setPrcNo(editing.prcNo);
-      setPrcDate(editing.prcDate || todayIsoDate());
-      setTargetDate(editing.targetDate || editing.prcDate || todayIsoDate());
-      setCustomerName(editing.customerName || 'SELF');
-      setSoNo(editing.soNo || '');
-      setSoDate(editing.soDate || '');
-      setCustPoNo(editing.custPoNo || '');
-      setProductName(editing.productName || '');
-      setValveCategory(editing.valveCategory || 'FORGED');
-      setMfgRoute(editing.mfgRoute || 'REGULAR');
-      setPrcType((editing.prcType as 'REGULAR' | 'REWORK') || 'REGULAR');
-      setBatchNo(editing.batchNo || '');
-      setHeatNo(editing.heatNo || '');
-      setQty(String(editing.qty ?? 100));
-      setCompletedQty(String(editing.completedQty ?? 0));
-      setCurrentStage(editing.currentStage || 'Cutting');
-      setStatus(editing.status || 'PLANNING');
-      setRevisionNo(editing.revisionNo || 'R0');
-      setInstruction(editing.instruction || '');
-      setRemark(editing.remark || '');
-      setOrderValue(String(editing.orderValue ?? 0));
-    } else {
-      const autoNo = nextPrcNumber(allPrcOrders, financialYear);
-      const preItem = prefill?.productName
-        ? items.find((i) => i.itemName.trim().toLowerCase() === prefill.productName?.trim().toLowerCase())
-        : undefined;
-      const defaultQty = prefill?.qty && prefill.qty > 0 ? prefill.qty : 100;
-      setPrcNo(autoNo);
-      setPrcDate(todayIsoDate());
-      setTargetDate(todayIsoDate());
-      setCustomerName(prefill?.customerName || 'SELF');
-      setSoNo(prefill?.soNo || '');
-      setSoDate('');
-      setCustPoNo('');
-      setProductName(prefill?.productName || '');
-      setValveCategory(prefill?.valveCategory || (preItem?.category?.toUpperCase().includes('CAST') ? 'CAST' : 'FORGED'));
-      setMfgRoute(prefill?.mfgRoute || 'REGULAR');
-      setPrcType(prefill?.prcType || 'REGULAR');
-      setBatchNo(`B-${autoNo.split('/').pop() || '01'}`);
-      setHeatNo('');
-      setQty(String(defaultQty));
-      setCompletedQty('0');
-      setCurrentStage('Cutting');
-      setStatus('PLANNING');
-      setRevisionNo('R0');
-      setInstruction(prefill?.mfgRoute === 'NPD' ? 'NPD Sample Development Batch' : '');
-      setRemark(prefill?.remark || '');
-      setOrderValue(String(preItem ? Math.round((preItem.price || 0) * defaultQty) : 0));
+    if (!open) {
+      initSessionRef.current = null;
+      return;
     }
-  }, [open, editing, prefill, financialYear, allPrcOrders, items]);
+    if (initSessionRef.current === prcSessionKey) return;
+    initSessionRef.current = prcSessionKey;
+    setFormError(null);
+    resetCleanPrcForm();
+    const stored = loadLocalDraft<Record<string, unknown>>(prcSessionKey);
+    if (stored?.data) {
+      const d = stored.data;
+      if (typeof d.prcNo === 'string') setPrcNo(d.prcNo);
+      if (typeof d.prcDate === 'string') setPrcDate(d.prcDate);
+      if (typeof d.targetDate === 'string') setTargetDate(d.targetDate);
+      if (typeof d.customerName === 'string') setCustomerName(d.customerName);
+      if (typeof d.soNo === 'string') setSoNo(d.soNo);
+      if (typeof d.soDate === 'string') setSoDate(d.soDate);
+      if (typeof d.custPoNo === 'string') setCustPoNo(d.custPoNo);
+      if (typeof d.productName === 'string') setProductName(d.productName);
+      if (typeof d.valveCategory === 'string') setValveCategory(d.valveCategory);
+      if (typeof d.mfgRoute === 'string') setMfgRoute(d.mfgRoute);
+      if (d.prcType === 'REGULAR' || d.prcType === 'REWORK') setPrcType(d.prcType);
+      if (typeof d.batchNo === 'string') setBatchNo(d.batchNo);
+      if (typeof d.heatNo === 'string') setHeatNo(d.heatNo);
+      if (typeof d.qty === 'string') setQty(d.qty);
+      if (typeof d.completedQty === 'string') setCompletedQty(d.completedQty);
+      if (typeof d.currentStage === 'string') setCurrentStage(d.currentStage);
+      if (typeof d.status === 'string') setStatus(d.status as PrcRecord['status']);
+      if (typeof d.revisionNo === 'string') setRevisionNo(d.revisionNo);
+      if (typeof d.instruction === 'string') setInstruction(d.instruction);
+      if (typeof d.remark === 'string') setRemark(d.remark);
+      if (typeof d.orderValue === 'string') setOrderValue(d.orderValue);
+      setDraftRestoredAt(stored.updatedAt);
+    }
+  }, [open, prcSessionKey, resetCleanPrcForm]);
+
+  const prcSnapshot = useMemo(
+    () => ({
+      prcNo, prcDate, targetDate, customerName, soNo, soDate, custPoNo, productName,
+      valveCategory, mfgRoute, prcType, batchNo, heatNo, qty, completedQty,
+      currentStage, status, revisionNo, instruction, remark, orderValue,
+    }),
+    [
+      prcNo, prcDate, targetDate, customerName, soNo, soDate, custPoNo, productName,
+      valveCategory, mfgRoute, prcType, batchNo, heatNo, qty, completedQty,
+      currentStage, status, revisionNo, instruction, remark, orderValue,
+    ]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: prcSessionKey,
+    sessionKey: prcSessionKey,
+    snapshot: prcSnapshot,
+    baselineRef,
+  });
 
   const handleProductChange = (val: string) => {
     setProductName(val);
@@ -231,6 +322,7 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
         'Production',
         prcNo.trim()
       );
+      clearLocalDraft(prcSessionKey);
       onClose();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to save PRC.');
@@ -260,6 +352,13 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
         </>
       }
     >
+      <DraftRestoredBanner
+        restoredAt={draftRestoredAt}
+        onDiscard={() => {
+          clearLocalDraft(prcSessionKey);
+          resetCleanPrcForm();
+        }}
+      />
       <InlineFormError message={formError} />
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Field label="PRC Number *" value={prcNo} onChange={setPrcNo} mono />
@@ -430,6 +529,10 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
   const [vehicleNo, setVehicleNo] = useState('');
   const [remark, setRemark] = useState('');
   const [lines, setLines] = useState<ChallanDraftLine[]>([]);
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const initSessionRef = useRef<string | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const outsourceSessionKey = open ? `outsource_challan:${editing?.id || prefillPrc?.id || 'new'}` : '';
 
   const processOptions = useMemo(() => {
     const custom = configMasters
@@ -522,44 +625,91 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
     };
   };
 
+  const resetCleanOutsourceForm = useCallback(() => {
+    const init = editing
+      ? {
+          challanNo: editing.challanNo,
+          challanDate: editing.challanDate || todayIsoDate(),
+          deliveryDate: editing.deliveryDate || editing.challanDate || todayIsoDate(),
+          vendorName: editing.vendorName || '',
+          transportName: editing.transportName || 'CHAUDHARY PARCEL',
+          vehicleNo: editing.vehicleNo || '',
+          remark: editing.remark || '',
+          lines: [
+            {
+              prcNo: editing.prcNo || '',
+              productName: editing.productName || '',
+              batchNo: editing.batchNo || '',
+              processName: editing.processName || 'Forging',
+              challanQty: String(editing.challanQty ?? 0),
+              rate: String(editing.rate ?? 0),
+              materialWeight: String(editing.materialWeight ?? 0),
+              materialPrice: String(editing.materialPrice ?? 0),
+              preProcessCost: String(editing.preProcessCost ?? 0),
+              hsnCode: editing.hsnCode || '73261990',
+              materialGrade: editing.materialGrade || 'ASTM A 105',
+              descriptionOfGoods: editing.descriptionOfGoods || 'Forged Artical',
+            },
+          ],
+        }
+      : {
+          challanNo: nextOutsourceChallanNumber(allOutsourceChallans, financialYear),
+          challanDate: todayIsoDate(),
+          deliveryDate: todayIsoDate(),
+          vendorName: '',
+          transportName: 'CHAUDHARY PARCEL',
+          vehicleNo: '',
+          remark: '',
+          lines: [makeLineFromPrc(prefillPrc || null)],
+        };
+    setChallanNo(init.challanNo);
+    setChallanDate(init.challanDate);
+    setDeliveryDate(init.deliveryDate);
+    setVendorName(init.vendorName);
+    setTransportName(init.transportName);
+    setVehicleNo(init.vehicleNo);
+    setRemark(init.remark);
+    setLines(init.lines);
+    setDraftRestoredAt(null);
+    baselineRef.current = JSON.stringify(init);
+  }, [editing, prefillPrc, allOutsourceChallans, financialYear, items]);
+
   useEffect(() => {
-    if (!open) return;
-    setFormError(null);
-    if (editing) {
-      setChallanNo(editing.challanNo);
-      setChallanDate(editing.challanDate || todayIsoDate());
-      setDeliveryDate(editing.deliveryDate || editing.challanDate || todayIsoDate());
-      setVendorName(editing.vendorName || '');
-      setTransportName(editing.transportName || 'CHAUDHARY PARCEL');
-      setVehicleNo(editing.vehicleNo || '');
-      setRemark(editing.remark || '');
-      setLines([
-        {
-          prcNo: editing.prcNo || '',
-          productName: editing.productName || '',
-          batchNo: editing.batchNo || '',
-          processName: editing.processName || 'Forging',
-          challanQty: String(editing.challanQty ?? 0),
-          rate: String(editing.rate ?? 0),
-          materialWeight: String(editing.materialWeight ?? 0),
-          materialPrice: String(editing.materialPrice ?? 0),
-          preProcessCost: String(editing.preProcessCost ?? 0),
-          hsnCode: editing.hsnCode || '73261990',
-          materialGrade: editing.materialGrade || 'ASTM A 105',
-          descriptionOfGoods: editing.descriptionOfGoods || 'Forged Artical',
-        },
-      ]);
-    } else {
-      setChallanNo(nextOutsourceChallanNumber(allOutsourceChallans, financialYear));
-      setChallanDate(todayIsoDate());
-      setDeliveryDate(todayIsoDate());
-      setVendorName('');
-      setTransportName('CHAUDHARY PARCEL');
-      setVehicleNo('');
-      setRemark('');
-      setLines([makeLineFromPrc(prefillPrc || null)]);
+    if (!open) {
+      initSessionRef.current = null;
+      return;
     }
-  }, [open, editing, prefillPrc, allOutsourceChallans, financialYear, items]);
+    if (initSessionRef.current === outsourceSessionKey) return;
+    initSessionRef.current = outsourceSessionKey;
+    setFormError(null);
+    resetCleanOutsourceForm();
+    const stored = loadLocalDraft<Record<string, unknown>>(outsourceSessionKey);
+    if (stored?.data) {
+      const d = stored.data;
+      if (typeof d.challanNo === 'string') setChallanNo(d.challanNo);
+      if (typeof d.challanDate === 'string') setChallanDate(d.challanDate);
+      if (typeof d.deliveryDate === 'string') setDeliveryDate(d.deliveryDate);
+      if (typeof d.vendorName === 'string') setVendorName(d.vendorName);
+      if (typeof d.transportName === 'string') setTransportName(d.transportName);
+      if (typeof d.vehicleNo === 'string') setVehicleNo(d.vehicleNo);
+      if (typeof d.remark === 'string') setRemark(d.remark);
+      if (Array.isArray(d.lines) && d.lines.length > 0) setLines(d.lines as ChallanDraftLine[]);
+      setDraftRestoredAt(stored.updatedAt);
+    }
+  }, [open, outsourceSessionKey, resetCleanOutsourceForm]);
+
+  const outsourceSnapshot = useMemo(
+    () => ({ challanNo, challanDate, deliveryDate, vendorName, transportName, vehicleNo, remark, lines }),
+    [challanNo, challanDate, deliveryDate, vendorName, transportName, vehicleNo, remark, lines]
+  );
+
+  useDraftAutoSave({
+    open,
+    draftKey: outsourceSessionKey,
+    sessionKey: outsourceSessionKey,
+    snapshot: outsourceSnapshot,
+    baselineRef,
+  });
 
   const updateLine = (idx: number, patch: Partial<ChallanDraftLine>) => {
     setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
@@ -673,6 +823,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
           lineChallanNo
         );
       }
+      clearLocalDraft(outsourceSessionKey);
       onClose();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to save Outsource Challan.');
@@ -702,6 +853,13 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
         </>
       }
     >
+      <DraftRestoredBanner
+        restoredAt={draftRestoredAt}
+        onDiscard={() => {
+          clearLocalDraft(outsourceSessionKey);
+          resetCleanOutsourceForm();
+        }}
+      />
       <InlineFormError message={formError} />
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Field label="Challan No. *" value={challanNo} onChange={setChallanNo} mono />
@@ -917,8 +1075,14 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
     return Array.from(new Set([...GVPL_STAGE_ORDER, ...custom]));
   }, [configMasters]);
 
+  const initReceiveSessionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!challan) return;
+    if (!challan) {
+      initReceiveSessionRef.current = null;
+      return;
+    }
+    if (initReceiveSessionRef.current === challan.id) return;
+    initReceiveSessionRef.current = challan.id;
     setFormError(null);
     setInwardDate(todayIsoDate());
     const rem = Math.max(0, challan.pendingQty || challan.challanQty - challan.okQty);
@@ -1261,8 +1425,15 @@ export const ProcessMasterModal: React.FC<ProcessModalProps> = ({ open, editing,
   const [lineInspection, setLineInspection] = useState('Yes');
   const [remark, setRemark] = useState('');
 
+  const initProcSessionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initProcSessionRef.current = null;
+      return;
+    }
+    const sessionKey = editing?.id || 'new';
+    if (initProcSessionRef.current === sessionKey) return;
+    initProcSessionRef.current = sessionKey;
     setFormError(null);
     if (editing) {
       setName(editing.name);
@@ -1385,8 +1556,15 @@ export const ReasonMasterModal: React.FC<ReasonModalProps> = ({ open, editing, d
   const prefixFor = (t: ReasonCategoryKey) =>
     t === 'REJECTION_REASON' ? 'RJ' : t === 'IDLE_REASON' ? 'ID' : t === 'REWORK_REASON' ? 'RW' : 'NF';
 
+  const initReasonSessionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initReasonSessionRef.current = null;
+      return;
+    }
+    const sessionKey = `${editing?.id || 'new'}:${defaultCategory}`;
+    if (initReasonSessionRef.current === sessionKey) return;
+    initReasonSessionRef.current = sessionKey;
     setFormError(null);
     if (editing) {
       setMasterType((editing.masterType as ReasonCategoryKey) || defaultCategory);

@@ -262,17 +262,17 @@ fun AddEditBreakdownDialog(
     onSave: (MachineDowntimeRecord) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var breakdownTime by remember(initial) {
+    var breakdownTime by remember(initial?.id) {
         mutableStateOf(initial?.startTime?.ifBlank { GvplMaintenanceCatalog.nowTimestampDisplay() } ?: GvplMaintenanceCatalog.nowTimestampDisplay())
     }
-    var prcNo by remember(initial) { mutableStateOf(initial?.prcNo.orEmpty()) }
-    var machineName by remember(initial) { mutableStateOf(initial?.machineName.orEmpty()) }
-    var department by remember(initial) { mutableStateOf(initial?.department?.ifBlank { "Production" } ?: "Production") }
-    var idleReason by remember(initial) { mutableStateOf(initial?.idleReason.orEmpty()) }
-    var category by remember(initial) { mutableStateOf(initial?.category?.ifBlank { "MECHANICAL" } ?: "MECHANICAL") }
-    var assignedTo by remember(initial) { mutableStateOf(initial?.assignedTo.orEmpty()) }
-    var vendorName by remember(initial) { mutableStateOf(initial?.vendorName.orEmpty()) }
-    var remark by remember(initial) { mutableStateOf(initial?.remark.orEmpty()) }
+    var prcNo by remember(initial?.id) { mutableStateOf(initial?.prcNo.orEmpty()) }
+    var machineName by remember(initial?.id) { mutableStateOf(initial?.machineName.orEmpty()) }
+    var department by remember(initial?.id) { mutableStateOf(initial?.department?.ifBlank { "Production" } ?: "Production") }
+    var idleReason by remember(initial?.id) { mutableStateOf(initial?.idleReason.orEmpty()) }
+    var category by remember(initial?.id) { mutableStateOf(initial?.category?.ifBlank { "MECHANICAL" } ?: "MECHANICAL") }
+    var assignedTo by remember(initial?.id) { mutableStateOf(initial?.assignedTo.orEmpty()) }
+    var vendorName by remember(initial?.id) { mutableStateOf(initial?.vendorName.orEmpty()) }
+    var remark by remember(initial?.id) { mutableStateOf(initial?.remark.orEmpty()) }
     var quickAddTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val machineOptions = remember(machines) {
@@ -577,15 +577,15 @@ fun PreventiveActivityDialog(
     onDismiss: () -> Unit
 ) {
     val t = LocalGvplTheme.current
-    var activityName by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
-    var selectedFreqs by remember(initial) {
+    var activityName by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var selectedFreqs by remember(initial?.id) {
         mutableStateOf(
             if (initial != null) GvplMaintenanceCatalog.parseFrequencies(initial).toSet()
             else setOf("Monthly")
         )
     }
-    var checklist by remember(initial) { mutableStateOf(initial?.details.orEmpty()) }
-    var defaultSpare by remember(initial) { mutableStateOf(initial?.refCode.orEmpty()) }
+    var checklist by remember(initial?.id) { mutableStateOf(initial?.details.orEmpty()) }
+    var defaultSpare by remember(initial?.id) { mutableStateOf(initial?.refCode.orEmpty()) }
 
     val spareOptions = remember(allItems) {
         allItems.filter { it.itemType != "PRODUCT_GROUP" }
