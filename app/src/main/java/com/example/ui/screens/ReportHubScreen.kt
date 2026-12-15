@@ -48,7 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.lazy.items
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.EnterpriseEngines
 import com.example.data.GvplMaintenanceCatalog
 import com.example.data.GvplReportEngine
 import com.example.data.GvplUserCatalog
@@ -56,15 +58,23 @@ import com.example.data.ProductionCatalog
 import com.example.data.ReportDataset
 import com.example.data.ReportFilterState
 import com.example.services.PrintAndExportService
+import com.example.services.ShareAndLabelService
+import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErpFormatters
 import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
+import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
+import com.example.ui.components.KeyValueLine
+import com.example.ui.components.MetricPill
 import com.example.ui.components.SearchableOption
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -103,12 +113,20 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
         accessibleModules.flatMap { m -> m.reports.map { it.key } }
     }
 
+    var hubMode by remember { mutableStateOf("REGISTERS") } // REGISTERS | COSTING
     var selectedReportKey by remember {
         mutableStateOf(allAllowedKeys.firstOrNull() ?: "rpt:purchase:enquiry_register")
     }
     var hubSearch by remember { mutableStateOf("") }
     var filters by remember { mutableStateOf(ReportFilterState()) }
     var showFilters by remember { mutableStateOf(false) }
+
+    val prcCostRows = remember(prcs, items, storeTxns, outsourceChallans, processLogs, salesDocs, hubSearch) {
+        EnterpriseEngines.computePrcJobCosting(prcs, items, storeTxns, outsourceChallans, processLogs, salesDocs)
+            .filter {
+                hubSearch.isBlank() || it.prcNo.contains(hubSearch, true) || it.productName.contains(hubSearch, true) || it.customerName.contains(hubSearch, true)
+            }
+    }
 
     val expandedModules = remember {
         mutableStateMapOf(
@@ -259,6 +277,86 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            FilterChipStrip(
+                options = listOf(
+                    "REGISTERS" to "Standard Registers (${allAllowedKeys.size})",
+                    "COSTING" to "PRC Job Costing & Margin (${prcCostRows.size})"
+                ),
+                selectedKey = hubMode,
+                onSelect = { hubMode = it; hubSearch = "" },
+                testTagPrefix = "report_hub_mode"
+            )
+        }
+
+        if (hubMode == "COSTING") {
+            val totalRev = prcCostRows.sumOf { it.sellingRevenue }
+            val totalCost = prcCostRows.sumOf { it.actualTotalCost }
+            val totalProfit = totalRev - totalCost
+            val avgMargin = if (totalRev > 0) (totalProfit / totalRev) * 100.0 else 0.0
+
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    MetricPill("Revenue", ErpFormatters.inr(totalRev), t.accentPrimary, Modifier.weight(1f))
+                    MetricPill("Actual Cost", ErpFormatters.inr(totalCost), t.warningInk, Modifier.weight(1f))
+                    MetricPill("Net Profit", ErpFormatters.inr(totalProfit), if (totalProfit >= 0) t.successInk else t.dangerInk, Modifier.weight(1f))
+                    MetricPill("Margin %", String.format(Locale.US, "%.1f%%", avgMargin), if (avgMargin >= 15) t.successInk else if (avgMargin >= 0) t.warningInk else t.dangerInk, Modifier.weight(1f))
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = hubSearch,
+                        onValueChange = { hubSearch = it },
+                        singleLine = true,
+                        placeholder = { Text("Filter PRC, Valve, Customer...") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val csv = buildString {
+                                appendLine("PRC No,Product,Customer,Qty,RM BOM Cost,Outsource Cost,Machining/Labour,Rejection Cost,Scrap Recovery,Actual Total Cost,Actual Unit Cost,Selling Revenue,Net Profit,Margin %")
+                                prcCostRows.forEach { r ->
+                                    appendLine("\"${r.prcNo}\",\"${r.productName}\",\"${r.customerName}\",${r.qty},${r.rawMaterialCost},${r.outsourceCost},${r.machiningLabourCost},${r.rejectionCost},${r.scrapRecovery},${r.actualTotalCost},${r.actualUnitCost},${r.sellingRevenue},${r.netProfit},${String.format(Locale.US, "%.2f", r.marginPercent)}")
+                                }
+                            }
+                            ShareAndLabelService.shareTextFile(context, "GVPL_PRC_Job_Costing_Margin.csv", "text/csv", csv, "GVPL PRC Job Costing & Margin")
+                        },
+                        modifier = Modifier.testTag("export_job_costing_csv")
+                    ) { Text("Export CSV") }
+                }
+            }
+            if (prcCostRows.isEmpty()) {
+                item {
+                    EmptyStateCard("No PRC Job Costing Data", "Create PRCs in Production and log RM Issues / Outsource Challans / Process Logs to compute actual valve unit cost & margin.")
+                }
+            } else {
+                items(prcCostRows, key = { it.prcNo }) { r ->
+                    val tone = when {
+                        r.marginPercent < 0 -> BadgeTone.DANGER
+                        r.marginPercent < 12 -> BadgeTone.WARNING
+                        else -> BadgeTone.SUCCESS
+                    }
+                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(r.prcNo, style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                                Text(r.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                Text("${r.customerName} | Qty: ${ErpFormatters.qty(r.qty)} (Rej: ${ErpFormatters.qty(r.rejectedQty)})", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                            }
+                            StatusBadge(String.format(Locale.US, "%.1f%% Margin", r.marginPercent), tone)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        KeyValueLine("RM BOM / Outsource / Machine", "${ErpFormatters.inr(r.rawMaterialCost)} / ${ErpFormatters.inr(r.outsourceCost)} / ${ErpFormatters.inr(r.machiningLabourCost)}")
+                        KeyValueLine("Rejection / -Bhukki Recovery", "${ErpFormatters.inr(r.rejectionCost)} / -${ErpFormatters.inr(r.scrapRecovery)}")
+                        KeyValueLine("Actual Unit / Total Cost", "${ErpFormatters.inr(r.actualUnitCost)}/pc | Total ${ErpFormatters.inr(r.actualTotalCost)}", isMono = true)
+                        KeyValueLine("Revenue vs Net Profit", "${ErpFormatters.inr(r.sellingRevenue)} -> Profit ${ErpFormatters.inr(r.netProfit)}", isMono = true)
+                    }
+                }
+            }
+            return@LazyColumn
+        }
+
         // Header + Actions
         item {
             GvplCard {

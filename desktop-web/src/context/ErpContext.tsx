@@ -52,9 +52,23 @@ import {
   type TeamMessageRecord,
   type ThemeMode,
   type UserMasterSection,
+  type FinanceVoucherRecord,
+  type ValveSerialRecord,
+  type BomDefinitionRecord,
+  type CapaRecord,
+  type VendorRateRecord,
+  type FactoryExpenseRecord,
+  type PayrollRecord,
+  type GateAndAuditRecord,
+  type ToolingAssetRecord,
+  type QaComplianceRecord,
+  type CrmServiceRecord,
+  type BankingComplianceRecord,
   type WorkspaceMember,
   type WorkspaceMeta,
 } from '../types/erp';
+import { requiresManagementApproval } from '../lib/enterpriseEngines';
+import { computeFyRolloverPreview, daysUntilDate, fmtInr, todayDisplayDate } from '../lib/phase4Engines';
 import { computeAutoDuePmRows, effectiveRecordType } from '../lib/maintenanceHelpers';
 import { computeDueDays } from '../lib/salesHelpers';
 import { computeExpectedItemCounters } from '../lib/itemCountersSync';
@@ -236,7 +250,33 @@ interface ErpContextValue {
   allShiftAttendance: ShiftAttendanceRecord[];
   allMachineDowntime: MachineDowntimeRecord[];
   teamMessages: TeamMessageRecord[];
+  financeVouchers: FinanceVoucherRecord[];
+  allFinanceVouchers: FinanceVoucherRecord[];
+  valveSerials: ValveSerialRecord[];
+  allValveSerials: ValveSerialRecord[];
+  bomDefinitions: BomDefinitionRecord[];
+  capaRecords: CapaRecord[];
+  allCapaRecords: CapaRecord[];
+  vendorRates: VendorRateRecord[];
+  factoryExpenses: FactoryExpenseRecord[];
+  allFactoryExpenses: FactoryExpenseRecord[];
+  payrollRecords: PayrollRecord[];
+  gateAndAuditRecords: GateAndAuditRecord[];
+  toolingAssets: ToolingAssetRecord[];
+  qaComplianceRecords: QaComplianceRecord[];
+  crmServiceRecords: CrmServiceRecord[];
+  bankingComplianceRecords: BankingComplianceRecord[];
   smartAlerts: ErpSmartAlert[];
+  approvePurchaseOrder: (po: PurchaseDocRecord) => Promise<void>;
+  approveStockAudit: (audit: GateAndAuditRecord, approve: boolean) => Promise<void>;
+  updateVoucherEInvoice: (
+    voucherId: string,
+    voucherNo: string,
+    patch: { irnNo: string; ackNo: string; ackDate: string; signedQrText: string }
+  ) => Promise<void>;
+  buildWorkspaceBackupJson: () => string;
+  restoreWorkspaceBackupJson: (jsonText: string) => Promise<number>;
+  executeFyCarryForward: (nextFy: string) => Promise<void>;
 
   // Mutations
   saveCompanyInfo: (info: Omit<CompanyInfo, 'id' | 'memberUids' | 'createdBy'>) => Promise<void>;
@@ -293,6 +333,8 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress',
     'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo',
     'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear',
+    'authorizedSignatoryName', 'authorizedSignatoryTitle', 'signatureImageDataUrl', 'stampImageDataUrl',
+    'useBuiltInDigitalSeal', 'exportLutNo', 'defaultPortOfLoading',
   ]),
   [FIRESTORE_COLLECTIONS.CONFIG_MASTERS]: new Set([
     'masterType', 'code', 'name', 'subtitle', 'category', 'status', 'numericA', 'numericB', 'numericC',
@@ -350,7 +392,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty',
     'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName',
     'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision',
-    'detailsJson', 'reportImageThumb',
+    'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption',
   ]),
   [FIRESTORE_COLLECTIONS.SALES_DOCS]: new Set([
     'docType', 'docNo', 'docDate', 'revNo', 'customerName', 'customerGstin', 'currency', 'gstType',
@@ -364,7 +406,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName',
     'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'recordType', 'productName',
     'qtyPerBox', 'packingStandard', 'customerGstin', 'poNo', 'poDate', 'shipTo', 'itemsJson',
-    'batchDetailsJson',
+    'batchDetailsJson', 'photoProofDataUrl', 'photoCaption',
   ]),
   [FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE]: new Set([
     'attendanceDate', 'empCode', 'employeeName', 'department', 'shift', 'checkInTime',
@@ -374,10 +416,78 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime',
     'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo',
     'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate',
-    'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'remark',
+    'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'spareCostTotal', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.AI_CONFIG]: new Set([
     'sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName',
+  ]),
+  [FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS]: new Set([
+    'voucherType', 'voucherNo', 'voucherDate', 'dueDate', 'partyName', 'partyGstin', 'partyType', 'gstType',
+    'refDocNo', 'soOrPoNo', 'ewayBillNo', 'vehicleNo', 'transportName', 'itemsJson', 'subTotal', 'freightAmount',
+    'packingAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'tcsAmount', 'tdsAmount', 'roundOffAmount',
+    'netAmount', 'paidAmount', 'balanceAmount', 'paymentMode', 'paymentRef', 'isExport', 'currency',
+    'exchangeRate', 'incoterms', 'portOfLoading', 'portOfDischarge', 'shippingBillNo', 'lutOrIgstType',
+    'packingCratesJson', 'irnNo', 'ackNo', 'ackDate', 'signedQrText', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.VALVE_SERIALS]: new Set([
+    'serialNo', 'prcNo', 'soNo', 'customerName', 'productName', 'valveType', 'sizeRating', 'materialGrade',
+    'bodyHeatNo', 'bonnetHeatNo', 'trimHeatNo', 'chemicalSpec', 'mechanicalSpec', 'shellTestBar', 'seatTestBar',
+    'airTestBar', 'holdTimeSec', 'hydroResult', 'ndtStatus', 'finalResult', 'mtcNo', 'mtcDate', 'packingNo',
+    'dcNo', 'invoiceNo', 'inspectorName', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.BOM_DEFINITIONS]: new Set([
+    'parentItemId', 'parentItemCode', 'parentItemName', 'drawingNo', 'drawingRev', 'revisionDate',
+    'bomLinesJson', 'totalEstCost', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.CAPA_RECORDS]: new Set([
+    'capaNo', 'recordType', 'complaintDate', 'customerName', 'valveSerialNo', 'prcNo', 'heatNo',
+    'productName', 'returnQty', 'defectCategory', 'severity', 'containmentAction', 'rootCause5Why',
+    'correctiveAction', 'preventiveAction', 'ownerName', 'targetDate', 'closedDate', 'status',
+    'photoProofDataUrl', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.VENDOR_RATES]: new Set([
+    'vendorName', 'processName', 'itemName', 'uom', 'contractRate', 'scrapAllowancePct',
+    'validFrom', 'validTo', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.FACTORY_EXPENSES]: new Set([
+    'expenseNo', 'expenseDate', 'category', 'ledgerName', 'vendorName', 'gstin', 'taxableAmount',
+    'gstPercent', 'gstAmount', 'totalAmount', 'paymentMode', 'refNo', 'itcEligible', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.PAYROLL_RECORDS]: new Set([
+    'recordType', 'docNo', 'monthKey', 'recordDate', 'empCode', 'employeeName', 'department',
+    'presentDays', 'absentDays', 'leaveDays', 'otHours', 'basicSalary', 'otAmount', 'allowances',
+    'grossSalary', 'advanceAmount', 'advanceDeducted', 'pfAmount', 'esicAmount', 'ptAmount',
+    'otherDeductions', 'netPayable', 'paymentMode', 'paymentRef', 'leaveType', 'fromDate',
+    'toDate', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS]: new Set([
+    'recordType', 'docNo', 'entryDate', 'entryTime', 'partyName', 'vehicleNo', 'driverName',
+    'driverPhone', 'lrNo', 'refDocNo', 'itemName', 'alloyGrade', 'qty', 'uom', 'grossWeightKg',
+    'tareWeightKg', 'netWeightKg', 'ratePerUnit', 'totalValue', 'expectedReturnDate',
+    'actualReturnDate', 'systemQty', 'physicalQty', 'varianceQty', 'approvalStatus', 'approvedBy',
+    'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.TOOLING_ASSETS]: new Set([
+    'assetType', 'assetCode', 'assetName', 'valveSizeRating', 'alloyGrade', 'locationType',
+    'custodianVendor', 'currentShots', 'maxLifeShots', 'qty', 'uom', 'unitCost', 'machineName',
+    'operatorName', 'prcNo', 'lastMaintDate', 'nextMaintDate', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS]: new Set([
+    'recordType', 'docNo', 'title', 'category', 'gaugeCode', 'nablCertNo', 'agencyName',
+    'lastDate', 'dueDate', 'prcNo', 'soNo', 'customerName', 'valveSerialNo', 'qapStage',
+    'releaseNoteNo', 'drawingRev', 'docCategory', 'effectiveDate', 'ownerName',
+    'photoProofDataUrl', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS]: new Set([
+    'recordType', 'docNo', 'customerName', 'contactPerson', 'phone', 'quotationNo', 'soNo',
+    'valveSerialNo', 'productName', 'stage', 'expectedValue', 'followUpDate', 'lastContactDate',
+    'lostReason', 'warrantyStartDate', 'warrantyEndDate', 'serviceType', 'assignedTo',
+    'serviceCost', 'status', 'remark',
+  ]),
+  [FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS]: new Set([
+    'recordType', 'docNo', 'entryDate', 'chequeDate', 'chequeNo', 'bankName', 'partyName',
+    'partyPan', 'voucherRefNo', 'direction', 'tdsSection', 'taxableBase', 'ratePercent',
+    'amount', 'challanNo', 'clearedDate', 'status', 'remark',
   ]),
 };
 
@@ -553,6 +663,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [rawMachineDowntime, setRawMachineDowntime] = useState<MachineDowntimeRecord[]>([]);
   const [rawAuditLogs, setRawAuditLogs] = useState<AuditLogRecord[]>([]);
   const [teamMessages, setTeamMessages] = useState<TeamMessageRecord[]>([]);
+  const [rawFinanceVouchers, setRawFinanceVouchers] = useState<FinanceVoucherRecord[]>([]);
+  const [rawValveSerials, setRawValveSerials] = useState<ValveSerialRecord[]>([]);
+  const [bomDefinitions, setBomDefinitions] = useState<BomDefinitionRecord[]>([]);
+  const [rawCapaRecords, setRawCapaRecords] = useState<CapaRecord[]>([]);
+  const [vendorRates, setVendorRates] = useState<VendorRateRecord[]>([]);
+  const [rawFactoryExpenses, setRawFactoryExpenses] = useState<FactoryExpenseRecord[]>([]);
+  const [payrollRecords, setPayrollRecords] = useState<PayrollRecord[]>([]);
+  const [gateAndAuditRecords, setGateAndAuditRecords] = useState<GateAndAuditRecord[]>([]);
+  const [toolingAssets, setToolingAssets] = useState<ToolingAssetRecord[]>([]);
+  const [qaComplianceRecords, setQaComplianceRecords] = useState<QaComplianceRecord[]>([]);
+  const [crmServiceRecords, setCrmServiceRecords] = useState<CrmServiceRecord[]>([]);
+  const [bankingComplianceRecords, setBankingComplianceRecords] = useState<BankingComplianceRecord[]>([]);
 
   const unsubsRef = useRef<Unsubscribe[]>([]);
 
@@ -892,6 +1014,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           createdAtMillis: typeof ts?.toMillis === 'function' ? ts.toMillis() : Date.now(),
         };
       });
+      bindCollection<FinanceVoucherRecord>(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, setRawFinanceVouchers);
+      bindCollection<ValveSerialRecord>(FIRESTORE_COLLECTIONS.VALVE_SERIALS, setRawValveSerials);
+      bindCollection<BomDefinitionRecord>(FIRESTORE_COLLECTIONS.BOM_DEFINITIONS, setBomDefinitions);
+      bindCollection<CapaRecord>(FIRESTORE_COLLECTIONS.CAPA_RECORDS, setRawCapaRecords);
+      bindCollection<VendorRateRecord>(FIRESTORE_COLLECTIONS.VENDOR_RATES, setVendorRates);
+      bindCollection<FactoryExpenseRecord>(FIRESTORE_COLLECTIONS.FACTORY_EXPENSES, setRawFactoryExpenses);
+      bindCollection<PayrollRecord>(FIRESTORE_COLLECTIONS.PAYROLL_RECORDS, setPayrollRecords);
+      bindCollection<GateAndAuditRecord>(FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS, setGateAndAuditRecords);
+      bindCollection<ToolingAssetRecord>(FIRESTORE_COLLECTIONS.TOOLING_ASSETS, setToolingAssets);
+      bindCollection<QaComplianceRecord>(FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS, setQaComplianceRecords);
+      bindCollection<CrmServiceRecord>(FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS, setCrmServiceRecords);
+      bindCollection<BankingComplianceRecord>(FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS, setBankingComplianceRecords);
 
       // Workspace Shared AI Config & Legacy Feature Flags (ai_config/main)
       unsubsRef.current.push(
@@ -1391,6 +1525,43 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => rawAuditLogs.filter((a) => belongsToFy(financialYear, a.docRef, a.logTime, legacyAll)),
     [rawAuditLogs, financialYear, legacyAll]
   );
+  const financeVouchers = useMemo(
+    () => rawFinanceVouchers.filter((v) => belongsToFy(financialYear, v.voucherNo, v.voucherDate, legacyAll)),
+    [rawFinanceVouchers, financialYear, legacyAll]
+  );
+  const valveSerials = useMemo(
+    () => rawValveSerials.filter((s) => !s.mtcDate || belongsToFy(financialYear, s.prcNo, s.mtcDate, legacyAll)),
+    [rawValveSerials, financialYear, legacyAll]
+  );
+  const capaRecords = useMemo(
+    () => rawCapaRecords.filter((c) => c.status !== 'CLOSED' || belongsToFy(financialYear, c.capaNo, c.complaintDate, legacyAll)),
+    [rawCapaRecords, financialYear, legacyAll]
+  );
+  const factoryExpenses = useMemo(
+    () => rawFactoryExpenses.filter((e) => belongsToFy(financialYear, e.expenseNo, e.expenseDate, legacyAll)),
+    [rawFactoryExpenses, financialYear, legacyAll]
+  );
+
+  const approvePurchaseOrder = async (po: PurchaseDocRecord) => {
+    if (!isAdmin) {
+      notify('Only Admin / Managing Director can approve high-value POs (> INR 50,000).', 'error');
+      return;
+    }
+    const actor = currentMember?.displayName || user?.displayName || 'Admin';
+    const cleanRemark = (po.remark || '').replace('[APPROVAL_REQUIRED>50K]', '').trim();
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+      po.id,
+      {
+        status: 'APPROVED',
+        updatedByName: actor,
+        remark: cleanRemark ? `${cleanRemark} | Approved by ${actor}` : `Approved by ${actor}`,
+      },
+      'Purchase',
+      po.docNo
+    );
+    notify(`Approved high-value PO ${po.docNo} (INR ${Number(po.netAmount || 0).toLocaleString('en-IN')}).`, 'success');
+  };
 
   const resolvedAiKey = useMemo(() => {
     const pKey = personalAiKey.trim();
@@ -2595,8 +2766,300 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
       });
+    purchaseDocs
+      .filter((po) => requiresManagementApproval(po))
+      .forEach((po) => {
+        alerts.push({
+          id: `po-appr-${po.id}`,
+          title: `PO Approval Required: ${po.docNo}`,
+          message: `${po.partyName} — INR ${Number(po.netAmount || 0).toLocaleString('en-IN')} exceeds 50,000 threshold. Requires Admin/MD sign-off.`,
+          category: 'Management Approval',
+          severity: 'CRITICAL',
+          targetDestination: 'PURCHASE',
+          badgeCode: '>50K PO',
+        });
+      });
+    qaComplianceRecords
+      .filter((g) => g.recordType === 'CALIBRATION')
+      .forEach((g) => {
+        const left = daysUntilDate(g.dueDate);
+        if (g.status === 'OVERDUE' || (left !== null && left < 0)) {
+          alerts.push({
+            id: `cal-${g.id}`,
+            title: `NABL Calibration Overdue: ${g.gaugeCode || g.title}`,
+            message: `${g.title} expired on ${g.dueDate}. Re-calibrate before inspection use.`,
+            category: 'Quality & NABL',
+            severity: 'CRITICAL',
+            targetDestination: 'QUALITY_NDT',
+            badgeCode: 'NABL DUE',
+          });
+        }
+      });
+    gateAndAuditRecords
+      .filter((r) => r.recordType === 'RGP' && r.status !== 'RETURNED' && r.status !== 'CLOSED')
+      .forEach((r) => {
+        const left = daysUntilDate(r.expectedReturnDate);
+        if (left !== null && left < 0) {
+          alerts.push({
+            id: `rgp-${r.id}`,
+            title: `Overdue RGP Return: ${r.docNo}`,
+            message: `${r.itemName} at ${r.partyName} was expected back on ${r.expectedReturnDate}.`,
+            category: 'Security & Store',
+            severity: 'WARNING',
+            targetDestination: 'STORE',
+            badgeCode: 'RGP DUE',
+          });
+        }
+      });
+    gateAndAuditRecords
+      .filter((r) => r.recordType === 'STOCK_AUDIT' && r.approvalStatus === 'PENDING')
+      .forEach((a) => {
+        alerts.push({
+          id: `stkaud-${a.id}`,
+          title: `Stock Audit Pending Approval: ${a.docNo}`,
+          message: `${a.itemName}: Variance ${a.varianceQty} ${a.uom} awaits Admin approval.`,
+          category: 'Store Audit',
+          severity: 'WARNING',
+          targetDestination: 'STORE',
+          badgeCode: 'AUDIT',
+        });
+      });
+    toolingAssets
+      .filter((t) => t.assetType !== 'TOOL_CONSUMPTION' && Number(t.maxLifeShots || 0) > 0 && Number(t.currentShots || 0) / Number(t.maxLifeShots) >= 0.85)
+      .forEach((t) => {
+        const pct = Math.round((Number(t.currentShots) / Number(t.maxLifeShots)) * 100);
+        alerts.push({
+          id: `die-${t.id}`,
+          title: `Die/Pattern Life (${pct}%): ${t.assetCode || t.assetName}`,
+          message: `${t.assetName} reached ${t.currentShots}/${t.maxLifeShots} shots. Schedule re-sinking.`,
+          category: 'Tooling',
+          severity: pct >= 100 ? 'CRITICAL' : 'WARNING',
+          targetDestination: 'PRODUCTION',
+          badgeCode: `DIE ${pct}%`,
+        });
+      });
+    bankingComplianceRecords
+      .filter((b) => b.recordType === 'PDC_CHEQUE' && b.status === 'BOUNCED')
+      .forEach((b) => {
+        alerts.push({
+          id: `pdc-${b.id}`,
+          title: `Cheque Bounced: ${b.chequeNo}`,
+          message: `${b.partyName} cheque INR ${fmtInr(b.amount)} bounced.`,
+          category: 'Banking',
+          severity: 'CRITICAL',
+          targetDestination: 'ACCOUNTS_BILLING',
+          badgeCode: 'BOUNCED',
+        });
+      });
     return alerts;
-  }, [members, isAdmin, items, qcRecords, machineDowntime, configMasters, salesDocs]);
+  }, [
+    members,
+    isAdmin,
+    items,
+    qcRecords,
+    machineDowntime,
+    configMasters,
+    salesDocs,
+    purchaseDocs,
+    qaComplianceRecords,
+    gateAndAuditRecords,
+    toolingAssets,
+    bankingComplianceRecords,
+  ]);
+
+  const approveStockAudit = async (audit: GateAndAuditRecord, approve: boolean) => {
+    if (!handles || !user) return;
+    if (!isAdmin) {
+      notify('Admin approval is required for Physical Stock Audit variance adjustments.', 'error');
+      return;
+    }
+    const adminName = currentMember?.displayName || user.displayName || 'GVPL Admin';
+    try {
+      await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS), audit.id), {
+        approvalStatus: approve ? 'APPROVED' : 'REJECTED',
+        approvedBy: adminName,
+        status: approve ? 'CLOSED' : 'OPEN',
+        updatedAt: serverTimestamp(),
+      });
+      if (approve) {
+        const matched = items.find((i) => i.itemName.trim().toLowerCase() === audit.itemName.trim().toLowerCase());
+        if (matched) {
+          await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS), matched.id), {
+            stockQty: Math.max(0, Number(audit.physicalQty || 0)),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+          null,
+          {
+            txnType: 'STOCK_ADJUSTMENT',
+            docNo: `ADJ/${audit.docNo.slice(-8)}`,
+            txnDate: todayDisplayDate(),
+            grnType: 'STANDARD',
+            partyName: 'Physical Stock Audit',
+            poNo: '',
+            prcNo: '',
+            challanInvNo: audit.docNo,
+            challanInvDate: audit.entryDate,
+            itemName: audit.itemName,
+            itemCategory: 'Audit Adjustment',
+            uom: audit.uom || 'NOS',
+            location: 'Main Store',
+            rack: '',
+            heatBatchNo: '',
+            qty: Number(audit.varianceQty || 0),
+            returnQty: 0,
+            acceptedQty: Number(audit.physicalQty || 0),
+            rejectedQty: 0,
+            stockBefore: Number(audit.systemQty || 0),
+            price: matched?.price ?? 0,
+            returnable: false,
+            finalStore: true,
+            issuedTo: adminName,
+            lineItemsText: '',
+            status: 'COMPLETED',
+            remark: `Admin (${adminName}) approved ${audit.docNo}: System ${audit.systemQty} -> Physical ${audit.physicalQty}`,
+          },
+          'Store Audit',
+          audit.docNo
+        );
+        await writeAudit(handles.db, user, 'Store Audit', 'APPROVE', audit.docNo, `Adjusted ${audit.itemName}: ${audit.systemQty} -> ${audit.physicalQty}`);
+        notify(`Approved ${audit.docNo} & updated ${audit.itemName} stock to ${audit.physicalQty} ${audit.uom}.`, 'success');
+      } else {
+        await writeAudit(handles.db, user, 'Store Audit', 'REJECT', audit.docNo, `Rejected stock audit for ${audit.itemName}`);
+        notify(`Rejected Stock Audit ${audit.docNo}.`, 'info');
+      }
+    } catch (err) {
+      notify(formatCloudError(err, 'Failed to update stock audit approval.'), 'error');
+    }
+  };
+
+  const updateVoucherEInvoice = async (
+    voucherId: string,
+    voucherNo: string,
+    patch: { irnNo: string; ackNo: string; ackDate: string; signedQrText: string }
+  ) => {
+    if (!handles || !user) return;
+    try {
+      await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS), voucherId), {
+        irnNo: patch.irnNo.trim().slice(0, 128),
+        ackNo: patch.ackNo.trim().slice(0, 80),
+        ackDate: patch.ackDate.trim().slice(0, 40),
+        signedQrText: patch.signedQrText.trim().slice(0, 2000),
+        updatedAt: serverTimestamp(),
+      });
+      await writeAudit(handles.db, user, 'Accounts & Billing', 'UPDATE', voucherNo, `Updated NIC e-Invoice IRN ${patch.irnNo.slice(0, 18)}`);
+      notify(`Saved e-Invoice IRN details for ${voucherNo}.`, 'success');
+    } catch (err) {
+      notify(formatCloudError(err, 'Failed to save IRN details.'), 'error');
+    }
+  };
+
+  const buildWorkspaceBackupJson = (): string => {
+    const strip = <T extends { id: string }>(arr: T[]) =>
+      arr.map(({ id, ...rest }) => ({ _id: id, ...rest }));
+    const payload = {
+      schemaVersion: 'GVPL_NEXUS_BACKUP_V4',
+      workspaceId: ERP_CONSTANTS.WORKSPACE_ID,
+      exportedAt: nowDisplayTime(),
+      collections: {
+        [FIRESTORE_COLLECTIONS.COMPANY_INFO]: companyInfo ? strip([companyInfo]) : [],
+        [FIRESTORE_COLLECTIONS.CONFIG_MASTERS]: strip(configMasters),
+        [FIRESTORE_COLLECTIONS.EMPLOYEES]: strip(employees),
+        [FIRESTORE_COLLECTIONS.PARTIES]: strip(parties),
+        [FIRESTORE_COLLECTIONS.ITEMS]: strip(items),
+        [FIRESTORE_COLLECTIONS.PURCHASE_ORDERS]: strip(rawPurchaseDocs),
+        [FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS]: strip(rawStoreTxns),
+        [FIRESTORE_COLLECTIONS.PRCS]: strip(rawPrcOrders),
+        [FIRESTORE_COLLECTIONS.PROCESS_LOGS]: strip(rawProcessLogs),
+        [FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS]: strip(rawOutsourceChallans),
+        [FIRESTORE_COLLECTIONS.QC_RECORDS]: strip(rawQcRecords),
+        [FIRESTORE_COLLECTIONS.SALES_DOCS]: strip(rawSalesDocs),
+        [FIRESTORE_COLLECTIONS.DISPATCHES]: strip(rawDispatchRecords),
+        [FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE]: strip(rawShiftAttendance),
+        [FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME]: strip(rawMachineDowntime),
+        [FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS]: strip(rawFinanceVouchers),
+        [FIRESTORE_COLLECTIONS.VALVE_SERIALS]: strip(rawValveSerials),
+        [FIRESTORE_COLLECTIONS.BOM_DEFINITIONS]: strip(bomDefinitions),
+        [FIRESTORE_COLLECTIONS.CAPA_RECORDS]: strip(rawCapaRecords),
+        [FIRESTORE_COLLECTIONS.VENDOR_RATES]: strip(vendorRates),
+        [FIRESTORE_COLLECTIONS.FACTORY_EXPENSES]: strip(rawFactoryExpenses),
+        [FIRESTORE_COLLECTIONS.PAYROLL_RECORDS]: strip(payrollRecords),
+        [FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS]: strip(gateAndAuditRecords),
+        [FIRESTORE_COLLECTIONS.TOOLING_ASSETS]: strip(toolingAssets),
+        [FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS]: strip(qaComplianceRecords),
+        [FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS]: strip(crmServiceRecords),
+        [FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS]: strip(bankingComplianceRecords),
+      },
+    };
+    return JSON.stringify(payload, null, 2);
+  };
+
+  const restoreWorkspaceBackupJson = async (jsonText: string): Promise<number> => {
+    if (!handles || !user) return 0;
+    if (!isAdmin) {
+      notify('Only GVPL Admin can restore a full workspace JSON backup.', 'error');
+      return 0;
+    }
+    try {
+      const parsed = JSON.parse(jsonText) as { collections?: Record<string, Array<Record<string, unknown>>> };
+      if (!parsed?.collections || typeof parsed.collections !== 'object') {
+        throw new Error('Invalid GVPL JSON backup file: missing collections.');
+      }
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      let restored = 0;
+      for (const [colName, docs] of Object.entries(parsed.collections)) {
+        if (!COLLECTION_ALLOWED_KEYS[colName] || !Array.isArray(docs)) continue;
+        for (const rawDoc of docs) {
+          const docId = typeof rawDoc._id === 'string' && rawDoc._id.trim() ? rawDoc._id.trim() : slugId('rst');
+          const clean = sanitizePayloadForCollection(colName, rawDoc);
+          await setDoc(doc(wsCol(handles.db, colName), docId), {
+            ...clean,
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          restored++;
+        }
+      }
+      await writeAudit(handles.db, user, 'Workspace Backup', 'RESTORE', 'FULL_RESTORE', `Restored ${restored} records from JSON backup`);
+      notify(`Restored ${restored} workspace record(s) from backup JSON.`, 'success');
+      return restored;
+    } catch (err) {
+      notify(formatCloudError(err, 'Workspace restore failed.'), 'error');
+      return 0;
+    }
+  };
+
+  const executeFyCarryForward = async (nextFy: string) => {
+    if (!handles || !user) return;
+    if (!isAdmin) {
+      notify('Only GVPL Admin can execute Financial Year Closing & Rollover.', 'error');
+      return;
+    }
+    try {
+      const prevFy = financialYear;
+      const preview = computeFyRolloverPreview(prevFy, items, rawFinanceVouchers, rawPrcOrders, rawSalesDocs);
+      await updateDoc(doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID), {
+        financialYear: nextFy,
+        updatedAt: serverTimestamp(),
+      });
+      setFinancialYear(nextFy);
+      await writeAudit(
+        handles.db,
+        user,
+        'FY Closing',
+        'SETTINGS',
+        `FY ${prevFy} -> ${nextFy}`,
+        `Carried forward ${preview.stockItemCount} items (INR ${fmtInr(preview.totalClosingStockValue)}), Receivables INR ${fmtInr(preview.totalReceivableCarryForward)}, Payables INR ${fmtInr(preview.totalPayableCarryForward)}`
+      );
+      notify(`Financial Year rolled over from ${prevFy} to ${nextFy}. Closing stock & open balances carried forward.`, 'success');
+    } catch (err) {
+      notify(formatCloudError(err, 'Financial Year rollover failed.'), 'error');
+    }
+  };
 
   const value: ErpContextValue = {
     firebaseConfig,
@@ -2714,7 +3177,29 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     allShiftAttendance: rawShiftAttendance,
     allMachineDowntime: rawMachineDowntime,
     teamMessages,
+    financeVouchers,
+    allFinanceVouchers: rawFinanceVouchers,
+    valveSerials,
+    allValveSerials: rawValveSerials,
+    bomDefinitions,
+    capaRecords,
+    allCapaRecords: rawCapaRecords,
+    vendorRates,
+    factoryExpenses,
+    allFactoryExpenses: rawFactoryExpenses,
+    payrollRecords,
+    gateAndAuditRecords,
+    toolingAssets,
+    qaComplianceRecords,
+    crmServiceRecords,
+    bankingComplianceRecords,
     smartAlerts,
+    approvePurchaseOrder,
+    approveStockAudit,
+    updateVoucherEInvoice,
+    buildWorkspaceBackupJson,
+    restoreWorkspaceBackupJson,
+    executeFyCarryForward,
     saveCompanyInfo,
     saveRecord,
     deleteRecord,

@@ -21,6 +21,7 @@ import {
   parseSalesLines,
   type OrderMonitorLine,
 } from './salesHelpers';
+import { buildSignatureAndSealHtml } from './phase3Engines';
 
 export const GVPL_LETTERHEAD_DATA_URI: string = letterheadDataUri;
 export const GVPL_WATERMARK_DATA_URI: string = watermarkDataUri;
@@ -170,7 +171,7 @@ function wrapStandardA4Sheet(
     <div class="sign-grid">
       <div class="sign-cell">Prepared By</div>
       <div class="sign-cell">QA / QC Verified By</div>
-      <div class="sign-cell">For, ${esc(coName)}</div>
+      <div class="sign-cell" style="padding:8px 10px;">${buildSignatureAndSealHtml(company, 'For,')}</div>
     </div>
     <div class="ftr">
       <span>${esc(docTitle)} : <strong class="mono">${esc(docNo)}</strong></span>

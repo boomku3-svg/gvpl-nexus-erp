@@ -61,6 +61,7 @@ import com.example.data.DensityMode
 import com.example.data.DisplayMode
 import com.example.data.ErpDestination
 import com.example.data.OrientationLock
+import com.example.data.Phase4Engines
 import com.example.data.ThemeMode
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
@@ -114,6 +115,26 @@ fun AppSettingsScreen(
     val legacyFlags by viewModel.legacyFlags.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val diagnosticIssues by viewModel.diagnosticIssues.collectAsStateWithLifecycle()
+    val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val itemsList by viewModel.items.collectAsStateWithLifecycle()
+    val allFinanceVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
+    val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
+    val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
+
+    var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
+    var showFyRolloverConfirm by remember { mutableStateOf(false) }
+
+    val jsonRestoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()?.takeIf { it.isNotBlank() }?.let { json ->
+                pendingRestoreJson = json
+            } ?: viewModel.showMessage("Could not read selected JSON backup file.")
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -863,6 +884,19 @@ fun AppSettingsScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Export Full Workspace JSON Backup")
                         }
+                        if (session.isAdmin) {
+                            OutlinedButton(
+                                onClick = { jsonRestoreLauncher.launch("application/json") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_restore_backup_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.warningInk)
+                            ) {
+                                Text("Restore Workspace JSON Backup (Admin)", color = t.warningInk)
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -895,6 +929,41 @@ fun AppSettingsScreen(
                                 border = BorderStroke(1.dp, t.dangerBorder)
                             ) {
                                 Text("Reset Settings", color = t.dangerInk)
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    val preview = remember(selectedFy, itemsList, allFinanceVouchers, allPrcs, allSalesDocs) {
+                        Phase4Engines.computeFyRolloverPreview(
+                            currentFy = selectedFy,
+                            items = itemsList,
+                            vouchers = allFinanceVouchers,
+                            prcs = allPrcs,
+                            salesDocs = allSalesDocs
+                        )
+                    }
+                    SettingsSectionCard(
+                        title = "Financial Year Closing & Rollover",
+                        subtitle = "Carry forward closing stock valuation, open receivables/payables, and active PRCs/SOs to FY ${preview.nextFy}."
+                    ) {
+                        KeyValueLine("Active FY -> Next FY", "FY ${preview.currentFy} -> FY ${preview.nextFy}", isMono = true)
+                        KeyValueLine("Closing Stock (${preview.stockItemCount} items)", "INR ${Phase4Engines.fmtInr(preview.totalClosingStockValue)}", isMono = true)
+                        KeyValueLine("Receivable Carry-Forward (${preview.receivablePartyCount})", "INR ${Phase4Engines.fmtInr(preview.totalReceivableCarryForward)}", isMono = true)
+                        KeyValueLine("Payable Carry-Forward (${preview.payablePartyCount})", "INR ${Phase4Engines.fmtInr(preview.totalPayableCarryForward)}", isMono = true)
+                        KeyValueLine("Open Shop WIP / Open SOs", "${preview.openPrcCount} PRCs • ${preview.openSalesOrderCount} Sales Orders", isMono = true)
+                        if (session.isAdmin) {
+                            Button(
+                                onClick = { showFyRolloverConfirm = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_fy_rollover_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                            ) {
+                                Text("Roll Over FY ${preview.currentFy} -> FY ${preview.nextFy} (Admin)")
                             }
                         }
                     }
@@ -1049,6 +1118,53 @@ fun AppSettingsScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = t.textSecondary
             )
+        }
+    }
+
+    pendingRestoreJson?.let { json ->
+        ErpFormDialog(
+            title = "Restore Workspace JSON Backup?",
+            confirmLabel = "Restore Now",
+            onDismiss = { pendingRestoreJson = null },
+            onConfirm = {
+                viewModel.restoreWorkspaceBackupJson(json)
+                pendingRestoreJson = null
+            }
+        ) {
+            Text(
+                text = "This Admin action will upsert records from the selected JSON snapshot (${json.length} chars) into your live Cloud Firestore workspace. Export a fresh JSON backup first if needed.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = t.textSecondary
+            )
+        }
+    }
+
+    if (showFyRolloverConfirm) {
+        val preview = remember(selectedFy, itemsList, allFinanceVouchers, allPrcs, allSalesDocs) {
+            Phase4Engines.computeFyRolloverPreview(
+                currentFy = selectedFy,
+                items = itemsList,
+                vouchers = allFinanceVouchers,
+                prcs = allPrcs,
+                salesDocs = allSalesDocs
+            )
+        }
+        ErpFormDialog(
+            title = "Roll Over FY ${preview.currentFy} -> FY ${preview.nextFy}?",
+            confirmLabel = "Execute Rollover",
+            onDismiss = { showFyRolloverConfirm = false },
+            onConfirm = {
+                viewModel.executeFyCarryForward(preview.nextFy)
+                showFyRolloverConfirm = false
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Confirm Financial Year closing carry-forward to FY ${preview.nextFy}. Open Stock (${preview.stockItemCount} items, INR ${Phase4Engines.fmtInr(preview.totalClosingStockValue)}), open Receivables/Payables, and ${preview.openPrcCount} open PRCs / ${preview.openSalesOrderCount} Sales Orders will carry into FY ${preview.nextFy}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = t.textSecondary
+                )
+            }
         }
     }
 }

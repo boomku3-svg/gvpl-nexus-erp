@@ -112,6 +112,7 @@ import com.example.ui.components.LinkedRecordsBlockerDialog
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.screens.AccountMasterScreen
+import com.example.ui.screens.AccountsBillingScreen
 import com.example.ui.screens.AiAssistantDialog
 import com.example.ui.screens.AiSettingsScreen
 import com.example.ui.screens.AppLockPinGate
@@ -127,6 +128,7 @@ import com.example.ui.screens.ItemMasterScreen
 import com.example.ui.screens.MaintenanceSuiteScreen
 import com.example.ui.screens.NpdScreen
 import com.example.ui.screens.OperationsLogScreen
+import com.example.ui.screens.UniversalQrLookupDialog
 import com.example.ui.screens.OutsourceScreen
 import com.example.ui.screens.PackingDispatchScreen
 import com.example.ui.screens.PendingApprovalScreen
@@ -625,6 +627,7 @@ private fun AdaptiveErpShell(
     val scope = rememberCoroutineScope()
 
     var showQrScanner by remember { mutableStateOf(false) }
+    var showQrLookup by remember { mutableStateOf(false) }
     var showAiAssistant by remember { mutableStateOf(false) }
     var showScreenCopilot by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
@@ -759,6 +762,19 @@ private fun AdaptiveErpShell(
                                                 )
                                             }
                                         }
+                                    }
+
+                                    // Universal Thermal QR / Barcode Lookup button
+                                    IconButton(
+                                        onClick = { showQrLookup = true },
+                                        modifier = Modifier.testTag("topbar_qr_lookup_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = GvplIcons.QrScan,
+                                            contentDescription = "Universal QR and Barcode Lookup",
+                                            tint = if (showQrLookup) t.accentPrimary else t.textPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
 
                                     // Top-Bar Gemini Screen Analysis & Report Copilot button
@@ -1131,6 +1147,7 @@ private fun AdaptiveErpShell(
                             ErpDestination.QUALITY_NDT -> QualityNdtScreen(viewModel)
                             ErpDestination.MAINTENANCE -> MaintenanceSuiteScreen(viewModel)
                             ErpDestination.SALES -> SalesSuiteScreen(viewModel)
+                            ErpDestination.ACCOUNTS_BILLING -> AccountsBillingScreen(viewModel)
                             ErpDestination.NPD -> NpdScreen(viewModel)
                             ErpDestination.PACKING_DISPATCH -> SalesSuiteScreen(viewModel)
                             ErpDestination.REPORTS -> ReportHubScreen(viewModel)
@@ -1250,6 +1267,15 @@ private fun AdaptiveErpShell(
                 viewModel.showMessage("Resolved code: $code")
             },
             onDismiss = { showQrScanner = false }
+        )
+    }
+
+    if (showQrLookup) {
+        UniversalQrLookupDialog(
+            viewModel = viewModel,
+            initialCode = qrLookupQuery,
+            onOpenCameraScanner = { showQrScanner = true },
+            onDismiss = { showQrLookup = false }
         )
     }
 
@@ -1536,6 +1562,7 @@ private fun iconForDestination(dest: ErpDestination): ImageVector = when (dest) 
     ErpDestination.QUALITY_NDT -> GvplIcons.QualityNdt
     ErpDestination.MAINTENANCE -> GvplIcons.WrenchMaintenance
     ErpDestination.SALES -> GvplIcons.SalesOrder
+    ErpDestination.ACCOUNTS_BILLING -> GvplIcons.Accounts
     ErpDestination.NPD -> GvplIcons.NpdSpark
     ErpDestination.PACKING_DISPATCH -> GvplIcons.PackingDispatch
     ErpDestination.REPORTS -> GvplIcons.ReportChart

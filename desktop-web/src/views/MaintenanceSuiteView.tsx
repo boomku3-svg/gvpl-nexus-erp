@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
@@ -7,6 +8,7 @@ import {
   Download,
   Edit2,
   FileBarChart2,
+  Package,
   Plus,
   Printer,
   RefreshCw,
@@ -15,7 +17,8 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { KpiCard, StatusBadge } from '../components/UiPrimitives';
+import { KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
+import { computeMachineOee } from '../lib/phase3Engines';
 import {
   MAINTENANCE_FREQUENCIES,
   buildMachineReportSummaries,
@@ -48,7 +51,7 @@ import {
   type MachineDowntimeRecord,
 } from '../types/erp';
 
-type MaintTab = 'BREAKDOWN' | 'ACTIVITIES' | 'PLAN' | 'PROD_REQUEST' | 'REPORTS';
+type MaintTab = 'BREAKDOWN' | 'ACTIVITIES' | 'PLAN' | 'PROD_REQUEST' | 'REPORTS' | 'OEE';
 
 function exportRowsToCsv(filename: string, headers: string[], rows: (string | number)[][]) {
   const escCsv = (v: string | number) => {
@@ -71,6 +74,7 @@ export const MaintenanceSuiteView: React.FC = () => {
     financialYear,
     currentMember,
     machineDowntime,
+    processLogs,
     configMasters,
     items,
     allStoreTxns,
@@ -103,11 +107,53 @@ export const MaintenanceSuiteView: React.FC = () => {
   const [showBdModal, setShowBdModal] = useState(false);
   const [editingBd, setEditingBd] = useState<MachineDowntimeRecord | null>(null);
   const [resolvingBd, setResolvingBd] = useState<MachineDowntimeRecord | null>(null);
+  const [issuingSpareFor, setIssuingSpareFor] = useState<MachineDowntimeRecord | null>(null);
+  const [spareItemName, setSpareItemName] = useState('');
+  const [spareQty, setSpareQty] = useState('1');
   const [showActModal, setShowActModal] = useState(false);
   const [editingAct, setEditingAct] = useState<ConfigMasterRecord | null>(null);
   const [schedulingRows, setSchedulingRows] = useState<ComputedDuePmRow[] | null>(null);
   const [showManualPlan, setShowManualPlan] = useState(false);
   const [handoverTarget, setHandoverTarget] = useState<MachineDowntimeRecord | null>(null);
+
+  const oeeRows = useMemo(
+    () => computeMachineOee(configMasters, machineDowntime, processLogs),
+    [configMasters, machineDowntime, processLogs]
+  );
+
+  const handleQuickIssueSpare = async () => {
+    if (!issuingSpareFor) return;
+    const qty = Number(spareQty);
+    const matched = items.find((i) => i.itemName === spareItemName);
+    if (!matched || !Number.isFinite(qty) || qty <= 0) {
+      notify('Select a Store item and enter a valid positive quantity.', 'error');
+      return;
+    }
+    const existingSpares = parseMaintenanceSpares(issuingSpareFor.sparesJson);
+    const newSpare: MaintenanceSpareItem = {
+      itemName: matched.itemName,
+      qty,
+      uom: matched.uom || 'NOS',
+      source: 'STORE_ISSUE',
+    };
+    const cost = qty * Number(matched.price || 0);
+    const updatedPayload: Omit<MachineDowntimeRecord, 'id'> = {
+      ...issuingSpareFor,
+      sparesJson: JSON.stringify([...existingSpares, newSpare]).slice(0, 8000),
+      spareCostTotal: Number(issuingSpareFor.spareCostTotal || 0) + cost,
+    };
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+      issuingSpareFor.id,
+      updatedPayload,
+      'Machine Breakdown Spare',
+      issuingSpareFor.logNo
+    );
+    await syncSparesToStoreAndPurchase(issuingSpareFor, [newSpare]);
+    notify(`Issued ${qty} ${matched.uom || 'NOS'} of ${matched.itemName} to ${issuingSpareFor.machineName} & deducted Store stock.`, 'success');
+    setIssuingSpareFor(null);
+    setSpareQty('1');
+  };
 
   const machines = useMemo(
     () => configMasters.filter((c) => c.masterType === 'MACHINE').sort((a, b) => a.name.localeCompare(b.name)),
@@ -590,6 +636,7 @@ export const MaintenanceSuiteView: React.FC = () => {
               { id: 'PLAN', label: 'Maintenance Plan' },
               { id: 'PROD_REQUEST', label: 'Production Request' },
               { id: 'REPORTS', label: 'Reports & Printouts' },
+              { id: 'OEE', label: 'Machine OEE %' },
             ] as { id: MaintTab; label: string }[]
           ).map((tab) => (
             <button
@@ -729,17 +776,31 @@ export const MaintenanceSuiteView: React.FC = () => {
                               </button>
                             )}
                             {canModify && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingBd(rec);
-                                  setShowBdModal(true);
-                                }}
-                                title="Edit Breakdown"
-                                className="p-1.5 rounded bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIssuingSpareFor(rec);
+                                    setSpareItemName(items[0]?.itemName || '');
+                                    setSpareQty('1');
+                                  }}
+                                  title="Issue Spare from Store (Auto-Deduct Stock)"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
+                                >
+                                  <Package className="w-3 h-3" /> Spare
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingBd(rec);
+                                    setShowBdModal(true);
+                                  }}
+                                  title="Edit Breakdown"
+                                  className="p-1.5 rounded bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
                             )}
                             <button
                               type="button"
@@ -1351,7 +1412,198 @@ export const MaintenanceSuiteView: React.FC = () => {
         </div>
       )}
 
+      {/* ==================== 6. MACHINE OEE % ANALYTICS ==================== */}
+      {activeTab === 'OEE' && (() => {
+        const qLow = search.trim().toLowerCase();
+        const filteredOee = oeeRows.filter(
+          (r) => !qLow || r.machineName.toLowerCase().includes(qLow) || r.department.toLowerCase().includes(qLow)
+        );
+        const avgOee = oeeRows.length > 0 ? oeeRows.reduce((s, r) => s + r.oeePct, 0) / oeeRows.length : 0;
+        const totalDown = oeeRows.reduce((s, r) => s + r.downtimeMin, 0);
+        const totalSpares = oeeRows.reduce((s, r) => s + r.spareCostTotal, 0);
+        const totalBds = oeeRows.reduce((s, r) => s + r.breakdownCount, 0);
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <KpiCard
+                title="Plant Avg OEE %"
+                value={`${avgOee.toFixed(1)}%`}
+                subtitle={`${oeeRows.length} machines monitored`}
+                icon={<Activity className="w-4 h-4" />}
+              />
+              <KpiCard
+                title="Total Downtime"
+                value={`${totalDown} min`}
+                subtitle={`${totalBds} breakdowns recorded`}
+                icon={<AlertTriangle className="w-4 h-4" />}
+              />
+              <KpiCard
+                title="Spare Parts Cost"
+                value={`INR ${totalSpares.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+                subtitle="Auto-deducted from Store"
+                icon={<Package className="w-4 h-4" />}
+              />
+              <KpiCard
+                title="World-Class Target"
+                value="85.0%"
+                subtitle="Availability x Perf x Quality"
+                icon={<FileBarChart2 className="w-4 h-4" />}
+              />
+            </div>
+
+            <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)]">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--gvpl-text)]">Machine-Wise OEE % Scorecard</h3>
+                  <p className="text-xs text-[var(--gvpl-text-sec)]">
+                    Computed from 26-day shift plan (12,480 min), Machine Breakdowns, Process Logs, and Store Spares
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportRowsToCsv(
+                      'gvpl_machine_oee_analytics',
+                      ['Machine', 'Department', 'Availability %', 'Performance %', 'Quality %', 'OEE %', 'Downtime Min', 'Breakdowns', 'Produced', 'Rejected', 'Spare Cost INR'],
+                      filteredOee.map((r) => [
+                        r.machineName,
+                        r.department,
+                        r.availabilityPct.toFixed(1),
+                        r.performancePct.toFixed(1),
+                        r.qualityPct.toFixed(1),
+                        r.oeePct.toFixed(1),
+                        r.downtimeMin,
+                        r.breakdownCount,
+                        r.producedQty,
+                        r.rejectedQty,
+                        r.spareCostTotal.toFixed(2),
+                      ])
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)]"
+                >
+                  <Download className="w-3.5 h-3.5" /> Export OEE CSV
+                </button>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-[var(--gvpl-header)]/60 text-[var(--gvpl-text-sec)] border-b border-[var(--gvpl-border)]">
+                    <tr>
+                      <th className="px-3 py-2.5 text-left">Machine</th>
+                      <th className="px-3 py-2.5 text-left">Dept</th>
+                      <th className="px-3 py-2.5 text-right">Availability</th>
+                      <th className="px-3 py-2.5 text-right">Performance</th>
+                      <th className="px-3 py-2.5 text-right">Quality</th>
+                      <th className="px-3 py-2.5 text-center">OEE %</th>
+                      <th className="px-3 py-2.5 text-right">Downtime / BDs</th>
+                      <th className="px-3 py-2.5 text-right">Prod / Rej</th>
+                      <th className="px-3 py-2.5 text-right">Spare Cost</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--gvpl-border)]">
+                    {filteredOee.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-8 text-center text-[var(--gvpl-text-meta)]">
+                          No machines found. Add machines in Configuration or log shop-floor production.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredOee.map((r) => (
+                        <tr key={r.machineName} className="hover:bg-[var(--gvpl-header)]/40">
+                          <td className="px-3 py-2 font-semibold">{r.machineName}</td>
+                          <td className="px-3 py-2">{r.department}</td>
+                          <td className="px-3 py-2 text-right font-mono">{r.availabilityPct.toFixed(1)}%</td>
+                          <td className="px-3 py-2 text-right font-mono">{r.performancePct.toFixed(1)}%</td>
+                          <td className="px-3 py-2 text-right font-mono">{r.qualityPct.toFixed(1)}%</td>
+                          <td className="px-3 py-2 text-center">
+                            <StatusBadge
+                              label={`${r.oeePct.toFixed(1)}%`}
+                              className={
+                                r.oeePct >= 80
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : r.oeePct >= 65
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                              }
+                            />
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono">
+                            {r.downtimeMin} min ({r.breakdownCount})
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono">
+                            {r.producedQty} / {r.rejectedQty}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-semibold">
+                            INR {r.spareCostTotal.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* ==================== MODALS ==================== */}
+      <Modal
+        open={Boolean(issuingSpareFor)}
+        onClose={() => setIssuingSpareFor(null)}
+        title={`Issue Store Spare — ${issuingSpareFor?.machineName || ''}`}
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-[var(--gvpl-text-sec)]">
+            Automatically deducts Store inventory, records a TOOL_ISSUE ledger entry, and adds spare cost to breakdown{' '}
+            <strong className="font-mono">{issuingSpareFor?.logNo}</strong>.
+          </p>
+          <div className="space-y-1">
+            <label className="font-semibold text-[var(--gvpl-text)]">Store Spare Item</label>
+            <select
+              value={spareItemName}
+              onChange={(e) => setSpareItemName(e.target.value)}
+              className="w-full px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
+            >
+              <option value="">-- Select Store Item --</option>
+              {items.map((it) => (
+                <option key={it.id} value={it.itemName}>
+                  {it.itemName} (Stock: {it.stockQty} {it.uom} | INR {it.price})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label className="font-semibold text-[var(--gvpl-text)]">Issue Quantity</label>
+            <input
+              type="number"
+              min="0.01"
+              step="any"
+              value={spareQty}
+              onChange={(e) => setSpareQty(e.target.value)}
+              className="w-full px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] font-mono"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setIssuingSpareFor(null)}
+              className="px-3 py-1.5 rounded-md border border-[var(--gvpl-border)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleQuickIssueSpare()}
+              className="px-4 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white font-semibold"
+            >
+              Issue &amp; Deduct Store Stock
+            </button>
+          </div>
+        </div>
+      </Modal>
+
       <BreakdownFormModal
         open={showBdModal}
         initial={editingBd}

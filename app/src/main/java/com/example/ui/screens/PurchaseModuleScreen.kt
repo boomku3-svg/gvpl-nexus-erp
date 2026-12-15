@@ -44,10 +44,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ErpDestination
+import com.example.data.EnterpriseEngines
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
 import com.example.services.PrintAndExportService
+import com.example.services.ShareAndLabelService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
@@ -109,8 +111,8 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         val sub = pendingSubSection ?: return@LaunchedEffect
         viewModel.consumePendingSubSection()
         val norm = sub.uppercase()
-        if (norm in listOf("INDENT", "RFQ", "PO")) {
-            section = norm
+        if (norm in listOf("INDENT", "RFQ", "PO", "AVL", "VENDOR_SCORECARD")) {
+            section = if (norm == "VENDOR_SCORECARD") "AVL" else norm
             selectedIndentIds = emptySet()
         }
     }
@@ -327,13 +329,14 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 3 Sub-module Switcher
+        // 4 Sub-module Switcher (Indent, RFQ, PO, AVL Scorecard)
         item {
             FilterChipStrip(
                 options = listOf(
                     "INDENT" to "Purchase Indent (${indents.size})",
                     "RFQ" to "Purchase RFQ (${rfqs.size})",
-                    "PO" to "Purchase Order (${pos.size})"
+                    "PO" to "Purchase Order (${pos.size})",
+                    "AVL" to "AVL Scorecard"
                 ),
                 selectedKey = section,
                 onSelect = {
@@ -357,6 +360,11 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                     "Supplier enquiries, quotation capture, feasibility review & 1-click PO conversion",
                     "Add Enquiry"
                 )
+                "AVL" -> Triple(
+                    "Approved Vendor List (AVL)",
+                    "Automated ISO 9001 Supplier & Job-Worker Scorecard (40% On-Time + 60% QC)",
+                    ""
+                )
                 else -> Triple(
                     "Purchase Order",
                     "Multi-item POs with auto CGST/SGST vs IGST, TCS/TDS, receipt tracking & official GVPL PDF",
@@ -368,7 +376,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                 subtitle = subtitle,
                 searchQuery = searchQuery,
                 onSearchChange = { searchQuery = it },
-                addButtonLabel = if (canWritePurchase) addLabel else null,
+                addButtonLabel = if (canWritePurchase && addLabel.isNotBlank()) addLabel else null,
                 onAddClick = if (canWritePurchase) { {
                     conversionSourceDocs = emptyList()
                     when (section) {
@@ -423,44 +431,46 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         }
 
         // Status Tabs per sub-module
-        item {
-            when (section) {
-                "INDENT" -> FilterChipStrip(
-                    options = listOf(
-                        "PENDING" to "Pending (${indents.count { it.status == "PENDING" }})",
-                        "COMPLETED" to "Completed (${indents.count { it.status == "COMPLETED" }})",
-                        "CLOSED" to "Closed (${indents.count { it.status == "CLOSED" }})"
-                    ),
-                    selectedKey = indentStatusTab,
-                    onSelect = {
-                        indentStatusTab = it
-                        selectedIndentIds = emptySet()
-                    },
-                    testTagPrefix = "indent_status"
-                )
-                "RFQ" -> FilterChipStrip(
-                    options = listOf(
-                        "PENDING" to "Pending (${rfqs.count { it.status == "PENDING" }})",
-                        "QUOTATION_RECEIVED" to "Quotation Received (${rfqs.count { it.status == "QUOTATION_RECEIVED" }})",
-                        "APPROVED" to "Approved (${rfqs.count { it.status == "APPROVED" }})",
-                        "COMPLETED" to "Completed (${rfqs.count { it.status == "COMPLETED" }})",
-                        "REJECTED" to "Rejected / Not Feasible (${rfqs.count { it.status == "REJECTED" || it.feasible.equals("No", true) }})"
-                    ),
-                    selectedKey = rfqStatusTab,
-                    onSelect = { rfqStatusTab = it },
-                    testTagPrefix = "rfq_status"
-                )
-                else -> FilterChipStrip(
-                    options = listOf(
-                        "PENDING" to "Pending (${pos.count { it.status == "PENDING" }})",
-                        "APPROVED" to "Approved (${pos.count { it.status == "APPROVED" }})",
-                        "COMPLETED" to "Completed (${pos.count { it.status == "COMPLETED" }})",
-                        "SHORT_CLOSE" to "Short Close (${pos.count { it.status == "SHORT_CLOSE" }})"
-                    ),
-                    selectedKey = poStatusTab,
-                    onSelect = { poStatusTab = it },
-                    testTagPrefix = "po_status"
-                )
+        if (section != "AVL") {
+            item {
+                when (section) {
+                    "INDENT" -> FilterChipStrip(
+                        options = listOf(
+                            "PENDING" to "Pending (${indents.count { it.status == "PENDING" }})",
+                            "COMPLETED" to "Completed (${indents.count { it.status == "COMPLETED" }})",
+                            "CLOSED" to "Closed (${indents.count { it.status == "CLOSED" }})"
+                        ),
+                        selectedKey = indentStatusTab,
+                        onSelect = {
+                            indentStatusTab = it
+                            selectedIndentIds = emptySet()
+                        },
+                        testTagPrefix = "indent_status"
+                    )
+                    "RFQ" -> FilterChipStrip(
+                        options = listOf(
+                            "PENDING" to "Pending (${rfqs.count { it.status == "PENDING" }})",
+                            "QUOTATION_RECEIVED" to "Quotation Received (${rfqs.count { it.status == "QUOTATION_RECEIVED" }})",
+                            "APPROVED" to "Approved (${rfqs.count { it.status == "APPROVED" }})",
+                            "COMPLETED" to "Completed (${rfqs.count { it.status == "COMPLETED" }})",
+                            "REJECTED" to "Rejected / Not Feasible (${rfqs.count { it.status == "REJECTED" || it.feasible.equals("No", true) }})"
+                        ),
+                        selectedKey = rfqStatusTab,
+                        onSelect = { rfqStatusTab = it },
+                        testTagPrefix = "rfq_status"
+                    )
+                    else -> FilterChipStrip(
+                        options = listOf(
+                            "PENDING" to "Pending (${pos.count { it.status == "PENDING" }})",
+                            "APPROVED" to "Approved (${pos.count { it.status == "APPROVED" }})",
+                            "COMPLETED" to "Completed (${pos.count { it.status == "COMPLETED" }})",
+                            "SHORT_CLOSE" to "Short Close (${pos.count { it.status == "SHORT_CLOSE" }})"
+                        ),
+                        selectedKey = poStatusTab,
+                        onSelect = { poStatusTab = it },
+                        testTagPrefix = "po_status"
+                    )
+                }
             }
         }
 
@@ -516,6 +526,11 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
 
         // Content List per Sub-Module
         when (section) {
+            "AVL" -> {
+                item {
+                    VendorScorecardSection(viewModel = viewModel, searchQuery = searchQuery)
+                }
+            }
             "INDENT" -> {
                 if (filteredIndents.isEmpty()) {
                     item {
@@ -754,9 +769,13 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
+                                    val needsMgmtApproval = EnterpriseEngines.requiresManagementApproval(doc)
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(doc.docNo, style = MonoCodeStyle, color = t.accentPrimary)
                                         StatusBadge(doc.status)
+                                        if (needsMgmtApproval) {
+                                            StatusBadge("MD APPROVAL >50K", BadgeTone.DANGER)
+                                        }
                                         if (row.totalLines > 1) {
                                             StatusBadge("Line ${row.lineIndex + 1}/${row.totalLines}", BadgeTone.NEUTRAL)
                                         }
@@ -845,14 +864,39 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                     Spacer(Modifier.width(4.dp))
                                     Text("Print PO PDF", style = MaterialTheme.typography.labelMedium, color = t.accentPrimary)
                                 }
+                                OutlinedButton(
+                                    onClick = {
+                                        val msg = "GHANSHYAM VALVES PVT LTD - PURCHASE ORDER\nPO No: ${doc.docNo} | Date: ${doc.docDate}\nSupplier: ${doc.partyName}\nItem: ${doc.itemName} (Qty ${ErpFormatters.qty(doc.orderQty)} ${doc.uom})\nNet Total: ${ErpFormatters.inr(doc.netAmount)}\nStatus: ${doc.status}"
+                                        ShareAndLabelService.shareViaWhatsApp(context, matchedParty?.mobile.orEmpty(), msg)
+                                    },
+                                    modifier = Modifier.heightIn(min = 40.dp).testTag("whatsapp_po_${row.key}"),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text("WhatsApp", style = MaterialTheme.typography.labelMedium, color = t.successInk)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val body = "Dear ${doc.partyName},\n\nPlease find Purchase Order ${doc.docNo} dated ${doc.docDate}.\nItem: ${doc.itemName}\nOrder Qty: ${ErpFormatters.qty(doc.orderQty)} ${doc.uom}\nNet Payable: ${ErpFormatters.inr(doc.netAmount)}\nExpected Delivery: ${doc.deliveryDate.ifBlank { "As per schedule" }}\n\nRegards,\nGhanshyam Valves Private Limited"
+                                        ShareAndLabelService.shareViaEmail(context, matchedParty?.email.orEmpty(), "Purchase Order ${doc.docNo} - GVPL", body)
+                                    },
+                                    modifier = Modifier.heightIn(min = 40.dp).testTag("email_po_${row.key}"),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text("Email", style = MaterialTheme.typography.labelMedium, color = t.accentPrimary)
+                                }
                                 if (doc.status == "PENDING") {
-                                    Button(
-                                        onClick = { viewModel.savePurchaseDoc(doc.copy(status = "APPROVED")) },
-                                        modifier = Modifier.heightIn(min = 40.dp).testTag("approve_po_${row.key}"),
-                                        shape = RoundedCornerShape(6.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
-                                    ) {
-                                        Text("Approve PO", style = MaterialTheme.typography.labelMedium)
+                                    val needsAdmin = EnterpriseEngines.requiresManagementApproval(doc)
+                                    if (!needsAdmin || session.isAdmin) {
+                                        Button(
+                                            onClick = { viewModel.approvePurchaseOrder(doc) },
+                                            modifier = Modifier.heightIn(min = 40.dp).testTag("approve_po_${row.key}"),
+                                            shape = RoundedCornerShape(6.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
+                                        ) {
+                                            Text(if (needsAdmin) "MD Approve (>50K)" else "Approve PO", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    } else {
+                                        StatusBadge("Awaiting MD Approval", BadgeTone.WARNING)
                                     }
                                 }
                                 if (doc.status == "APPROVED") {

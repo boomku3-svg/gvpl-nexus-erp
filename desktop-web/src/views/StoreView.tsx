@@ -26,6 +26,9 @@ import { useErp } from '../context/ErpContext';
 import { KpiCard } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
 import { openOfficialGvplGrnPrint, openOfficialGvplIirTagPrint, openOfficialOutChallanPrint } from '../lib/storePrint';
+import { computeClientForgingLedger } from '../lib/enterpriseEngines';
+import { ThermalLabelModal } from '../components/ThermalLabelModal';
+import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import {
   parseStoreLineItems,
   STORE_ITEM_TYPE_FILTERS,
@@ -54,6 +57,7 @@ import {
   StoreLocationModal,
   StorePurchaseRequestModal,
 } from './StoreOtherModals';
+import { StorePhase4Tab } from './StorePhase4Tabs';
 
 const Badge: React.FC<{ tone?: 'emerald' | 'amber' | 'rose' | 'blue' | 'slate'; children: React.ReactNode }> = ({
   tone = 'slate',
@@ -112,6 +116,8 @@ export const StoreView: React.FC = () => {
     parties,
     purchaseDocs,
     prcOrders,
+    dispatchRecords,
+    gateAndAuditRecords,
     companyInfo,
     isAdmin,
     canWrite,
@@ -162,8 +168,17 @@ export const StoreView: React.FC = () => {
 
   const [outChallanOpen, setOutChallanOpen] = useState(false);
   const [editingOutChallan, setEditingOutChallan] = useState<StoreTxnRecord | null>(null);
+  const [thermalLabels, setThermalLabels] = useState<ThermalLabelPayload[]>([]);
 
   const q = search.trim().toLowerCase();
+
+  const clientForgingRows = useMemo(
+    () =>
+      computeClientForgingLedger(storeTxns, prcOrders, dispatchRecords).filter(
+        (r) => !q || `${r.customerName} ${r.itemName} ${r.latestHeatNo}`.toLowerCase().includes(q)
+      ),
+    [storeTxns, prcOrders, dispatchRecords, q]
+  );
 
   // Partition store transactions by type
   const locations = useMemo(() => storeTxns.filter((t) => t.txnType === 'STORE_LOCATION'), [storeTxns]);
@@ -346,6 +361,8 @@ export const StoreView: React.FC = () => {
                 ? pendingInspCount
                 : sec.id === 'PURCHASE_REQUEST'
                 ? purchaseRequests.filter((p) => p.status === 'PENDING').length
+                : sec.id === 'PHYSICAL_AUDIT'
+                ? gateAndAuditRecords.filter((g) => g.recordType === 'STOCK_AUDIT' && g.approvalStatus === 'PENDING').length
                 : 0;
             return (
               <button
@@ -439,6 +456,24 @@ export const StoreView: React.FC = () => {
                       <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{loc.remark || '-'}</td>
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setThermalLabels([
+                                {
+                                  title: loc.itemName,
+                                  code: loc.rack || loc.docNo,
+                                  subtitle: loc.location,
+                                  qtyOrSpec: loc.finalStore ? 'FINAL STORE BIN' : 'RACK BIN TAG',
+                                  footerNote: 'GVPL STORE RACK LABEL',
+                                },
+                              ])
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
+                            title="Print Thermal Rack Bin Sticker (50x25mm / 100x50mm)"
+                          >
+                            <QrCode className="w-3 h-3" /> Bin Label
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -784,11 +819,23 @@ export const StoreView: React.FC = () => {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => openOfficialGvplIirTagPrint(g, companyInfo)}
+                                onClick={() =>
+                                  setThermalLabels([
+                                    {
+                                      title: g.itemName,
+                                      code: g.docNo,
+                                      subtitle: g.partyName,
+                                      heatOrBatch: g.heatBatchNo || 'BATCH-NA',
+                                      qtyOrSpec: `${Number(g.qty || 0).toFixed(2)} ${g.uom} | Rack: ${g.rack || g.location}`,
+                                      dateText: g.txnDate,
+                                      footerNote: `GVPL GRN HEAT TAG (${g.status})`,
+                                    },
+                                  ])
+                                }
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                                title="Official GVPL QC Ok QR IIR Tag Label"
+                                title="Print Thermal Heat/QR Tag (50x25mm / 100x50mm)"
                               >
-                                <QrCode className="w-3 h-3" /> QC QR Tag
+                                <QrCode className="w-3 h-3" /> Thermal Tag
                               </button>
                               {g.status === 'PENDING' && (
                                 <button
@@ -1711,6 +1758,103 @@ export const StoreView: React.FC = () => {
         </div>
       )}
 
+      {/* ======================== 12. CLIENT-SUPPLIED FORGING RECONCILIATION LEDGER ======================== */}
+      {storeSubSection === 'CLIENT_FORGING' && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5">
+              <div className="text-[11px] font-semibold uppercase text-[var(--gvpl-text-meta)]">Tracked Client Items</div>
+              <div className="mt-1 text-lg font-mono font-bold text-[var(--gvpl-accent)]">{clientForgingRows.length}</div>
+            </div>
+            <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5">
+              <div className="text-[11px] font-semibold uppercase text-[var(--gvpl-text-meta)]">Total Received</div>
+              <div className="mt-1 text-lg font-mono font-bold text-emerald-600">{clientForgingRows.reduce((s, r) => s + r.receivedQty, 0).toFixed(2)}</div>
+            </div>
+            <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5">
+              <div className="text-[11px] font-semibold uppercase text-[var(--gvpl-text-meta)]">In-WIP Processing</div>
+              <div className="mt-1 text-lg font-mono font-bold text-amber-600">{clientForgingRows.reduce((s, r) => s + r.wipIssuedQty, 0).toFixed(2)}</div>
+            </div>
+            <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5">
+              <div className="text-[11px] font-semibold uppercase text-[var(--gvpl-text-meta)]">Net Client Balance</div>
+              <div className="mt-1 text-lg font-mono font-bold text-sky-600">{clientForgingRows.reduce((s, r) => s + r.netBalanceQty, 0).toFixed(2)}</div>
+            </div>
+          </div>
+          <Toolbar
+            search={search}
+            onSearch={setSearch}
+            placeholder="Search customer, forging item, or heat no..."
+            actions={
+              <button
+                type="button"
+                onClick={() =>
+                  exportToCsv(
+                    'GVPL_Client_Forging_Ledger',
+                    ['Customer', 'Forging Item', 'UOM', 'Latest Heat No', 'Received', 'In WIP', 'Dispatched', 'Rejected', 'Net Balance'],
+                    clientForgingRows.map((r) => [
+                      r.customerName,
+                      r.itemName,
+                      r.uom,
+                      r.latestHeatNo || '-',
+                      r.receivedQty.toFixed(2),
+                      r.wipIssuedQty.toFixed(2),
+                      r.dispatchedQty.toFixed(2),
+                      r.rejectedQty.toFixed(2),
+                      r.netBalanceQty.toFixed(2),
+                    ])
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+              >
+                <Download className="w-3.5 h-3.5" /> Export Ledger CSV
+              </button>
+            }
+          />
+          <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2.5 text-left">Customer / Client</th>
+                  <th className="px-3 py-2.5 text-left">Forging / Free-Issue Item</th>
+                  <th className="px-3 py-2.5 text-left">Latest Heat</th>
+                  <th className="px-3 py-2.5 text-right">Received</th>
+                  <th className="px-3 py-2.5 text-right">In WIP</th>
+                  <th className="px-3 py-2.5 text-right">Dispatched</th>
+                  <th className="px-3 py-2.5 text-right">Rejected</th>
+                  <th className="px-3 py-2.5 text-right">Net Balance</th>
+                </tr>
+              </thead>
+              <tbody>
+                {clientForgingRows.map((r) => (
+                  <tr key={`${r.customerName}_${r.itemName}`} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                    <td className="px-3 py-2 font-semibold text-[var(--gvpl-text)]">{r.customerName}</td>
+                    <td className="px-3 py-2">{r.itemName}</td>
+                    <td className="px-3 py-2 font-mono">{r.latestHeatNo || '-'}</td>
+                    <td className="px-3 py-2 text-right font-mono text-emerald-600 font-semibold">{r.receivedQty.toFixed(2)} {r.uom}</td>
+                    <td className="px-3 py-2 text-right font-mono text-amber-600">{r.wipIssuedQty.toFixed(2)}</td>
+                    <td className="px-3 py-2 text-right font-mono text-sky-600">{r.dispatchedQty.toFixed(2)}</td>
+                    <td className="px-3 py-2 text-right font-mono text-rose-600">{r.rejectedQty.toFixed(2)}</td>
+                    <td className="px-3 py-2 text-right font-mono font-extrabold text-[var(--gvpl-text)]">{r.netBalanceQty.toFixed(2)} {r.uom}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {clientForgingRows.length === 0 && (
+              <EmptyState
+                title="No Client-Supplied Forging Records Yet"
+                subtitle="Create a GRN with Type = 'Client Forging' or 'Jobwork' (or a Job-Work PRC) to automatically reconcile customer-supplied forging stock."
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================== 13-15. GATE CONTROL, PHYSICAL AUDIT & SCRAP REGISTER ======================== */}
+      {(storeSubSection === 'GATE_CONTROL' ||
+        storeSubSection === 'PHYSICAL_AUDIT' ||
+        storeSubSection === 'SCRAP_REGISTER') && (
+        <StorePhase4Tab mode={storeSubSection} />
+      )}
+
       {/* Active section footnote for quick orientation */}
       <div className="text-[11px] text-[var(--gvpl-text-meta)] flex items-center justify-between pt-1">
         <span>Active Store View: {activeSecMeta.label} • Live synced with Item Master, Purchase &amp; Production</span>
@@ -1729,6 +1873,12 @@ export const StoreView: React.FC = () => {
       <ManualRejectionModal open={rejectionModalOpen} onClose={() => setRejectionModalOpen(false)} />
       <OpeningStockModal open={openingModalOpen} onClose={() => setOpeningModalOpen(false)} />
       <OutChallanModal open={outChallanOpen} editing={editingOutChallan} onClose={() => setOutChallanOpen(false)} />
+      <ThermalLabelModal
+        open={thermalLabels.length > 0}
+        labels={thermalLabels}
+        defaultSize="50x25"
+        onClose={() => setThermalLabels([])}
+      />
     </div>
   );
 };

@@ -27,6 +27,7 @@ import {
   type PurchaseLineItem,
 } from '../data/purchaseCatalog';
 import { FIRESTORE_COLLECTIONS, type PurchaseDocRecord } from '../types/erp';
+import { PO_APPROVAL_THRESHOLD_INR } from '../lib/enterpriseEngines';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 
 function toQuickAddItemType(label: string): 'RAW_MATERIAL' | 'SEMI_FINISH' | 'FINISH_GOODS' | 'CONSUMABLE' | 'PACKING_MATERIAL' {
@@ -369,6 +370,8 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
     try {
       const actor = currentMember?.displayName || user?.displayName || 'GVPL';
       const firstDelivery = lines.find((l) => l.deliveryDate)?.deliveryDate || '';
+      const highValueHold = totals.netAmount > PO_APPROVAL_THRESHOLD_INR && !editing?.status?.includes('APPROVED');
+      const enforcedStatus = highValueHold ? 'PENDING' : editing?.status || 'PENDING';
       const payload = {
         docType: 'PO' as const,
         docNo: docNo.trim(),
@@ -405,7 +408,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
         feasible: editing?.feasible || '',
         quotRemark: editing?.quotRemark || '',
         termsText: termsText.trim(),
-        status: editing?.status || 'PENDING',
+        status: enforcedStatus,
         lineItemsText: serializePurchaseLineItems(lines),
         remark: remark.trim(),
         createdByName: editing?.createdByName || actor,

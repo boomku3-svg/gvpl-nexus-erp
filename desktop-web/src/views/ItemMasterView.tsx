@@ -5,6 +5,7 @@ import { DataGrid, Modal, StatusBadge, type ColumnDef } from '../components/UiPr
 import { exportToCsv } from '../lib/csv';
 import { formatAuditStamp, parseBomLines, parseGroupNames } from '../lib/imageThumb';
 import { ItemConfigMasterModal, ItemInventoryModal } from './ItemMasterModals';
+import { ValveBomTab } from './ValveBomTab';
 import {
   FIRESTORE_COLLECTIONS,
   ITEM_MASTER_SECTIONS,
@@ -26,6 +27,7 @@ const GRADE_SWATCH: Record<string, string> = {
 export const ItemMasterView: React.FC = () => {
   const {
     items,
+    bomDefinitions,
     configMasters,
     purchaseDocs,
     prcOrders,
@@ -55,6 +57,7 @@ export const ItemMasterView: React.FC = () => {
   const [previewItem, setPreviewItem] = useState<ItemRecord | null>(null);
 
   const countForSection = (sec: ItemMasterSection): number => {
+    if (sec === 'VALVE_BOM') return bomDefinitions.length;
     const def = ITEM_MASTER_SECTIONS.find((s) => s.id === sec);
     if (!def) return 0;
     if (def.source === 'ITEMS') {
@@ -332,6 +335,7 @@ export const ItemMasterView: React.FC = () => {
   const addLabels: Record<ItemMasterSection, string> = {
     ITEM_CATEGORY: 'Add Category',
     FINISH_GOODS: 'Add Finish Goods',
+    VALVE_BOM: 'Add Valve BOM',
     PRODUCT_GROUP: 'Add Product Group',
     RAW_MATERIAL: 'Add Raw Material',
     CONSUMABLE: 'Add Consumable',
@@ -411,8 +415,10 @@ export const ItemMasterView: React.FC = () => {
         </div>
       )}
 
-      {/* Main DataGrid */}
-      {activeDef.source === 'ITEMS' ? (
+      {/* Main DataGrid or Structured Valve BOM */}
+      {itemSubSection === 'VALVE_BOM' ? (
+        <ValveBomTab />
+      ) : activeDef.source === 'ITEMS' ? (
         <DataGrid
           rows={itemRows}
           columns={itemColumns}
@@ -545,7 +551,7 @@ export const ItemMasterView: React.FC = () => {
       )}
 
       {/* Inventory Item Add/Edit Modal */}
-      {activeDef.source === 'ITEMS' && (
+      {activeDef.source === 'ITEMS' && itemSubSection !== 'VALVE_BOM' && (
         <ItemInventoryModal
           open={itemModalOpen}
           section={itemSubSection as ItemRecord['itemType']}

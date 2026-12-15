@@ -31,11 +31,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppSettingsState
+import com.example.data.EnterpriseEngines
 import com.example.data.ErpDestination
 import com.example.data.FinancialYearHelper
 import com.example.data.MachineDowntimeRecord
 import com.example.data.ShiftAttendanceRecord
 import com.example.services.PrintAndExportService
+import com.example.services.ShareAndLabelService
+import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -69,10 +72,14 @@ fun OperationsLogScreen(
     val downtime by viewModel.machineDowntime.collectAsStateWithLifecycle()
     val allMachineDowntime by viewModel.allMachineDowntime.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
+    val processLogs by viewModel.processLogs.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val companyInfo by viewModel.companyInfo.collectAsStateWithLifecycle()
+    val payrollRecords by viewModel.payrollRecords.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf("ATTENDANCE") }
     var search by remember { mutableStateOf("") }
@@ -83,7 +90,7 @@ fun OperationsLogScreen(
         val sub = pendingSubSection ?: return@LaunchedEffect
         viewModel.consumePendingSubSection()
         val norm = sub.uppercase()
-        if (norm in listOf("ATTENDANCE", "DOWNTIME", "AUDIT")) {
+        if (norm in listOf("ATTENDANCE", "DOWNTIME", "PAYROLL", "AUDIT")) {
             activeTab = norm
             search = ""
         }
@@ -169,6 +176,7 @@ fun OperationsLogScreen(
             FilterChipStrip(
                 options = listOf(
                     "ATTENDANCE" to "Shift Attendance (${attendance.size})",
+                    "PAYROLL" to "HR Payroll & Leaves (${payrollRecords.size})",
                     "DOWNTIME" to "Machine Downtime (${downtime.size})",
                     "AUDIT" to "ERP Audit Trail (${auditLogs.size})"
                 ),
@@ -284,6 +292,24 @@ fun OperationsLogScreen(
                             if (rec.remark.isNotBlank()) KeyValueLine("Remark", rec.remark)
                         }
                     }
+                }
+            }
+
+            "PAYROLL" -> {
+                item {
+                    HrPayrollPhase4Section(
+                        payrollRecords = payrollRecords,
+                        employees = employees,
+                        processLogs = processLogs,
+                        company = companyInfo,
+                        isAdmin = session.isAdmin,
+                        canWrite = viewModel.canCurrentUserWrite("Shift Attendance"),
+                        canDelete = viewModel.canCurrentUserDelete("Shift Attendance"),
+                        onAutoGenerateMonth = viewModel::autoGenerateMonthlyPayroll,
+                        onSavePayroll = viewModel::savePayrollRecord,
+                        onDeletePayroll = viewModel::deletePayrollRecord,
+                        onShowMessage = viewModel::showMessage
+                    )
                 }
             }
 

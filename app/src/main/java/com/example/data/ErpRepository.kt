@@ -361,6 +361,18 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
     fun observeMachineDowntime(): Flow<List<MachineDowntimeRecord>> = observeScopedCollection("machine_downtime", MachineDowntimeRecord::class.java)
     fun observeAuditLogs(): Flow<List<AuditLogRecord>> = observeScopedCollection("audit_logs", AuditLogRecord::class.java)
     fun observeTeamMessages(): Flow<List<TeamMessageRecord>> = observeScopedCollection("team_messages", TeamMessageRecord::class.java)
+    fun observeFinanceVouchers(): Flow<List<FinanceVoucherRecord>> = observeScopedCollection("finance_vouchers", FinanceVoucherRecord::class.java)
+    fun observeValveSerials(): Flow<List<ValveSerialRecord>> = observeScopedCollection("valve_serials", ValveSerialRecord::class.java)
+    fun observeBomDefinitions(): Flow<List<BomDefinitionRecord>> = observeScopedCollection("bom_definitions", BomDefinitionRecord::class.java)
+    fun observeCapaRecords(): Flow<List<CapaRecord>> = observeScopedCollection("capa_records", CapaRecord::class.java)
+    fun observeVendorRates(): Flow<List<VendorRateRecord>> = observeScopedCollection("vendor_rates", VendorRateRecord::class.java)
+    fun observeFactoryExpenses(): Flow<List<FactoryExpenseRecord>> = observeScopedCollection("factory_expenses", FactoryExpenseRecord::class.java)
+    fun observePayrollRecords(): Flow<List<PayrollRecord>> = observeScopedCollection("payroll_records", PayrollRecord::class.java)
+    fun observeGateAndAuditRecords(): Flow<List<GateAndAuditRecord>> = observeScopedCollection("gate_and_audit_records", GateAndAuditRecord::class.java)
+    fun observeToolingAssets(): Flow<List<ToolingAssetRecord>> = observeScopedCollection("tooling_assets", ToolingAssetRecord::class.java)
+    fun observeQaComplianceRecords(): Flow<List<QaComplianceRecord>> = observeScopedCollection("qa_compliance_records", QaComplianceRecord::class.java)
+    fun observeCrmServiceRecords(): Flow<List<CrmServiceRecord>> = observeScopedCollection("crm_and_service_records", CrmServiceRecord::class.java)
+    fun observeBankingComplianceRecords(): Flow<List<BankingComplianceRecord>> = observeScopedCollection("banking_compliance_records", BankingComplianceRecord::class.java)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeSharedAiConfig(): Flow<SharedAiConfig?> = activeDbFlow.flatMapLatest { currentDb ->
@@ -585,6 +597,55 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, if (docId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE, "$basePath/${docId ?: "new"}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFields(
+        collectionName: String,
+        docId: String,
+        fields: Map<String, Any>
+    ): Result<String> {
+        val basePath = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName"
+        return try {
+            requireUserId()
+            val members = getActiveMemberUids()
+            val safeUpdate = fields.toMutableMap().apply {
+                remove("id")
+                remove("createdAt")
+                remove("createdBy")
+                put("memberUids", members)
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            workspaceRef.collection(collectionName).document(docId).update(safeUpdate).await()
+            Result.success(docId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "$basePath/$docId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveValveSerialsBatch(records: List<ValveSerialRecord>): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/valve_serials"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            if (records.isEmpty()) return Result.success(0)
+            records.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { rec ->
+                    val ref = workspaceRef.collection("valve_serials").document()
+                    batch.set(ref, rec.toCreateMap(uid, members))
+                }
+                batch.commit().await()
+            }
+            Result.success(records.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }
@@ -1082,4 +1143,134 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
             Result.failure(e)
         }
     }
+
+    suspend fun exportFullWorkspaceSnapshotJson(): Result<String> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/backup"
+        return try {
+            requireUserId()
+            val collections = listOf(
+                "company_info", "config_masters", "employees", "parties", "items",
+                "purchase_orders", "store_transactions", "prcs", "process_logs",
+                "outsource_challans", "qc_records", "sales_docs", "dispatches",
+                "shift_attendance", "machine_downtime", "finance_vouchers",
+                "valve_serials", "bom_definitions", "capa_records", "vendor_rates",
+                "factory_expenses", "payroll_records", "gate_and_audit_records",
+                "tooling_assets", "qa_compliance_records", "crm_and_service_records",
+                "banking_compliance_records"
+            )
+            val root = org.json.JSONObject()
+            root.put("schemaVersion", "GVPL_NEXUS_BACKUP_V4")
+            root.put("workspaceId", ErpConstants.WORKSPACE_ID)
+            root.put("exportedAt", java.text.SimpleDateFormat("dd-MM-yyyy HH:mm:ss", java.util.Locale.US).format(java.util.Date()))
+            val colsObj = org.json.JSONObject()
+            for (col in collections) {
+                val snap = workspaceRef.collection(col).get().await()
+                val arr = org.json.JSONArray()
+                snap.documents.forEach { d ->
+                    val data = d.data ?: return@forEach
+                    val clean = org.json.JSONObject()
+                    clean.put("_id", d.id)
+                    data.forEach { (k, v) ->
+                        if (k != "createdAt" && k != "updatedAt" && v != null) {
+                            when (v) {
+                                is List<*> -> clean.put(k, org.json.JSONArray(v))
+                                is Map<*, *> -> clean.put(k, org.json.JSONObject(v))
+                                is Number, is Boolean, is String -> clean.put(k, v)
+                            }
+                        }
+                    }
+                    arr.put(clean)
+                }
+                colsObj.put(col, arr)
+            }
+            root.put("collections", colsObj)
+            Result.success(root.toString(2))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun restoreFullWorkspaceSnapshotJson(jsonText: String): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/restore"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids()
+            val root = org.json.JSONObject(jsonText)
+            val colsObj = root.optJSONObject("collections")
+                ?: return Result.failure(IllegalArgumentException("Invalid GVPL backup file: missing collections node."))
+            val allowedCols = setOf(
+                "company_info", "config_masters", "employees", "parties", "items",
+                "purchase_orders", "store_transactions", "prcs", "process_logs",
+                "outsource_challans", "qc_records", "sales_docs", "dispatches",
+                "shift_attendance", "machine_downtime", "finance_vouchers",
+                "valve_serials", "bom_definitions", "capa_records", "vendor_rates",
+                "factory_expenses", "payroll_records", "gate_and_audit_records",
+                "tooling_assets", "qa_compliance_records", "crm_and_service_records",
+                "banking_compliance_records"
+            )
+            var restoredCount = 0
+            val keys = colsObj.keys()
+            while (keys.hasNext()) {
+                val colName = keys.next()
+                if (colName !in allowedCols) continue
+                val arr = colsObj.optJSONArray(colName) ?: continue
+                val docsToWrite = mutableListOf<Pair<String, Map<String, Any>>>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val docId = obj.optString("_id").ifBlank { "${colName}_rst_${System.currentTimeMillis()}_$i" }
+                    val map = mutableMapOf<String, Any>()
+                    val fKeys = obj.keys()
+                    while (fKeys.hasNext()) {
+                        val fk = fKeys.next()
+                        if (fk == "_id" || fk == "createdAt" || fk == "updatedAt" || fk == "createdBy" || fk == "memberUids") continue
+                        val fv = obj.opt(fk)
+                        if (fv != null && fv != org.json.JSONObject.NULL) {
+                            when (fv) {
+                                is org.json.JSONArray -> {
+                                    val list = mutableListOf<Any>()
+                                    for (j in 0 until fv.length()) {
+                                        fv.opt(j)?.let { list.add(it) }
+                                    }
+                                    map[fk] = list
+                                }
+                                is org.json.JSONObject -> {
+                                    val sub = mutableMapOf<String, Any>()
+                                    val sks = fv.keys()
+                                    while (sks.hasNext()) {
+                                        val sk = sks.next()
+                                        fv.opt(sk)?.let { if (it != org.json.JSONObject.NULL) sub[sk] = it }
+                                    }
+                                    map[fk] = sub
+                                }
+                                else -> map[fk] = fv
+                            }
+                        }
+                    }
+                    map["memberUids"] = members
+                    map["createdBy"] = uid
+                    map["createdAt"] = FieldValue.serverTimestamp()
+                    map["updatedAt"] = FieldValue.serverTimestamp()
+                    docsToWrite.add(docId to map)
+                }
+                docsToWrite.chunked(300).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { (id, payload) ->
+                        batch.set(workspaceRef.collection(colName).document(id), payload)
+                    }
+                    batch.commit().await()
+                    restoredCount += chunk.size
+                }
+            }
+            Result.success(restoredCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
 }
+

@@ -2239,7 +2239,7 @@ test("Process Log ADD_LOG action, expanded Audit Log actions (REJECT/SCHEDULE/TR
       result: "HOLD",
       qcModule: "FINAL_INSPECTION",
       subStatus: "INPROGRESS",
-      remark: "Awaiting Final Inspection",
+      remarks: "Awaiting Final Inspection",
       memberUids: members,
       createdBy: STAFF_UID,
       createdAt: now,
@@ -2275,6 +2275,543 @@ test("Process Log ADD_LOG action, expanded Audit Log actions (REJECT/SCHEDULE/TR
     );
   }
 });
+
+test("Enterprise Phase 2: finance_vouchers (GST Billing/3-Way Match) and valve_serials (EN 10204 3.1 MTC) enforce RBAC and schema validation", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // 1. Staff creates Sales Tax Invoice voucher
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("finance_vouchers").doc("inv_26_001").set({
+      voucherType: "SALES_INVOICE",
+      voucherNo: "INV/26-27/001",
+      voucherDate: "15-12-2026",
+      dueDate: "14-01-2027",
+      partyName: "HAWA ENGINEERS LTD.",
+      partyGstin: "24AAACH1234F1Z5",
+      partyType: "CUSTOMER",
+      gstType: "CGST_SGST",
+      refDocNo: "DC/26-27/001",
+      soOrPoNo: "SO/26-27/001",
+      ewayBillNo: "341009988776",
+      vehicleNo: "GJ03BW4521",
+      transportName: "CHAUDHARY PARCEL",
+      itemsJson: JSON.stringify([{ itemName: "15MM RB GATE VALVE 800# A-105", hsnCode: "84818030", qty: 50, rate: 1250, gstPercent: 18 }]),
+      subTotal: 62500,
+      freightAmount: 500,
+      packingAmount: 0,
+      cgstAmount: 5670,
+      sgstAmount: 5670,
+      igstAmount: 0,
+      tcsAmount: 0,
+      tdsAmount: 0,
+      roundOffAmount: 0,
+      netAmount: 74340,
+      paidAmount: 0,
+      balanceAmount: 74340,
+      paymentMode: "",
+      paymentRef: "",
+      status: "UNPAID",
+      remark: "Against DC/26-27/001",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Staff updates payment status to PARTIAL
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("finance_vouchers").doc("inv_26_001").update({
+      paidAmount: 30000,
+      balanceAmount: 44340,
+      status: "PARTIAL",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Invalid voucherType rejected
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("finance_vouchers").doc("inv_bad").set({
+      voucherType: "BOGUS_TYPE",
+      voucherNo: "INV/26-27/999",
+      voucherDate: "15-12-2026",
+      partyName: "TEST",
+      status: "UNPAID",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Viewer can read finance_vouchers, cannot write; Outsider denied read
+  await assertSucceeds(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("finance_vouchers").get()
+  );
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("finance_vouchers").doc("inv_viewer").set({
+      voucherType: "RECEIPT",
+      voucherNo: "RCP/26-27/1",
+      voucherDate: "15-12-2026",
+      partyName: "HAWA ENGINEERS LTD.",
+      status: "PAID",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("finance_vouchers").get()
+  );
+
+  // 2. Staff creates Valve Serial & 3.1 MTC record
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("valve_serials").doc("vs_001").set({
+      serialNo: "GVPL/26-27/PRC16-001",
+      prcNo: "PRC/26-27/16",
+      soNo: "SO/26-27/001",
+      customerName: "HAWA ENGINEERS LTD.",
+      productName: "15MM RB GATE VALVE 800# A-105 SOCKET WELD",
+      valveType: "GATE VALVE",
+      sizeRating: "15MM 800#",
+      materialGrade: "ASTM A105",
+      bodyHeatNo: "HT-A105-882",
+      bonnetHeatNo: "HT-A105-883",
+      trimHeatNo: "HT-F6A-441",
+      chemicalSpec: "C:0.21% Mn:1.05% Si:0.24% P:0.018% S:0.015%",
+      mechanicalSpec: "UTS:530 MPa YS:295 MPa Elong:28% Hardness:162 HBW",
+      shellTestBar: 207,
+      seatTestBar: 152,
+      airTestBar: 6,
+      holdTimeSec: 60,
+      hydroResult: "PASS",
+      ndtStatus: "MPI/LPT PASS",
+      finalResult: "PASS",
+      mtcNo: "MTC/26-27/001",
+      mtcDate: "15-12-2026",
+      packingNo: "PKG/26-27/001",
+      dcNo: "DC/26-27/001",
+      invoiceNo: "INV/26-27/001",
+      inspectorName: "Jaydip QC",
+      remark: "API 598 compliant",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Staff updates valve serial hydro/MTC status
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("valve_serials").doc("vs_001").update({
+      invoiceNo: "INV/26-27/002",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Invalid hydroResult rejected
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("valve_serials").doc("vs_bad").set({
+      serialNo: "GVPL/BAD",
+      prcNo: "PRC/26-27/16",
+      productName: "VALVE",
+      hydroResult: "UNKNOWN",
+      finalResult: "PENDING",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Viewer cannot write valve_serials; Outsider denied read; Admin can delete
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("valve_serials").doc("vs_viewer").set({
+      serialNo: "GVPL/VIEWER",
+      prcNo: "PRC/26-27/16",
+      productName: "VALVE",
+      hydroResult: "PENDING",
+      finalResult: "PENDING",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("valve_serials").get()
+  );
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("valve_serials").doc("vs_001").delete()
+  );
+});
+
+test("Phase 3: BOM definitions, CAPA 8D, Vendor Rates, Factory Expenses, Export Invoice & Company Signature/Seal enforce RBAC and validation", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // 1. BOM definition
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("bom_definitions").doc("bom_1").set({
+      parentItemId: "item_1",
+      parentItemCode: "GV-15-800",
+      parentItemName: "15MM RB GATE VALVE 800# A-105",
+      drawingNo: "DRG-GV-15-800",
+      drawingRev: "Rev B",
+      revisionDate: "15-12-2026",
+      bomLinesJson: "[]",
+      totalEstCost: 1450,
+      status: "ACTIVE",
+      remark: "API 602 standard",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("bom_definitions").doc("bom_viewer").set({
+      parentItemName: "VALVE",
+      drawingNo: "D1",
+      drawingRev: "Rev A",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. CAPA 8D record
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("capa_records").doc("capa_1").set({
+      capaNo: "CAPA/26-27/001",
+      recordType: "COMPLAINT",
+      complaintDate: "15-12-2026",
+      customerName: "HAWA ENGINEERS LTD.",
+      valveSerialNo: "GVPL/26-27/PRC16-001",
+      prcNo: "PRC/26-27/16",
+      heatNo: "HT-A105-882",
+      productName: "15MM RB GATE VALVE",
+      returnQty: 2,
+      defectCategory: "SEAT_LEAKAGE",
+      severity: "MAJOR",
+      containmentAction: "Quarantined lot and re-lapped seats",
+      rootCause5Why: "Lapping compound grain size variance",
+      correctiveAction: "Updated lapping SOP",
+      preventiveAction: "100% air seat check",
+      ownerName: "Jaydip QC",
+      targetDate: "25-12-2026",
+      status: "OPEN",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("capa_records").get()
+  );
+
+  // 3. Vendor Rate Contract
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("vendor_rates").doc("vr_1").set({
+      vendorName: "SHREEJI CNC JOBWORK",
+      processName: "VMC Machining",
+      itemName: "15MM RB GATE VALVE BODY",
+      uom: "NOS",
+      contractRate: 85.5,
+      scrapAllowancePct: 2.5,
+      validFrom: "01-04-2026",
+      validTo: "31-03-2027",
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Factory Expense Voucher
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("factory_expenses").doc("exp_1").set({
+      expenseNo: "EXP/26-27/001",
+      expenseDate: "15-12-2026",
+      category: "ELECTRICITY",
+      ledgerName: "PGVCL Factory Power",
+      vendorName: "PGVCL Rajkot",
+      taxableAmount: 42500,
+      gstPercent: 0,
+      gstAmount: 0,
+      totalAmount: 42500,
+      paymentMode: "NEFT",
+      refNo: "UTR998877",
+      itcEligible: false,
+      status: "PAID",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. Export Commercial Invoice in finance_vouchers
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("finance_vouchers").doc("exp_inv_1").set({
+      voucherType: "EXPORT_INVOICE",
+      voucherNo: "EXP-INV/26-27/001",
+      voucherDate: "15-12-2026",
+      partyName: "GULF VALVES TRADING LLC",
+      partyType: "CUSTOMER",
+      isExport: true,
+      currency: "USD",
+      exchangeRate: 84.5,
+      incoterms: "FOB Mundra",
+      portOfLoading: "Mundra Port, Gujarat",
+      portOfDischarge: "Jebel Ali, UAE",
+      lutOrIgstType: "LUT_ZERO_RATED",
+      netAmount: 18500,
+      balanceAmount: 18500,
+      status: "UNPAID",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 6. Company Info with signature/seal/LUT
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("company_info").doc("main").set({
+      companyName: "Ghanshyam Valves Private Limited",
+      contactPerson: "Managing Director",
+      email: "info@gevalves.in",
+      city: "Rajkot",
+      pincode: "360024",
+      address: "Plot 12, Shapar Veraval",
+      authorizedSignatoryName: "R. Patel",
+      authorizedSignatoryTitle: "Managing Director",
+      useBuiltInDigitalSeal: true,
+      exportLutNo: "AD240426001234X",
+      defaultPortOfLoading: "Mundra Port, India",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Viewer can read all 4 new collections; Admin can clean up
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("bom_definitions").get());
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("capa_records").get());
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("vendor_rates").get());
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("factory_expenses").get());
+  await assertSucceeds(adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("bom_definitions").doc("bom_1").delete());
+  await assertSucceeds(adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("capa_records").doc("capa_1").delete());
+  await assertSucceeds(adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("vendor_rates").doc("vr_1").delete());
+  await assertSucceeds(adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("factory_expenses").doc("exp_1").delete());
+});
+
+test("Phase 4 collections: Payroll, Gate/RGP/Admin-only Stock Audit, Tooling, QA Compliance, CRM/Warranty, Banking/TDS & e-Invoice", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // 1. Payroll slip
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("payroll_records").doc("pay_1").set({
+      recordType: "PAYROLL_SLIP",
+      docNo: "SAL/26-27/001",
+      monthKey: "2026-12",
+      recordDate: "15-12-2026",
+      empCode: "EMP001",
+      employeeName: "Mahesh Patel",
+      department: "Machining",
+      presentDays: 26,
+      otHours: 14,
+      basicSalary: 18000,
+      otAmount: 1960,
+      grossSalary: 19960,
+      pfAmount: 2160,
+      esicAmount: 150,
+      ptAmount: 200,
+      netPayable: 17450,
+      status: "APPROVED",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Physical Stock Audit: Staff can submit PENDING, CANNOT approve; Admin CAN approve!
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("gate_and_audit_records").doc("audit_1").set({
+      recordType: "STOCK_AUDIT",
+      docNo: "AUD/26-27/001",
+      entryDate: "15-12-2026",
+      itemName: "Forged A105 Valve Body",
+      systemQty: 120,
+      physicalQty: 118,
+      varianceQty: -2,
+      approvalStatus: "PENDING",
+      status: "PENDING",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("gate_and_audit_records").doc("audit_1").update({
+      approvalStatus: "APPROVED",
+      status: "APPROVED",
+      approvedBy: "Staff",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("gate_and_audit_records").doc("audit_1").update({
+      approvalStatus: "APPROVED",
+      status: "APPROVED",
+      approvedBy: "GVPL Admin",
+      updatedAt: now,
+    })
+  );
+
+  // 3. Foundry Pattern / Forging Die
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("tooling_assets").doc("die_1").set({
+      assetType: "FORGING_DIE",
+      assetCode: "DIE-A105-2IN",
+      assetName: "2 inch 800# Gate Body Forging Die",
+      locationType: "VENDOR_FOUNDRY",
+      custodianVendor: "Shreeji Forge Rajkot",
+      currentShots: 4200,
+      maxLifeShots: 5000,
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. QA Compliance (NABL Calibration)
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("qa_compliance_records").doc("cal_1").set({
+      recordType: "CALIBRATION",
+      docNo: "CAL/26-27/001",
+      title: "Digital Pressure Gauge 0-400 Bar",
+      gaugeCode: "PG-HYDRO-01",
+      nablCertNo: "NABL-2026-9912",
+      agencyName: "Gujarat Metrology Lab",
+      lastDate: "01-06-2026",
+      dueDate: "01-06-2027",
+      status: "VALID",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. CRM Follow-Up
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("crm_and_service_records").doc("crm_1").set({
+      recordType: "CRM_FOLLOWUP",
+      docNo: "CRM/26-27/001",
+      customerName: "HAWA ENGINEERS LTD.",
+      quotationNo: "QTN/26-27/012",
+      stage: "NEGOTIATION",
+      expectedValue: 485000,
+      followUpDate: "20-12-2026",
+      status: "OPEN",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 6. Banking Compliance (PDC & TDS) + e-Invoice IRN on finance_vouchers
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("banking_compliance_records").doc("pdc_1").set({
+      recordType: "PDC_CHEQUE",
+      docNo: "PDC/26-27/001",
+      entryDate: "15-12-2026",
+      chequeDate: "30-12-2026",
+      chequeNo: "450192",
+      bankName: "HDFC Bank Rajkot",
+      partyName: "HAWA ENGINEERS LTD.",
+      direction: "RECEIVED",
+      amount: 125000,
+      status: "PDC",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("finance_vouchers").doc("einv_1").set({
+      voucherType: "SALES_INVOICE",
+      voucherNo: "INV/26-27/099",
+      voucherDate: "15-12-2026",
+      partyName: "HAWA ENGINEERS LTD.",
+      irnNo: "a1b2c3d4e5f6789012345678901234567890123456789012345678901234abcd",
+      ackNo: "112612345678901",
+      ackDate: "15-12-2026 14:20",
+      signedQrText: "GVPL|24AAKCG2599R1ZP|INV/26-27/099|15-12-2026",
+      netAmount: 118000,
+      balanceAmount: 118000,
+      status: "UNPAID",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Viewer can read, cannot write
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("payroll_records").get());
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("gate_and_audit_records").get());
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("tooling_assets").get());
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("qa_compliance_records").get());
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("crm_and_service_records").get());
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("banking_compliance_records").get());
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("payroll_records").doc("pay_v").set({
+      recordType: "HOLIDAY",
+      docNo: "HOL/1",
+      recordDate: "26-01-2027",
+      employeeName: "Republic Day",
+      status: "APPROVED",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+
+
 
 
 

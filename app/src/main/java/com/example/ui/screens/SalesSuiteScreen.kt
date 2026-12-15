@@ -55,11 +55,15 @@ import com.example.data.PurchaseLineItem
 import com.example.data.SalesDocRecord
 import com.example.data.SalesFeasibilityEngine
 import com.example.services.PrintAndExportService
+import com.example.services.ShareAndLabelService
+import com.example.services.ThermalLabelPayload
+import com.example.services.ThermalLabelSize
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
 import com.example.ui.components.GvplCard
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.ThermalLabelQuickDialog
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
@@ -71,7 +75,9 @@ private enum class SalesSuiteTab(val label: String) {
     ORDER("Sales Order"),
     PACKING("Packing"),
     CHALLAN("Delivery Challan"),
-    MONITORING("Order Monitoring")
+    MONITORING("Order Monitoring"),
+    CRM_FOLLOWUP("CRM Pipeline"),
+    WARRANTY_SERVICE("Warranty & AMC")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -83,6 +89,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val salesDocs by viewModel.salesDocs.collectAsStateWithLifecycle()
     val dispatches by viewModel.dispatches.collectAsStateWithLifecycle()
+    var thermalLabels by remember { mutableStateOf<List<ThermalLabelPayload>?>(null) }
     val allItems by viewModel.items.collectAsStateWithLifecycle()
     val allParties by viewModel.parties.collectAsStateWithLifecycle()
     val allPrcs by viewModel.prcs.collectAsStateWithLifecycle()
@@ -90,11 +97,17 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     val allQcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
     val downtimeRecords by viewModel.machineDowntime.collectAsStateWithLifecycle()
     val allConfigs by viewModel.configMasters.collectAsStateWithLifecycle()
+    val allFinanceVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
+    val crmServiceRecords by viewModel.crmServiceRecords.collectAsStateWithLifecycle()
+    val valveSerials by viewModel.valveSerials.collectAsStateWithLifecycle()
+    val employees by viewModel.employees.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSalesPrefill by viewModel.pendingSalesPrefill.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    var crmAddTrigger by remember { mutableStateOf(0) }
 
     val fyShort = remember(selectedFy) { selectedFy.takeLast(5).ifBlank { "26-27" } }
+    val isAdmin = session.isAdmin
     val canWrite = viewModel.canCurrentUserWrite("Packing & Dispatch")
     val canModify = viewModel.canCurrentUserModify("Packing & Dispatch")
     val canDelete = viewModel.canCurrentUserDelete("Packing & Dispatch")
@@ -162,6 +175,8 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             "PACKING", "PACKING_DISPATCH" -> activeTab = SalesSuiteTab.PACKING
             "CHALLAN", "DELIVERY_CHALLAN" -> activeTab = SalesSuiteTab.CHALLAN
             "MONITORING" -> activeTab = SalesSuiteTab.MONITORING
+            "CRM_FOLLOWUP" -> activeTab = SalesSuiteTab.CRM_FOLLOWUP
+            "WARRANTY_SERVICE" -> activeTab = SalesSuiteTab.WARRANTY_SERVICE
         }
     }
 
@@ -200,6 +215,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                             SalesSuiteTab.ORDER -> openSalesEditor("SALES_ORDER", null, null)
                             SalesSuiteTab.PACKING -> { editingPacking = null; showPackingDialog = true }
                             SalesSuiteTab.CHALLAN -> { editingChallan = null; showChallanDialog = true }
+                            SalesSuiteTab.CRM_FOLLOWUP, SalesSuiteTab.WARRANTY_SERVICE -> { crmAddTrigger += 1 }
                             else -> Unit
                         }
                     },
@@ -214,6 +230,8 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                             SalesSuiteTab.ORDER -> "Add Order"
                             SalesSuiteTab.PACKING -> "Add Packing"
                             SalesSuiteTab.CHALLAN -> "Add Challan"
+                            SalesSuiteTab.CRM_FOLLOWUP -> "Add Lead"
+                            SalesSuiteTab.WARRANTY_SERVICE -> "Add Warranty"
                             else -> "Add"
                         }
                     )
@@ -337,6 +355,23 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
         }
 
         // Main Content List
+        if (activeTab == SalesSuiteTab.CRM_FOLLOWUP || activeTab == SalesSuiteTab.WARRANTY_SERVICE) {
+            SalesCrmAndWarrantySection(
+                mode = if (activeTab == SalesSuiteTab.CRM_FOLLOWUP) "CRM_FOLLOWUP" else "WARRANTY_SERVICE",
+                records = crmServiceRecords,
+                customers = customers,
+                salesDocs = salesDocs,
+                serials = valveSerials,
+                employees = employees,
+                items = allItems,
+                searchQuery = searchQuery,
+                canWrite = canWrite,
+                canDelete = canDelete,
+                externalAddRequestCounter = crmAddTrigger,
+                onSaveRecord = viewModel::saveCrmServiceRecord,
+                onDeleteRecord = viewModel::deleteCrmServiceRecord
+            )
+        } else {
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(bottom = 24.dp),
@@ -481,6 +516,14 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             Spacer(Modifier.width(4.dp))
                                             Text("Print PDF")
                                         }
+                                        OutlinedButton(onClick = {
+                                            val msg = "GHANSHYAM VALVES PVT LTD - QUOTATION\nQuotation No: ${sq.docNo} (Rev ${sq.revNo.ifBlank { "00" }}) | Date: ${sq.docDate}\nCustomer: ${sq.customerName}\nTotal Value: ${sq.currency} ${String.format(Locale.US, "%.2f", sq.netAmount)}\nStatus: ${sq.status}"
+                                            ShareAndLabelService.shareViaWhatsApp(context, matchedCust?.mobile.orEmpty(), msg)
+                                        }) { Text("WhatsApp") }
+                                        OutlinedButton(onClick = {
+                                            val body = "Dear ${sq.customerName},\n\nPlease find Quotation ${sq.docNo} (Rev ${sq.revNo.ifBlank { "00" }}) dated ${sq.docDate}.\nTotal Value: ${sq.currency} ${String.format(Locale.US, "%.2f", sq.netAmount)}\n\nRegards,\nGhanshyam Valves Private Limited"
+                                            ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Quotation ${sq.docNo} - GVPL", body)
+                                        }) { Text("Email") }
                                         if (canModify && sq.status != "CANCELLED") {
                                             OutlinedButton(onClick = {
                                                 val nextRev = GvplSalesCatalog.nextRevisionNo(sq.revNo)
@@ -577,6 +620,14 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             Spacer(Modifier.width(4.dp))
                                             Text("Print PDF")
                                         }
+                                        OutlinedButton(onClick = {
+                                            val msg = "GHANSHYAM VALVES PVT LTD - SALES ORDER\nSO No: ${so.docNo} | Date: ${so.docDate}\nCustomer: ${so.customerName}\nPO Ref: ${so.refNo.ifBlank { "-" }}\nNet Value: ${so.currency} ${String.format(Locale.US, "%.2f", so.netAmount)}"
+                                            ShareAndLabelService.shareViaWhatsApp(context, matchedCust?.mobile.orEmpty(), msg)
+                                        }) { Text("WhatsApp") }
+                                        OutlinedButton(onClick = {
+                                            val body = "Dear ${so.customerName},\n\nOrder Confirmation for Sales Order ${so.docNo} (PO Ref: ${so.refNo.ifBlank { "-" }}).\nNet Value: ${so.currency} ${String.format(Locale.US, "%.2f", so.netAmount)}\n\nRegards,\nGhanshyam Valves Private Limited"
+                                            ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Sales Order Confirmation ${so.docNo} - GVPL", body)
+                                        }) { Text("Email") }
                                         if (canModify && so.status in listOf("PENDING", "APPROVED")) {
                                             OutlinedButton(onClick = { viewModel.saveSalesDoc(so.copy(status = "SHORT_CLOSED")) }) {
                                                 Text("Short Close")
@@ -625,6 +676,22 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                         if (pk.soNo.isNotBlank()) StatusBadge("SO: ${pk.soNo}", BadgeTone.INFO)
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(onClick = {
+                                            val boxes = pk.boxCount.coerceIn(1, 50)
+                                            thermalLabels = (1..boxes).map { idx ->
+                                                ThermalLabelPayload(
+                                                    title = pk.productName.ifBlank { pk.customerName },
+                                                    code = "${pk.dispatchNo}-B$idx",
+                                                    subtitle = "Customer: ${pk.customerName} | SO: ${pk.soNo.ifBlank { "-" }}",
+                                                    heatOrBatch = "Box $idx of $boxes",
+                                                    qtyOrSpec = "Qty/Box: ${ErpFormatters.qty(pk.qtyPerBox)} | Total: ${ErpFormatters.qty(pk.totalQty)}",
+                                                    dateText = pk.dispatchDate,
+                                                    footerNote = "GVPL PACKING BOX LABEL"
+                                                )
+                                            }
+                                        }) {
+                                            Text("Box Labels")
+                                        }
                                         if (canModify && pk.status != "COMPLETED") {
                                             OutlinedButton(onClick = { viewModel.saveDispatch(pk.copy(status = "COMPLETED")) }) {
                                                 Text("Mark Completed")
@@ -680,7 +747,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                     dcLines.take(2).forEach { ln ->
                                         Text("- ${ln.itemName} (${ErpFormatters.qty(ln.qty)} ${ln.uom})", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         OutlinedButton(onClick = {
                                             val html = PrintAndExportService.buildDeliveryChallanHtml(company ?: CompanyInfo(), dc, matchedCust)
                                             PrintAndExportService.printHtmlDocument(context, "Delivery Challan ${dc.dispatchNo}", html)
@@ -689,6 +756,27 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             Spacer(Modifier.width(4.dp))
                                             Text("Print PDF")
                                         }
+                                        OutlinedButton(onClick = {
+                                            thermalLabels = listOf(
+                                                ThermalLabelPayload(
+                                                    title = dc.customerName,
+                                                    code = dc.dispatchNo,
+                                                    subtitle = "SO: ${dc.soNo.ifBlank { "-" }} | PO: ${dc.poNo.ifBlank { "-" }}",
+                                                    heatOrBatch = dc.transportName.ifBlank { "DISPATCH" },
+                                                    qtyOrSpec = "${ErpFormatters.qty(dc.totalQty)} NOS | ${dc.boxCount} Box | Veh: ${dc.vehicleNo.ifBlank { "-" }}",
+                                                    dateText = dc.dispatchDate,
+                                                    footerNote = "GVPL DISPATCH CHALLAN LABEL"
+                                                )
+                                            )
+                                        }) { Text("Box Label") }
+                                        OutlinedButton(onClick = {
+                                            val msg = "GHANSHYAM VALVES PVT LTD - DISPATCH UPDATE\nDC No: ${dc.dispatchNo} | Date: ${dc.dispatchDate}\nCustomer: ${dc.customerName}\nSO: ${dc.soNo.ifBlank { "-" }} | Qty: ${ErpFormatters.qty(dc.totalQty)} (${dc.boxCount} Box)\nTransport: ${dc.transportName.ifBlank { "-" }} | Vehicle: ${dc.vehicleNo.ifBlank { "-" }}"
+                                            ShareAndLabelService.shareViaWhatsApp(context, matchedCust?.mobile.orEmpty(), msg)
+                                        }) { Text("WhatsApp") }
+                                        OutlinedButton(onClick = {
+                                            val body = "Dear ${dc.customerName},\n\nYour shipment under Delivery Challan ${dc.dispatchNo} dated ${dc.dispatchDate} has been dispatched.\nSO No: ${dc.soNo.ifBlank { "-" }}\nTotal Qty: ${ErpFormatters.qty(dc.totalQty)} (${dc.boxCount} Boxes)\nTransport / Vehicle: ${dc.transportName.ifBlank { "-" }} / ${dc.vehicleNo.ifBlank { "-" }}\n\nRegards,\nGhanshyam Valves Private Limited"
+                                            ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Dispatch Advice ${dc.dispatchNo} - GVPL", body)
+                                        }) { Text("Email") }
                                         if (canModify) {
                                             IconButton(onClick = { editingChallan = dc; showChallanDialog = true }) {
                                                 Icon(GvplIcons.EditPen, contentDescription = "Edit challan", tint = t.warningInk)
@@ -736,8 +824,18 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                         }
                     }
                 }
+                SalesSuiteTab.CRM_FOLLOWUP, SalesSuiteTab.WARRANTY_SERVICE -> Unit
             }
         }
+        }
+    }
+
+    thermalLabels?.let { payloads ->
+        ThermalLabelQuickDialog(
+            labels = payloads,
+            defaultSize = ThermalLabelSize.BOX_100X50,
+            onDismiss = { thermalLabels = null }
+        )
     }
 
     editingDocType?.let { type ->
@@ -752,6 +850,8 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             allParties = allParties,
             allPurchaseDocs = allPurchaseDocs,
             downtimeRecords = downtimeRecords,
+            allFinanceVouchers = allFinanceVouchers,
+            isAdmin = isAdmin,
             fyShort = fyShort,
             onSaveConfig = viewModel::saveConfigMaster,
             onSaveItem = viewModel::saveItem,
@@ -878,6 +978,8 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             allConfigs = allConfigs,
             allParties = allParties,
             qcRecords = allQcRecords,
+            allFinanceVouchers = allFinanceVouchers,
+            isAdmin = isAdmin,
             fyShort = fyShort,
             onSaveConfig = viewModel::saveConfigMaster,
             onSaveItem = viewModel::saveItem,

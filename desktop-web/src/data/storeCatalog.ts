@@ -12,7 +12,11 @@ export type StoreSection =
   | 'STOCK_VERIFICATION'
   | 'MANUAL_REJECTION'
   | 'OPENING_STOCK'
-  | 'OUT_CHALLAN';
+  | 'OUT_CHALLAN'
+  | 'CLIENT_FORGING'
+  | 'GATE_CONTROL'
+  | 'PHYSICAL_AUDIT'
+  | 'SCRAP_REGISTER';
 
 export interface StoreSectionDef {
   id: StoreSection;
@@ -32,6 +36,10 @@ export const STORE_SECTIONS: StoreSectionDef[] = [
   { id: 'MANUAL_REJECTION', label: 'Manual Rejection', shortLabel: 'Manual Rejection' },
   { id: 'OPENING_STOCK', label: 'Opening Stock', shortLabel: 'Opening Stock' },
   { id: 'OUT_CHALLAN', label: 'Out Challan', shortLabel: 'Out Challan' },
+  { id: 'CLIENT_FORGING', label: 'Client Forging Ledger', shortLabel: 'Client Forging' },
+  { id: 'GATE_CONTROL', label: 'Security Gate & RGP/NRGP', shortLabel: 'Gate & RGP' },
+  { id: 'PHYSICAL_AUDIT', label: 'Physical Stock Audit', shortLabel: 'Stock Audit' },
+  { id: 'SCRAP_REGISTER', label: 'Scrap & Turnings Register', shortLabel: 'Scrap Register' },
 ];
 
 export const GRN_TYPES = ['Purchase', 'Jobwork', 'Client Forging', 'Return'] as const;

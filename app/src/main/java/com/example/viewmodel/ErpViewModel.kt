@@ -16,6 +16,8 @@ import com.example.data.AiTestResult
 import com.example.data.AlertSeverity
 import com.example.data.AuditLogRecord
 import com.example.data.AutoFixUndoEntry
+import com.example.data.BomDefinitionRecord
+import com.example.data.CapaRecord
 import com.example.data.CloudStorageManager
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
@@ -30,6 +32,7 @@ import com.example.data.ErpDestination
 import com.example.data.ErpDiagnostics
 import com.example.data.ErpRepository
 import com.example.data.ErpSmartAlert
+import com.example.data.FactoryExpenseRecord
 import com.example.data.StorageTransferProgress
 import com.example.data.StorageUsageReport
 import com.example.data.FinancialYearHelper
@@ -41,12 +44,21 @@ import com.example.data.ItemRecord
 import com.example.data.LegacyFeatureFlags
 import com.example.data.MachineDowntimeRecord
 import com.example.data.OutsourceChallanRecord
+import com.example.data.BankingComplianceRecord
+import com.example.data.CrmServiceRecord
+import com.example.data.GateAndAuditRecord
 import com.example.data.PartyRecord
+import com.example.data.PayrollRecord
+import com.example.data.Phase3Engines
+import com.example.data.Phase4Engines
 import com.example.data.PrcRecord
+import com.example.data.QaComplianceRecord
+import com.example.data.ToolingAssetRecord
 import com.example.data.ProcessLogRecord
 import com.example.data.ProductionCatalog
 import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
+import com.example.data.VendorRateRecord
 import com.example.data.QcRecord
 import com.example.data.ReferentialIntegrity
 import com.example.data.ResolvedAiCredentials
@@ -64,6 +76,9 @@ import com.example.data.TeamMessageRecord
 import com.example.data.WorkspaceIntegritySnapshot
 import com.example.data.WorkspaceMember
 import com.example.data.WorkspaceMeta
+import com.example.data.EnterpriseEngines
+import com.example.data.FinanceVoucherRecord
+import com.example.data.ValveSerialRecord
 import com.example.data.WorkspaceSession
 import com.example.data.toCreateMap
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -194,6 +209,18 @@ class ErpViewModel(
     val allMachineDowntime: StateFlow<List<MachineDowntimeRecord>> = repository.observeMachineDowntime().safeListState()
     val auditLogs: StateFlow<List<AuditLogRecord>> = repository.observeAuditLogs().safeListState()
     val teamMessages: StateFlow<List<TeamMessageRecord>> = repository.observeTeamMessages().safeListState()
+    val allFinanceVouchers: StateFlow<List<FinanceVoucherRecord>> = repository.observeFinanceVouchers().safeListState()
+    val allValveSerials: StateFlow<List<ValveSerialRecord>> = repository.observeValveSerials().safeListState()
+    val bomDefinitions: StateFlow<List<BomDefinitionRecord>> = repository.observeBomDefinitions().safeListState()
+    val allCapaRecords: StateFlow<List<CapaRecord>> = repository.observeCapaRecords().safeListState()
+    val vendorRates: StateFlow<List<VendorRateRecord>> = repository.observeVendorRates().safeListState()
+    val allFactoryExpenses: StateFlow<List<FactoryExpenseRecord>> = repository.observeFactoryExpenses().safeListState()
+    val payrollRecords: StateFlow<List<PayrollRecord>> = repository.observePayrollRecords().safeListState()
+    val gateAndAuditRecords: StateFlow<List<GateAndAuditRecord>> = repository.observeGateAndAuditRecords().safeListState()
+    val toolingAssets: StateFlow<List<ToolingAssetRecord>> = repository.observeToolingAssets().safeListState()
+    val qaComplianceRecords: StateFlow<List<QaComplianceRecord>> = repository.observeQaComplianceRecords().safeListState()
+    val crmServiceRecords: StateFlow<List<CrmServiceRecord>> = repository.observeCrmServiceRecords().safeListState()
+    val bankingComplianceRecords: StateFlow<List<BankingComplianceRecord>> = repository.observeBankingComplianceRecords().safeListState()
 
     private fun <T> Flow<List<T>>.filterByFy(
         docNoOf: (T) -> String?,
@@ -219,6 +246,10 @@ class ErpViewModel(
     val dispatches: StateFlow<List<DispatchRecord>> = allDispatches.filterByFy({ it.dispatchNo }, { it.dispatchDate })
     val shiftAttendance: StateFlow<List<ShiftAttendanceRecord>> = allShiftAttendance.filterByFy({ null }, { it.attendanceDate })
     val machineDowntime: StateFlow<List<MachineDowntimeRecord>> = allMachineDowntime.filterByFy({ it.logNo }, { it.logDate })
+    val financeVouchers: StateFlow<List<FinanceVoucherRecord>> = allFinanceVouchers.filterByFy({ it.voucherNo }, { it.voucherDate })
+    val valveSerials: StateFlow<List<ValveSerialRecord>> = allValveSerials.filterByFy({ it.prcNo }, { it.mtcDate }, keepPredicate = { it.mtcDate.isBlank() })
+    val capaRecords: StateFlow<List<CapaRecord>> = allCapaRecords.filterByFy({ it.capaNo }, { it.complaintDate }, keepPredicate = { it.status != "CLOSED" })
+    val factoryExpenses: StateFlow<List<FactoryExpenseRecord>> = allFactoryExpenses.filterByFy({ it.expenseNo }, { it.expenseDate })
 
     val availableFinancialYears: StateFlow<List<String>> = combine(
         combine(workspaceMeta, allPurchaseDocs, allPrcs, allStoreTxns, allOutsourceChallans) { ws, pos, prcList, txns, vcs ->
@@ -424,6 +455,86 @@ class ErpViewModel(
                 severity = AlertSeverity.CRITICAL,
                 targetDestination = ErpDestination.USER_MASTER,
                 badgeCode = "APPROVE"
+            )
+        }
+
+        // 8. High-Value Purchase Orders (> 50,000 INR) Pending Management Approval
+        purchaseDocs.value.filter { EnterpriseEngines.requiresManagementApproval(it) }.forEach { po ->
+            alerts += ErpSmartAlert(
+                id = "po_approval_${po.id}",
+                title = "PO Approval Required: ${po.docNo}",
+                message = "${po.partyName} — INR ${String.format(Locale.US, "%,.0f", po.netAmount)} exceeds 50,000 threshold. Requires Admin/MD sign-off.",
+                category = "Management Approval",
+                severity = AlertSeverity.CRITICAL,
+                targetDestination = ErpDestination.PURCHASE,
+                badgeCode = ">50K PO"
+            )
+        }
+
+        // 9. Phase 4 Compliance, Security, Tooling & Banking Alerts
+        qaComplianceRecords.value.filter { it.recordType == "CALIBRATION" }.forEach { g ->
+            val leftDays = Phase4Engines.daysUntil(g.dueDate)
+            if (g.status == "OVERDUE" || (leftDays != null && leftDays < 0)) {
+                alerts += ErpSmartAlert(
+                    id = "cal_${g.id}",
+                    title = "NABL Calibration Overdue: ${g.gaugeCode.ifBlank { g.title }}",
+                    message = "${g.title} calibration expired on ${g.dueDate}. Re-calibrate before inspection use.",
+                    category = "Quality & NABL",
+                    severity = AlertSeverity.CRITICAL,
+                    targetDestination = ErpDestination.QUALITY_NDT,
+                    badgeCode = "NABL DUE"
+                )
+            }
+        }
+        gateAndAuditRecords.value.filter { it.recordType == "RGP" && it.status != "RETURNED" && it.status != "CLOSED" }.forEach { rgp ->
+            val leftDays = Phase4Engines.daysUntil(rgp.expectedReturnDate)
+            if (leftDays != null && leftDays < 0) {
+                alerts += ErpSmartAlert(
+                    id = "rgp_${rgp.id}",
+                    title = "Overdue Returnable Gate Pass: ${rgp.docNo}",
+                    message = "${rgp.itemName} at ${rgp.partyName} was due back on ${rgp.expectedReturnDate}.",
+                    category = "Security & Store",
+                    severity = AlertSeverity.WARNING,
+                    targetDestination = ErpDestination.STORE,
+                    badgeCode = "RGP DUE"
+                )
+            }
+        }
+        gateAndAuditRecords.value.filter { it.recordType == "STOCK_AUDIT" && it.approvalStatus == "PENDING" }.forEach { aud ->
+            alerts += ErpSmartAlert(
+                id = "stkaud_${aud.id}",
+                title = "Stock Audit Pending Admin Approval: ${aud.docNo}",
+                message = "${aud.itemName}: Variance ${aud.varianceQty} ${aud.uom} requires Admin review.",
+                category = "Store Audit",
+                severity = AlertSeverity.WARNING,
+                targetDestination = ErpDestination.STORE,
+                badgeCode = "AUDIT"
+            )
+        }
+        toolingAssets.value.filter {
+            it.assetType in listOf("FOUNDRY_PATTERN", "FORGING_DIE", "FIXTURE_MOULD") &&
+                it.maxLifeShots > 0.0 && (it.currentShots / it.maxLifeShots) >= 0.85
+        }.forEach { die ->
+            val pct = ((die.currentShots / die.maxLifeShots) * 100.0).toInt()
+            alerts += ErpSmartAlert(
+                id = "die_${die.id}",
+                title = "Die/Pattern Life Alert ($pct%): ${die.assetCode.ifBlank { die.assetName }}",
+                message = "${die.assetName} at ${die.currentShots.toInt()}/${die.maxLifeShots.toInt()} shots. Schedule re-sinking.",
+                category = "Tooling",
+                severity = if (pct >= 100) AlertSeverity.CRITICAL else AlertSeverity.WARNING,
+                targetDestination = ErpDestination.PRODUCTION,
+                badgeCode = "DIE $pct%"
+            )
+        }
+        bankingComplianceRecords.value.filter { it.recordType == "PDC_CHEQUE" && it.status == "BOUNCED" }.forEach { pdc ->
+            alerts += ErpSmartAlert(
+                id = "pdc_${pdc.id}",
+                title = "Cheque Bounced: ${pdc.chequeNo}",
+                message = "${pdc.partyName} cheque INR ${Phase4Engines.fmtInr(pdc.amount)} marked BOUNCED.",
+                category = "Banking",
+                severity = AlertSeverity.CRITICAL,
+                targetDestination = ErpDestination.ACCOUNTS_BILLING,
+                badgeCode = "BOUNCED"
             )
         }
 
@@ -998,7 +1109,14 @@ class ErpViewModel(
                 "accountNo" to info.accountNo,
                 "ifscCode" to info.ifscCode,
                 "swiftCode" to info.swiftCode,
-                "financialYear" to info.financialYear
+                "financialYear" to info.financialYear,
+                "authorizedSignatoryName" to info.authorizedSignatoryName.trim().take(120),
+                "authorizedSignatoryTitle" to info.authorizedSignatoryTitle.trim().take(120),
+                "signatureImageDataUrl" to info.signatureImageDataUrl.take(150000),
+                "stampImageDataUrl" to info.stampImageDataUrl.take(150000),
+                "useBuiltInDigitalSeal" to info.useBuiltInDigitalSeal,
+                "exportLutNo" to info.exportLutNo.trim().take(80),
+                "defaultPortOfLoading" to info.defaultPortOfLoading.trim().take(100)
             )
             repository.saveDocument("company_info", "main", { u, m -> info.toCreateMap(u, m) }, updateFields)
                 .fold(
@@ -1608,6 +1726,20 @@ class ErpViewModel(
                     createdByName = doc.createdByName.ifBlank { actorName },
                     updatedByName = actorName
                 )
+            }.let { base ->
+                val needsApproval = base.docType.equals("PO", true) &&
+                    EnterpriseEngines.isHighValuePo(base.netAmount) &&
+                    !_session.value.isAdmin &&
+                    base.status.equals("APPROVED", true)
+                val autoHoldNew = base.docType.equals("PO", true) &&
+                    EnterpriseEngines.isHighValuePo(base.netAmount) &&
+                    base.id.isBlank() &&
+                    !_session.value.isAdmin
+                if (needsApproval || autoHoldNew) {
+                    val taggedRemark = if (base.remark.contains(EnterpriseEngines.PO_APPROVAL_TAG)) base.remark
+                    else "${EnterpriseEngines.PO_APPROVAL_TAG} ${base.remark}".trim()
+                    base.copy(status = "PENDING", remark = taggedRemark)
+                } else base
             }
             val updates = mapOf(
                 "docType" to computed.docType,
@@ -2422,7 +2554,9 @@ class ErpViewModel(
                 "samplingQty" to qc.samplingQty,
                 "decision" to qc.decision.trim().take(60),
                 "detailsJson" to qc.detailsJson.take(16000),
-                "reportImageThumb" to qc.reportImageThumb.take(90000)
+                "reportImageThumb" to qc.reportImageThumb.take(150000),
+                "photoProofDataUrl" to qc.photoProofDataUrl.take(150000),
+                "photoCaption" to qc.photoCaption.trim().take(200)
             )
             repository.saveDocument("qc_records", qc.id.ifBlank { null }, { u, m -> qc.toCreateMap(u, m) }, updates)
                 .fold(
@@ -2732,7 +2866,9 @@ class ErpViewModel(
                 "poDate" to normalized.poDate,
                 "shipTo" to normalized.shipTo,
                 "itemsJson" to normalized.itemsJson,
-                "batchDetailsJson" to normalized.batchDetailsJson
+                "batchDetailsJson" to normalized.batchDetailsJson,
+                "photoProofDataUrl" to normalized.photoProofDataUrl.take(150000),
+                "photoCaption" to normalized.photoCaption.trim().take(200)
             )
             repository.saveDocument("dispatches", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
                 .fold(
@@ -3700,6 +3836,7 @@ class ErpViewModel(
                 "assignedTo" to normalized.assignedTo,
                 "vendorName" to normalized.vendorName,
                 "sparesJson" to normalized.sparesJson,
+                "spareCostTotal" to normalized.spareCostTotal,
                 "remark" to normalized.remark
             )
             val isCreate = normalized.id.isBlank()
@@ -4263,5 +4400,1217 @@ class ErpViewModel(
             }
         }
     }
+
+    // -------------------------------------------------------------------------
+    // PHASE 2 ENTERPRISE ACTIONS: PO APPROVAL, GST BILLING, VALVE SERIALS / MTC
+    // -------------------------------------------------------------------------
+    fun approvePurchaseOrder(po: PurchaseDocRecord) {
+        if (!_session.value.isAdmin) {
+            showMessage("Only Admin / Managing Director can approve high-value POs (> INR 50,000).")
+            return
+        }
+        val actorName = _session.value.member?.displayName?.ifBlank { "Admin" } ?: "Admin"
+        val cleanRemark = po.remark.replace(EnterpriseEngines.PO_APPROVAL_TAG, "").trim()
+        val approved = po.copy(
+            status = "APPROVED",
+            updatedByName = actorName,
+            remark = if (cleanRemark.isBlank()) "Approved by $actorName" else "$cleanRemark | Approved by $actorName"
+        )
+        savePurchaseDoc(approved)
+        viewModelScope.launch {
+            repository.recordAuditLog(
+                "Purchase",
+                "APPROVE",
+                po.docNo,
+                "Approved high-value PO ${po.docNo} (INR ${String.format(Locale.US, "%.2f", po.netAmount)}) for ${po.partyName}"
+            )
+        }
+    }
+
+    fun saveFinanceVoucher(voucher: FinanceVoucherRecord) {
+        if (!requireModuleAction("Account Master", if (voucher.id.isBlank()) 'W' else 'M') &&
+            !requireModuleAction("Packing & Dispatch", if (voucher.id.isBlank()) 'W' else 'M')
+        ) return
+        viewModelScope.launch {
+            val fy = selectedFinancialYear.value
+            val docNo = voucher.voucherNo.ifBlank {
+                EnterpriseEngines.nextVoucherNo(allFinanceVouchers.value, voucher.voucherType, fy)
+            }
+            val balance = (voucher.netAmount - voucher.paidAmount).coerceAtLeast(0.0)
+            val computedStatus = when {
+                voucher.status == "CANCELLED" -> "CANCELLED"
+                voucher.voucherType in listOf("RECEIPT", "PAYMENT") -> "PAID"
+                balance <= 0.5 && voucher.netAmount > 0.0 -> "PAID"
+                voucher.paidAmount > 0.5 -> "PARTIAL"
+                else -> "UNPAID"
+            }
+            val finalRec = voucher.copy(
+                voucherNo = docNo,
+                balanceAmount = if (voucher.voucherType in listOf("RECEIPT", "PAYMENT")) 0.0 else balance,
+                status = computedStatus
+            )
+            val updates = mapOf(
+                "voucherType" to finalRec.voucherType,
+                "voucherNo" to finalRec.voucherNo,
+                "voucherDate" to finalRec.voucherDate,
+                "dueDate" to finalRec.dueDate,
+                "partyName" to finalRec.partyName,
+                "partyGstin" to finalRec.partyGstin,
+                "partyType" to finalRec.partyType,
+                "gstType" to finalRec.gstType,
+                "refDocNo" to finalRec.refDocNo,
+                "soOrPoNo" to finalRec.soOrPoNo,
+                "ewayBillNo" to finalRec.ewayBillNo,
+                "vehicleNo" to finalRec.vehicleNo,
+                "transportName" to finalRec.transportName,
+                "itemsJson" to finalRec.itemsJson,
+                "subTotal" to finalRec.subTotal,
+                "freightAmount" to finalRec.freightAmount,
+                "packingAmount" to finalRec.packingAmount,
+                "cgstAmount" to finalRec.cgstAmount,
+                "sgstAmount" to finalRec.sgstAmount,
+                "igstAmount" to finalRec.igstAmount,
+                "tcsAmount" to finalRec.tcsAmount,
+                "tdsAmount" to finalRec.tdsAmount,
+                "roundOffAmount" to finalRec.roundOffAmount,
+                "netAmount" to finalRec.netAmount,
+                "paidAmount" to finalRec.paidAmount,
+                "balanceAmount" to finalRec.balanceAmount,
+                "paymentMode" to finalRec.paymentMode,
+                "paymentRef" to finalRec.paymentRef,
+                "isExport" to finalRec.isExport,
+                "currency" to finalRec.currency.ifBlank { "INR" },
+                "exchangeRate" to if (finalRec.exchangeRate > 0.0) finalRec.exchangeRate else 1.0,
+                "incoterms" to finalRec.incoterms,
+                "portOfLoading" to finalRec.portOfLoading,
+                "portOfDischarge" to finalRec.portOfDischarge,
+                "shippingBillNo" to finalRec.shippingBillNo,
+                "lutOrIgstType" to finalRec.lutOrIgstType,
+                "packingCratesJson" to finalRec.packingCratesJson.take(16000),
+                "status" to finalRec.status,
+                "remark" to finalRec.remark
+            )
+            repository.saveDocument("finance_vouchers", finalRec.id.ifBlank { null }, { u, m -> finalRec.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved ${finalRec.voucherType.replace("_", " ")} ${finalRec.voucherNo}")
+                        repository.recordAuditLog("Accounts & Billing", if (finalRec.id.isBlank()) "CREATE" else "UPDATE", finalRec.voucherNo, "${finalRec.partyName} INR ${String.format(Locale.US, "%.2f", finalRec.netAmount)}")
+                    },
+                    onFailure = { showMessage("Voucher save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun recordVoucherSettlement(voucher: FinanceVoucherRecord, amountNow: Double, mode: String, ref: String) {
+        if (amountNow <= 0.0 || voucher.id.isBlank()) return
+        val newPaid = (voucher.paidAmount + amountNow).coerceAtMost(voucher.netAmount)
+        saveFinanceVoucher(
+            voucher.copy(
+                paidAmount = newPaid,
+                paymentMode = mode.ifBlank { voucher.paymentMode },
+                paymentRef = ref.ifBlank { voucher.paymentRef }
+            )
+        )
+        // Also post a matching Receipt / Payment voucher for clean Tally XML export
+        val today = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
+        val contraType = if (voucher.voucherType == "PURCHASE_BILL") "PAYMENT" else "RECEIPT"
+        val contraNo = EnterpriseEngines.nextVoucherNo(allFinanceVouchers.value, contraType, selectedFinancialYear.value)
+        saveFinanceVoucher(
+            FinanceVoucherRecord(
+                voucherType = contraType,
+                voucherNo = contraNo,
+                voucherDate = today,
+                partyName = voucher.partyName,
+                partyGstin = voucher.partyGstin,
+                partyType = voucher.partyType,
+                refDocNo = voucher.voucherNo,
+                soOrPoNo = voucher.soOrPoNo,
+                subTotal = amountNow,
+                netAmount = amountNow,
+                paidAmount = amountNow,
+                balanceAmount = 0.0,
+                paymentMode = mode.ifBlank { "NEFT / RTGS" },
+                paymentRef = ref,
+                status = "PAID",
+                remark = "Settlement against ${voucher.voucherNo}"
+            )
+        )
+    }
+
+    fun createSalesInvoiceFromChallan(dc: DispatchRecord) {
+        val fy = selectedFinancialYear.value
+        val party = parties.value.firstOrNull { it.companyName.equals(dc.customerName, true) }
+        val linkedSo = salesDocs.value.firstOrNull { it.docNo.equals(dc.soNo, true) }
+        val companyGstin = companyInfo.value.gstin.ifBlank { "24" }
+        val custGstin = dc.customerGstin.ifBlank { party?.gstin.orEmpty() }
+        val isInter = custGstin.length >= 2 && companyGstin.length >= 2 && custGstin.take(2) != companyGstin.take(2)
+        val unitRate = items.value.firstOrNull { it.itemName.equals(dc.productName, true) }?.price
+            ?.takeIf { it > 0.0 }
+            ?: if (linkedSo != null && dc.totalQty > 0) linkedSo.subTotal / dc.totalQty else 1250.0
+        val line = EnterpriseEngines.VoucherLineItem(
+            itemName = dc.productName.ifBlank { "Industrial Valves (${dc.prcNo})" },
+            hsnCode = items.value.firstOrNull { it.itemName.equals(dc.productName, true) }?.hsnCode?.ifBlank { "84818030" } ?: "84818030",
+            uom = "NOS",
+            qty = dc.totalQty.coerceAtLeast(1.0),
+            rate = unitRate,
+            gstPercent = 18.0,
+            batchOrHeatNo = dc.prcNo
+        )
+        val sub = line.taxableValue
+        val tax = line.taxAmount
+        val net = sub + tax
+        val today = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
+        val due = EnterpriseEngines.addDaysToDate(today, (party?.creditDays ?: 30).coerceAtLeast(7))
+        val invNo = EnterpriseEngines.nextVoucherNo(allFinanceVouchers.value, "SALES_INVOICE", fy)
+        saveFinanceVoucher(
+            FinanceVoucherRecord(
+                voucherType = "SALES_INVOICE",
+                voucherNo = invNo,
+                voucherDate = today,
+                dueDate = due,
+                partyName = dc.customerName,
+                partyGstin = custGstin,
+                partyType = "CUSTOMER",
+                gstType = if (isInter) "IGST" else "CGST_SGST",
+                refDocNo = dc.dispatchNo,
+                soOrPoNo = dc.soNo,
+                vehicleNo = dc.vehicleNo,
+                transportName = dc.transportName,
+                itemsJson = EnterpriseEngines.serializeVoucherLines(listOf(line)),
+                subTotal = sub,
+                cgstAmount = if (isInter) 0.0 else tax / 2.0,
+                sgstAmount = if (isInter) 0.0 else tax / 2.0,
+                igstAmount = if (isInter) tax else 0.0,
+                netAmount = net,
+                paidAmount = 0.0,
+                balanceAmount = net,
+                status = "UNPAID",
+                remark = "Auto-generated from Delivery Challan ${dc.dispatchNo}"
+            )
+        )
+    }
+
+    fun deleteFinanceVoucher(voucher: FinanceVoucherRecord) {
+        if (voucher.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteDocument("finance_vouchers", voucher.id).fold(
+                onSuccess = {
+                    showMessage("Deleted voucher ${voucher.voucherNo}")
+                    repository.recordAuditLog("Accounts & Billing", "DELETE", voucher.voucherNo, "Deleted ${voucher.voucherType}")
+                },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun saveValveSerial(serial: ValveSerialRecord) {
+        viewModelScope.launch {
+            val updates = mapOf(
+                "serialNo" to serial.serialNo,
+                "prcNo" to serial.prcNo,
+                "soNo" to serial.soNo,
+                "customerName" to serial.customerName,
+                "productName" to serial.productName,
+                "valveType" to serial.valveType,
+                "sizeRating" to serial.sizeRating,
+                "materialGrade" to serial.materialGrade,
+                "bodyHeatNo" to serial.bodyHeatNo,
+                "bonnetHeatNo" to serial.bonnetHeatNo,
+                "trimHeatNo" to serial.trimHeatNo,
+                "chemicalSpec" to serial.chemicalSpec,
+                "mechanicalSpec" to serial.mechanicalSpec,
+                "shellTestBar" to serial.shellTestBar,
+                "seatTestBar" to serial.seatTestBar,
+                "airTestBar" to serial.airTestBar,
+                "holdTimeSec" to serial.holdTimeSec,
+                "hydroResult" to serial.hydroResult,
+                "ndtStatus" to serial.ndtStatus,
+                "finalResult" to serial.finalResult,
+                "mtcNo" to serial.mtcNo,
+                "mtcDate" to serial.mtcDate,
+                "packingNo" to serial.packingNo,
+                "dcNo" to serial.dcNo,
+                "invoiceNo" to serial.invoiceNo,
+                "inspectorName" to serial.inspectorName,
+                "remark" to serial.remark
+            )
+            repository.saveDocument("valve_serials", serial.id.ifBlank { null }, { u, m -> serial.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved valve serial ${serial.serialNo}")
+                        repository.recordAuditLog("Quality & MTC", if (serial.id.isBlank()) "CREATE" else "UPDATE", serial.serialNo, "PRC ${serial.prcNo} Hydro:${serial.hydroResult} Final:${serial.finalResult}")
+                    },
+                    onFailure = { showMessage("Serial save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun generateBatchSerialsForPrc(
+        prc: PrcRecord,
+        count: Int,
+        bodyHeatNo: String,
+        bonnetHeatNo: String,
+        trimHeatNo: String,
+        materialGrade: String
+    ) {
+        viewModelScope.launch {
+            val inspector = _session.value.member?.displayName?.ifBlank { "QA Engineer" } ?: "QA Engineer"
+            val batch = EnterpriseEngines.buildSequentialSerialsForPrc(
+                prc = prc,
+                existingSerials = allValveSerials.value,
+                count = count,
+                fy = selectedFinancialYear.value,
+                bodyHeatNo = bodyHeatNo,
+                bonnetHeatNo = bonnetHeatNo,
+                trimHeatNo = trimHeatNo,
+                materialGrade = materialGrade,
+                inspectorName = inspector
+            )
+            repository.saveValveSerialsBatch(batch).fold(
+                onSuccess = { added ->
+                    showMessage("Generated $added sequential valve serials for ${prc.prcNo}")
+                    repository.recordAuditLog("Quality & MTC", "CREATE", prc.prcNo, "Auto-generated $added serials (${batch.firstOrNull()?.serialNo}..${batch.lastOrNull()?.serialNo})")
+                },
+                onFailure = { showMessage("Batch serial generation failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun deleteValveSerial(serial: ValveSerialRecord) {
+        if (serial.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteDocument("valve_serials", serial.id).fold(
+                onSuccess = { showMessage("Deleted serial ${serial.serialNo}") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    // --- PHASE 3 ENTERPRISE & MIRACLE ACCOUNTING ACTIONS ---
+
+    fun saveBomDefinition(bom: BomDefinitionRecord) {
+        if (!requireModuleAction("Item Master", if (bom.id.isBlank()) 'W' else 'M')) return
+        viewModelScope.launch {
+            val today = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
+            val lines = Phase3Engines.parseBomLines(bom.bomLinesJson)
+            val estCost = lines.sumOf { it.lineCost }.takeIf { it > 0.0 } ?: bom.totalEstCost
+            val normalized = bom.copy(
+                revisionDate = bom.revisionDate.ifBlank { today },
+                totalEstCost = estCost
+            )
+            val updates = mapOf(
+                "parentItemId" to normalized.parentItemId,
+                "parentItemCode" to normalized.parentItemCode,
+                "parentItemName" to normalized.parentItemName,
+                "drawingNo" to normalized.drawingNo,
+                "drawingRev" to normalized.drawingRev,
+                "revisionDate" to normalized.revisionDate,
+                "bomLinesJson" to normalized.bomLinesJson,
+                "totalEstCost" to normalized.totalEstCost,
+                "status" to normalized.status,
+                "remark" to normalized.remark
+            )
+            repository.saveDocument("bom_definitions", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved BOM ${normalized.drawingNo} Rev ${normalized.drawingRev}")
+                        repository.recordAuditLog("Item Master", if (normalized.id.isBlank()) "CREATE" else "UPDATE", normalized.drawingNo, "BOM ${normalized.parentItemName} (${lines.size} parts)")
+                    },
+                    onFailure = { showMessage("BOM save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun deleteBomDefinition(bom: BomDefinitionRecord) {
+        if (bom.id.isBlank() || !requireModuleAction("Item Master", 'D')) return
+        viewModelScope.launch {
+            repository.deleteDocument("bom_definitions", bom.id).fold(
+                onSuccess = { showMessage("Deleted BOM ${bom.drawingNo}") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun issueBomMaterialsForPrc(bom: BomDefinitionRecord, prc: PrcRecord) {
+        if (!requireModuleAction("Store", 'W')) return
+        val exploded = Phase3Engines.explodeBomForPrc(bom, prc.qty, items.value)
+        if (exploded.isEmpty()) {
+            showMessage("No BOM components found for ${bom.drawingNo}.")
+            return
+        }
+        viewModelScope.launch {
+            val today = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
+            val actor = _session.value.member?.displayName?.ifBlank { "Store" } ?: "Store"
+            var issuedCount = 0
+            exploded.forEachIndexed { idx, row ->
+                val qtyToIssue = minOf(row.requiredQty, row.availableStock.coerceAtLeast(row.requiredQty))
+                val docNo = "BOM-ISS/${prc.prcNo.takeLast(8)}/${idx + 1}"
+                val txn = StoreTxnRecord(
+                    txnType = "RM_ISSUE",
+                    docNo = docNo,
+                    txnDate = today,
+                    partyName = prc.customerName,
+                    prcNo = prc.prcNo,
+                    itemName = row.line.partName,
+                    itemCategory = row.line.componentType,
+                    uom = row.line.uom.ifBlank { "NOS" },
+                    location = "Main Store",
+                    rack = "RM A-1",
+                    heatBatchNo = prc.heatNo,
+                    qty = qtyToIssue,
+                    stockBefore = row.availableStock,
+                    price = row.line.unitCost,
+                    issuedTo = actor,
+                    status = "COMPLETED",
+                    remark = "Auto-issued from BOM ${bom.drawingNo} (${bom.drawingRev}) for ${prc.prcNo}"
+                )
+                repository.saveDocument("store_transactions", null, { u, m -> txn.toCreateMap(u, m) }, emptyMap())
+                if (row.matchedItemId.isNotBlank()) {
+                    val newStock = (row.availableStock - qtyToIssue).coerceAtLeast(0.0)
+                    repository.updateFields("items", row.matchedItemId, mapOf("stockQty" to newStock))
+                }
+                issuedCount++
+            }
+            showMessage("Issued $issuedCount BOM components from Store for ${prc.prcNo}.")
+            repository.recordAuditLog("Store", "CREATE", prc.prcNo, "BOM Explosion RM Issue: $issuedCount lines from ${bom.drawingNo}")
+        }
+    }
+
+    fun saveCapaRecord(capa: CapaRecord) {
+        if (!requireModuleAction("Quality & NDT", if (capa.id.isBlank()) 'W' else 'M')) return
+        viewModelScope.launch {
+            val today = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
+            val fy = selectedFinancialYear.value
+            val nextNo = capa.capaNo.ifBlank { "CAPA/$fy/${(allCapaRecords.value.size + 1).toString().padStart(3, '0')}" }
+            val normalized = capa.copy(
+                capaNo = nextNo,
+                complaintDate = capa.complaintDate.ifBlank { today },
+                closedDate = if (capa.status == "CLOSED" && capa.closedDate.isBlank()) today else capa.closedDate
+            )
+            val updates = mapOf(
+                "capaNo" to normalized.capaNo,
+                "recordType" to normalized.recordType,
+                "complaintDate" to normalized.complaintDate,
+                "customerName" to normalized.customerName,
+                "valveSerialNo" to normalized.valveSerialNo,
+                "prcNo" to normalized.prcNo,
+                "heatNo" to normalized.heatNo,
+                "productName" to normalized.productName,
+                "returnQty" to normalized.returnQty,
+                "defectCategory" to normalized.defectCategory,
+                "severity" to normalized.severity,
+                "containmentAction" to normalized.containmentAction,
+                "rootCause5Why" to normalized.rootCause5Why,
+                "correctiveAction" to normalized.correctiveAction,
+                "preventiveAction" to normalized.preventiveAction,
+                "ownerName" to normalized.ownerName,
+                "targetDate" to normalized.targetDate,
+                "closedDate" to normalized.closedDate,
+                "status" to normalized.status,
+                "photoProofDataUrl" to normalized.photoProofDataUrl.take(150000),
+                "remark" to normalized.remark
+            )
+            repository.saveDocument("capa_records", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved CAPA 8D ${normalized.capaNo} (${normalized.status})")
+                        repository.recordAuditLog("Quality & NDT", if (normalized.id.isBlank()) "CREATE" else "UPDATE", normalized.capaNo, "${normalized.customerName} | ${normalized.severity} | ${normalized.status}")
+                    },
+                    onFailure = { showMessage("CAPA save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun deleteCapaRecord(capa: CapaRecord) {
+        if (capa.id.isBlank() || !requireModuleAction("Quality & NDT", 'D')) return
+        viewModelScope.launch {
+            repository.deleteDocument("capa_records", capa.id).fold(
+                onSuccess = { showMessage("Deleted CAPA ${capa.capaNo}") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun saveVendorRate(rate: VendorRateRecord) {
+        if (!requireModuleAction("Purchase", if (rate.id.isBlank()) 'W' else 'M')) return
+        viewModelScope.launch {
+            val updates = mapOf(
+                "vendorName" to rate.vendorName,
+                "processName" to rate.processName,
+                "itemName" to rate.itemName,
+                "uom" to rate.uom,
+                "contractRate" to rate.contractRate,
+                "scrapAllowancePct" to rate.scrapAllowancePct,
+                "validFrom" to rate.validFrom,
+                "validTo" to rate.validTo,
+                "status" to rate.status,
+                "remark" to rate.remark
+            )
+            repository.saveDocument("vendor_rates", rate.id.ifBlank { null }, { u, m -> rate.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved vendor rate contract: ${rate.vendorName} (${rate.processName})")
+                        repository.recordAuditLog("Purchase", if (rate.id.isBlank()) "CREATE" else "UPDATE", rate.vendorName, "${rate.processName} @ INR ${rate.contractRate}/${rate.uom}")
+                    },
+                    onFailure = { showMessage("Vendor rate save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun deleteVendorRate(rate: VendorRateRecord) {
+        if (rate.id.isBlank() || !requireModuleAction("Purchase", 'D')) return
+        viewModelScope.launch {
+            repository.deleteDocument("vendor_rates", rate.id).fold(
+                onSuccess = { showMessage("Deleted rate contract for ${rate.vendorName}") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun generateJobWorkBillFromChallan(challan: OutsourceChallanRecord) {
+        val qty = challan.okQty.takeIf { it > 0.0 } ?: challan.challanQty
+        if (qty <= 0.0) {
+            showMessage("No OK quantity found on challan ${challan.challanNo}.")
+            return
+        }
+        val matchedRate = vendorRates.value.firstOrNull {
+            it.status == "ACTIVE" &&
+                it.vendorName.equals(challan.vendorName, true) &&
+                it.processName.equals(challan.processName, true) &&
+                (it.itemName.isBlank() || it.itemName.equals(challan.productName, true))
+        }
+        val unitRate = matchedRate?.contractRate?.takeIf { it > 0.0 }
+            ?: challan.rate.takeIf { it > 0.0 }
+            ?: challan.approxRate.takeIf { it > 0.0 }
+            ?: 150.0
+        val vendorParty = parties.value.firstOrNull { it.companyName.equals(challan.vendorName, true) }
+        val gstin = vendorParty?.gstin.orEmpty()
+        val companyStateCode = companyInfo.value.gstin.take(2).ifBlank { "24" }
+        val isInter = gstin.length >= 2 && gstin.take(2) != companyStateCode
+        val line = EnterpriseEngines.VoucherLineItem(
+            itemName = "Job-Work: ${challan.processName} — ${challan.productName}",
+            hsnCode = "998898",
+            uom = matchedRate?.uom?.ifBlank { "NOS" } ?: "NOS",
+            qty = qty,
+            rate = unitRate,
+            gstPercent = 12.0,
+            batchOrHeatNo = challan.prcNo
+        )
+        val sub = line.taxableValue
+        val tax = line.taxAmount
+        val net = sub + tax
+        val today = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
+        val due = EnterpriseEngines.addDaysToDate(today, (vendorParty?.creditDays ?: 30).coerceAtLeast(7))
+        val billNo = EnterpriseEngines.nextVoucherNo(allFinanceVouchers.value, "PURCHASE_BILL", selectedFinancialYear.value)
+        saveFinanceVoucher(
+            FinanceVoucherRecord(
+                voucherType = "PURCHASE_BILL",
+                voucherNo = billNo,
+                voucherDate = today,
+                dueDate = due,
+                partyName = challan.vendorName,
+                partyGstin = gstin,
+                partyType = "VENDOR",
+                gstType = if (isInter) "IGST" else "CGST_SGST",
+                refDocNo = challan.challanNo,
+                soOrPoNo = challan.prcNo,
+                itemsJson = EnterpriseEngines.serializeVoucherLines(listOf(line)),
+                subTotal = sub,
+                cgstAmount = if (isInter) 0.0 else tax / 2.0,
+                sgstAmount = if (isInter) 0.0 else tax / 2.0,
+                igstAmount = if (isInter) tax else 0.0,
+                netAmount = net,
+                paidAmount = 0.0,
+                balanceAmount = net,
+                status = "UNPAID",
+                remark = "Job-Work Bill auto-generated from Challan ${challan.challanNo} (${if (matchedRate != null) "Contract Rate" else "Challan Rate"} INR $unitRate)"
+            )
+        )
+    }
+
+    fun saveFactoryExpense(expense: FactoryExpenseRecord) {
+        viewModelScope.launch {
+            val today = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
+            val fy = selectedFinancialYear.value
+            val expNo = expense.expenseNo.ifBlank { "EXP/$fy/${(allFactoryExpenses.value.size + 1).toString().padStart(3, '0')}" }
+            val gstAmt = if (expense.gstPercent > 0.0) (expense.taxableAmount * expense.gstPercent / 100.0) else expense.gstAmount
+            val tot = if (expense.totalAmount > 0.0) expense.totalAmount else (expense.taxableAmount + gstAmt)
+            val normalized = expense.copy(
+                expenseNo = expNo,
+                expenseDate = expense.expenseDate.ifBlank { today },
+                gstAmount = gstAmt,
+                totalAmount = tot,
+                ledgerName = expense.ledgerName.ifBlank { "${expense.category} Expense A/c" }
+            )
+            val updates = mapOf(
+                "expenseNo" to normalized.expenseNo,
+                "expenseDate" to normalized.expenseDate,
+                "category" to normalized.category,
+                "ledgerName" to normalized.ledgerName,
+                "vendorName" to normalized.vendorName,
+                "gstin" to normalized.gstin,
+                "taxableAmount" to normalized.taxableAmount,
+                "gstPercent" to normalized.gstPercent,
+                "gstAmount" to normalized.gstAmount,
+                "totalAmount" to normalized.totalAmount,
+                "paymentMode" to normalized.paymentMode,
+                "refNo" to normalized.refNo,
+                "itcEligible" to normalized.itcEligible,
+                "status" to normalized.status,
+                "remark" to normalized.remark
+            )
+            repository.saveDocument("factory_expenses", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved Factory Expense ${normalized.expenseNo}")
+                        repository.recordAuditLog("Accounts & Billing", if (normalized.id.isBlank()) "CREATE" else "UPDATE", normalized.expenseNo, "${normalized.category} INR ${String.format(Locale.US, "%.2f", normalized.totalAmount)}")
+                    },
+                    onFailure = { showMessage("Expense save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun deleteFactoryExpense(expense: FactoryExpenseRecord) {
+        if (expense.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteDocument("factory_expenses", expense.id).fold(
+                onSuccess = { showMessage("Deleted expense ${expense.expenseNo}") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun consumeSpareForBreakdown(downtime: MachineDowntimeRecord, item: ItemRecord, qty: Double) {
+        if (qty <= 0.0 || downtime.id.isBlank()) return
+        viewModelScope.launch {
+            val today = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
+            val actor = _session.value.member?.displayName?.ifBlank { "Maintenance" } ?: "Maintenance"
+            val cost = qty * item.price
+            val existingArr = try { org.json.JSONArray(downtime.sparesJson.ifBlank { "[]" }) } catch (_: Exception) { org.json.JSONArray() }
+            existingArr.put(org.json.JSONObject().apply {
+                put("itemName", item.itemName)
+                put("qty", qty)
+                put("uom", item.uom)
+                put("rate", item.price)
+                put("cost", cost)
+            })
+            val newTotalCost = downtime.spareCostTotal + cost
+            repository.updateFields(
+                "machine_downtime",
+                downtime.id,
+                mapOf("sparesJson" to existingArr.toString().take(8000), "spareCostTotal" to newTotalCost)
+            )
+            val txn = StoreTxnRecord(
+                txnType = "TOOL_ISSUE",
+                docNo = "SPARE/${downtime.logNo.takeLast(8)}/${existingArr.length()}",
+                txnDate = today,
+                partyName = downtime.machineName,
+                itemName = item.itemName,
+                itemCategory = "Maintenance Spare",
+                uom = item.uom.ifBlank { "NOS" },
+                location = "Main Store",
+                rack = "SPARES",
+                qty = qty,
+                stockBefore = item.stockQty,
+                price = item.price,
+                issuedTo = actor,
+                status = "COMPLETED",
+                remark = "Consumed on ${downtime.machineName} (${downtime.logNo})"
+            )
+            repository.saveDocument("store_transactions", null, { u, m -> txn.toCreateMap(u, m) }, emptyMap())
+            if (item.id.isNotBlank()) {
+                repository.updateFields("items", item.id, mapOf("stockQty" to (item.stockQty - qty).coerceAtLeast(0.0)))
+            }
+            showMessage("Issued $qty ${item.uom} of ${item.itemName} to ${downtime.machineName} & deducted Store stock.")
+        }
+    }
+
+    fun importMiracleParties(list: List<PartyRecord>) {
+        if (list.isEmpty()) return
+        viewModelScope.launch {
+            var ok = 0
+            list.forEach { p ->
+                repository.saveDocument("parties", null, { u, m -> p.toCreateMap(u, m) }, emptyMap()).onSuccess { ok++ }
+            }
+            showMessage("Imported $ok parties from Miracle CSV into Account Master.")
+            repository.recordAuditLog("Miracle Sync", "CREATE", "Party Import", "Imported $ok parties from Miracle CSV")
+        }
+    }
+
+    fun importMiracleItems(list: List<ItemRecord>) {
+        if (list.isEmpty()) return
+        viewModelScope.launch {
+            var ok = 0
+            list.forEach { i ->
+                repository.saveDocument("items", null, { u, m -> i.toCreateMap(u, m) }, emptyMap()).onSuccess { ok++ }
+            }
+            showMessage("Imported $ok items from Miracle CSV into Item Master.")
+            repository.recordAuditLog("Miracle Sync", "CREATE", "Item Import", "Imported $ok items from Miracle CSV")
+        }
+    }
+
+    fun importMiracleVouchers(list: List<FinanceVoucherRecord>) {
+        if (list.isEmpty()) return
+        viewModelScope.launch {
+            var ok = 0
+            list.forEach { v ->
+                repository.saveDocument("finance_vouchers", null, { u, m -> v.toCreateMap(u, m) }, emptyMap()).onSuccess { ok++ }
+            }
+            showMessage("Imported $ok vouchers from Miracle CSV into Accounts & GST Billing.")
+            repository.recordAuditLog("Miracle Sync", "CREATE", "Voucher Import", "Imported $ok vouchers from Miracle CSV")
+        }
+    }
+
+    // =========================================================================
+    // PHASE 4 ACTIONS: E-INVOICE, PAYROLL, GATE/RGP/AUDIT/SCRAP, TOOLING, QA, CRM, BANKING, BACKUP & FY
+    // =========================================================================
+
+    fun updateVoucherEInvoice(
+        voucher: FinanceVoucherRecord,
+        irnNo: String,
+        ackNo: String,
+        ackDate: String,
+        signedQrText: String
+    ) {
+        if (voucher.id.isBlank()) return
+        viewModelScope.launch {
+            repository.updateFields(
+                "finance_vouchers",
+                voucher.id,
+                mapOf(
+                    "irnNo" to irnNo.trim().take(128),
+                    "ackNo" to ackNo.trim().take(80),
+                    "ackDate" to ackDate.trim().take(40),
+                    "signedQrText" to signedQrText.trim().take(2000)
+                )
+            ).fold(
+                onSuccess = {
+                    showMessage("Updated NIC e-Invoice IRN on ${voucher.voucherNo}")
+                    repository.recordAuditLog("Accounts & Billing", "UPDATE", voucher.voucherNo, "Saved IRN ${irnNo.take(18)}")
+                },
+                onFailure = { showMessage("e-Invoice update failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun savePayrollRecord(rec: PayrollRecord) {
+        viewModelScope.launch {
+            val today = Phase4Engines.todayStr()
+            val normalized = rec.copy(
+                docNo = rec.docNo.ifBlank {
+                    val pref = when (rec.recordType) {
+                        "ADVANCE_UPAD" -> "UPD"
+                        "LEAVE_ENTRY" -> "LV"
+                        "HOLIDAY" -> "HOL"
+                        else -> "SAL"
+                    }
+                    "$pref/${rec.monthKey.ifBlank { Phase4Engines.currentMonthKey() }}/${(payrollRecords.value.size + 1).toString().padStart(3, '0')}"
+                },
+                monthKey = rec.monthKey.ifBlank { Phase4Engines.currentMonthKey() },
+                recordDate = rec.recordDate.ifBlank { today }
+            )
+            val updates = mapOf(
+                "recordType" to normalized.recordType,
+                "docNo" to normalized.docNo,
+                "monthKey" to normalized.monthKey,
+                "recordDate" to normalized.recordDate,
+                "empCode" to normalized.empCode,
+                "employeeName" to normalized.employeeName,
+                "department" to normalized.department,
+                "presentDays" to normalized.presentDays,
+                "absentDays" to normalized.absentDays,
+                "leaveDays" to normalized.leaveDays,
+                "otHours" to normalized.otHours,
+                "basicSalary" to normalized.basicSalary,
+                "otAmount" to normalized.otAmount,
+                "allowances" to normalized.allowances,
+                "grossSalary" to normalized.grossSalary,
+                "advanceAmount" to normalized.advanceAmount,
+                "advanceDeducted" to normalized.advanceDeducted,
+                "pfAmount" to normalized.pfAmount,
+                "esicAmount" to normalized.esicAmount,
+                "ptAmount" to normalized.ptAmount,
+                "otherDeductions" to normalized.otherDeductions,
+                "netPayable" to normalized.netPayable,
+                "paymentMode" to normalized.paymentMode,
+                "paymentRef" to normalized.paymentRef,
+                "leaveType" to normalized.leaveType,
+                "fromDate" to normalized.fromDate,
+                "toDate" to normalized.toDate,
+                "status" to normalized.status,
+                "remark" to normalized.remark
+            )
+            repository.saveDocument("payroll_records", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved ${normalized.recordType.replace('_', ' ')}: ${normalized.docNo}")
+                        repository.recordAuditLog("HR & Payroll", if (normalized.id.isBlank()) "CREATE" else "UPDATE", normalized.docNo, "${normalized.employeeName} — Net INR ${Phase4Engines.fmtInr(normalized.netPayable)}")
+                    },
+                    onFailure = { showMessage("Payroll save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun deletePayrollRecord(rec: PayrollRecord) {
+        if (rec.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteDocument("payroll_records", rec.id).fold(
+                onSuccess = { showMessage("Deleted ${rec.docNo}") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun autoGenerateMonthlyPayroll(monthKey: String) {
+        viewModelScope.launch {
+            val generated = Phase4Engines.calculateMonthlyPayrollBatch(
+                monthKey = monthKey,
+                employees = employees.value,
+                attendance = allShiftAttendance.value,
+                existingPayroll = payrollRecords.value
+            )
+            val existingEmpMonth = payrollRecords.value
+                .filter { it.recordType == "PAYROLL_SLIP" && it.monthKey == monthKey }
+                .map { it.employeeName.trim().lowercase() }
+                .toSet()
+            var created = 0
+            generated.forEach { slip ->
+                if (slip.employeeName.trim().lowercase() !in existingEmpMonth) {
+                    repository.saveDocument("payroll_records", null, { u, m -> slip.toCreateMap(u, m) }, emptyMap())
+                        .onSuccess { created++ }
+                }
+            }
+            showMessage(
+                if (created > 0) "Generated $created monthly salary slip(s) for $monthKey."
+                else "All active employees already have salary slips for $monthKey."
+            )
+            if (created > 0) {
+                repository.recordAuditLog("HR & Payroll", "CREATE", "PAYROLL-$monthKey", "Auto-generated $created payslips for $monthKey")
+            }
+        }
+    }
+
+    fun saveGateAuditRecord(rec: GateAndAuditRecord) {
+        viewModelScope.launch {
+            val today = Phase4Engines.todayStr()
+            val timeNow = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+            val isStockAudit = rec.recordType == "STOCK_AUDIT"
+            val enforcedApproval = if (isStockAudit) {
+                if (_session.value.isAdmin && rec.approvalStatus in listOf("APPROVED", "REJECTED")) rec.approvalStatus else "PENDING"
+            } else {
+                rec.approvalStatus.ifBlank { "NA" }
+            }
+            val pref = when (rec.recordType) {
+                "GATE_INWARD" -> "GIN"
+                "GATE_OUTWARD" -> "GOUT"
+                "VISITOR" -> "VIS"
+                "RGP" -> "RGP"
+                "NRGP" -> "NRGP"
+                "STOCK_AUDIT" -> "AUD"
+                "SCRAP_REGISTER" -> "SCR"
+                else -> "GATE"
+            }
+            val normalized = rec.copy(
+                docNo = rec.docNo.ifBlank { "$pref/${selectedFinancialYear.value}/${(gateAndAuditRecords.value.size + 1).toString().padStart(3, '0')}" },
+                entryDate = rec.entryDate.ifBlank { today },
+                entryTime = rec.entryTime.ifBlank { timeNow },
+                netWeightKg = if (rec.grossWeightKg > 0.0 && rec.netWeightKg == 0.0) (rec.grossWeightKg - rec.tareWeightKg).coerceAtLeast(0.0) else rec.netWeightKg,
+                varianceQty = if (isStockAudit) (rec.physicalQty - rec.systemQty) else rec.varianceQty,
+                totalValue = if (rec.totalValue == 0.0 && rec.ratePerUnit > 0.0) ((if (rec.netWeightKg > 0.0) rec.netWeightKg else rec.qty) * rec.ratePerUnit) else rec.totalValue,
+                approvalStatus = enforcedApproval
+            )
+            val updates = mapOf(
+                "recordType" to normalized.recordType,
+                "docNo" to normalized.docNo,
+                "entryDate" to normalized.entryDate,
+                "entryTime" to normalized.entryTime,
+                "partyName" to normalized.partyName,
+                "vehicleNo" to normalized.vehicleNo,
+                "driverName" to normalized.driverName,
+                "driverPhone" to normalized.driverPhone,
+                "lrNo" to normalized.lrNo,
+                "refDocNo" to normalized.refDocNo,
+                "itemName" to normalized.itemName,
+                "alloyGrade" to normalized.alloyGrade,
+                "qty" to normalized.qty,
+                "uom" to normalized.uom,
+                "grossWeightKg" to normalized.grossWeightKg,
+                "tareWeightKg" to normalized.tareWeightKg,
+                "netWeightKg" to normalized.netWeightKg,
+                "ratePerUnit" to normalized.ratePerUnit,
+                "totalValue" to normalized.totalValue,
+                "expectedReturnDate" to normalized.expectedReturnDate,
+                "actualReturnDate" to normalized.actualReturnDate,
+                "systemQty" to normalized.systemQty,
+                "physicalQty" to normalized.physicalQty,
+                "varianceQty" to normalized.varianceQty,
+                "approvalStatus" to normalized.approvalStatus,
+                "approvedBy" to normalized.approvedBy,
+                "status" to normalized.status,
+                "remark" to normalized.remark
+            )
+            repository.saveDocument("gate_and_audit_records", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        val msg = if (isStockAudit && enforcedApproval == "PENDING") {
+                            "Stock Audit ${normalized.docNo} submitted for Admin approval."
+                        } else {
+                            "Saved ${normalized.recordType.replace('_', ' ')}: ${normalized.docNo}"
+                        }
+                        showMessage(msg)
+                        repository.recordAuditLog("Security & Store", if (normalized.id.isBlank()) "CREATE" else "UPDATE", normalized.docNo, "${normalized.itemName.ifBlank { normalized.partyName }}")
+                    },
+                    onFailure = { showMessage("Save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun approveStockAudit(audit: GateAndAuditRecord, approve: Boolean) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin approval is required to approve or reject Physical Stock Audit adjustments.")
+            return
+        }
+        if (audit.id.isBlank()) return
+        viewModelScope.launch {
+            val adminName = _session.value.member?.displayName?.ifBlank { "GVPL Admin" } ?: "GVPL Admin"
+            val newApproval = if (approve) "APPROVED" else "REJECTED"
+            val newStatus = if (approve) "CLOSED" else "OPEN"
+            repository.updateFields(
+                "gate_and_audit_records",
+                audit.id,
+                mapOf(
+                    "approvalStatus" to newApproval,
+                    "approvedBy" to adminName,
+                    "status" to newStatus
+                )
+            ).fold(
+                onSuccess = {
+                    if (approve) {
+                        val matchedItem = items.value.firstOrNull { it.itemName.equals(audit.itemName, true) }
+                        if (matchedItem != null && matchedItem.id.isNotBlank()) {
+                            repository.updateFields("items", matchedItem.id, mapOf("stockQty" to audit.physicalQty.coerceAtLeast(0.0)))
+                        }
+                        val adjTxn = StoreTxnRecord(
+                            txnType = "STOCK_ADJUSTMENT",
+                            docNo = "ADJ/${audit.docNo.takeLast(8)}",
+                            txnDate = Phase4Engines.todayStr(),
+                            partyName = "Physical Stock Audit",
+                            itemName = audit.itemName,
+                            uom = audit.uom.ifBlank { "NOS" },
+                            location = "Main Store",
+                            qty = audit.varianceQty,
+                            stockBefore = audit.systemQty,
+                            status = "COMPLETED",
+                            remark = "Admin ($adminName) approved audit ${audit.docNo}: System ${audit.systemQty} -> Physical ${audit.physicalQty}"
+                        )
+                        repository.saveDocument("store_transactions", null, { u, m -> adjTxn.toCreateMap(u, m) }, emptyMap())
+                        showMessage("Approved ${audit.docNo} & updated ${audit.itemName} stock to ${audit.physicalQty} ${audit.uom}.")
+                        repository.recordAuditLog("Store Audit", "APPROVE", audit.docNo, "Adjusted ${audit.itemName}: ${audit.systemQty} -> ${audit.physicalQty}")
+                    } else {
+                        showMessage("Rejected Stock Audit ${audit.docNo}. Inventory unchanged.")
+                        repository.recordAuditLog("Store Audit", "REJECT", audit.docNo, "Rejected stock variance for ${audit.itemName}")
+                    }
+                },
+                onFailure = { showMessage("Approval failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun deleteGateAuditRecord(rec: GateAndAuditRecord) {
+        if (rec.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteDocument("gate_and_audit_records", rec.id).fold(
+                onSuccess = { showMessage("Deleted ${rec.docNo}") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun saveToolingAsset(asset: ToolingAssetRecord) {
+        viewModelScope.launch {
+            val pct = if (asset.maxLifeShots > 0.0) asset.currentShots / asset.maxLifeShots else 0.0
+            val autoStatus = when {
+                asset.status == "SCRAPPED" -> "SCRAPPED"
+                asset.assetType != "TOOL_CONSUMPTION" && pct >= 1.0 -> "RE_SINK_REQUIRED"
+                asset.assetType != "TOOL_CONSUMPTION" && pct >= 0.85 -> "MAINTENANCE_DUE"
+                else -> asset.status.ifBlank { "ACTIVE" }
+            }
+            val normalized = asset.copy(
+                assetCode = asset.assetCode.ifBlank { "TL-${(toolingAssets.value.size + 1).toString().padStart(3, '0')}" },
+                status = autoStatus
+            )
+            val updates = mapOf(
+                "assetType" to normalized.assetType,
+                "assetCode" to normalized.assetCode,
+                "assetName" to normalized.assetName,
+                "valveSizeRating" to normalized.valveSizeRating,
+                "alloyGrade" to normalized.alloyGrade,
+                "locationType" to normalized.locationType,
+                "custodianVendor" to normalized.custodianVendor,
+                "currentShots" to normalized.currentShots,
+                "maxLifeShots" to normalized.maxLifeShots,
+                "qty" to normalized.qty,
+                "uom" to normalized.uom,
+                "unitCost" to normalized.unitCost,
+                "machineName" to normalized.machineName,
+                "operatorName" to normalized.operatorName,
+                "prcNo" to normalized.prcNo,
+                "lastMaintDate" to normalized.lastMaintDate,
+                "nextMaintDate" to normalized.nextMaintDate,
+                "status" to normalized.status,
+                "remark" to normalized.remark
+            )
+            repository.saveDocument("tooling_assets", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved Tooling Asset: ${normalized.assetCode}")
+                        repository.recordAuditLog("Tooling", if (normalized.id.isBlank()) "CREATE" else "UPDATE", normalized.assetCode, normalized.assetName)
+                    },
+                    onFailure = { showMessage("Tooling save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun incrementToolingShots(asset: ToolingAssetRecord, addShots: Double = 100.0) {
+        if (asset.id.isBlank()) return
+        val nextShots = asset.currentShots + addShots
+        saveToolingAsset(asset.copy(currentShots = nextShots))
+    }
+
+    fun deleteToolingAsset(asset: ToolingAssetRecord) {
+        if (asset.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteDocument("tooling_assets", asset.id).fold(
+                onSuccess = { showMessage("Deleted ${asset.assetCode}") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun saveQaComplianceRecord(rec: QaComplianceRecord) {
+        viewModelScope.launch {
+            val pref = when (rec.recordType) {
+                "CALIBRATION" -> "CAL"
+                "TPI_INSPECTION" -> "TPI"
+                else -> "DOC"
+            }
+            val normalized = rec.copy(
+                docNo = rec.docNo.ifBlank { "$pref/${selectedFinancialYear.value}/${(qaComplianceRecords.value.size + 1).toString().padStart(3, '0')}" },
+                lastDate = rec.lastDate.ifBlank { Phase4Engines.todayStr() }
+            )
+            val updates = mapOf(
+                "recordType" to normalized.recordType,
+                "docNo" to normalized.docNo,
+                "title" to normalized.title,
+                "category" to normalized.category,
+                "gaugeCode" to normalized.gaugeCode,
+                "nablCertNo" to normalized.nablCertNo,
+                "agencyName" to normalized.agencyName,
+                "lastDate" to normalized.lastDate,
+                "dueDate" to normalized.dueDate,
+                "prcNo" to normalized.prcNo,
+                "soNo" to normalized.soNo,
+                "customerName" to normalized.customerName,
+                "valveSerialNo" to normalized.valveSerialNo,
+                "qapStage" to normalized.qapStage,
+                "releaseNoteNo" to normalized.releaseNoteNo,
+                "drawingRev" to normalized.drawingRev,
+                "docCategory" to normalized.docCategory,
+                "effectiveDate" to normalized.effectiveDate,
+                "ownerName" to normalized.ownerName,
+                "photoProofDataUrl" to normalized.photoProofDataUrl,
+                "status" to normalized.status,
+                "remark" to normalized.remark
+            )
+            repository.saveDocument("qa_compliance_records", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved ${normalized.recordType.replace('_', ' ')}: ${normalized.docNo}")
+                        repository.recordAuditLog("QA Compliance", if (normalized.id.isBlank()) "CREATE" else "UPDATE", normalized.docNo, normalized.title)
+                    },
+                    onFailure = { showMessage("QA save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun deleteQaComplianceRecord(rec: QaComplianceRecord) {
+        if (rec.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteDocument("qa_compliance_records", rec.id).fold(
+                onSuccess = { showMessage("Deleted ${rec.docNo}") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun saveCrmServiceRecord(rec: CrmServiceRecord) {
+        viewModelScope.launch {
+            val pref = if (rec.recordType == "WARRANTY_SERVICE") "WRN" else "CRM"
+            val normalized = rec.copy(
+                docNo = rec.docNo.ifBlank { "$pref/${selectedFinancialYear.value}/${(crmServiceRecords.value.size + 1).toString().padStart(3, '0')}" },
+                lastContactDate = rec.lastContactDate.ifBlank { Phase4Engines.todayStr() }
+            )
+            val updates = mapOf(
+                "recordType" to normalized.recordType,
+                "docNo" to normalized.docNo,
+                "customerName" to normalized.customerName,
+                "contactPerson" to normalized.contactPerson,
+                "phone" to normalized.phone,
+                "quotationNo" to normalized.quotationNo,
+                "soNo" to normalized.soNo,
+                "valveSerialNo" to normalized.valveSerialNo,
+                "productName" to normalized.productName,
+                "stage" to normalized.stage,
+                "expectedValue" to normalized.expectedValue,
+                "followUpDate" to normalized.followUpDate,
+                "lastContactDate" to normalized.lastContactDate,
+                "lostReason" to normalized.lostReason,
+                "warrantyStartDate" to normalized.warrantyStartDate,
+                "warrantyEndDate" to normalized.warrantyEndDate,
+                "serviceType" to normalized.serviceType,
+                "assignedTo" to normalized.assignedTo,
+                "serviceCost" to normalized.serviceCost,
+                "status" to normalized.status,
+                "remark" to normalized.remark
+            )
+            repository.saveDocument("crm_and_service_records", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved ${normalized.docNo} (${normalized.customerName})")
+                        repository.recordAuditLog("Sales CRM & Service", if (normalized.id.isBlank()) "CREATE" else "UPDATE", normalized.docNo, "${normalized.customerName} — ${normalized.stage}")
+                    },
+                    onFailure = { showMessage("CRM save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun deleteCrmServiceRecord(rec: CrmServiceRecord) {
+        if (rec.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteDocument("crm_and_service_records", rec.id).fold(
+                onSuccess = { showMessage("Deleted ${rec.docNo}") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun saveBankingComplianceRecord(rec: BankingComplianceRecord) {
+        viewModelScope.launch {
+            val pref = when (rec.recordType) {
+                "TDS_ENTRY" -> "TDS"
+                "BANK_RECON" -> "BRS"
+                else -> "PDC"
+            }
+            val computedAmount = if (rec.recordType == "TDS_ENTRY" && rec.amount == 0.0 && rec.taxableBase > 0.0 && rec.ratePercent > 0.0) {
+                (rec.taxableBase * rec.ratePercent) / 100.0
+            } else rec.amount
+            val normalized = rec.copy(
+                docNo = rec.docNo.ifBlank { "$pref/${selectedFinancialYear.value}/${(bankingComplianceRecords.value.size + 1).toString().padStart(3, '0')}" },
+                entryDate = rec.entryDate.ifBlank { Phase4Engines.todayStr() },
+                amount = computedAmount
+            )
+            val updates = mapOf(
+                "recordType" to normalized.recordType,
+                "docNo" to normalized.docNo,
+                "entryDate" to normalized.entryDate,
+                "chequeDate" to normalized.chequeDate,
+                "chequeNo" to normalized.chequeNo,
+                "bankName" to normalized.bankName,
+                "partyName" to normalized.partyName,
+                "partyPan" to normalized.partyPan,
+                "voucherRefNo" to normalized.voucherRefNo,
+                "direction" to normalized.direction,
+                "tdsSection" to normalized.tdsSection,
+                "taxableBase" to normalized.taxableBase,
+                "ratePercent" to normalized.ratePercent,
+                "amount" to normalized.amount,
+                "challanNo" to normalized.challanNo,
+                "clearedDate" to normalized.clearedDate,
+                "status" to normalized.status,
+                "remark" to normalized.remark
+            )
+            repository.saveDocument("banking_compliance_records", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved ${normalized.docNo} (${normalized.partyName})")
+                        repository.recordAuditLog("Banking & TDS", if (normalized.id.isBlank()) "CREATE" else "UPDATE", normalized.docNo, "${normalized.recordType} INR ${Phase4Engines.fmtInr(normalized.amount)}")
+                    },
+                    onFailure = { showMessage("Banking record save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun deleteBankingComplianceRecord(rec: BankingComplianceRecord) {
+        if (rec.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteDocument("banking_compliance_records", rec.id).fold(
+                onSuccess = { showMessage("Deleted ${rec.docNo}") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun exportWorkspaceBackupJson(onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            showMessage("Preparing full GVPL workspace JSON snapshot...")
+            repository.exportFullWorkspaceSnapshotJson().fold(
+                onSuccess = { json ->
+                    repository.recordAuditLog("Workspace Backup", "EXPORT", "FULL_BACKUP", "Exported full GVPL workspace JSON snapshot")
+                    onReady(json)
+                },
+                onFailure = { showMessage("Backup export failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun restoreWorkspaceBackupJson(jsonText: String) {
+        if (!_session.value.isAdmin) {
+            showMessage("Only GVPL Admin can restore a full workspace JSON backup.")
+            return
+        }
+        viewModelScope.launch {
+            repository.restoreFullWorkspaceSnapshotJson(jsonText).fold(
+                onSuccess = { count ->
+                    showMessage("Restored $count document(s) from GVPL JSON backup successfully.")
+                    repository.recordAuditLog("Workspace Backup", "RESTORE", "FULL_RESTORE", "Restored $count documents from backup JSON")
+                },
+                onFailure = { showMessage("Backup restore failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun executeFyCarryForward(nextFy: String) {
+        if (!_session.value.isAdmin) {
+            showMessage("Only GVPL Admin can execute Financial Year Closing & Rollover.")
+            return
+        }
+        viewModelScope.launch {
+            val prevFy = selectedFinancialYear.value
+            val preview = Phase4Engines.computeFyRolloverPreview(
+                currentFy = prevFy,
+                items = items.value,
+                vouchers = allFinanceVouchers.value,
+                prcs = allPrcs.value,
+                salesDocs = allSalesDocs.value
+            )
+            repository.updateFinancialYear(nextFy).fold(
+                onSuccess = {
+                    _selectedFinancialYear.value = nextFy
+                    fyUserSelected = true
+                    showMessage("Financial Year rolled over from $prevFy to $nextFy! Closing stock & open balances carried forward.")
+                    repository.recordAuditLog(
+                        "FY Closing",
+                        "SETTINGS",
+                        "FY $prevFy -> $nextFy",
+                        "Rolled over ${preview.stockItemCount} stocked items (INR ${Phase4Engines.fmtInr(preview.totalClosingStockValue)}), Receivables INR ${Phase4Engines.fmtInr(preview.totalReceivableCarryForward)}, Payables INR ${Phase4Engines.fmtInr(preview.totalPayableCarryForward)}"
+                    )
+                },
+                onFailure = { showMessage("FY rollover failed: ${it.localizedMessage}") }
+            )
+        }
+    }
 }
+
+
+
 

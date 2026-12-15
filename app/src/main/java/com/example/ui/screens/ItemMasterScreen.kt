@@ -85,6 +85,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
     val salesDocs by viewModel.salesDocs.collectAsStateWithLifecycle()
     val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
+    val bomDefinitions by viewModel.bomDefinitions.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
@@ -108,12 +109,12 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
     val canModifyItem = remember(session) { viewModel.canCurrentUserModify("Item Master") }
     val canDeleteItem = remember(session) { viewModel.canCurrentUserDelete("Item Master") }
 
-    val sectionOptions = remember(itemsList, configMasters) {
+    val sectionOptions = remember(itemsList, configMasters, bomDefinitions) {
         ItemMasterSection.entries.map { sec ->
-            val count = if (sec.isConfigMaster) {
-                configMasters.count { it.masterType == sec.key }
-            } else {
-                itemsList.count { it.itemType == sec.key }
+            val count = when {
+                sec == ItemMasterSection.VALVE_BOM -> bomDefinitions.size
+                sec.isConfigMaster -> configMasters.count { it.masterType == sec.key }
+                else -> itemsList.count { it.itemType == sec.key }
             }
             sec.key to "${sec.label} ($count)"
         }
@@ -212,35 +213,46 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
             }
         }
 
-        item {
-            SectionToolbar(
-                title = activeSection.label,
-                subtitle = activeSection.subtitle,
-                searchQuery = searchQuery,
-                onSearchChange = { searchQuery = it },
-                addButtonLabel = if (canWriteItem) activeSection.addLabel else null,
-                onAddClick = if (canWriteItem) ({ showAddDialog = true }) else null,
-                extraActionLabel = if (supportsDefaults && canWriteItem) {
-                    if (isSeeding) "Loading..." else "Load GVPL Defaults"
-                } else null,
-                extraActionIcon = if (supportsDefaults && canWriteItem) GvplIcons.DownloadCloud else null,
-                onExtraAction = if (supportsDefaults && canWriteItem && !isSeeding) {
-                    { viewModel.seedItemMasterDefaults() }
-                } else null,
-                onExportCsv = {
-                    val res = exportActiveItemSectionCsv(
-                        context = context,
-                        section = activeSection,
-                        items = filteredItems,
-                        configs = filteredConfigs
-                    )
-                    viewModel.showMessage(res.getOrElse { "Export failed" })
-                },
-                testTagPrefix = "item_${activeSection.key.lowercase()}"
-            )
+        if (activeSection != ItemMasterSection.VALVE_BOM) {
+            item {
+                SectionToolbar(
+                    title = activeSection.label,
+                    subtitle = activeSection.subtitle,
+                    searchQuery = searchQuery,
+                    onSearchChange = { searchQuery = it },
+                    addButtonLabel = if (canWriteItem) activeSection.addLabel else null,
+                    onAddClick = if (canWriteItem) ({ showAddDialog = true }) else null,
+                    extraActionLabel = if (supportsDefaults && canWriteItem) {
+                        if (isSeeding) "Loading..." else "Load GVPL Defaults"
+                    } else null,
+                    extraActionIcon = if (supportsDefaults && canWriteItem) GvplIcons.DownloadCloud else null,
+                    onExtraAction = if (supportsDefaults && canWriteItem && !isSeeding) {
+                        { viewModel.seedItemMasterDefaults() }
+                    } else null,
+                    onExportCsv = {
+                        val res = exportActiveItemSectionCsv(
+                            context = context,
+                            section = activeSection,
+                            items = filteredItems,
+                            configs = filteredConfigs
+                        )
+                        viewModel.showMessage(res.getOrElse { "Export failed" })
+                    },
+                    testTagPrefix = "item_${activeSection.key.lowercase()}"
+                )
+            }
         }
 
-        if (activeSection.isConfigMaster) {
+        if (activeSection == ItemMasterSection.VALVE_BOM) {
+            item {
+                ValveBomSectionContent(
+                    viewModel = viewModel,
+                    searchQuery = searchQuery,
+                    canWrite = canWriteItem,
+                    canDelete = canDeleteItem
+                )
+            }
+        } else if (activeSection.isConfigMaster) {
             if (filteredConfigs.isEmpty()) {
                 item {
                     EmptyStateCard(

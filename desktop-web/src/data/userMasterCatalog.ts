@@ -405,6 +405,7 @@ const DESTINATION_MODULE_PREFIX: Partial<Record<ErpDestination, { prefix: string
   QUALITY_NDT: { prefix: 'gen:quality:', legacyKey: 'Quality & NDT' },
   MAINTENANCE: { prefix: 'gen:maintenance:', legacyKey: 'Maintenance' },
   SALES: { prefix: 'gen:sales:', legacyKey: 'Packing & Dispatch' },
+  ACCOUNTS_BILLING: { prefix: 'gen:account_master:', legacyKey: 'Account Master' },
   NPD: { prefix: 'gen:npd:', legacyKey: 'NPD' },
   PACKING_DISPATCH: { prefix: 'gen:sales:', legacyKey: 'Packing & Dispatch' },
   REPORTS: { prefix: 'rpt:' },
@@ -513,10 +514,20 @@ export function collectionToModuleKey(collectionName: string): string {
     case 'machine_downtime':
       return 'Maintenance';
     case 'qc_records':
+    case 'valve_serials':
       return 'Quality & NDT';
     case 'sales_docs':
     case 'dispatches':
       return 'Packing & Dispatch';
+    case 'finance_vouchers':
+    case 'factory_expenses':
+      return 'Account Master';
+    case 'bom_definitions':
+      return 'Item Master';
+    case 'capa_records':
+      return 'Quality & NDT';
+    case 'vendor_rates':
+      return 'Purchase';
     default:
       return 'Configuration';
   }

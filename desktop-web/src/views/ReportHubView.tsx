@@ -28,6 +28,7 @@ import {
 } from '../lib/reportEngine';
 import { openOfficialReportPrint } from '../lib/reportPrintTemplates';
 import { exportToCsv } from '../lib/csv';
+import { computePrcJobCosting } from '../lib/enterpriseEngines';
 import { DataGrid, KpiCard, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 
@@ -75,6 +76,7 @@ export const ReportHubView: React.FC = () => {
     [accessibleModules]
   );
 
+  const [hubMode, setHubMode] = useState<'REGISTERS' | 'COSTING'>('REGISTERS');
   const [selectedReportKey, setSelectedReportKey] = useState<string>(
     allAccessibleReports[0]?.key || 'rpt:purchase:enquiry_register'
   );
@@ -88,6 +90,15 @@ export const ReportHubView: React.FC = () => {
   });
   const [hubSearch, setHubSearch] = useState('');
   const [filters, setFilters] = useState<ReportFilterState>(DEFAULT_REPORT_FILTERS);
+
+  const prcCostRows = useMemo(
+    () =>
+      computePrcJobCosting(prcOrders, items, storeTxns, outsourceChallans, processLogs, salesDocs).filter((r) => {
+        const q = hubSearch.trim().toLowerCase();
+        return !q || `${r.prcNo} ${r.productName} ${r.customerName}`.toLowerCase().includes(q);
+      }),
+    [prcOrders, items, storeTxns, outsourceChallans, processLogs, salesDocs, hubSearch]
+  );
 
   useEffect(() => {
     if (permissionTargetKey && permissionTargetKey.startsWith('rpt:')) {
@@ -286,10 +297,156 @@ export const ReportHubView: React.FC = () => {
     );
   }
 
+  const totalRev = prcCostRows.reduce((s, r) => s + r.sellingRevenue, 0);
+  const totalActualCost = prcCostRows.reduce((s, r) => s + r.actualTotalCost, 0);
+  const totalNetProfit = totalRev - totalActualCost;
+  const avgMarginPct = totalRev > 0 ? (totalNetProfit / totalRev) * 100 : 0;
+
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-[290px_minmax(0,1fr)] gap-4 items-start">
-      {/* Left 6-Module Report Hub Accordion */}
-      <aside className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-hidden xl:sticky xl:top-4">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-1 gap-1">
+          <button
+            type="button"
+            onClick={() => setHubMode('REGISTERS')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
+              hubMode === 'REGISTERS' ? 'bg-[var(--gvpl-accent)] text-white' : 'text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]'
+            }`}
+          >
+            Standard Registers ({allAccessibleReports.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setHubMode('COSTING')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
+              hubMode === 'COSTING' ? 'bg-[var(--gvpl-accent)] text-white' : 'text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]'
+            }`}
+          >
+            PRC Job Costing &amp; Profit Margin ({prcCostRows.length})
+          </button>
+        </div>
+      </div>
+
+      {hubMode === 'COSTING' ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5">
+              <div className="text-[11px] font-semibold uppercase text-[var(--gvpl-text-meta)]">Total PRC Revenue</div>
+              <div className="mt-1 text-lg font-mono font-bold text-[var(--gvpl-accent)]">INR {totalRev.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</div>
+            </div>
+            <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5">
+              <div className="text-[11px] font-semibold uppercase text-[var(--gvpl-text-meta)]">Total Actual Mfg Cost</div>
+              <div className="mt-1 text-lg font-mono font-bold text-amber-600">INR {totalActualCost.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</div>
+            </div>
+            <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5">
+              <div className="text-[11px] font-semibold uppercase text-[var(--gvpl-text-meta)]">Net Profit / (Loss)</div>
+              <div className={`mt-1 text-lg font-mono font-bold ${totalNetProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                INR {totalNetProfit.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5">
+              <div className="text-[11px] font-semibold uppercase text-[var(--gvpl-text-meta)]">Weighted Avg Margin</div>
+              <div className={`mt-1 text-lg font-mono font-bold ${avgMarginPct >= 15 ? 'text-emerald-600' : avgMarginPct >= 0 ? 'text-amber-600' : 'text-rose-600'}`}>
+                {avgMarginPct.toFixed(1)}%
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[var(--gvpl-text-meta)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                value={hubSearch}
+                onChange={(e) => setHubSearch(e.target.value)}
+                placeholder="Filter by PRC No, Valve, Customer..."
+                className="pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] w-72"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                exportToCsv(
+                  'GVPL_PRC_Job_Costing_Margin',
+                  ['PRC No', 'Product', 'Customer', 'Qty', 'RM BOM Cost', 'Outsource VC', 'Machining/Labour', 'Rejection Cost', 'Bhukki Recovery', 'Actual Total Cost', 'Actual Unit Cost', 'Selling Revenue', 'Net Profit', 'Margin %'],
+                  prcCostRows.map((r) => [
+                    r.prcNo,
+                    r.productName,
+                    r.customerName,
+                    r.qty.toFixed(2),
+                    r.rawMaterialCost.toFixed(2),
+                    r.outsourceCost.toFixed(2),
+                    r.machiningLabourCost.toFixed(2),
+                    r.rejectionCost.toFixed(2),
+                    r.scrapRecovery.toFixed(2),
+                    r.actualTotalCost.toFixed(2),
+                    r.actualUnitCost.toFixed(2),
+                    r.sellingRevenue.toFixed(2),
+                    r.netProfit.toFixed(2),
+                    r.marginPercent.toFixed(2),
+                  ])
+                )
+              }
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--gvpl-accent)] text-white"
+            >
+              Export Job Costing CSV
+            </button>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2.5 text-left">PRC No</th>
+                  <th className="px-3 py-2.5 text-left">Product / Customer</th>
+                  <th className="px-3 py-2.5 text-right">Qty / Rej</th>
+                  <th className="px-3 py-2.5 text-right">RM BOM</th>
+                  <th className="px-3 py-2.5 text-right">Outsource</th>
+                  <th className="px-3 py-2.5 text-right">Machining</th>
+                  <th className="px-3 py-2.5 text-right">Rej / -Scrap</th>
+                  <th className="px-3 py-2.5 text-right">Actual Cost (Unit)</th>
+                  <th className="px-3 py-2.5 text-right">Revenue</th>
+                  <th className="px-3 py-2.5 text-right">Net Profit</th>
+                  <th className="px-3 py-2.5 text-right">Margin %</th>
+                </tr>
+              </thead>
+              <tbody>
+                {prcCostRows.map((r) => (
+                  <tr key={r.prcNo} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                    <td className="px-3 py-2 font-mono font-bold text-[var(--gvpl-accent)]">{r.prcNo}</td>
+                    <td className="px-3 py-2">
+                      <div className="font-semibold text-[var(--gvpl-text)]">{r.productName}</div>
+                      <div className="text-[11px] text-[var(--gvpl-text-meta)]">{r.customerName}</div>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono">{r.qty} / {r.rejectedQty}</td>
+                    <td className="px-3 py-2 text-right font-mono">{r.rawMaterialCost.toFixed(0)}</td>
+                    <td className="px-3 py-2 text-right font-mono">{r.outsourceCost.toFixed(0)}</td>
+                    <td className="px-3 py-2 text-right font-mono">{r.machiningLabourCost.toFixed(0)}</td>
+                    <td className="px-3 py-2 text-right font-mono">{r.rejectionCost.toFixed(0)} / -{r.scrapRecovery.toFixed(0)}</td>
+                    <td className="px-3 py-2 text-right font-mono font-semibold">
+                      {r.actualTotalCost.toFixed(0)} <span className="text-[10px] text-[var(--gvpl-text-meta)]">({r.actualUnitCost.toFixed(0)}/pc)</span>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono">{r.sellingRevenue.toFixed(0)}</td>
+                    <td className={`px-3 py-2 text-right font-mono font-bold ${r.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      {r.netProfit.toFixed(0)}
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <StatusBadge label={`${r.marginPercent.toFixed(1)}%`} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {prcCostRows.length === 0 && (
+              <div className="p-8 text-center text-xs text-[var(--gvpl-text-sec)]">
+                No PRCs found. Create PRCs in Production to analyze actual job costing and profit margins.
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 xl:grid-cols-[290px_minmax(0,1fr)] gap-4 items-start">
+          {/* Left 6-Module Report Hub Accordion */}
+          <aside className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-hidden xl:sticky xl:top-4">
         <div className="p-3.5 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -600,6 +757,8 @@ export const ReportHubView: React.FC = () => {
           emptyHint="Try clearing Date Range or Item/Party filters."
         />
       </section>
+    </div>
+      )}
     </div>
   );
 };

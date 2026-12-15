@@ -21,6 +21,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,11 +39,13 @@ import com.example.data.ChallanBatchRow
 import com.example.data.ComponentAvailabilityRow
 import com.example.data.ConfigMasterRecord
 import com.example.data.DispatchRecord
+import com.example.data.FinanceVoucherRecord
 import com.example.data.GvplSalesCatalog
 import com.example.data.ItemRecord
 import com.example.data.MachineDowntimeRecord
 import com.example.data.PackingBatchRow
 import com.example.data.PartyRecord
+import com.example.data.Phase4Engines
 import com.example.data.PrcRecord
 import com.example.data.PurchaseDocRecord
 import com.example.data.SalesDocRecord
@@ -263,6 +266,8 @@ fun SalesDocumentFormDialog(
     allParties: List<PartyRecord>,
     allPurchaseDocs: List<PurchaseDocRecord> = emptyList(),
     downtimeRecords: List<MachineDowntimeRecord> = emptyList(),
+    allFinanceVouchers: List<FinanceVoucherRecord> = emptyList(),
+    isAdmin: Boolean = false,
     fyShort: String,
     onSaveConfig: (ConfigMasterRecord) -> Unit,
     onSaveItem: (ItemRecord) -> Unit,
@@ -329,6 +334,7 @@ fun SalesDocumentFormDialog(
     var showTermsDialog by remember { mutableStateOf(false) }
     var showQuoteImportPicker by remember { mutableStateOf(false) }
     var quickAddTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    var creditOverrideApproved by remember { mutableStateOf(false) }
 
     val currentOrderMeta = remember(orderMode, specialReqs, customSpecNote, clientSuppliedItems) {
         SalesOrderEngineeringMeta(
@@ -377,6 +383,16 @@ fun SalesDocumentFormDialog(
         )
     }
 
+    val creditStatus = remember(customerName, allParties, allFinanceVouchers, taxSummary.netAmount, docType) {
+        if (docType != "SALES_ORDER" || customerName.isBlank()) null
+        else Phase4Engines.evaluatePartyCreditStatus(
+            partyName = customerName,
+            parties = allParties,
+            vouchers = allFinanceVouchers,
+            newOrderAmount = taxSummary.netAmount
+        )
+    }
+
     val title = when (docType) {
         "QUOTATION" -> if (initial == null) "Add Sales Quotation" else "Edit Sales Quotation (${initial.docNo})"
         "SALES_ORDER" -> if (initial == null) "Add Sales Order" else "Edit Sales Order (${initial.docNo})"
@@ -396,6 +412,19 @@ fun SalesDocumentFormDialog(
                 estMinDate = feasibility.minDeliveryDate,
                 estMaxDate = feasibility.maxDeliveryDate
             )
+            val breached = creditStatus?.isBreached == true
+            val creditTag = when {
+                !breached -> ""
+                isAdmin && creditOverrideApproved -> "[ADMIN CREDIT OVERRIDE]"
+                isAdmin -> "[ADMIN CREDIT WARNING ACKNOWLEDGED]"
+                else -> "[CREDIT HOLD — PENDING ADMIN APPROVAL]"
+            }
+            val finalRemark = listOf(remark.trim(), creditTag).filter { it.isNotBlank() }.joinToString(" | ")
+            val finalStatus = if (breached && !(isAdmin && creditOverrideApproved)) {
+                "PENDING"
+            } else {
+                initial?.status?.ifBlank { "PENDING" } ?: "PENDING"
+            }
             val record = (initial ?: SalesDocRecord()).copy(
                 docType = docType,
                 docNo = docNo.trim(),
@@ -411,7 +440,7 @@ fun SalesDocumentFormDialog(
                 sourceDocId = sourceDocId,
                 sourceDocNo = sourceDocNo,
                 feasibleStatus = feasibleStatus,
-                status = initial?.status?.ifBlank { "PENDING" } ?: "PENDING",
+                status = finalStatus,
                 itemsJson = GvplSalesCatalog.serializeSalesLines(lines),
                 subTotal = taxSummary.subTotal,
                 freightAmount = taxSummary.freightAmount,
@@ -422,7 +451,7 @@ fun SalesDocumentFormDialog(
                 roundOffAmount = taxSummary.roundOffAmount,
                 netAmount = taxSummary.netAmount,
                 termsAndConditions = SalesFeasibilityEngine.serializeTermsWithMeta(terms, metaWithLead),
-                remark = remark.trim()
+                remark = finalRemark
             )
             val markCompletedId = if (initial == null && sourceDocId.isNotBlank()) sourceDocId else null
             onSave(record, markCompletedId)
@@ -475,6 +504,16 @@ fun SalesDocumentFormDialog(
             } else {
                 ErpDropdownField("Feasible Status", feasibleStatus, GvplSalesCatalog.FEASIBILITY_OPTIONS, { feasibleStatus = it }, modifier = Modifier.weight(1.25f))
             }
+        }
+
+        if (creditStatus != null && (creditStatus.isBreached || creditStatus.currentOutstanding > 0.0)) {
+            CreditLimitWarningBanner(
+                status = creditStatus,
+                isAdmin = isAdmin,
+                overrideApproved = creditOverrideApproved,
+                onToggleOverride = { creditOverrideApproved = it },
+                testTag = "so_credit_override_switch"
+            )
         }
 
         if (docType == "SALES_ORDER") {
@@ -1113,6 +1152,8 @@ fun DeliveryChallanFormDialog(
     allConfigs: List<ConfigMasterRecord>,
     allParties: List<PartyRecord>,
     qcRecords: List<com.example.data.QcRecord> = emptyList(),
+    allFinanceVouchers: List<FinanceVoucherRecord> = emptyList(),
+    isAdmin: Boolean = false,
     fyShort: String,
     onSaveConfig: (ConfigMasterRecord) -> Unit,
     onSaveItem: (ItemRecord) -> Unit,
@@ -1145,6 +1186,18 @@ fun DeliveryChallanFormDialog(
     var showLineEditor by remember { mutableStateOf(false) }
     var showSoImportPicker by remember { mutableStateOf(false) }
     var quickAddTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    var creditOverrideApproved by remember { mutableStateOf(false) }
+
+    val challanOrderEst = remember(lines) { lines.sumOf { it.qty * it.price } }
+    val creditStatus = remember(customerName, allParties, allFinanceVouchers, challanOrderEst) {
+        if (customerName.isBlank()) null
+        else Phase4Engines.evaluatePartyCreditStatus(
+            partyName = customerName,
+            parties = allParties,
+            vouchers = allFinanceVouchers,
+            newOrderAmount = challanOrderEst
+        )
+    }
 
     val customerOptions = remember(customers) {
         customers.map {
@@ -1171,6 +1224,19 @@ fun DeliveryChallanFormDialog(
         confirmEnabled = customerName.isNotBlank() && lines.isNotEmpty(),
         onConfirm = {
             val totalQty = lines.sumOf { it.qty }
+            val breached = creditStatus?.isBreached == true
+            val creditTag = when {
+                !breached -> ""
+                isAdmin && creditOverrideApproved -> "[ADMIN CREDIT OVERRIDE]"
+                isAdmin -> "[ADMIN CREDIT WARNING ACKNOWLEDGED]"
+                else -> "[CREDIT HOLD — PENDING ADMIN APPROVAL]"
+            }
+            val finalRemark = listOf(remark.trim(), creditTag).filter { it.isNotBlank() }.joinToString(" | ")
+            val finalStatus = if (breached && !(isAdmin && creditOverrideApproved)) {
+                "READY"
+            } else {
+                initial?.status?.ifBlank { "DISPATCHED" } ?: "DISPATCHED"
+            }
             onSave(
                 (initial ?: DispatchRecord()).copy(
                     recordType = "DELIVERY_CHALLAN",
@@ -1189,8 +1255,8 @@ fun DeliveryChallanFormDialog(
                     totalQty = totalQty,
                     itemsJson = GvplSalesCatalog.serializeSalesLines(lines),
                     batchDetailsJson = GvplSalesCatalog.serializeChallanBatches(batchRows),
-                    status = initial?.status?.ifBlank { "DISPATCHED" } ?: "DISPATCHED",
-                    remark = remark.trim()
+                    status = finalStatus,
+                    remark = finalRemark
                 )
             )
             onDismiss()
@@ -1229,6 +1295,15 @@ fun DeliveryChallanFormDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(customerGstin, { customerGstin = it }, "GST No.", modifier = Modifier.weight(1.1f))
             ErpTextField(soNo, { soNo = it }, "SO Ref.", modifier = Modifier.weight(0.9f))
+        }
+        if (creditStatus != null && (creditStatus.isBreached || creditStatus.currentOutstanding > 0.0)) {
+            CreditLimitWarningBanner(
+                status = creditStatus,
+                isAdmin = isAdmin,
+                overrideApproved = creditOverrideApproved,
+                onToggleOverride = { creditOverrideApproved = it },
+                testTag = "dc_credit_override_switch"
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(poNo, { poNo = it }, "PO No.", modifier = Modifier.weight(1.1f))
@@ -1441,3 +1516,81 @@ fun DeliveryChallanFormDialog(
         )
     }
 }
+
+@Composable
+private fun CreditLimitWarningBanner(
+    status: Phase4Engines.PartyCreditStatus,
+    isAdmin: Boolean,
+    overrideApproved: Boolean,
+    onToggleOverride: (Boolean) -> Unit,
+    testTag: String
+) {
+    val t = LocalGvplTheme.current
+    val bg = if (status.isBreached) t.dangerBg else t.warningBg
+    val ink = if (status.isBreached) t.dangerInk else t.warningInk
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+        border = BorderStroke(1.dp, ink.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (status.isBreached) "Credit Limit / 90+ Days Overdue Alert" else "Customer Receivable Exposure",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = ink
+                )
+                Text(
+                    text = "O/S: INR ${Phase4Engines.fmtInr(status.currentOutstanding)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = ink
+                )
+            }
+            Text(
+                text = "Credit Limit: INR ${Phase4Engines.fmtInr(status.creditLimitInr)} | Credit Days: ${status.creditDays}d",
+                style = MaterialTheme.typography.labelSmall,
+                color = t.textPrimary
+            )
+            if (status.warningReason.isNotBlank()) {
+                Text(
+                    text = status.warningReason,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = ink
+                )
+            }
+            if (status.isBreached) {
+                if (isAdmin) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Admin Override: Allow despite credit/overdue alert",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = t.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = overrideApproved,
+                            onCheckedChange = onToggleOverride,
+                            modifier = Modifier.testTag(testTag)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Credit Hold Notice: Saves as PENDING / READY awaiting GVPL Admin override approval.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ink
+                    )
+                }
+            }
+        }
+    }
+}
+

@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.EnterpriseEngines
 import com.example.data.ErpDestination
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.ItemRecord
@@ -43,6 +44,9 @@ import com.example.data.PurchaseDocRecord
 import com.example.data.StoreCatalog
 import com.example.data.StoreTxnRecord
 import com.example.services.PrintAndExportService
+import com.example.services.ShareAndLabelService
+import com.example.services.ThermalLabelPayload
+import com.example.services.ThermalLabelSize
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
@@ -52,6 +56,7 @@ import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.ThermalLabelQuickDialog
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.GvplRoyalBlue
@@ -76,6 +81,7 @@ fun StoreModuleScreen(
     val allPurchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
     val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
+    val dispatches by viewModel.dispatches.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
@@ -85,12 +91,14 @@ fun StoreModuleScreen(
     val canDeleteStore = remember(session) { viewModel.canCurrentUserDelete("Store") }
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    val gateAndAuditRecords by viewModel.gateAndAuditRecords.collectAsStateWithLifecycle()
 
     var section by remember { mutableStateOf("STOCK_REGISTER") }
     var search by remember { mutableStateOf("") }
     var grnSubTab by remember { mutableStateOf("COMPLETED") }
     var rmSubTab by remember { mutableStateOf("ISSUED") }
     var inspSubTab by remember { mutableStateOf("PENDING") }
+    var phase4AddTrigger by remember { mutableStateOf(0) }
 
     LaunchedEffect(pendingSubSection) {
         val sub = pendingSubSection ?: return@LaunchedEffect
@@ -128,6 +136,13 @@ fun StoreModuleScreen(
     var showPrDialog by remember { mutableStateOf(false) }
     var verifyItem by remember { mutableStateOf<ItemRecord?>(null) }
     var simpleEntryType by remember { mutableStateOf<String?>(null) }
+    var thermalLabels by remember { mutableStateOf<List<ThermalLabelPayload>?>(null) }
+
+    val clientForgingRows = remember(txns, prcs, dispatches, search) {
+        EnterpriseEngines.computeClientForgingLedger(txns, prcs, dispatches).filter {
+            search.isBlank() || it.customerName.contains(search, true) || it.itemName.contains(search, true) || it.latestHeatNo.contains(search, true)
+        }
+    }
 
     val locations = remember(txns) { txns.filter { it.txnType == "STORE_LOCATION" } }
     val grns = remember(txns) { txns.filter { it.txnType == "GRN" } }
@@ -201,6 +216,9 @@ fun StoreModuleScreen(
                     "MANUAL_REJECTION" -> "Add Rejection"
                     "OPENING_STOCK" -> "Add Opening"
                     "OUT_CHALLAN" -> "Out Challan"
+                    "GATE_CONTROL" -> "Gate / RGP"
+                    "PHYSICAL_AUDIT" -> "New Audit"
+                    "SCRAP_REGISTER" -> "Log Scrap"
                     else -> "Add GRN"
                 } else null,
                 onAddClick = if (canWriteStore) { {
@@ -211,6 +229,7 @@ fun StoreModuleScreen(
                         "TOOL_ISSUE" -> { issueForPrc = null; showIssueMode = "TOOL_ISSUE" }
                         "PURCHASE_REQUEST" -> showPrDialog = true
                         "MANUAL_REJECTION", "OPENING_STOCK", "OUT_CHALLAN" -> simpleEntryType = section
+                        "GATE_CONTROL", "PHYSICAL_AUDIT", "SCRAP_REGISTER" -> phase4AddTrigger++
                         else -> { editingGrn = null; grnFromPo = null; showGrnDialog = true }
                     }
                 } } else null,
@@ -260,6 +279,19 @@ fun StoreModuleScreen(
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (loc.finalStore) StatusBadge("Final Store", BadgeTone.SUCCESS)
+                                    IconButton(onClick = {
+                                        thermalLabels = listOf(
+                                            ThermalLabelPayload(
+                                                title = loc.itemName,
+                                                code = loc.rack.ifBlank { loc.docNo },
+                                                subtitle = loc.location,
+                                                qtyOrSpec = if (loc.finalStore) "FINAL STORE BIN" else "RACK BIN TAG",
+                                                footerNote = "GVPL STORE RACK LABEL"
+                                            )
+                                        )
+                                    }) {
+                                        Icon(GvplIcons.QrScan, contentDescription = "Print Rack Thermal Label", tint = ForestGreen, modifier = Modifier.size(18.dp))
+                                    }
                                     if (canModifyStore) {
                                         IconButton(onClick = { editingLoc = loc; showLocDialog = true }) {
                                             Icon(GvplIcons.EditPen, contentDescription = "Edit location", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
@@ -372,12 +404,22 @@ fun StoreModuleScreen(
                                 }
                                 Button(
                                     onClick = {
-                                        PrintAndExportService.printHtmlDocument(context, "IIR_TAG_${g.docNo}", PrintAndExportService.buildOfficialIirQrTagHtml(company, g))
+                                        thermalLabels = listOf(
+                                            ThermalLabelPayload(
+                                                title = g.itemName,
+                                                code = g.docNo,
+                                                subtitle = g.partyName,
+                                                heatOrBatch = g.heatBatchNo.ifBlank { "BATCH-NA" },
+                                                qtyOrSpec = "${ErpFormatters.qty(g.qty)} ${g.uom} | Rack: ${g.rack.ifBlank { g.location }}",
+                                                dateText = g.txnDate,
+                                                footerNote = "GVPL GRN HEAT TAG (${g.status})"
+                                            )
+                                        )
                                     },
                                     modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("print_qr_tag_${g.docNo}"),
                                     colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
                                 ) {
-                                    Icon(GvplIcons.QrScan, contentDescription = "Print QC QR Tag", modifier = Modifier.size(16.dp))
+                                    Icon(GvplIcons.QrScan, contentDescription = "Print Thermal QR Tag", modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.size(4.dp))
                                     Text("QC QR Tag", style = MaterialTheme.typography.labelMedium)
                                 }
@@ -488,6 +530,85 @@ fun StoreModuleScreen(
                         onAction = {
                             PrintAndExportService.printHtmlDocument(context, "OUT_CHALLAN_${ch.docNo}", PrintAndExportService.buildStoreOutChallanHtml(company, ch))
                         }
+                    )
+                }
+            }
+
+            "CLIENT_FORGING" -> {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        MetricPill("Clients", "${clientForgingRows.map { it.customerName }.distinct().size}", GvplRoyalBlue, Modifier.weight(1f))
+                        MetricPill("Received", ErpFormatters.qty(clientForgingRows.sumOf { it.receivedQty }), ForestGreen, Modifier.weight(1f))
+                        MetricPill("In WIP", ErpFormatters.qty(clientForgingRows.sumOf { it.wipIssuedQty }), WarmAmber, Modifier.weight(1f))
+                        MetricPill("Balance", ErpFormatters.qty(clientForgingRows.sumOf { it.netBalanceQty }), t.accentPrimary, Modifier.weight(1f))
+                    }
+                }
+                item {
+                    OutlinedButton(
+                        onClick = {
+                            val csv = buildString {
+                                appendLine("Customer,Item Name,UOM,Latest Heat No,Received Qty,In WIP Qty,Dispatched Qty,Rejected Qty,Net Balance Qty")
+                                clientForgingRows.forEach { r ->
+                                    appendLine("\"${r.customerName}\",\"${r.itemName}\",${r.uom},\"${r.latestHeatNo}\",${r.receivedQty},${r.wipIssuedQty},${r.dispatchedQty},${r.rejectedQty},${r.netBalanceQty}")
+                                }
+                            }
+                            ShareAndLabelService.shareTextFile(context, "GVPL_Client_Forging_Ledger.csv", "text/csv", csv, "GVPL Client Forging Reconciliation")
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("export_client_forging_csv")
+                    ) {
+                        Text("Export Client Forging Reconciliation CSV")
+                    }
+                }
+                if (clientForgingRows.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            "No Client-Supplied Forging Stock Yet",
+                            "Log a GRN with Type = 'Client Forging' or 'Jobwork' (or create a Job-Work PRC) to track customer-supplied forging balances automatically.",
+                            if (canWriteStore) "Log Client Forging GRN" else null,
+                            if (canWriteStore) ({ editingGrn = null; grnFromPo = null; showGrnDialog = true }) else null
+                        )
+                    }
+                } else {
+                    items(clientForgingRows, key = { "${it.customerName}_${it.itemName}" }) { row ->
+                        GvplCard(contentPadding = PaddingValues(14.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(row.customerName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                    Text(row.itemName, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                }
+                                StatusBadge("Bal: ${ErpFormatters.qty(row.netBalanceQty)} ${row.uom}", if (row.netBalanceQty > 0) BadgeTone.INFO else BadgeTone.SUCCESS)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                MetricPill("Recv", ErpFormatters.qty(row.receivedQty), ForestGreen, Modifier.weight(1f))
+                                MetricPill("WIP", ErpFormatters.qty(row.wipIssuedQty), WarmAmber, Modifier.weight(1f))
+                                MetricPill("Disp", ErpFormatters.qty(row.dispatchedQty), GvplRoyalBlue, Modifier.weight(1f))
+                                MetricPill("Rej", ErpFormatters.qty(row.rejectedQty), if (row.rejectedQty > 0) MutedCrimson else t.textMeta, Modifier.weight(1f))
+                            }
+                            if (row.latestHeatNo.isNotBlank()) {
+                                KeyValueLine("Latest Heat / Batch", row.latestHeatNo, isMono = true)
+                            }
+                        }
+                    }
+                }
+            }
+
+            "GATE_CONTROL", "PHYSICAL_AUDIT", "SCRAP_REGISTER" -> {
+                item {
+                    StorePhase4Section(
+                        section = section,
+                        records = gateAndAuditRecords,
+                        items = itemsList,
+                        parties = parties,
+                        company = company,
+                        searchQuery = search,
+                        isAdmin = session.isAdmin,
+                        canWrite = canWriteStore,
+                        canDelete = canDeleteStore,
+                        externalAddRequestCounter = phase4AddTrigger,
+                        onSaveRecord = { viewModel.saveGateAuditRecord(it) },
+                        onApproveAudit = { audit, approve -> viewModel.approveStockAudit(audit, approve) },
+                        onDeleteRecord = { viewModel.deleteGateAuditRecord(it) }
                     )
                 }
             }
@@ -609,6 +730,13 @@ fun StoreModuleScreen(
             },
             onDismiss = { simpleEntryType = null },
             onSave = { viewModel.saveStoreTxn(it); simpleEntryType = null }
+        )
+    }
+    thermalLabels?.let { payloads ->
+        ThermalLabelQuickDialog(
+            labels = payloads,
+            defaultSize = ThermalLabelSize.TAG_50X25,
+            onDismiss = { thermalLabels = null }
         )
     }
 }

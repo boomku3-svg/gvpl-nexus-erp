@@ -10,8 +10,11 @@ import {
   Edit2,
   Factory,
   FileText,
+  Mail,
+  MessageCircle,
   Plus,
   Printer,
+  QrCode,
   Search,
   ShoppingCart,
   Trash2,
@@ -20,6 +23,9 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { KpiCard, StatusBadge } from '../components/UiPrimitives';
+import { ThermalLabelModal } from '../components/ThermalLabelModal';
+import { openEmailShare, openWhatsAppShare } from '../lib/enterpriseEngines';
+import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import {
   SalesDocumentModal,
   SalesPackingModal,
@@ -44,13 +50,14 @@ import {
   openOfficialSalesOrderPrint,
   openOfficialSalesQuotationPrint,
 } from '../lib/gvplPrintBrand';
+import { SalesCrmAndWarrantyTab } from './SalesPhase4Tabs';
 import {
   FIRESTORE_COLLECTIONS,
   type DispatchRecord,
   type SalesDocRecord,
 } from '../types/erp';
 
-type SalesTab = 'ENQUIRY' | 'QUOTATION' | 'ORDER' | 'PACKING' | 'CHALLAN' | 'MONITOR';
+type SalesTab = 'ENQUIRY' | 'QUOTATION' | 'ORDER' | 'PACKING' | 'CHALLAN' | 'MONITOR' | 'CRM_FOLLOWUP' | 'WARRANTY_SERVICE';
 
 function exportRowsToCsv(filename: string, headers: string[], rows: (string | number)[][]) {
   const escCsv = (v: string | number) => {
@@ -77,6 +84,7 @@ export const SalesSuiteView: React.FC = () => {
     allSalesDocs,
     dispatchRecords: dispatches,
     allDispatchRecords,
+    crmServiceRecords,
     items,
     parties,
     prcOrders: prcs,
@@ -94,6 +102,8 @@ export const SalesSuiteView: React.FC = () => {
     notify,
   } = useErp();
 
+  const [crmAddTrigger, setCrmAddTrigger] = useState(0);
+
   const canWrite = canWriteModule('Packing & Dispatch');
   const canModify = canModifyModule('Packing & Dispatch');
   const canDelete = canDeleteModule('Packing & Dispatch');
@@ -109,6 +119,7 @@ export const SalesSuiteView: React.FC = () => {
   const [editingPacking, setEditingPacking] = useState<DispatchRecord | null>(null);
   const [challanModalOpen, setChallanModalOpen] = useState(false);
   const [editingChallan, setEditingChallan] = useState<DispatchRecord | null>(null);
+  const [thermalLabels, setThermalLabels] = useState<ThermalLabelPayload[]>([]);
 
   const fyShort = useMemo(() => {
     const clean = (financialYear || '25-26').replace(/^20/, '').replace(/-20/, '-');
@@ -599,6 +610,8 @@ export const SalesSuiteView: React.FC = () => {
     } else if (activeTab === 'CHALLAN') {
       setEditingChallan(null);
       setChallanModalOpen(true);
+    } else if (activeTab === 'CRM_FOLLOWUP' || activeTab === 'WARRANTY_SERVICE') {
+      setCrmAddTrigger((c) => c + 1);
     }
   };
 
@@ -609,6 +622,8 @@ export const SalesSuiteView: React.FC = () => {
     { key: 'PACKING', label: 'Packing', count: packings.length, icon: <Box className="w-3.5 h-3.5" /> },
     { key: 'CHALLAN', label: 'Delivery Challan', count: challans.length, icon: <Truck className="w-3.5 h-3.5" /> },
     { key: 'MONITOR', label: 'Order Monitoring', count: monitorLines.length, icon: <BarChart3 className="w-3.5 h-3.5" /> },
+    { key: 'CRM_FOLLOWUP', label: 'CRM Pipeline', count: crmServiceRecords.filter((r) => r.recordType === 'CRM_FOLLOWUP').length, icon: <ClipboardList className="w-3.5 h-3.5" /> },
+    { key: 'WARRANTY_SERVICE', label: 'Warranty & AMC', count: crmServiceRecords.filter((r) => r.recordType === 'WARRANTY_SERVICE').length, icon: <CheckCircle2 className="w-3.5 h-3.5" /> },
   ];
 
   const subStatuses: { value: string; label: string }[] =
@@ -790,7 +805,11 @@ export const SalesSuiteView: React.FC = () => {
                     ? 'New Packing'
                     : activeTab === 'CHALLAN'
                       ? 'New Delivery Challan'
-                      : 'New Sales Order'}
+                      : activeTab === 'CRM_FOLLOWUP'
+                        ? 'New Lead'
+                        : activeTab === 'WARRANTY_SERVICE'
+                          ? 'New Warranty'
+                          : 'New Sales Order'}
             </button>
           )}
         </div>
@@ -963,6 +982,33 @@ export const SalesSuiteView: React.FC = () => {
                           >
                             <Printer className="w-3.5 h-3.5" />
                           </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openWhatsAppShare(
+                                customer?.mobile,
+                                `GHANSHYAM VALVES PVT LTD - QUOTATION\nQuotation No: ${q.docNo} (Rev ${q.revNo || '00'}) | Date: ${q.docDate}\nCustomer: ${q.customerName}\nTotal: ${q.currency} ${Number(q.netAmount || 0).toFixed(2)}\nStatus: ${q.status}`
+                              )
+                            }
+                            className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                            title="Share Quotation on WhatsApp"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openEmailShare(
+                                customer?.email,
+                                `Sales Quotation ${q.docNo} - GVPL`,
+                                `Dear ${q.customerName},\n\nPlease find Sales Quotation ${q.docNo} (Rev ${q.revNo || '00'}) dated ${q.docDate}.\nTotal Value: ${q.currency} ${Number(q.netAmount || 0).toFixed(2)}\n\nRegards,\nGhanshyam Valves Private Limited`
+                              )
+                            }
+                            className="p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40"
+                            title="Email Quotation"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                          </button>
                           {canModify && (
                             <button
                               type="button"
@@ -1070,6 +1116,28 @@ export const SalesSuiteView: React.FC = () => {
                           >
                             <Printer className="w-3.5 h-3.5" />
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const msg = `GHANSHYAM VALVES PVT LTD - SALES ORDER\nSO No: ${o.docNo} | Date: ${o.docDate}\nCustomer: ${o.customerName}\nPO Ref: ${o.refNo || '-'}\nDelivery: ${o.deliveryDate || '-'}\nTotal: ${o.currency} ${Number(o.netAmount || 0).toFixed(2)}\nStatus: ${o.status}`;
+                              openWhatsAppShare(customer?.mobile, msg);
+                            }}
+                            className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                            title="Share Sales Order via WhatsApp"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const body = `Dear ${o.customerName},\n\nThank you for your order. Please find Sales Order confirmation details:\nSO No: ${o.docNo} (${o.docDate})\nCustomer PO: ${o.refNo || '-'}\nDelivery Date: ${o.deliveryDate || '-'}\nNet Amount: ${o.currency} ${Number(o.netAmount || 0).toFixed(2)}\n\nRegards,\nGhanshyam Valves Private Limited`;
+                              openEmailShare(customer?.email, `Sales Order Confirmation ${o.docNo}`, body);
+                            }}
+                            className="p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40"
+                            title="Share Sales Order via Email"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                          </button>
                           {canModify && (
                             <button
                               type="button"
@@ -1144,6 +1212,26 @@ export const SalesSuiteView: React.FC = () => {
                     <td className="px-3 py-2.5 text-center"><StatusBadge label={p.status} /></td>
                     <td className="px-3 py-2.5 text-right">
                       <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const count = Math.max(1, Math.min(30, Math.round(Number(p.boxCount || 1))));
+                            const labels: ThermalLabelPayload[] = Array.from({ length: count }, (_, idx) => ({
+                              title: p.productName || p.packingMaterial || 'PACKING BOX',
+                              code: `${p.dispatchNo}-B${String(idx + 1).padStart(2, '0')}`,
+                              subtitle: `Customer: ${p.customerName} | SO: ${p.soNo || '-'}`,
+                              heatOrBatch: `Box ${idx + 1} of ${count} | ${p.packingStandard || 'STD'}`,
+                              qtyOrSpec: `Qty/Box: ${p.qtyPerBox || p.totalQty} | Total: ${Number(p.totalQty || 0).toFixed(0)}`,
+                              dateText: p.dispatchDate,
+                              footerNote: 'GHANSHYAM VALVES PACKING LABEL',
+                            }));
+                            setThermalLabels(labels);
+                          }}
+                          className="p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                          title="Print Thermal Packing Box Labels (100x50mm / 50x25mm)"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                        </button>
                         {canModify && (
                           <button
                             type="button"
@@ -1225,6 +1313,53 @@ export const SalesSuiteView: React.FC = () => {
                             title="Print Official Delivery Challan PDF"
                           >
                             <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setThermalLabels([
+                                {
+                                  title: c.customerName,
+                                  code: c.dispatchNo,
+                                  subtitle: `SO: ${c.soNo || '-'} | PO: ${c.poNo || '-'}`,
+                                  heatOrBatch: c.transportName || 'DISPATCH',
+                                  qtyOrSpec: `${Number(c.totalQty || 0).toFixed(2)} NOS | ${c.boxCount} Box | Veh: ${c.vehicleNo || '-'}`,
+                                  dateText: c.dispatchDate,
+                                  footerNote: 'GVPL DISPATCH CHALLAN LABEL',
+                                },
+                              ])
+                            }
+                            className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                            title="Print Dispatch Box Thermal Label"
+                          >
+                            <QrCode className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openWhatsAppShare(
+                                customer?.mobile,
+                                `GHANSHYAM VALVES PVT LTD - DISPATCH ADVICE\nDC No: ${c.dispatchNo} | Date: ${c.dispatchDate}\nCustomer: ${c.customerName}\nSO: ${c.soNo || '-'} | Qty: ${Number(c.totalQty || 0).toFixed(2)} (${c.boxCount} Box)\nTransport: ${c.transportName || '-'} | Vehicle: ${c.vehicleNo || '-'}`
+                              )
+                            }
+                            className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                            title="Share Dispatch Advice on WhatsApp"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openEmailShare(
+                                customer?.email,
+                                `Dispatch Advice ${c.dispatchNo} - GVPL`,
+                                `Dear ${c.customerName},\n\nYour shipment under Delivery Challan ${c.dispatchNo} dated ${c.dispatchDate} has been dispatched.\nSO: ${c.soNo || '-'}\nQty: ${Number(c.totalQty || 0).toFixed(2)} (${c.boxCount} Box)\nTransport / Vehicle: ${c.transportName || '-'} / ${c.vehicleNo || '-'}\n\nRegards,\nGhanshyam Valves Private Limited`
+                              )
+                            }
+                            className="p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40"
+                            title="Email Dispatch Advice"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
                           </button>
                           {canModify && (
                             <button
@@ -1346,6 +1481,15 @@ export const SalesSuiteView: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 7 & 8: CRM LEAD PIPELINE & VALVE WARRANTY / AMC */}
+      {(activeTab === 'CRM_FOLLOWUP' || activeTab === 'WARRANTY_SERVICE') && (
+        <SalesCrmAndWarrantyTab
+          mode={activeTab}
+          search={search}
+          addTrigger={crmAddTrigger}
+        />
+      )}
+
       {/* MODALS */}
       <SalesDocumentModal
         open={docModalMode !== null}
@@ -1388,6 +1532,13 @@ export const SalesSuiteView: React.FC = () => {
           setEditingChallan(null);
         }}
         onSave={handleSaveChallan}
+      />
+
+      <ThermalLabelModal
+        open={thermalLabels.length > 0}
+        labels={thermalLabels}
+        defaultSize="100x50"
+        onClose={() => setThermalLabels([])}
       />
     </div>
   );

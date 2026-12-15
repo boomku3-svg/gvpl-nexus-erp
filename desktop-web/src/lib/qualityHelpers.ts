@@ -9,7 +9,12 @@ export type QualitySectionKey =
   | 'FINAL_INSPECTION'
   | 'GAUGES_STOCK'
   | 'QC_CHALLAN'
-  | 'HYDRO_NDT';
+  | 'HYDRO_NDT'
+  | 'SERIALS_MTC'
+  | 'CAPA_8D'
+  | 'CALIBRATION'
+  | 'TPI_INSPECTION'
+  | 'DOC_VAULT';
 
 export interface QcParameterRow {
   parameter: string;

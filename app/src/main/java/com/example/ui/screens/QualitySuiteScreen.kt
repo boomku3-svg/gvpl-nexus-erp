@@ -64,6 +64,10 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     val context = LocalContext.current
     val allQc by viewModel.allQcRecords.collectAsStateWithLifecycle()
     val qcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
+    val valveSerials by viewModel.valveSerials.collectAsStateWithLifecycle()
+    val capaRecords by viewModel.capaRecords.collectAsStateWithLifecycle()
+    val qaComplianceRecords by viewModel.qaComplianceRecords.collectAsStateWithLifecycle()
+    val salesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
     val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
     val processLogs by viewModel.processLogs.collectAsStateWithLifecycle()
@@ -244,6 +248,11 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                             QualitySection.GAUGES_STOCK -> gaugeStockRecords.size
                             QualitySection.QC_CHALLAN -> qcChallans.count { it.subStatus != "COMPLETED" }
                             QualitySection.HYDRO_NDT -> qcRecords.count { GvplQualityCatalog.effectiveModule(it) == "HYDRO_NDT" }
+                            QualitySection.SERIALS_MTC -> valveSerials.size
+                            QualitySection.CAPA_8D -> capaRecords.count { it.status != "CLOSED" }
+                            QualitySection.CALIBRATION -> qaComplianceRecords.count { it.recordType == "CALIBRATION" }
+                            QualitySection.TPI_INSPECTION -> qaComplianceRecords.count { it.recordType == "TPI_INSPECTION" }
+                            QualitySection.DOC_VAULT -> qaComplianceRecords.count { it.recordType == "DOC_VAULT" }
                         }
                         sec.key to "${sec.shortLabel} ($count)"
                     },
@@ -259,6 +268,25 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
 
         if (activeSection == QualitySection.HYDRO_NDT) {
             HydroNdtSubScreen(viewModel)
+        } else if (activeSection == QualitySection.SERIALS_MTC) {
+            ValveSerialMtcSection(viewModel)
+        } else if (activeSection == QualitySection.CAPA_8D) {
+            Capa8DSectionScreen(viewModel)
+        } else if (activeSection in listOf(QualitySection.CALIBRATION, QualitySection.TPI_INSPECTION, QualitySection.DOC_VAULT)) {
+            QualityCompliancePhase4Section(
+                mode = activeSection.key,
+                records = qaComplianceRecords,
+                prcs = prcs,
+                salesDocs = salesDocs,
+                parties = parties,
+                valveSerials = valveSerials,
+                searchQuery = searchQuery,
+                onSearchChange = { searchQuery = it },
+                canWrite = canWrite,
+                canDelete = canDelete,
+                onSaveRecord = viewModel::saveQaComplianceRecord,
+                onDeleteRecord = viewModel::deleteQaComplianceRecord
+            )
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -926,7 +954,12 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                         }
                     }
 
-                    QualitySection.HYDRO_NDT -> Unit
+                    QualitySection.HYDRO_NDT,
+                    QualitySection.SERIALS_MTC,
+                    QualitySection.CAPA_8D,
+                    QualitySection.CALIBRATION,
+                    QualitySection.TPI_INSPECTION,
+                    QualitySection.DOC_VAULT -> Unit
                 }
             }
         }

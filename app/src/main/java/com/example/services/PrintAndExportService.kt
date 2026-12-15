@@ -520,8 +520,7 @@ object PrintAndExportService {
                     <div class="sig-label">Prepared By</div>
                   </div>
                   <div class="sig-col">
-                    <div class="sig-name">&nbsp;</div>
-                    <div class="sig-label">Authorised By</div>
+                    ${com.example.data.Phase3Engines.buildSignatureAndSealHtml(company, "For,")}
                   </div>
                 </div>
               </div>

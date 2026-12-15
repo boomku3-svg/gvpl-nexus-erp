@@ -69,6 +69,18 @@ export const FIRESTORE_COLLECTIONS = {
   AUDIT_LOGS: 'audit_logs',
   TEAM_MESSAGES: 'team_messages',
   AI_CONFIG: 'ai_config',
+  FINANCE_VOUCHERS: 'finance_vouchers',
+  VALVE_SERIALS: 'valve_serials',
+  BOM_DEFINITIONS: 'bom_definitions',
+  CAPA_RECORDS: 'capa_records',
+  VENDOR_RATES: 'vendor_rates',
+  FACTORY_EXPENSES: 'factory_expenses',
+  PAYROLL_RECORDS: 'payroll_records',
+  GATE_AND_AUDIT_RECORDS: 'gate_and_audit_records',
+  TOOLING_ASSETS: 'tooling_assets',
+  QA_COMPLIANCE_RECORDS: 'qa_compliance_records',
+  CRM_AND_SERVICE_RECORDS: 'crm_and_service_records',
+  BANKING_COMPLIANCE_RECORDS: 'banking_compliance_records',
 } as const;
 
 export type ErpDestination =
@@ -88,6 +100,7 @@ export type ErpDestination =
   | 'QUALITY_NDT'
   | 'MAINTENANCE'
   | 'SALES'
+  | 'ACCOUNTS_BILLING'
   | 'NPD'
   | 'PACKING_DISPATCH'
   | 'REPORTS'
@@ -97,7 +110,7 @@ export type ErpDestination =
 
 export type ThemeMode = 'LIGHT' | 'DARK' | 'SYSTEM';
 export type AccentPalette = 'ROYAL_BLUE' | 'STEEL_TEAL' | 'FORGE_INDIGO' | 'AMBER_FORGE';
-export type SalesSection = 'ENQUIRY' | 'QUOTATION' | 'ORDER' | 'PACKING' | 'CHALLAN' | 'MONITOR';
+export type SalesSection = 'ENQUIRY' | 'QUOTATION' | 'ORDER' | 'PACKING' | 'CHALLAN' | 'MONITOR' | 'CRM_FOLLOWUP' | 'WARRANTY_SERVICE';
 
 export interface NavItemDef {
   id: ErpDestination;
@@ -116,7 +129,8 @@ export type ItemMasterSection =
   | 'MACHINE'
   | 'GAUGE'
   | 'MATERIAL_GRADE'
-  | 'SCRAP_GROUP';
+  | 'SCRAP_GROUP'
+  | 'VALVE_BOM';
 
 export interface ItemMasterSectionDef {
   id: ItemMasterSection;
@@ -128,6 +142,7 @@ export interface ItemMasterSectionDef {
 export const ITEM_MASTER_SECTIONS: ItemMasterSectionDef[] = [
   { id: 'ITEM_CATEGORY', label: 'Item Category', shortLabel: 'Item Category', source: 'CONFIG' },
   { id: 'FINISH_GOODS', label: 'Products', shortLabel: 'Finish Goods', source: 'ITEMS' },
+  { id: 'VALVE_BOM', label: 'Valve BOM & Drawings', shortLabel: 'Valve BOM', source: 'ITEMS' },
   { id: 'PRODUCT_GROUP', label: 'Product Group', shortLabel: 'Product Group', source: 'ITEMS' },
   { id: 'RAW_MATERIAL', label: 'Raw Material', shortLabel: 'Raw Material', source: 'ITEMS' },
   { id: 'CONSUMABLE', label: 'Consumable', shortLabel: 'Consumable', source: 'ITEMS' },
@@ -162,7 +177,7 @@ export const USER_MASTER_SECTIONS: UserMasterSectionDef[] = [
   { id: 'SHIFT', label: 'Shift', shortLabel: 'Shift' },
 ];
 
-export type PurchaseSection = 'PURCHASE_INDENT' | 'PURCHASE_RFQ' | 'PURCHASE_ORDER';
+export type PurchaseSection = 'PURCHASE_INDENT' | 'PURCHASE_RFQ' | 'PURCHASE_ORDER' | 'VENDOR_SCORECARD';
 
 export interface PurchaseSectionDef {
   id: PurchaseSection;
@@ -174,6 +189,7 @@ export const PURCHASE_SECTIONS: PurchaseSectionDef[] = [
   { id: 'PURCHASE_INDENT', label: 'Purchase Indent', shortLabel: 'Purchase Indent' },
   { id: 'PURCHASE_RFQ', label: 'Purchase RFQ', shortLabel: 'Purchase Desk (RFQ)' },
   { id: 'PURCHASE_ORDER', label: 'Purchase Order', shortLabel: 'Purchase Order' },
+  { id: 'VENDOR_SCORECARD', label: 'AVL & Vendor Scorecard', shortLabel: 'Vendor AVL' },
 ];
 
 export type StoreSection =
@@ -187,7 +203,11 @@ export type StoreSection =
   | 'STOCK_VERIFICATION'
   | 'MANUAL_REJECTION'
   | 'OPENING_STOCK'
-  | 'OUT_CHALLAN';
+  | 'OUT_CHALLAN'
+  | 'CLIENT_FORGING'
+  | 'GATE_CONTROL'
+  | 'PHYSICAL_AUDIT'
+  | 'SCRAP_REGISTER';
 
 export interface StoreSectionDef {
   id: StoreSection;
@@ -207,6 +227,10 @@ export const STORE_SECTIONS: StoreSectionDef[] = [
   { id: 'MANUAL_REJECTION', label: 'Manual Rejection', shortLabel: 'Manual Rejection' },
   { id: 'OPENING_STOCK', label: 'Opening Stock', shortLabel: 'Opening Stock' },
   { id: 'OUT_CHALLAN', label: 'Out Challan', shortLabel: 'Out Challan' },
+  { id: 'CLIENT_FORGING', label: 'Client Forging Ledger', shortLabel: 'Client Forging' },
+  { id: 'GATE_CONTROL', label: 'Security Gate & RGP/NRGP', shortLabel: 'Gate & RGP' },
+  { id: 'PHYSICAL_AUDIT', label: 'Physical Stock Audit', shortLabel: 'Stock Audit' },
+  { id: 'SCRAP_REGISTER', label: 'Scrap & Turnings Register', shortLabel: 'Scrap Register' },
 ];
 
 export type ProductionSection =
@@ -217,7 +241,9 @@ export type ProductionSection =
   | 'PRODUCTION_LOG_QR'
   | 'OUTSOURCE'
   | 'PROCESS_MASTER'
-  | 'REASON_MASTER';
+  | 'REASON_MASTER'
+  | 'TOOLING_DIES'
+  | 'PROD_SCHEDULE';
 
 export interface ProductionSectionDef {
   id: ProductionSection;
@@ -234,6 +260,8 @@ export const PRODUCTION_SECTIONS: ProductionSectionDef[] = [
   { id: 'OUTSOURCE', label: 'Outsource', shortLabel: 'Outsource' },
   { id: 'PROCESS_MASTER', label: 'Process', shortLabel: 'Process' },
   { id: 'REASON_MASTER', label: 'Reason Master', shortLabel: 'Reason Master' },
+  { id: 'TOOLING_DIES', label: 'Patterns, Dies & Tool Room', shortLabel: 'Patterns & Dies' },
+  { id: 'PROD_SCHEDULE', label: 'Production Planning Schedule', shortLabel: 'Schedule' },
 ];
 
 export const NAV_ITEMS: NavItemDef[] = [
@@ -252,6 +280,7 @@ export const NAV_ITEMS: NavItemDef[] = [
   { id: 'QUALITY_NDT', title: 'Quality, NDT & Testing', group: 'Quality' },
   { id: 'MAINTENANCE', title: 'Maintenance', group: 'Maintenance' },
   { id: 'SALES', title: 'Sales', group: 'Commercial' },
+  { id: 'ACCOUNTS_BILLING', title: 'Accounts & GST Billing', group: 'Commercial' },
   { id: 'NPD', title: 'NPD (Sales Enquiry)', group: 'Commercial' },
   { id: 'PACKING_DISPATCH', title: 'Packing & Dispatch', group: 'Logistics' },
   { id: 'REPORTS', title: 'Report Hub (26)', group: 'Reports' },
@@ -317,6 +346,13 @@ export interface CompanyInfo {
   ifscCode: string;
   swiftCode: string;
   financialYear: string;
+  authorizedSignatoryName?: string;
+  authorizedSignatoryTitle?: string;
+  signatureImageDataUrl?: string;
+  stampImageDataUrl?: string;
+  useBuiltInDigitalSeal?: boolean;
+  exportLutNo?: string;
+  defaultPortOfLoading?: string;
   memberUids: string[];
   createdBy: string;
 }
@@ -530,6 +566,180 @@ export interface StoreTxnRecord {
   createdBy: string;
 }
 
+export interface PayrollRecord {
+  id: string;
+  recordType: 'PAYROLL_SLIP' | 'ADVANCE_UPAD' | 'LEAVE_ENTRY' | 'HOLIDAY';
+  docNo: string;
+  monthKey: string;
+  recordDate: string;
+  empCode: string;
+  employeeName: string;
+  department: string;
+  presentDays: number;
+  absentDays: number;
+  leaveDays: number;
+  otHours: number;
+  basicSalary: number;
+  otAmount: number;
+  allowances: number;
+  grossSalary: number;
+  advanceAmount: number;
+  advanceDeducted: number;
+  pfAmount: number;
+  esicAmount: number;
+  ptAmount: number;
+  otherDeductions: number;
+  netPayable: number;
+  paymentMode: string;
+  paymentRef: string;
+  leaveType: string;
+  fromDate: string;
+  toDate: string;
+  status: 'GENERATED' | 'PAID' | 'APPROVED' | 'OPEN' | 'PENDING' | 'SETTLED' | 'DECLARED' | 'REJECTED' | 'CLOSED';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface GateAndAuditRecord {
+  id: string;
+  recordType: 'GATE_INWARD' | 'GATE_OUTWARD' | 'VISITOR' | 'RGP' | 'NRGP' | 'STOCK_AUDIT' | 'SCRAP_REGISTER';
+  docNo: string;
+  entryDate: string;
+  entryTime: string;
+  partyName: string;
+  vehicleNo: string;
+  driverName: string;
+  driverPhone: string;
+  lrNo: string;
+  refDocNo: string;
+  itemName: string;
+  alloyGrade: string;
+  qty: number;
+  uom: string;
+  grossWeightKg: number;
+  tareWeightKg: number;
+  netWeightKg: number;
+  ratePerUnit: number;
+  totalValue: number;
+  expectedReturnDate: string;
+  actualReturnDate: string;
+  systemQty: number;
+  physicalQty: number;
+  varianceQty: number;
+  approvalStatus: 'NA' | 'PENDING' | 'APPROVED' | 'REJECTED';
+  approvedBy: string;
+  status: 'OPEN' | 'IN_PLANT' | 'OUT' | 'RETURNED' | 'CLOSED' | 'SOLD';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface ToolingAssetRecord {
+  id: string;
+  assetType: 'FOUNDRY_PATTERN' | 'FORGING_DIE' | 'FIXTURE_MOULD' | 'TOOL_CONSUMPTION';
+  assetCode: string;
+  assetName: string;
+  valveSizeRating: string;
+  alloyGrade: string;
+  locationType: 'IN_PLANT' | 'VENDOR_FOUNDRY' | 'TOOL_ROOM' | 'UNDER_REPAIR';
+  custodianVendor: string;
+  currentShots: number;
+  maxLifeShots: number;
+  qty: number;
+  uom: string;
+  unitCost: number;
+  machineName: string;
+  operatorName: string;
+  prcNo: string;
+  lastMaintDate: string;
+  nextMaintDate: string;
+  status: 'ACTIVE' | 'MAINTENANCE_DUE' | 'RE_SINK_REQUIRED' | 'SCRAPPED';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface QaComplianceRecord {
+  id: string;
+  recordType: 'CALIBRATION' | 'TPI_INSPECTION' | 'DOC_VAULT';
+  docNo: string;
+  title: string;
+  category: string;
+  gaugeCode: string;
+  nablCertNo: string;
+  agencyName: string;
+  lastDate: string;
+  dueDate: string;
+  prcNo: string;
+  soNo: string;
+  customerName: string;
+  valveSerialNo: string;
+  qapStage: string;
+  releaseNoteNo: string;
+  drawingRev: string;
+  docCategory: string;
+  effectiveDate: string;
+  ownerName: string;
+  photoProofDataUrl?: string;
+  status: 'VALID' | 'DUE_SOON' | 'OVERDUE' | 'SCHEDULED' | 'WITNESSED' | 'RELEASED' | 'HOLD' | 'ACTIVE' | 'OBSOLETE';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface CrmServiceRecord {
+  id: string;
+  recordType: 'CRM_FOLLOWUP' | 'WARRANTY_SERVICE';
+  docNo: string;
+  customerName: string;
+  contactPerson: string;
+  phone: string;
+  quotationNo: string;
+  soNo: string;
+  valveSerialNo: string;
+  productName: string;
+  stage: string;
+  expectedValue: number;
+  followUpDate: string;
+  lastContactDate: string;
+  lostReason: string;
+  warrantyStartDate: string;
+  warrantyEndDate: string;
+  serviceType: string;
+  assignedTo: string;
+  serviceCost: number;
+  status: 'OPEN' | 'WON' | 'LOST' | 'ACTIVE' | 'EXPIRED' | 'CLOSED';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface BankingComplianceRecord {
+  id: string;
+  recordType: 'PDC_CHEQUE' | 'BANK_RECON' | 'TDS_ENTRY';
+  docNo: string;
+  entryDate: string;
+  chequeDate: string;
+  chequeNo: string;
+  bankName: string;
+  partyName: string;
+  partyPan: string;
+  voucherRefNo: string;
+  direction: 'INWARD' | 'OUTWARD' | 'TDS_DEDUCTED' | 'TCS_COLLECTED';
+  tdsSection: string;
+  taxableBase: number;
+  ratePercent: number;
+  amount: number;
+  challanNo: string;
+  clearedDate: string;
+  status: 'PENDING' | 'DEPOSITED' | 'CLEARED' | 'BOUNCED' | 'RECONCILED' | 'FILED';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+
 export interface PrcRecord {
   id: string;
   prcNo: string;
@@ -656,6 +866,8 @@ export interface QcRecord {
   decision?: string;
   detailsJson?: string;
   reportImageThumb?: string;
+  photoProofDataUrl?: string;
+  photoCaption?: string;
   memberUids: string[];
   createdBy: string;
 }
@@ -690,6 +902,8 @@ export interface DispatchRecord {
   shipTo?: string;
   itemsJson?: string;
   batchDetailsJson?: string;
+  photoProofDataUrl?: string;
+  photoCaption?: string;
   memberUids: string[];
   createdBy: string;
 }
@@ -775,6 +989,7 @@ export interface MachineDowntimeRecord {
   assignedTo?: string;
   vendorName?: string;
   sparesJson?: string;
+  spareCostTotal?: number;
   remark?: string;
   memberUids: string[];
   createdBy: string;
@@ -910,4 +1125,168 @@ export interface AutoFixUndoEntry {
   summary: string;
   patches: DiagnosticPatch[];
 }
+
+export interface FinanceVoucherRecord {
+  id: string;
+  voucherType: 'SALES_INVOICE' | 'EXPORT_INVOICE' | 'PURCHASE_BILL' | 'RECEIPT' | 'PAYMENT' | 'CREDIT_NOTE' | 'DEBIT_NOTE';
+  voucherNo: string;
+  voucherDate: string;
+  dueDate: string;
+  partyName: string;
+  partyGstin: string;
+  partyType: string;
+  gstType: 'CGST_SGST' | 'IGST' | 'EXEMPT';
+  refDocNo: string;
+  soOrPoNo: string;
+  ewayBillNo: string;
+  vehicleNo: string;
+  transportName: string;
+  itemsJson: string;
+  subTotal: number;
+  freightAmount: number;
+  packingAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  tcsAmount: number;
+  tdsAmount: number;
+  roundOffAmount: number;
+  netAmount: number;
+  paidAmount: number;
+  balanceAmount: number;
+  paymentMode: string;
+  paymentRef: string;
+  isExport?: boolean;
+  currency?: string;
+  exchangeRate?: number;
+  incoterms?: string;
+  portOfLoading?: string;
+  portOfDischarge?: string;
+  shippingBillNo?: string;
+  lutOrIgstType?: string;
+  packingCratesJson?: string;
+  irnNo?: string;
+  ackNo?: string;
+  ackDate?: string;
+  signedQrText?: string;
+  status: 'UNPAID' | 'PARTIAL' | 'PAID' | 'CANCELLED';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface ValveSerialRecord {
+  id: string;
+  serialNo: string;
+  prcNo: string;
+  soNo: string;
+  customerName: string;
+  productName: string;
+  valveType: string;
+  sizeRating: string;
+  materialGrade: string;
+  bodyHeatNo: string;
+  bonnetHeatNo: string;
+  trimHeatNo: string;
+  chemicalSpec: string;
+  mechanicalSpec: string;
+  shellTestBar: number;
+  seatTestBar: number;
+  airTestBar: number;
+  holdTimeSec: number;
+  hydroResult: 'PENDING' | 'PASS' | 'FAIL';
+  ndtStatus: string;
+  finalResult: 'PENDING' | 'PASS' | 'FAIL';
+  mtcNo: string;
+  mtcDate: string;
+  packingNo: string;
+  dcNo: string;
+  invoiceNo: string;
+  inspectorName: string;
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface BomDefinitionRecord {
+  id: string;
+  parentItemId: string;
+  parentItemCode: string;
+  parentItemName: string;
+  drawingNo: string;
+  drawingRev: string;
+  revisionDate: string;
+  bomLinesJson: string;
+  totalEstCost: number;
+  status: 'ACTIVE' | 'OBSOLETE' | 'DRAFT';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface CapaRecord {
+  id: string;
+  capaNo: string;
+  recordType: 'COMPLAINT' | 'RMA_RETURN' | 'INTERNAL_NCR';
+  complaintDate: string;
+  customerName: string;
+  valveSerialNo: string;
+  prcNo: string;
+  heatNo: string;
+  productName: string;
+  returnQty: number;
+  defectCategory: string;
+  severity: 'CRITICAL' | 'MAJOR' | 'MINOR';
+  containmentAction: string;
+  rootCause5Why: string;
+  correctiveAction: string;
+  preventiveAction: string;
+  ownerName: string;
+  targetDate: string;
+  closedDate: string;
+  status: 'OPEN' | 'INVESTIGATING' | 'VERIFIED' | 'CLOSED';
+  photoProofDataUrl?: string;
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface VendorRateRecord {
+  id: string;
+  vendorName: string;
+  processName: string;
+  itemName: string;
+  uom: string;
+  contractRate: number;
+  scrapAllowancePct: number;
+  validFrom: string;
+  validTo: string;
+  status: 'ACTIVE' | 'EXPIRED';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+export interface FactoryExpenseRecord {
+  id: string;
+  expenseNo: string;
+  expenseDate: string;
+  category: string;
+  ledgerName: string;
+  vendorName: string;
+  gstin: string;
+  taxableAmount: number;
+  gstPercent: number;
+  gstAmount: number;
+  totalAmount: number;
+  paymentMode: string;
+  refNo: string;
+  itcEligible: boolean;
+  status: 'PAID' | 'PENDING';
+  remark: string;
+  memberUids: string[];
+  createdBy: string;
+}
+
+
 

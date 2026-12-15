@@ -6,6 +6,7 @@ import {
   Database,
   Edit2,
   Factory,
+  FileSpreadsheet,
   PauseCircle,
   PlayCircle,
   Plus,
@@ -26,6 +27,8 @@ import {
   type ColumnDef,
 } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
+import { ThermalLabelModal } from '../components/ThermalLabelModal';
+import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { nextFyScopedDocNo } from '../lib/financialYear';
 import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
@@ -47,6 +50,8 @@ import {
   type PrcModalPrefill,
   type ReasonCategoryKey,
 } from './ProductionModals';
+import { VendorRateContractsModal } from './VendorRatesAndAvlComponents';
+import { ProductionScheduleTab, ProductionToolingAndDiesTab } from './ProductionPhase4Tabs';
 import {
   FIRESTORE_COLLECTIONS,
   PRODUCTION_SECTIONS,
@@ -75,6 +80,8 @@ export const ProductionView: React.FC = () => {
     prcOrders,
     processLogs,
     outsourceChallans,
+    vendorRates,
+    allFinanceVouchers,
     qcRecords,
     allQcRecords,
     allPrcOrders,
@@ -115,6 +122,8 @@ export const ProductionView: React.FC = () => {
   const [reasonModalOpen, setReasonModalOpen] = useState(false);
   const [editingReason, setEditingReason] = useState<ConfigMasterRecord | null>(null);
   const [reasonTab, setReasonTab] = useState<ReasonCategoryKey>('REJECTION_REASON');
+  const [thermalLabels, setThermalLabels] = useState<ThermalLabelPayload[] | null>(null);
+  const [vendorRatesOpen, setVendorRatesOpen] = useState(false);
 
   // SOP Desk filters
   const [sopTab, setSopTab] = useState<SopStatusTab>('PLANNING');
@@ -921,6 +930,26 @@ export const ProductionView: React.FC = () => {
                 )}
                 <button
                   type="button"
+                  title={`Print PRC Thermal Traveler Sticker (${row.prcNo})`}
+                  onClick={() =>
+                    setThermalLabels([
+                      {
+                        title: row.productName,
+                        code: row.prcNo,
+                        subtitle: `Cust: ${row.customerName || 'SELF'} | Stage: ${row.currentStage}`,
+                        heatOrBatch: `Batch: ${row.batchNo || '-'} | Heat: ${row.heatNo || '-'}`,
+                        qtyOrSpec: `Qty: ${row.qty} | Done: ${row.completedQty}`,
+                        dateText: row.prcDate,
+                        footerNote: 'GVPL PRC SHOP-FLOOR TRAVELER',
+                      },
+                    ])
+                  }
+                  className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
                   title={`Print Branded PRC Sheet (${row.prcNo})`}
                   onClick={() => openOfficialPrcPrint(row, companyInfo)}
                   className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
@@ -1358,8 +1387,17 @@ export const ProductionView: React.FC = () => {
                 Completed ({outsourceChallans.filter((c) => c.status === 'COMPLETED').length})
               </button>
             </div>
-            <div className="text-xs text-[var(--gvpl-text-meta)] flex items-center gap-1.5">
-              <Truck className="w-3.5 h-3.5" /> Official 2-Page GST Section 143 Original + Duplicate Challan PDF
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setVendorRatesOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-card)] hover:bg-[var(--gvpl-accent)] hover:text-white transition"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Vendor Rate Contracts ({vendorRates.length})
+              </button>
+              <div className="text-xs text-[var(--gvpl-text-meta)] flex items-center gap-1.5">
+                <Truck className="w-3.5 h-3.5" /> 2-Page GST Sec 143 Challan PDF
+              </div>
             </div>
           </div>
 
@@ -1393,6 +1431,73 @@ export const ProductionView: React.FC = () => {
                     className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
                   >
                     <ClipboardCheck className="w-3 h-3" /> Inward
+                  </button>
+                )}
+                {canWrite && (
+                  <button
+                    type="button"
+                    title={`Generate Job-Work Purchase Bill for ${row.challanNo}`}
+                    onClick={async () => {
+                      const matchedRate = vendorRates.find(
+                        (r) =>
+                          r.status === 'ACTIVE' &&
+                          r.vendorName.trim().toLowerCase() === row.vendorName.trim().toLowerCase() &&
+                          r.processName.trim().toLowerCase() === row.processName.trim().toLowerCase() &&
+                          (!r.itemName.trim() || r.itemName.trim().toLowerCase() === row.productName.trim().toLowerCase())
+                      );
+                      const qty = Number(row.okQty || 0) > 0 ? Number(row.okQty) : Number(row.challanQty || 1);
+                      const rate = matchedRate ? Number(matchedRate.contractRate) : Number(row.rate || row.approxRate || 0);
+                      const taxable = Number((qty * rate).toFixed(2));
+                      const gstAmt = Number((taxable * 0.12).toFixed(2));
+                      const total = Number((taxable + gstAmt).toFixed(2));
+                      const party = parties.find((p) => p.companyName.trim().toLowerCase() === row.vendorName.trim().toLowerCase());
+                      const billNo = nextFyScopedDocNo('JWB', financialYear, allFinanceVouchers.map((v) => v.voucherNo), 3);
+                      await saveRecord(
+                        FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+                        null,
+                        {
+                          voucherType: 'PURCHASE_BILL',
+                          voucherNo: billNo,
+                          voucherDate: todayIsoDate(),
+                          dueDate: todayIsoDate(),
+                          partyName: row.vendorName,
+                          partyGstin: party?.gstin || '',
+                          placeOfSupply: party?.state || companyInfo?.state || 'Gujarat',
+                          refDocNo: row.challanNo,
+                          prcNo: row.prcNo,
+                          taxableAmount: taxable,
+                          cgstAmount: Number((gstAmt / 2).toFixed(2)),
+                          sgstAmount: Number((gstAmt / 2).toFixed(2)),
+                          igstAmount: 0,
+                          tdsAmount: 0,
+                          tcsAmount: 0,
+                          roundOff: 0,
+                          totalAmount: total,
+                          paidAmount: 0,
+                          paymentMode: 'BANK_NEFT',
+                          paymentStatus: 'UNPAID',
+                          hsnSummary: '998898',
+                          itemsJson: JSON.stringify([
+                            {
+                              itemName: `Job-Work: ${row.processName} (${row.productName})`,
+                              hsnCode: '998898',
+                              qty,
+                              uom: matchedRate?.uom || 'NOS',
+                              rate,
+                              gstPercent: 12,
+                              amount: taxable,
+                            },
+                          ]),
+                          notes: `Auto-generated from Outsource Challan ${row.challanNo}${matchedRate ? ` @ Contract INR ${rate}` : ''}`,
+                        },
+                        'Job-Work Bill',
+                        billNo
+                      );
+                      notify(`Job-Work Bill ${billNo} created in Accounts (INR ${total.toFixed(2)})`, 'success');
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-600 text-white hover:bg-indigo-700"
+                  >
+                    <FileSpreadsheet className="w-3 h-3" /> Bill
                   </button>
                 )}
                 <button
@@ -1577,6 +1682,12 @@ export const ProductionView: React.FC = () => {
         </div>
       )}
 
+      {/* 9. PATTERNS, FORGING DIES & TOOL ROOM INSERTS */}
+      {productionSubSection === 'TOOLING_DIES' && <ProductionToolingAndDiesTab />}
+
+      {/* 10. PRODUCTION PLANNING & MACHINE SCHEDULE */}
+      {productionSubSection === 'PROD_SCHEDULE' && <ProductionScheduleTab />}
+
       {/* Modals */}
       <PrcEditorModal
         open={prcModalOpen}
@@ -1602,6 +1713,13 @@ export const ProductionView: React.FC = () => {
         defaultCategory={reasonTab}
         onClose={() => setReasonModalOpen(false)}
       />
+      <ThermalLabelModal
+        open={thermalLabels !== null}
+        labels={thermalLabels || []}
+        defaultSize="50x25"
+        onClose={() => setThermalLabels(null)}
+      />
+      <VendorRateContractsModal open={vendorRatesOpen} onClose={() => setVendorRatesOpen(false)} />
     </div>
   );
 };

@@ -20,6 +20,7 @@ import {
   MessageSquare,
   Moon,
   Package,
+  QrCode,
   RefreshCw,
   Search,
   Settings,
@@ -41,6 +42,7 @@ import { GeminiEmblem } from './components/GeminiEmblem';
 import { GeminiScreenCopilotPanel } from './components/GeminiScreenCopilotPanel';
 import { Modal, UpdateModal } from './components/UiPrimitives';
 import { LinkedRecordsBlockerModal } from './components/LinkedRecordsBlockerModal';
+import { UniversalQrLookupModal } from './components/UniversalQrLookupModal';
 import { DashboardView, SmartAlertsView, TeamChatView } from './views/DashboardAndChatViews';
 import { AiCopilotView, AiSettingsPanel, AutoFixDiagnosticsModal } from './views/AiWorkspaceViews';
 import { ConfigurationView } from './views/ConfigurationView';
@@ -53,6 +55,7 @@ import { ProductionView } from './views/ProductionView';
 import { QualityNdtView } from './views/ManufacturingAndQualityViews';
 import { MaintenanceSuiteView } from './views/MaintenanceSuiteView';
 import { SalesSuiteView } from './views/SalesSuiteView';
+import { AccountsBillingView } from './views/AccountsBillingView';
 import { NpdView } from './views/NpdView';
 import { ReportHubView } from './views/ReportHubView';
 import { AppSettingsView, EngineeringToolsView, OperationsLogView } from './views/OperationsToolsAndSettingsViews';
@@ -95,6 +98,7 @@ function navIcon(id: ErpDestination) {
     case 'QUALITY_NDT': return <ClipboardList className={cls} />;
     case 'MAINTENANCE': return <Wrench className={cls} />;
     case 'SALES': return <TrendingUp className={cls} />;
+    case 'ACCOUNTS_BILLING': return <ClipboardList className={cls} />;
     case 'NPD': return <Sparkles className={cls} />;
     case 'PACKING_DISPATCH': return <Truck className={cls} />;
     case 'REPORTS': return <BarChart3 className={cls} />;
@@ -169,6 +173,7 @@ const ErpWorkspaceShell: React.FC = () => {
   const [productionMenuExpanded, setProductionMenuExpanded] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [qrLookupOpen, setQrLookupOpen] = useState(false);
 
   // Auto-update state
   const [updateOpen, setUpdateOpen] = useState(false);
@@ -661,6 +666,16 @@ const ErpWorkspaceShell: React.FC = () => {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={() => setQrLookupOpen(true)}
+              title="Universal Thermal QR / Barcode Lookup"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-xs font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">QR Lookup</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setSearchOpen(true)}
               className="hidden md:inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-xs text-[var(--gvpl-text-meta)] hover:border-[var(--gvpl-accent)]"
             >
@@ -837,6 +852,7 @@ const ErpWorkspaceShell: React.FC = () => {
             {destination === 'QUALITY_NDT' && <QualityNdtView />}
             {destination === 'MAINTENANCE' && <MaintenanceSuiteView />}
             {destination === 'SALES' && <SalesSuiteView />}
+            {destination === 'ACCOUNTS_BILLING' && <AccountsBillingView />}
             {destination === 'NPD' && <NpdView />}
             {destination === 'PACKING_DISPATCH' && <SalesSuiteView />}
             {destination === 'REPORTS' && <ReportHubView />}
@@ -926,6 +942,8 @@ const ErpWorkspaceShell: React.FC = () => {
       />
 
       <AutoFixDiagnosticsModal open={autoFixOpen} onClose={() => setAutoFixOpen(false)} />
+
+      <UniversalQrLookupModal open={qrLookupOpen} onClose={() => setQrLookupOpen(false)} />
 
       {/* Toasts */}
       <div className="fixed bottom-4 right-4 z-[70] space-y-2 max-w-sm">

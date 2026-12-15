@@ -146,6 +146,7 @@ enum class ErpDestination(val title: String, val group: String) {
     QUALITY_NDT("Quality, NDT & Testing", "Quality"),
     MAINTENANCE("Maintenance", "Maintenance"),
     SALES("Sales", "Commercial"),
+    ACCOUNTS_BILLING("Accounts & GST Billing", "Commercial"),
     NPD("NPD (Engineering)", "Commercial"),
     PACKING_DISPATCH("Packing & Dispatch", "Logistics"),
     REPORTS("Report Hub (26)", "Analytics & Reports"),
@@ -227,6 +228,13 @@ data class CompanyInfo(
     val ifscCode: String = "HDFC0004821",
     val swiftCode: String = "HDFCINBBXXX",
     val financialYear: String = FinancialYearHelper.computeIndianFy(),
+    val authorizedSignatoryName: String = "Mr. Hiren Korat",
+    val authorizedSignatoryTitle: String = "Managing Director",
+    val signatureImageDataUrl: String = "",
+    val stampImageDataUrl: String = "",
+    val useBuiltInDigitalSeal: Boolean = true,
+    val exportLutNo: String = "",
+    val defaultPortOfLoading: String = "Mundra Port, Gujarat, India",
     val memberUids: List<String> = emptyList(),
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -685,6 +693,8 @@ data class QcRecord(
     val decision: String = "",
     val detailsJson: String = "",
     val reportImageThumb: String = "",
+    val photoProofDataUrl: String = "",
+    val photoCaption: String = "",
     val memberUids: List<String> = emptyList(),
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -724,6 +734,8 @@ data class DispatchRecord(
     val shipTo: String = "",
     val itemsJson: String = "",
     val batchDetailsJson: String = "",
+    val photoProofDataUrl: String = "",
+    val photoCaption: String = "",
     val memberUids: List<String> = emptyList(),
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -800,11 +812,395 @@ fun CompanyInfo.toCreateMap(uid: String, members: List<String>): Map<String, Any
     "ifscCode" to ifscCode,
     "swiftCode" to swiftCode,
     "financialYear" to financialYear,
+    "authorizedSignatoryName" to authorizedSignatoryName.trim().take(120),
+    "authorizedSignatoryTitle" to authorizedSignatoryTitle.trim().take(120),
+    "signatureImageDataUrl" to signatureImageDataUrl.take(150000),
+    "stampImageDataUrl" to stampImageDataUrl.take(150000),
+    "useBuiltInDigitalSeal" to useBuiltInDigitalSeal,
+    "exportLutNo" to exportLutNo.trim().take(80),
+    "defaultPortOfLoading" to defaultPortOfLoading.trim().take(100),
     "memberUids" to members,
     "createdBy" to uid,
     "createdAt" to FieldValue.serverTimestamp(),
     "updatedAt" to FieldValue.serverTimestamp()
 )
+
+@Keep
+@IgnoreExtraProperties
+data class PayrollRecord(
+    @DocumentId val id: String = "",
+    val recordType: String = "PAYROLL_SLIP", // PAYROLL_SLIP | ADVANCE_UPAD | LEAVE_ENTRY | HOLIDAY
+    val docNo: String = "",
+    val monthKey: String = "", // YYYY-MM
+    val recordDate: String = "",
+    val empCode: String = "",
+    val employeeName: String = "",
+    val department: String = "",
+    val presentDays: Double = 0.0,
+    val absentDays: Double = 0.0,
+    val leaveDays: Double = 0.0,
+    val otHours: Double = 0.0,
+    val basicSalary: Double = 0.0,
+    val otAmount: Double = 0.0,
+    val allowances: Double = 0.0,
+    val grossSalary: Double = 0.0,
+    val advanceAmount: Double = 0.0,
+    val advanceDeducted: Double = 0.0,
+    val pfAmount: Double = 0.0,
+    val esicAmount: Double = 0.0,
+    val ptAmount: Double = 0.0,
+    val otherDeductions: Double = 0.0,
+    val netPayable: Double = 0.0,
+    val paymentMode: String = "BANK",
+    val paymentRef: String = "",
+    val leaveType: String = "",
+    val fromDate: String = "",
+    val toDate: String = "",
+    val status: String = "GENERATED", // GENERATED | PAID | APPROVED | OPEN | REJECTED | CLOSED
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun PayrollRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "recordType" to recordType.trim().ifBlank { "PAYROLL_SLIP" },
+    "docNo" to docNo.trim().take(60),
+    "monthKey" to monthKey.trim().take(16),
+    "recordDate" to recordDate.trim().take(32),
+    "empCode" to empCode.trim().take(40),
+    "employeeName" to employeeName.trim().take(140),
+    "department" to department.trim().take(80),
+    "presentDays" to presentDays,
+    "absentDays" to absentDays,
+    "leaveDays" to leaveDays,
+    "otHours" to otHours,
+    "basicSalary" to basicSalary,
+    "otAmount" to otAmount,
+    "allowances" to allowances,
+    "grossSalary" to grossSalary,
+    "advanceAmount" to advanceAmount,
+    "advanceDeducted" to advanceDeducted,
+    "pfAmount" to pfAmount,
+    "esicAmount" to esicAmount,
+    "ptAmount" to ptAmount,
+    "otherDeductions" to otherDeductions,
+    "netPayable" to netPayable,
+    "paymentMode" to paymentMode.trim().take(40),
+    "paymentRef" to paymentRef.trim().take(80),
+    "leaveType" to leaveType.trim().take(40),
+    "fromDate" to fromDate.trim().take(32),
+    "toDate" to toDate.trim().take(32),
+    "status" to status.trim().ifBlank { "GENERATED" },
+    "remark" to remark.trim().take(500),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class GateAndAuditRecord(
+    @DocumentId val id: String = "",
+    val recordType: String = "GATE_INWARD", // GATE_INWARD | GATE_OUTWARD | VISITOR | RGP | NRGP | STOCK_AUDIT | SCRAP_REGISTER
+    val docNo: String = "",
+    val entryDate: String = "",
+    val entryTime: String = "",
+    val partyName: String = "",
+    val vehicleNo: String = "",
+    val driverName: String = "",
+    val driverPhone: String = "",
+    val lrNo: String = "",
+    val refDocNo: String = "",
+    val itemName: String = "",
+    val alloyGrade: String = "",
+    val qty: Double = 0.0,
+    val uom: String = "NOS",
+    val grossWeightKg: Double = 0.0,
+    val tareWeightKg: Double = 0.0,
+    val netWeightKg: Double = 0.0,
+    val ratePerUnit: Double = 0.0,
+    val totalValue: Double = 0.0,
+    val expectedReturnDate: String = "",
+    val actualReturnDate: String = "",
+    val systemQty: Double = 0.0,
+    val physicalQty: Double = 0.0,
+    val varianceQty: Double = 0.0,
+    val approvalStatus: String = "NA", // NA | PENDING | APPROVED | REJECTED
+    val approvedBy: String = "",
+    val status: String = "OPEN", // OPEN | IN_PLANT | OUT | RETURNED | CLOSED | SOLD
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun GateAndAuditRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "recordType" to recordType.trim().ifBlank { "GATE_INWARD" },
+    "docNo" to docNo.trim().take(60),
+    "entryDate" to entryDate.trim().take(32),
+    "entryTime" to entryTime.trim().take(24),
+    "partyName" to partyName.trim().take(180),
+    "vehicleNo" to vehicleNo.trim().take(40),
+    "driverName" to driverName.trim().take(120),
+    "driverPhone" to driverPhone.trim().take(32),
+    "lrNo" to lrNo.trim().take(60),
+    "refDocNo" to refDocNo.trim().take(80),
+    "itemName" to itemName.trim().take(220),
+    "alloyGrade" to alloyGrade.trim().take(80),
+    "qty" to qty,
+    "uom" to uom.trim().ifBlank { "NOS" }.take(24),
+    "grossWeightKg" to grossWeightKg,
+    "tareWeightKg" to tareWeightKg,
+    "netWeightKg" to netWeightKg,
+    "ratePerUnit" to ratePerUnit,
+    "totalValue" to totalValue,
+    "expectedReturnDate" to expectedReturnDate.trim().take(32),
+    "actualReturnDate" to actualReturnDate.trim().take(32),
+    "systemQty" to systemQty,
+    "physicalQty" to physicalQty,
+    "varianceQty" to varianceQty,
+    "approvalStatus" to approvalStatus.trim().ifBlank { "NA" },
+    "approvedBy" to approvedBy.trim().take(120),
+    "status" to status.trim().ifBlank { "OPEN" },
+    "remark" to remark.trim().take(500),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ToolingAssetRecord(
+    @DocumentId val id: String = "",
+    val assetType: String = "FOUNDRY_PATTERN", // FOUNDRY_PATTERN | FORGING_DIE | FIXTURE_MOULD | TOOL_CONSUMPTION
+    val assetCode: String = "",
+    val assetName: String = "",
+    val valveSizeRating: String = "",
+    val alloyGrade: String = "",
+    val locationType: String = "IN_PLANT", // IN_PLANT | VENDOR_FOUNDRY | TOOL_ROOM | UNDER_REPAIR
+    val custodianVendor: String = "",
+    val currentShots: Double = 0.0,
+    val maxLifeShots: Double = 5000.0,
+    val qty: Double = 1.0,
+    val uom: String = "NOS",
+    val unitCost: Double = 0.0,
+    val machineName: String = "",
+    val operatorName: String = "",
+    val prcNo: String = "",
+    val lastMaintDate: String = "",
+    val nextMaintDate: String = "",
+    val status: String = "ACTIVE", // ACTIVE | MAINTENANCE_DUE | RE_SINK_REQUIRED | SCRAPPED
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun ToolingAssetRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "assetType" to assetType.trim().ifBlank { "FOUNDRY_PATTERN" },
+    "assetCode" to assetCode.trim().take(60),
+    "assetName" to assetName.trim().take(200),
+    "valveSizeRating" to valveSizeRating.trim().take(80),
+    "alloyGrade" to alloyGrade.trim().take(80),
+    "locationType" to locationType.trim().ifBlank { "IN_PLANT" }.take(40),
+    "custodianVendor" to custodianVendor.trim().take(180),
+    "currentShots" to currentShots,
+    "maxLifeShots" to maxLifeShots,
+    "qty" to qty,
+    "uom" to uom.trim().ifBlank { "NOS" }.take(24),
+    "unitCost" to unitCost,
+    "machineName" to machineName.trim().take(100),
+    "operatorName" to operatorName.trim().take(120),
+    "prcNo" to prcNo.trim().take(60),
+    "lastMaintDate" to lastMaintDate.trim().take(32),
+    "nextMaintDate" to nextMaintDate.trim().take(32),
+    "status" to status.trim().ifBlank { "ACTIVE" },
+    "remark" to remark.trim().take(500),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class QaComplianceRecord(
+    @DocumentId val id: String = "",
+    val recordType: String = "CALIBRATION", // CALIBRATION | TPI_INSPECTION | DOC_VAULT
+    val docNo: String = "",
+    val title: String = "",
+    val category: String = "",
+    val gaugeCode: String = "",
+    val nablCertNo: String = "",
+    val agencyName: String = "",
+    val lastDate: String = "",
+    val dueDate: String = "",
+    val prcNo: String = "",
+    val soNo: String = "",
+    val customerName: String = "",
+    val valveSerialNo: String = "",
+    val qapStage: String = "",
+    val releaseNoteNo: String = "",
+    val drawingRev: String = "",
+    val docCategory: String = "",
+    val effectiveDate: String = "",
+    val ownerName: String = "",
+    val photoProofDataUrl: String = "",
+    val status: String = "VALID", // VALID | DUE_SOON | OVERDUE | SCHEDULED | WITNESSED | RELEASED | HOLD | ACTIVE | OBSOLETE
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun QaComplianceRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "recordType" to recordType.trim().ifBlank { "CALIBRATION" },
+    "docNo" to docNo.trim().take(60),
+    "title" to title.trim().take(200),
+    "category" to category.trim().take(80),
+    "gaugeCode" to gaugeCode.trim().take(60),
+    "nablCertNo" to nablCertNo.trim().take(80),
+    "agencyName" to agencyName.trim().take(120),
+    "lastDate" to lastDate.trim().take(32),
+    "dueDate" to dueDate.trim().take(32),
+    "prcNo" to prcNo.trim().take(60),
+    "soNo" to soNo.trim().take(60),
+    "customerName" to customerName.trim().take(180),
+    "valveSerialNo" to valveSerialNo.trim().take(80),
+    "qapStage" to qapStage.trim().take(100),
+    "releaseNoteNo" to releaseNoteNo.trim().take(80),
+    "drawingRev" to drawingRev.trim().take(32),
+    "docCategory" to docCategory.trim().take(60),
+    "effectiveDate" to effectiveDate.trim().take(32),
+    "ownerName" to ownerName.trim().take(120),
+    "photoProofDataUrl" to photoProofDataUrl.take(150000),
+    "status" to status.trim().ifBlank { "VALID" },
+    "remark" to remark.trim().take(600),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CrmServiceRecord(
+    @DocumentId val id: String = "",
+    val recordType: String = "CRM_FOLLOWUP", // CRM_FOLLOWUP | WARRANTY_SERVICE
+    val docNo: String = "",
+    val customerName: String = "",
+    val contactPerson: String = "",
+    val phone: String = "",
+    val quotationNo: String = "",
+    val soNo: String = "",
+    val valveSerialNo: String = "",
+    val productName: String = "",
+    val stage: String = "LEAD", // LEAD | QUOTED | NEGOTIATION | WON | LOST | UNDER_WARRANTY | AMC_ACTIVE | SERVICE_OPEN | RESOLVED
+    val expectedValue: Double = 0.0,
+    val followUpDate: String = "",
+    val lastContactDate: String = "",
+    val lostReason: String = "",
+    val warrantyStartDate: String = "",
+    val warrantyEndDate: String = "",
+    val serviceType: String = "",
+    val assignedTo: String = "",
+    val serviceCost: Double = 0.0,
+    val status: String = "OPEN", // OPEN | WON | LOST | ACTIVE | EXPIRED | CLOSED
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun CrmServiceRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "recordType" to recordType.trim().ifBlank { "CRM_FOLLOWUP" },
+    "docNo" to docNo.trim().take(60),
+    "customerName" to customerName.trim().take(180),
+    "contactPerson" to contactPerson.trim().take(120),
+    "phone" to phone.trim().take(32),
+    "quotationNo" to quotationNo.trim().take(60),
+    "soNo" to soNo.trim().take(60),
+    "valveSerialNo" to valveSerialNo.trim().take(80),
+    "productName" to productName.trim().take(200),
+    "stage" to stage.trim().ifBlank { "LEAD" }.take(40),
+    "expectedValue" to expectedValue,
+    "followUpDate" to followUpDate.trim().take(32),
+    "lastContactDate" to lastContactDate.trim().take(32),
+    "lostReason" to lostReason.trim().take(200),
+    "warrantyStartDate" to warrantyStartDate.trim().take(32),
+    "warrantyEndDate" to warrantyEndDate.trim().take(32),
+    "serviceType" to serviceType.trim().take(80),
+    "assignedTo" to assignedTo.trim().take(120),
+    "serviceCost" to serviceCost,
+    "status" to status.trim().ifBlank { "OPEN" },
+    "remark" to remark.trim().take(600),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class BankingComplianceRecord(
+    @DocumentId val id: String = "",
+    val recordType: String = "PDC_CHEQUE", // PDC_CHEQUE | BANK_RECON | TDS_ENTRY
+    val docNo: String = "",
+    val entryDate: String = "",
+    val chequeDate: String = "",
+    val chequeNo: String = "",
+    val bankName: String = "",
+    val partyName: String = "",
+    val partyPan: String = "",
+    val voucherRefNo: String = "",
+    val direction: String = "INWARD", // INWARD | OUTWARD | TDS_DEDUCTED | TCS_COLLECTED
+    val tdsSection: String = "", // 194C | 194J | 194Q | 206C
+    val taxableBase: Double = 0.0,
+    val ratePercent: Double = 0.0,
+    val amount: Double = 0.0,
+    val challanNo: String = "",
+    val clearedDate: String = "",
+    val status: String = "PENDING", // PENDING | DEPOSITED | CLEARED | BOUNCED | RECONCILED | FILED
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun BankingComplianceRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "recordType" to recordType.trim().ifBlank { "PDC_CHEQUE" },
+    "docNo" to docNo.trim().take(60),
+    "entryDate" to entryDate.trim().take(32),
+    "chequeDate" to chequeDate.trim().take(32),
+    "chequeNo" to chequeNo.trim().take(40),
+    "bankName" to bankName.trim().take(120),
+    "partyName" to partyName.trim().take(180),
+    "partyPan" to partyPan.trim().take(20),
+    "voucherRefNo" to voucherRefNo.trim().take(80),
+    "direction" to direction.trim().ifBlank { "INWARD" }.take(32),
+    "tdsSection" to tdsSection.trim().take(24),
+    "taxableBase" to taxableBase,
+    "ratePercent" to ratePercent,
+    "amount" to amount,
+    "challanNo" to challanNo.trim().take(60),
+    "clearedDate" to clearedDate.trim().take(32),
+    "status" to status.trim().ifBlank { "PENDING" },
+    "remark" to remark.trim().take(500),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
 
 fun ConfigMasterRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
     "masterType" to masterType,
@@ -1133,7 +1529,9 @@ fun QcRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> =
     "samplingQty" to samplingQty,
     "decision" to decision.trim().take(60),
     "detailsJson" to detailsJson.take(16000),
-    "reportImageThumb" to reportImageThumb.take(90000),
+    "reportImageThumb" to reportImageThumb.take(150000),
+    "photoProofDataUrl" to photoProofDataUrl.take(150000),
+    "photoCaption" to photoCaption.trim().take(200),
     "memberUids" to members.ifEmpty { listOf(uid) },
     "createdBy" to uid,
     "createdAt" to FieldValue.serverTimestamp(),
@@ -1169,6 +1567,8 @@ fun DispatchRecord.toCreateMap(uid: String, members: List<String>): Map<String, 
     "shipTo" to shipTo.trim().take(300),
     "itemsJson" to itemsJson.take(24000),
     "batchDetailsJson" to batchDetailsJson.take(12000),
+    "photoProofDataUrl" to photoProofDataUrl.take(150000),
+    "photoCaption" to photoCaption.trim().take(200),
     "memberUids" to members.ifEmpty { listOf(uid) },
     "createdBy" to uid,
     "createdAt" to FieldValue.serverTimestamp(),
@@ -1280,6 +1680,7 @@ data class MachineDowntimeRecord(
     val assignedTo: String = "",
     val vendorName: String = "",
     val sparesJson: String = "",
+    val spareCostTotal: Double = 0.0,
     val remark: String = "",
     val memberUids: List<String> = emptyList(),
     val createdBy: String = "",
@@ -1312,6 +1713,7 @@ fun MachineDowntimeRecord.toCreateMap(uid: String, members: List<String>): Map<S
     "assignedTo" to assignedTo.trim().take(120),
     "vendorName" to vendorName.trim().take(180),
     "sparesJson" to sparesJson.take(8000),
+    "spareCostTotal" to spareCostTotal,
     "remark" to remark.trim().take(500),
     "memberUids" to members.ifEmpty { listOf(uid) },
     "createdBy" to uid,
@@ -1527,5 +1929,361 @@ data class AutoFixUndoEntry(
     val patches: List<DiagnosticPatch>,
     val summary: String
 )
+
+@Keep
+@IgnoreExtraProperties
+data class FinanceVoucherRecord(
+    @DocumentId val id: String = "",
+    val voucherType: String = "SALES_INVOICE", // SALES_INVOICE | PURCHASE_BILL | RECEIPT | PAYMENT | CREDIT_NOTE | DEBIT_NOTE
+    val voucherNo: String = "",
+    val voucherDate: String = "",
+    val dueDate: String = "",
+    val partyName: String = "",
+    val partyGstin: String = "",
+    val partyType: String = "CUSTOMER",
+    val gstType: String = "CGST_SGST", // CGST_SGST | IGST | EXEMPT
+    val refDocNo: String = "",
+    val soOrPoNo: String = "",
+    val ewayBillNo: String = "",
+    val vehicleNo: String = "",
+    val transportName: String = "",
+    val itemsJson: String = "",
+    val subTotal: Double = 0.0,
+    val freightAmount: Double = 0.0,
+    val packingAmount: Double = 0.0,
+    val cgstAmount: Double = 0.0,
+    val sgstAmount: Double = 0.0,
+    val igstAmount: Double = 0.0,
+    val tcsAmount: Double = 0.0,
+    val tdsAmount: Double = 0.0,
+    val roundOffAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val paidAmount: Double = 0.0,
+    val balanceAmount: Double = 0.0,
+    val paymentMode: String = "",
+    val paymentRef: String = "",
+    val isExport: Boolean = false,
+    val currency: String = "INR",
+    val exchangeRate: Double = 1.0,
+    val incoterms: String = "",
+    val portOfLoading: String = "",
+    val portOfDischarge: String = "",
+    val shippingBillNo: String = "",
+    val lutOrIgstType: String = "",
+    val packingCratesJson: String = "",
+    val irnNo: String = "",
+    val ackNo: String = "",
+    val ackDate: String = "",
+    val signedQrText: String = "",
+    val status: String = "UNPAID", // UNPAID | PARTIAL | PAID | CANCELLED
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun FinanceVoucherRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "voucherType" to voucherType.trim().ifBlank { "SALES_INVOICE" },
+    "voucherNo" to voucherNo.trim().take(60),
+    "voucherDate" to voucherDate.trim().take(32),
+    "dueDate" to dueDate.trim().take(32),
+    "partyName" to partyName.trim().take(180),
+    "partyGstin" to partyGstin.trim().take(32),
+    "partyType" to partyType.trim().take(32),
+    "gstType" to gstType.trim().take(24),
+    "refDocNo" to refDocNo.trim().take(80),
+    "soOrPoNo" to soOrPoNo.trim().take(80),
+    "ewayBillNo" to ewayBillNo.trim().take(40),
+    "vehicleNo" to vehicleNo.trim().take(40),
+    "transportName" to transportName.trim().take(120),
+    "itemsJson" to itemsJson.take(32000),
+    "subTotal" to subTotal,
+    "freightAmount" to freightAmount,
+    "packingAmount" to packingAmount,
+    "cgstAmount" to cgstAmount,
+    "sgstAmount" to sgstAmount,
+    "igstAmount" to igstAmount,
+    "tcsAmount" to tcsAmount,
+    "tdsAmount" to tdsAmount,
+    "roundOffAmount" to roundOffAmount,
+    "netAmount" to netAmount,
+    "paidAmount" to paidAmount,
+    "balanceAmount" to balanceAmount,
+    "paymentMode" to paymentMode.trim().take(40),
+    "paymentRef" to paymentRef.trim().take(120),
+    "isExport" to isExport,
+    "currency" to currency.trim().ifBlank { "INR" }.take(16),
+    "exchangeRate" to if (exchangeRate > 0.0) exchangeRate else 1.0,
+    "incoterms" to incoterms.trim().take(40),
+    "portOfLoading" to portOfLoading.trim().take(100),
+    "portOfDischarge" to portOfDischarge.trim().take(100),
+    "shippingBillNo" to shippingBillNo.trim().take(60),
+    "lutOrIgstType" to lutOrIgstType.trim().take(40),
+    "packingCratesJson" to packingCratesJson.take(16000),
+    "irnNo" to irnNo.trim().take(128),
+    "ackNo" to ackNo.trim().take(80),
+    "ackDate" to ackDate.trim().take(40),
+    "signedQrText" to signedQrText.trim().take(2000),
+    "status" to status.trim().ifBlank { "UNPAID" },
+    "remark" to remark.trim().take(600),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ValveSerialRecord(
+    @DocumentId val id: String = "",
+    val serialNo: String = "",
+    val prcNo: String = "",
+    val soNo: String = "",
+    val customerName: String = "",
+    val productName: String = "",
+    val valveType: String = "",
+    val sizeRating: String = "",
+    val materialGrade: String = "",
+    val bodyHeatNo: String = "",
+    val bonnetHeatNo: String = "",
+    val trimHeatNo: String = "",
+    val chemicalSpec: String = "",
+    val mechanicalSpec: String = "",
+    val shellTestBar: Double = 207.0,
+    val seatTestBar: Double = 152.0,
+    val airTestBar: Double = 6.0,
+    val holdTimeSec: Int = 60,
+    val hydroResult: String = "PENDING", // PENDING | PASS | FAIL
+    val ndtStatus: String = "PENDING",
+    val finalResult: String = "PENDING", // PENDING | PASS | FAIL
+    val mtcNo: String = "",
+    val mtcDate: String = "",
+    val packingNo: String = "",
+    val dcNo: String = "",
+    val invoiceNo: String = "",
+    val inspectorName: String = "",
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun ValveSerialRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "serialNo" to serialNo.trim().take(80),
+    "prcNo" to prcNo.trim().take(60),
+    "soNo" to soNo.trim().take(60),
+    "customerName" to customerName.trim().take(180),
+    "productName" to productName.trim().take(220),
+    "valveType" to valveType.trim().take(80),
+    "sizeRating" to sizeRating.trim().take(80),
+    "materialGrade" to materialGrade.trim().take(120),
+    "bodyHeatNo" to bodyHeatNo.trim().take(60),
+    "bonnetHeatNo" to bonnetHeatNo.trim().take(60),
+    "trimHeatNo" to trimHeatNo.trim().take(60),
+    "chemicalSpec" to chemicalSpec.trim().take(500),
+    "mechanicalSpec" to mechanicalSpec.trim().take(500),
+    "shellTestBar" to shellTestBar,
+    "seatTestBar" to seatTestBar,
+    "airTestBar" to airTestBar,
+    "holdTimeSec" to holdTimeSec,
+    "hydroResult" to hydroResult.trim().ifBlank { "PENDING" },
+    "ndtStatus" to ndtStatus.trim().take(60),
+    "finalResult" to finalResult.trim().ifBlank { "PENDING" },
+    "mtcNo" to mtcNo.trim().take(60),
+    "mtcDate" to mtcDate.trim().take(32),
+    "packingNo" to packingNo.trim().take(60),
+    "dcNo" to dcNo.trim().take(60),
+    "invoiceNo" to invoiceNo.trim().take(60),
+    "inspectorName" to inspectorName.trim().take(120),
+    "remark" to remark.trim().take(500),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class BomDefinitionRecord(
+    @DocumentId val id: String = "",
+    val parentItemId: String = "",
+    val parentItemCode: String = "",
+    val parentItemName: String = "",
+    val drawingNo: String = "",
+    val drawingRev: String = "R0",
+    val revisionDate: String = "",
+    val bomLinesJson: String = "[]",
+    val totalEstCost: Double = 0.0,
+    val status: String = "ACTIVE", // ACTIVE | OBSOLETE | DRAFT
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun BomDefinitionRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "parentItemId" to parentItemId.trim().take(128),
+    "parentItemCode" to parentItemCode.trim().take(60),
+    "parentItemName" to parentItemName.trim().take(220),
+    "drawingNo" to drawingNo.trim().take(80),
+    "drawingRev" to drawingRev.trim().ifBlank { "R0" }.take(24),
+    "revisionDate" to revisionDate.trim().take(32),
+    "bomLinesJson" to bomLinesJson.take(32000),
+    "totalEstCost" to totalEstCost,
+    "status" to status.trim().ifBlank { "ACTIVE" },
+    "remark" to remark.trim().take(500),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CapaRecord(
+    @DocumentId val id: String = "",
+    val capaNo: String = "",
+    val recordType: String = "COMPLAINT", // COMPLAINT | RMA_RETURN | INTERNAL_NCR
+    val complaintDate: String = "",
+    val customerName: String = "",
+    val valveSerialNo: String = "",
+    val prcNo: String = "",
+    val heatNo: String = "",
+    val productName: String = "",
+    val returnQty: Double = 0.0,
+    val defectCategory: String = "LEAKAGE",
+    val severity: String = "MAJOR", // CRITICAL | MAJOR | MINOR
+    val containmentAction: String = "",
+    val rootCause5Why: String = "",
+    val correctiveAction: String = "",
+    val preventiveAction: String = "",
+    val ownerName: String = "",
+    val targetDate: String = "",
+    val closedDate: String = "",
+    val status: String = "OPEN", // OPEN | INVESTIGATING | VERIFIED | CLOSED
+    val photoProofDataUrl: String = "",
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun CapaRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "capaNo" to capaNo.trim().take(60),
+    "recordType" to recordType.trim().ifBlank { "COMPLAINT" }.take(24),
+    "complaintDate" to complaintDate.trim().take(32),
+    "customerName" to customerName.trim().take(180),
+    "valveSerialNo" to valveSerialNo.trim().take(80),
+    "prcNo" to prcNo.trim().take(60),
+    "heatNo" to heatNo.trim().take(60),
+    "productName" to productName.trim().take(220),
+    "returnQty" to returnQty,
+    "defectCategory" to defectCategory.trim().take(80),
+    "severity" to severity.trim().ifBlank { "MAJOR" },
+    "containmentAction" to containmentAction.trim().take(1000),
+    "rootCause5Why" to rootCause5Why.trim().take(1500),
+    "correctiveAction" to correctiveAction.trim().take(1500),
+    "preventiveAction" to preventiveAction.trim().take(1500),
+    "ownerName" to ownerName.trim().take(120),
+    "targetDate" to targetDate.trim().take(32),
+    "closedDate" to closedDate.trim().take(32),
+    "status" to status.trim().ifBlank { "OPEN" },
+    "photoProofDataUrl" to photoProofDataUrl.take(150000),
+    "remark" to remark.trim().take(600),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class VendorRateRecord(
+    @DocumentId val id: String = "",
+    val vendorName: String = "",
+    val processName: String = "",
+    val itemName: String = "",
+    val uom: String = "NOS",
+    val contractRate: Double = 0.0,
+    val scrapAllowancePct: Double = 2.0,
+    val validFrom: String = "",
+    val validTo: String = "",
+    val status: String = "ACTIVE", // ACTIVE | EXPIRED
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun VendorRateRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "vendorName" to vendorName.trim().take(180),
+    "processName" to processName.trim().take(100),
+    "itemName" to itemName.trim().take(220),
+    "uom" to uom.trim().ifBlank { "NOS" }.take(24),
+    "contractRate" to contractRate,
+    "scrapAllowancePct" to scrapAllowancePct,
+    "validFrom" to validFrom.trim().take(32),
+    "validTo" to validTo.trim().take(32),
+    "status" to status.trim().ifBlank { "ACTIVE" },
+    "remark" to remark.trim().take(400),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FactoryExpenseRecord(
+    @DocumentId val id: String = "",
+    val expenseNo: String = "",
+    val expenseDate: String = "",
+    val category: String = "ELECTRICITY", // ELECTRICITY | DIESEL | FREIGHT | TOOLING | MAINTENANCE | CONSUMABLES | PETTY_CASH | JOBWORK
+    val ledgerName: String = "",
+    val vendorName: String = "",
+    val gstin: String = "",
+    val taxableAmount: Double = 0.0,
+    val gstPercent: Double = 0.0,
+    val gstAmount: Double = 0.0,
+    val totalAmount: Double = 0.0,
+    val paymentMode: String = "BANK",
+    val refNo: String = "",
+    val itcEligible: Boolean = false,
+    val status: String = "PAID", // PAID | PENDING
+    val remark: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun FactoryExpenseRecord.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(
+    "expenseNo" to expenseNo.trim().take(60),
+    "expenseDate" to expenseDate.trim().take(32),
+    "category" to category.trim().ifBlank { "PETTY_CASH" }.take(80),
+    "ledgerName" to ledgerName.trim().take(120),
+    "vendorName" to vendorName.trim().take(180),
+    "gstin" to gstin.trim().take(32),
+    "taxableAmount" to taxableAmount,
+    "gstPercent" to gstPercent,
+    "gstAmount" to gstAmount,
+    "totalAmount" to totalAmount,
+    "paymentMode" to paymentMode.trim().take(40),
+    "refNo" to refNo.trim().take(80),
+    "itcEligible" to itcEligible,
+    "status" to status.trim().ifBlank { "PAID" },
+    "remark" to remark.trim().take(500),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+
 
 

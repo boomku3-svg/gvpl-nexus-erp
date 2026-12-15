@@ -6,6 +6,7 @@ import {
   parsePurchaseLineItems,
 } from '../data/purchaseCatalog';
 import type { CompanyInfo, PartyRecord, PurchaseDocRecord } from '../types/erp';
+import { buildSignatureAndSealHtml } from './phase3Engines';
 import { GVPL_BRAND_PRINT_CSS, gvplLetterheadHtml, gvplWatermarkHtml } from './gvplPrintBrand';
 
 function esc(raw?: string | number | null): string {
@@ -481,8 +482,7 @@ export function buildOfficialGvplPoHtml(
         <div class="sig-label">Prepared By</div>
       </div>
       <div class="sig-col">
-        <div class="sig-name">&nbsp;</div>
-        <div class="sig-label">Authorised By</div>
+        ${buildSignatureAndSealHtml(company, 'For,')}
       </div>
     </div>
   </div>

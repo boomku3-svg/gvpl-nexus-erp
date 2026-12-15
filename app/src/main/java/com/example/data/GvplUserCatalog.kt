@@ -557,6 +557,7 @@ object GvplUserCatalog {
         ErpDestination.QUALITY_NDT to ("gen:quality:" to "Quality & NDT"),
         ErpDestination.MAINTENANCE to ("gen:maintenance:" to "Maintenance"),
         ErpDestination.SALES to ("gen:sales:" to "Packing & Dispatch"),
+        ErpDestination.ACCOUNTS_BILLING to ("gen:account_master:" to "Account Master"),
         ErpDestination.NPD to ("gen:npd:" to "NPD"),
         ErpDestination.PACKING_DISPATCH to ("gen:sales:" to "Packing & Dispatch"),
         ErpDestination.REPORTS to ("rpt:" to null)

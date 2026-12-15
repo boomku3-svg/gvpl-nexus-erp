@@ -183,6 +183,13 @@ export const DEFAULT_COMPANY_INFO: Omit<CompanyInfo, 'id' | 'memberUids' | 'crea
   ifscCode: 'HDFC0004821',
   swiftCode: 'HDFCINBBXXX',
   financialYear: '26-27',
+  authorizedSignatoryName: 'Mr. Hiren Korat',
+  authorizedSignatoryTitle: 'Managing Director / Authorized Signatory',
+  exportLutNo: 'AD240326000001A',
+  defaultPortOfLoading: 'Mundra Sea Port, Gujarat',
+  signatureImageDataUrl: '',
+  stampImageDataUrl: '',
+  useBuiltInDigitalSeal: true,
 };
 
 export type NewConfigRecord = Omit<ConfigMasterRecord, 'id' | 'memberUids' | 'createdBy'>;

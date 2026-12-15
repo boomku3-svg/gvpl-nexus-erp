@@ -52,6 +52,8 @@ fun SmartAlertsScreen(
     val t = LocalGvplTheme.current
     val allAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
+    val purchaseDocs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
     var filterCat by remember { mutableStateOf("ALL") }
 
     val enabledAlerts = remember(allAlerts, appSettings) {
@@ -240,6 +242,22 @@ fun SmartAlertsScreen(
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = t.accentPrimary
                                 )
+                            }
+                        } else if (session.isAdmin && alert.id.startsWith("po_approval_")) {
+                            val poId = alert.id.removePrefix("po_approval_")
+                            val matchedPo = purchaseDocs.firstOrNull { it.id == poId }
+                            if (matchedPo != null) {
+                                androidx.compose.material3.Button(
+                                    onClick = { viewModel.approvePurchaseOrder(matchedPo) },
+                                    modifier = Modifier.testTag("alert_approve_po_${matchedPo.id}"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "MD Approve PO",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
                             }
                         }
                     }

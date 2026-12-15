@@ -311,6 +311,13 @@ service cloud.firestore {
         optString(data, 'ifscCode', 24) &&
         optString(data, 'swiftCode', 24) &&
         optString(data, 'financialYear', 16) &&
+        optString(data, 'authorizedSignatoryName', 120) &&
+        optString(data, 'authorizedSignatoryTitle', 120) &&
+        optString(data, 'signatureImageDataUrl', 150000) &&
+        optString(data, 'stampImageDataUrl', 150000) &&
+        optBool(data, 'useBuiltInDigitalSeal') &&
+        optString(data, 'exportLutNo', 80) &&
+        optString(data, 'defaultPortOfLoading', 100) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
         isValidTimestamp(data.createdAt) &&
@@ -632,7 +639,9 @@ service cloud.firestore {
         optNumber(data, 'samplingQty') &&
         optString(data, 'decision', 60) &&
         optString(data, 'detailsJson', 16000) &&
-        optString(data, 'reportImageThumb', 90000) &&
+        optString(data, 'reportImageThumb', 150000) &&
+        optString(data, 'photoProofDataUrl', 150000) &&
+        optString(data, 'photoCaption', 200) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
         isValidTimestamp(data.createdAt) &&
@@ -668,6 +677,8 @@ service cloud.firestore {
         optString(data, 'shipTo', 300) &&
         optString(data, 'itemsJson', 24000) &&
         optString(data, 'batchDetailsJson', 12000) &&
+        optString(data, 'photoProofDataUrl', 150000) &&
+        optString(data, 'photoCaption', 200) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
         isValidTimestamp(data.createdAt) &&
@@ -729,6 +740,78 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidFinanceVoucher(data) {
+      return data.voucherType in ['SALES_INVOICE', 'EXPORT_INVOICE', 'PURCHASE_BILL', 'RECEIPT', 'PAYMENT', 'CREDIT_NOTE', 'DEBIT_NOTE'] &&
+        data.status in ['UNPAID', 'PARTIAL', 'PAID', 'CANCELLED'] &&
+        reqString(data, 'voucherNo', 1, 60) &&
+        reqString(data, 'voucherDate', 4, 32) &&
+        reqString(data, 'partyName', 1, 180) &&
+        data.get('partyGstin', '') is string &&
+        data.get('refDocNo', '') is string &&
+        data.get('soOrPoNo', '') is string &&
+        data.get('ewayBillNo', '') is string &&
+        optString(data, 'itemsJson', 32000) &&
+        data.get('subTotal', 0) is number &&
+        data.get('cgstAmount', 0) is number &&
+        data.get('sgstAmount', 0) is number &&
+        data.get('igstAmount', 0) is number &&
+        data.get('netAmount', 0) is number &&
+        data.get('paidAmount', 0) is number &&
+        data.get('balanceAmount', 0) is number &&
+        data.get('isExport', false) is bool &&
+        data.get('currency', 'INR') is string &&
+        data.get('exchangeRate', 1) is number &&
+        data.get('incoterms', '') is string &&
+        data.get('portOfLoading', '') is string &&
+        data.get('portOfDischarge', '') is string &&
+        data.get('shippingBillNo', '') is string &&
+        data.get('lutOrIgstType', '') is string &&
+        data.get('irnNo', '') is string &&
+        data.get('ackNo', '') is string &&
+        data.get('ackDate', '') is string &&
+        optString(data, 'signedQrText', 2000) &&
+        optString(data, 'packingCratesJson', 16000) &&
+        optString(data, 'remark', 600) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidValveSerial(data) {
+      return reqString(data, 'serialNo', 1, 80) &&
+        reqString(data, 'prcNo', 1, 60) &&
+        optString(data, 'soNo', 60) &&
+        optString(data, 'customerName', 180) &&
+        reqString(data, 'productName', 1, 220) &&
+        optString(data, 'valveType', 80) &&
+        optString(data, 'sizeRating', 80) &&
+        optString(data, 'materialGrade', 120) &&
+        optString(data, 'bodyHeatNo', 60) &&
+        optString(data, 'bonnetHeatNo', 60) &&
+        optString(data, 'trimHeatNo', 60) &&
+        optString(data, 'chemicalSpec', 500) &&
+        optString(data, 'mechanicalSpec', 500) &&
+        optNumber(data, 'shellTestBar') &&
+        optNumber(data, 'seatTestBar') &&
+        optNumber(data, 'airTestBar') &&
+        optInt(data, 'holdTimeSec') &&
+        data.hydroResult in ['PENDING', 'PASS', 'FAIL'] &&
+        optString(data, 'ndtStatus', 60) &&
+        data.finalResult in ['PENDING', 'PASS', 'FAIL'] &&
+        optString(data, 'mtcNo', 60) &&
+        optString(data, 'mtcDate', 32) &&
+        optString(data, 'packingNo', 60) &&
+        optString(data, 'dcNo', 60) &&
+        optString(data, 'invoiceNo', 60) &&
+        optString(data, 'inspectorName', 120) &&
+        optString(data, 'remark', 500) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     function isValidMachineDowntime(data) {
       return reqString(data, 'logNo', 1, 60) &&
         reqString(data, 'logDate', 4, 32) &&
@@ -754,6 +837,179 @@ service cloud.firestore {
         optString(data, 'assignedTo', 120) &&
         optString(data, 'vendorName', 180) &&
         optString(data, 'sparesJson', 8000) &&
+        optNumber(data, 'spareCostTotal') &&
+        optString(data, 'remark', 500) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBomDefinition(data) {
+      return optString(data, 'parentItemId', 128) &&
+        optString(data, 'parentItemCode', 60) &&
+        reqString(data, 'parentItemName', 1, 220) &&
+        reqString(data, 'drawingNo', 1, 80) &&
+        reqString(data, 'drawingRev', 1, 24) &&
+        optString(data, 'revisionDate', 32) &&
+        optString(data, 'bomLinesJson', 32000) &&
+        optNumber(data, 'totalEstCost') &&
+        data.status in ['ACTIVE', 'OBSOLETE', 'DRAFT'] &&
+        optString(data, 'remark', 500) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCapaRecord(data) {
+      return reqString(data, 'capaNo', 1, 60) &&
+        optString(data, 'recordType', 24) &&
+        reqString(data, 'complaintDate', 4, 32) &&
+        reqString(data, 'customerName', 1, 180) &&
+        optString(data, 'valveSerialNo', 80) &&
+        optString(data, 'prcNo', 60) &&
+        optString(data, 'heatNo', 60) &&
+        reqString(data, 'productName', 1, 220) &&
+        optNumber(data, 'returnQty') &&
+        optString(data, 'defectCategory', 80) &&
+        data.severity in ['CRITICAL', 'MAJOR', 'MINOR'] &&
+        optString(data, 'containmentAction', 1000) &&
+        optString(data, 'rootCause5Why', 1500) &&
+        optString(data, 'correctiveAction', 1500) &&
+        optString(data, 'preventiveAction', 1500) &&
+        optString(data, 'ownerName', 120) &&
+        optString(data, 'targetDate', 32) &&
+        optString(data, 'closedDate', 32) &&
+        data.status in ['OPEN', 'INVESTIGATING', 'VERIFIED', 'CLOSED'] &&
+        optString(data, 'photoProofDataUrl', 150000) &&
+        optString(data, 'remark', 600) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidVendorRate(data) {
+      return reqString(data, 'vendorName', 1, 180) &&
+        reqString(data, 'processName', 1, 100) &&
+        optString(data, 'itemName', 220) &&
+        optString(data, 'uom', 24) &&
+        data.contractRate is number &&
+        optNumber(data, 'scrapAllowancePct') &&
+        optString(data, 'validFrom', 32) &&
+        optString(data, 'validTo', 32) &&
+        data.status in ['ACTIVE', 'EXPIRED'] &&
+        optString(data, 'remark', 400) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFactoryExpense(data) {
+      return reqString(data, 'expenseNo', 1, 60) &&
+        reqString(data, 'expenseDate', 4, 32) &&
+        reqString(data, 'category', 1, 80) &&
+        optString(data, 'ledgerName', 120) &&
+        optString(data, 'vendorName', 180) &&
+        optString(data, 'gstin', 32) &&
+        optNumber(data, 'taxableAmount') &&
+        optNumber(data, 'gstPercent') &&
+        optNumber(data, 'gstAmount') &&
+        data.totalAmount is number &&
+        optString(data, 'paymentMode', 40) &&
+        optString(data, 'refNo', 80) &&
+        optBool(data, 'itcEligible') &&
+        data.status in ['PAID', 'PENDING'] &&
+        optString(data, 'remark', 500) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPayrollRecord(data) {
+      return data.recordType in ['PAYROLL_SLIP', 'ADVANCE_UPAD', 'LEAVE_ENTRY', 'HOLIDAY'] &&
+        reqString(data, 'docNo', 1, 60) &&
+        reqString(data, 'recordDate', 4, 32) &&
+        reqString(data, 'employeeName', 1, 140) &&
+        optString(data, 'monthKey', 16) &&
+        optNumber(data, 'grossSalary') &&
+        optNumber(data, 'netPayable') &&
+        optString(data, 'status', 32) &&
+        optString(data, 'remark', 500) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGateAuditRecord(data) {
+      return data.recordType in ['GATE_INWARD', 'GATE_OUTWARD', 'VISITOR', 'RGP', 'NRGP', 'STOCK_AUDIT', 'SCRAP_REGISTER'] &&
+        reqString(data, 'docNo', 1, 60) &&
+        reqString(data, 'entryDate', 4, 32) &&
+        optNumber(data, 'qty') &&
+        optNumber(data, 'netWeightKg') &&
+        optNumber(data, 'varianceQty') &&
+        optString(data, 'approvalStatus', 24) &&
+        optString(data, 'status', 32) &&
+        optString(data, 'remark', 600) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidToolingAsset(data) {
+      return data.assetType in ['FOUNDRY_PATTERN', 'FORGING_DIE', 'FIXTURE_MOULD', 'TOOL_CONSUMPTION'] &&
+        reqString(data, 'assetCode', 1, 60) &&
+        reqString(data, 'assetName', 1, 180) &&
+        optInt(data, 'currentShots') &&
+        optInt(data, 'maxLifeShots') &&
+        optNumber(data, 'qty') &&
+        optString(data, 'status', 32) &&
+        optString(data, 'remark', 500) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidQaCompliance(data) {
+      return data.recordType in ['CALIBRATION', 'TPI_INSPECTION', 'DOC_VAULT'] &&
+        reqString(data, 'docNo', 1, 60) &&
+        reqString(data, 'title', 1, 200) &&
+        optString(data, 'photoProofDataUrl', 150000) &&
+        optString(data, 'status', 32) &&
+        optString(data, 'remark', 600) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCrmService(data) {
+      return data.recordType in ['CRM_FOLLOWUP', 'WARRANTY_SERVICE'] &&
+        reqString(data, 'docNo', 1, 60) &&
+        reqString(data, 'customerName', 1, 180) &&
+        optNumber(data, 'expectedValue') &&
+        optNumber(data, 'serviceCost') &&
+        optString(data, 'status', 32) &&
+        optString(data, 'remark', 600) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBankingCompliance(data) {
+      return data.recordType in ['PDC_CHEQUE', 'BANK_RECON', 'TDS_ENTRY'] &&
+        reqString(data, 'docNo', 1, 60) &&
+        reqString(data, 'entryDate', 4, 32) &&
+        reqString(data, 'partyName', 1, 180) &&
+        optNumber(data, 'amount') &&
+        optString(data, 'status', 32) &&
         optString(data, 'remark', 500) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
@@ -865,7 +1121,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['companyName', 'contactPerson', 'email', 'city', 'pincode', 'address', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'authorizedSignatoryName', 'authorizedSignatoryTitle', 'signatureImageDataUrl', 'stampImageDataUrl', 'useBuiltInDigitalSeal', 'exportLutNo', 'defaultPortOfLoading', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidCompanyInfo(incoming()) &&
           isWorkspaceAdmin(workspaceId);
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -873,7 +1129,7 @@ service cloud.firestore {
           isWorkspaceAdmin(workspaceId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'authorizedSignatoryName', 'authorizedSignatoryTitle', 'signatureImageDataUrl', 'stampImageDataUrl', 'useBuiltInDigitalSeal', 'exportLutNo', 'defaultPortOfLoading', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 
@@ -1058,7 +1314,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['reportNo', 'inspectionDate', 'productName', 'testCategory', 'testMethod', 'result', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidQcRecord(incoming()) &&
           canModuleAction(workspaceId, 'Quality & NDT', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1066,7 +1322,7 @@ service cloud.firestore {
           canModuleAction(workspaceId, 'Quality & NDT', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Quality & NDT', 'D');
       }
 
@@ -1096,7 +1352,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['dispatchNo', 'dispatchDate', 'customerName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo', 'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName', 'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'recordType', 'productName', 'qtyPerBox', 'packingStandard', 'customerGstin', 'poNo', 'poDate', 'shipTo', 'itemsJson', 'batchDetailsJson', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo', 'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName', 'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'recordType', 'productName', 'qtyPerBox', 'packingStandard', 'customerGstin', 'poNo', 'poDate', 'shipTo', 'itemsJson', 'batchDetailsJson', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidDispatch(incoming()) &&
           canModuleAction(workspaceId, 'Packing & Dispatch', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1104,7 +1360,7 @@ service cloud.firestore {
           canModuleAction(workspaceId, 'Packing & Dispatch', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo', 'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName', 'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'recordType', 'productName', 'qtyPerBox', 'packingStandard', 'customerGstin', 'poNo', 'poDate', 'shipTo', 'itemsJson', 'batchDetailsJson', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo', 'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName', 'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'recordType', 'productName', 'qtyPerBox', 'packingStandard', 'customerGstin', 'poNo', 'poDate', 'shipTo', 'itemsJson', 'batchDetailsJson', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Packing & Dispatch', 'D');
       }
 
@@ -1134,7 +1390,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['logNo', 'logDate', 'machineName', 'category', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo', 'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate', 'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo', 'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate', 'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'spareCostTotal', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidMachineDowntime(incoming()) &&
           (canModuleAction(workspaceId, 'Maintenance', 'W') || canModuleAction(workspaceId, 'Production', 'W'));
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1142,7 +1398,7 @@ service cloud.firestore {
           (canModuleAction(workspaceId, 'Maintenance', 'M') || canModuleAction(workspaceId, 'Production', 'M')) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo', 'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate', 'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo', 'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate', 'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'spareCostTotal', 'remark', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && (isWorkspaceAdmin(workspaceId) || canModuleAction(workspaceId, 'Maintenance', 'D'));
       }
 
@@ -1193,6 +1449,236 @@ service cloud.firestore {
           (!('createdBy' in existing()) || existing().createdBy == '' || incoming().createdBy == existing().createdBy) &&
           (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // --- ACCOUNTS, GST BILLING, EXPORT INVOICE & PARTY LEDGER VOUCHERS ---
+      match /finance_vouchers/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['voucherType', 'voucherNo', 'voucherDate', 'partyName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['voucherType', 'voucherNo', 'voucherDate', 'dueDate', 'partyName', 'partyGstin', 'partyType', 'gstType', 'refDocNo', 'soOrPoNo', 'ewayBillNo', 'vehicleNo', 'transportName', 'itemsJson', 'subTotal', 'freightAmount', 'packingAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'tcsAmount', 'tdsAmount', 'roundOffAmount', 'netAmount', 'paidAmount', 'balanceAmount', 'paymentMode', 'paymentRef', 'isExport', 'currency', 'exchangeRate', 'incoterms', 'portOfLoading', 'portOfDischarge', 'shippingBillNo', 'lutOrIgstType', 'packingCratesJson', 'irnNo', 'ackNo', 'ackDate', 'signedQrText', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidFinanceVoucher(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Account Master', 'Packing & Dispatch', 'Purchase', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidFinanceVoucher(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Account Master', 'Packing & Dispatch', 'Purchase', 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['voucherType', 'voucherNo', 'voucherDate', 'dueDate', 'partyName', 'partyGstin', 'partyType', 'gstType', 'refDocNo', 'soOrPoNo', 'ewayBillNo', 'vehicleNo', 'transportName', 'itemsJson', 'subTotal', 'freightAmount', 'packingAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'tcsAmount', 'tdsAmount', 'roundOffAmount', 'netAmount', 'paidAmount', 'balanceAmount', 'paymentMode', 'paymentRef', 'isExport', 'currency', 'exchangeRate', 'incoterms', 'portOfLoading', 'portOfDischarge', 'shippingBillNo', 'lutOrIgstType', 'packingCratesJson', 'irnNo', 'ackNo', 'ackDate', 'signedQrText', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Account Master', 'Packing & Dispatch', 'Purchase', 'D');
+      }
+
+      // --- VALVE SERIAL TRACEABILITY & EN 10204 3.1 MTC ---
+      match /valve_serials/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['serialNo', 'prcNo', 'productName', 'hydroResult', 'finalResult', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['serialNo', 'prcNo', 'soNo', 'customerName', 'productName', 'valveType', 'sizeRating', 'materialGrade', 'bodyHeatNo', 'bonnetHeatNo', 'trimHeatNo', 'chemicalSpec', 'mechanicalSpec', 'shellTestBar', 'seatTestBar', 'airTestBar', 'holdTimeSec', 'hydroResult', 'ndtStatus', 'finalResult', 'mtcNo', 'mtcDate', 'packingNo', 'dcNo', 'invoiceNo', 'inspectorName', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidValveSerial(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Quality & NDT', 'Production', 'Packing & Dispatch', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidValveSerial(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Quality & NDT', 'Production', 'Packing & Dispatch', 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['serialNo', 'prcNo', 'soNo', 'customerName', 'productName', 'valveType', 'sizeRating', 'materialGrade', 'bodyHeatNo', 'bonnetHeatNo', 'trimHeatNo', 'chemicalSpec', 'mechanicalSpec', 'shellTestBar', 'seatTestBar', 'airTestBar', 'holdTimeSec', 'hydroResult', 'ndtStatus', 'finalResult', 'mtcNo', 'mtcDate', 'packingNo', 'dcNo', 'invoiceNo', 'inspectorName', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Quality & NDT', 'Production', 'Packing & Dispatch', 'D');
+      }
+
+      // --- STRUCTURED MULTI-LEVEL VALVE BOM & DRAWING REVISIONS ---
+      match /bom_definitions/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['parentItemName', 'drawingNo', 'drawingRev', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['parentItemId', 'parentItemCode', 'parentItemName', 'drawingNo', 'drawingRev', 'revisionDate', 'bomLinesJson', 'totalEstCost', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidBomDefinition(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Item Master', 'Production', 'NPD', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidBomDefinition(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Item Master', 'Production', 'NPD', 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['parentItemId', 'parentItemCode', 'parentItemName', 'drawingNo', 'drawingRev', 'revisionDate', 'bomLinesJson', 'totalEstCost', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Item Master', 'Production', 'NPD', 'D');
+      }
+
+      // --- CUSTOMER COMPLAINTS, SALES RETURNS & ISO/API 8D CAPA ---
+      match /capa_records/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['capaNo', 'complaintDate', 'customerName', 'productName', 'severity', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['capaNo', 'recordType', 'complaintDate', 'customerName', 'valveSerialNo', 'prcNo', 'heatNo', 'productName', 'returnQty', 'defectCategory', 'severity', 'containmentAction', 'rootCause5Why', 'correctiveAction', 'preventiveAction', 'ownerName', 'targetDate', 'closedDate', 'status', 'photoProofDataUrl', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidCapaRecord(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Quality & NDT', 'Packing & Dispatch', 'Production', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidCapaRecord(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Quality & NDT', 'Packing & Dispatch', 'Production', 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['capaNo', 'recordType', 'complaintDate', 'customerName', 'valveSerialNo', 'prcNo', 'heatNo', 'productName', 'returnQty', 'defectCategory', 'severity', 'containmentAction', 'rootCause5Why', 'correctiveAction', 'preventiveAction', 'ownerName', 'targetDate', 'closedDate', 'status', 'photoProofDataUrl', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Quality & NDT', 'Packing & Dispatch', 'Production', 'D');
+      }
+
+      // --- SUB-CONTRACTOR / JOB-WORK VENDOR RATE CONTRACTS ---
+      match /vendor_rates/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['vendorName', 'processName', 'contractRate', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['vendorName', 'processName', 'itemName', 'uom', 'contractRate', 'scrapAllowancePct', 'validFrom', 'validTo', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidVendorRate(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Purchase', 'Production', 'Account Master', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidVendorRate(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Purchase', 'Production', 'Account Master', 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['vendorName', 'processName', 'itemName', 'uom', 'contractRate', 'scrapAllowancePct', 'validFrom', 'validTo', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Purchase', 'Production', 'Account Master', 'D');
+      }
+
+      // --- DAILY FACTORY EXPENSES & PETTY CASH (MIRACLE SYNC) ---
+      match /factory_expenses/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['expenseNo', 'expenseDate', 'category', 'totalAmount', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['expenseNo', 'expenseDate', 'category', 'ledgerName', 'vendorName', 'gstin', 'taxableAmount', 'gstPercent', 'gstAmount', 'totalAmount', 'paymentMode', 'refNo', 'itcEligible', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidFactoryExpense(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Account Master', 'Purchase', 'Maintenance', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidFactoryExpense(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Account Master', 'Purchase', 'Maintenance', 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['expenseNo', 'expenseDate', 'category', 'ledgerName', 'vendorName', 'gstin', 'taxableAmount', 'gstPercent', 'gstAmount', 'totalAmount', 'paymentMode', 'refNo', 'itcEligible', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Account Master', 'Purchase', 'Maintenance', 'D');
+      }
+
+      // --- PHASE 4: HR PAYROLL, OT, UPAD, LEAVES & HOLIDAYS ---
+      match /payroll_records/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['recordType', 'docNo', 'recordDate', 'employeeName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['recordType', 'docNo', 'monthKey', 'recordDate', 'empCode', 'employeeName', 'department', 'presentDays', 'absentDays', 'leaveDays', 'otHours', 'basicSalary', 'otAmount', 'allowances', 'grossSalary', 'advanceAmount', 'advanceDeducted', 'pfAmount', 'esicAmount', 'ptAmount', 'otherDeductions', 'netPayable', 'paymentMode', 'paymentRef', 'leaveType', 'fromDate', 'toDate', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidPayrollRecord(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'User Master', 'Account Master', 'Configuration', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidPayrollRecord(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'User Master', 'Account Master', 'Configuration', 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['recordType', 'docNo', 'monthKey', 'recordDate', 'empCode', 'employeeName', 'department', 'presentDays', 'absentDays', 'leaveDays', 'otHours', 'basicSalary', 'otAmount', 'allowances', 'grossSalary', 'advanceAmount', 'advanceDeducted', 'pfAmount', 'esicAmount', 'ptAmount', 'otherDeductions', 'netPayable', 'paymentMode', 'paymentRef', 'leaveType', 'fromDate', 'toDate', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // --- PHASE 4: SECURITY GATE, RGP/NRGP, ADMIN-APPROVED STOCK AUDIT & SCRAP REGISTER ---
+      match /gate_and_audit_records/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['recordType', 'docNo', 'entryDate', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['recordType', 'docNo', 'entryDate', 'entryTime', 'partyName', 'vehicleNo', 'driverName', 'driverPhone', 'lrNo', 'refDocNo', 'itemName', 'alloyGrade', 'qty', 'uom', 'grossWeightKg', 'tareWeightKg', 'netWeightKg', 'ratePerUnit', 'totalValue', 'expectedReturnDate', 'actualReturnDate', 'systemQty', 'physicalQty', 'varianceQty', 'approvalStatus', 'approvedBy', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidGateAuditRecord(incoming()) &&
+          (incoming().recordType != 'STOCK_AUDIT' || incoming().get('approvalStatus', 'PENDING') == 'PENDING' || isWorkspaceAdmin(workspaceId)) &&
+          canAnyModuleAction3(workspaceId, 'Store', 'Packing & Dispatch', 'Purchase', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidGateAuditRecord(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Store', 'Packing & Dispatch', 'Purchase', 'M') &&
+          (incoming().recordType != 'STOCK_AUDIT' || incoming().get('approvalStatus', 'PENDING') == existing().get('approvalStatus', 'PENDING') || isWorkspaceAdmin(workspaceId)) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['recordType', 'docNo', 'entryDate', 'entryTime', 'partyName', 'vehicleNo', 'driverName', 'driverPhone', 'lrNo', 'refDocNo', 'itemName', 'alloyGrade', 'qty', 'uom', 'grossWeightKg', 'tareWeightKg', 'netWeightKg', 'ratePerUnit', 'totalValue', 'expectedReturnDate', 'actualReturnDate', 'systemQty', 'physicalQty', 'varianceQty', 'approvalStatus', 'approvedBy', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // --- PHASE 4: FOUNDRY PATTERNS, FORGING DIES, FIXTURES & TOOL ROOM CONSUMPTION ---
+      match /tooling_assets/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['assetType', 'assetCode', 'assetName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['assetType', 'assetCode', 'assetName', 'valveSizeRating', 'alloyGrade', 'locationType', 'custodianVendor', 'currentShots', 'maxLifeShots', 'qty', 'uom', 'unitCost', 'machineName', 'operatorName', 'prcNo', 'lastMaintDate', 'nextMaintDate', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidToolingAsset(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Production', 'Maintenance', 'Store', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidToolingAsset(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Production', 'Maintenance', 'Store', 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['assetType', 'assetCode', 'assetName', 'valveSizeRating', 'alloyGrade', 'locationType', 'custodianVendor', 'currentShots', 'maxLifeShots', 'qty', 'uom', 'unitCost', 'machineName', 'operatorName', 'prcNo', 'lastMaintDate', 'nextMaintDate', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Production', 'Maintenance', 'Store', 'D');
+      }
+
+      // --- PHASE 4: NABL CALIBRATION, TPI INSPECTIONS & CONTROLLED ENGINEERING DOC VAULT ---
+      match /qa_compliance_records/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['recordType', 'docNo', 'title', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['recordType', 'docNo', 'title', 'category', 'gaugeCode', 'nablCertNo', 'agencyName', 'lastDate', 'dueDate', 'prcNo', 'soNo', 'customerName', 'valveSerialNo', 'qapStage', 'releaseNoteNo', 'drawingRev', 'docCategory', 'effectiveDate', 'ownerName', 'photoProofDataUrl', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidQaCompliance(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Quality & NDT', 'NPD', 'Production', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidQaCompliance(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Quality & NDT', 'NPD', 'Production', 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['recordType', 'docNo', 'title', 'category', 'gaugeCode', 'nablCertNo', 'agencyName', 'lastDate', 'dueDate', 'prcNo', 'soNo', 'customerName', 'valveSerialNo', 'qapStage', 'releaseNoteNo', 'drawingRev', 'docCategory', 'effectiveDate', 'ownerName', 'photoProofDataUrl', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Quality & NDT', 'NPD', 'Production', 'D');
+      }
+
+      // --- PHASE 4: SALES CRM FOLLOW-UP PIPELINE & SERIAL WARRANTY / AMC SERVICE ---
+      match /crm_and_service_records/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['recordType', 'docNo', 'customerName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['recordType', 'docNo', 'customerName', 'contactPerson', 'phone', 'quotationNo', 'soNo', 'valveSerialNo', 'productName', 'stage', 'expectedValue', 'followUpDate', 'lastContactDate', 'lostReason', 'warrantyStartDate', 'warrantyEndDate', 'serviceType', 'assignedTo', 'serviceCost', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidCrmService(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Packing & Dispatch', 'Account Master', 'Quality & NDT', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidCrmService(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Packing & Dispatch', 'Account Master', 'Quality & NDT', 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['recordType', 'docNo', 'customerName', 'contactPerson', 'phone', 'quotationNo', 'soNo', 'valveSerialNo', 'productName', 'stage', 'expectedValue', 'followUpDate', 'lastContactDate', 'lostReason', 'warrantyStartDate', 'warrantyEndDate', 'serviceType', 'assignedTo', 'serviceCost', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Packing & Dispatch', 'Account Master', 'Quality & NDT', 'D');
+      }
+
+      // --- PHASE 4: PDC CHEQUES, BANK RECONCILIATION & TDS/TCS REGISTER ---
+      match /banking_compliance_records/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['recordType', 'docNo', 'entryDate', 'partyName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['recordType', 'docNo', 'entryDate', 'chequeDate', 'chequeNo', 'bankName', 'partyName', 'partyPan', 'voucherRefNo', 'direction', 'tdsSection', 'taxableBase', 'ratePercent', 'amount', 'challanNo', 'clearedDate', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidBankingCompliance(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Account Master', 'Purchase', 'Packing & Dispatch', 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidBankingCompliance(incoming()) &&
+          canAnyModuleAction3(workspaceId, 'Account Master', 'Purchase', 'Packing & Dispatch', 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['recordType', 'docNo', 'entryDate', 'chequeDate', 'chequeNo', 'bankName', 'partyName', 'partyPan', 'voucherRefNo', 'direction', 'tdsSection', 'taxableBase', 'ratePercent', 'amount', 'challanNo', 'clearedDate', 'status', 'remark', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Account Master', 'Purchase', 'Packing & Dispatch', 'D');
       }
     }
   }

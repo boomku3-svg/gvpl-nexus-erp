@@ -49,6 +49,8 @@ import com.example.data.OutsourceChallanRecord
 import com.example.data.PrcRecord
 import com.example.data.ProductionCatalog
 import com.example.services.PrintAndExportService
+import com.example.services.ThermalLabelPayload
+import com.example.services.ThermalLabelSize
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
@@ -62,6 +64,7 @@ import com.example.ui.components.MetricPill
 import com.example.ui.components.SearchableOption
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.ThermalLabelQuickDialog
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.GvplRoyalBlue
@@ -79,7 +82,9 @@ private val PROD_SUB_TABS = listOf(
     "QR_LOG" to "Production Log(QR)",
     "OUTSOURCE" to "Outsource",
     "PROCESS" to "Process",
-    "REASON_MASTER" to "Reason Master"
+    "REASON_MASTER" to "Reason Master",
+    "TOOLING_DIES" to "Patterns & Dies",
+    "PROD_SCHEDULE" to "Planning Schedule"
 )
 
 @Composable
@@ -113,6 +118,8 @@ fun ProductionScreen(
     val purchaseDocs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
     val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
     val qcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
+    val toolingAssets by viewModel.toolingAssets.collectAsStateWithLifecycle()
+    val machineDowntime by viewModel.machineDowntime.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
@@ -171,6 +178,9 @@ fun ProductionScreen(
     var showProcessDialog by remember { mutableStateOf(false) }
     var editingReason by remember { mutableStateOf<ConfigMasterRecord?>(null) }
     var showReasonDialog by remember { mutableStateOf(false) }
+    var thermalPrcLabels by remember { mutableStateOf<List<ThermalLabelPayload>?>(null) }
+    var showVendorRatesDialog by remember { mutableStateOf(false) }
+    var toolingAddTrigger by remember { mutableStateOf(0) }
 
     LaunchedEffect(pendingSubSection) {
         val sub = pendingSubSection ?: return@LaunchedEffect
@@ -268,6 +278,8 @@ fun ProductionScreen(
                     "OUTSOURCE" -> if (canWrite) "Add Challan" else null
                     "PROCESS" -> if (canWrite) "Add Process" else null
                     "REASON_MASTER" -> if (canWrite) "Add Reason" else null
+                    "TOOLING_DIES" -> if (canWrite) "Add Pattern / Die" else null
+                    "PROD_SCHEDULE" -> null
                     else -> if (canWrite) "New PRC" else null
                 },
                 onAddClick = if (canWrite) {
@@ -286,6 +298,7 @@ fun ProductionScreen(
                                 editingReason = null
                                 showReasonDialog = true
                             }
+                            "TOOLING_DIES" -> toolingAddTrigger++
                             else -> {
                                 editingPrc = null
                                 showPrcDialog = true
@@ -591,6 +604,24 @@ fun ProductionScreen(
                                     ) { Text("Resume") }
                                 }
                                 Spacer(Modifier.weight(1f))
+                                IconButton(
+                                    onClick = {
+                                        thermalPrcLabels = listOf(
+                                            ThermalLabelPayload(
+                                                title = prc.productName,
+                                                code = prc.prcNo,
+                                                subtitle = "Cust: ${prc.customerName.ifBlank { "SELF" }} | Stage: ${prc.currentStage}",
+                                                heatOrBatch = "Batch: ${prc.batchNo.ifBlank { "-" }} | Heat: ${prc.heatNo.ifBlank { "-" }}",
+                                                qtyOrSpec = "Qty: ${ErpFormatters.qty(prc.qty)} | Done: ${ErpFormatters.qty(prc.completedQty)}",
+                                                dateText = prc.prcDate,
+                                                footerNote = "GVPL PRC SHOP-FLOOR TRAVELER"
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("prc_label_${prc.prcNo}")
+                                ) {
+                                    Icon(GvplIcons.QrScan, contentDescription = "Print PRC Thermal Traveler Label", tint = t.accentPrimary)
+                                }
                                 IconButton(
                                     onClick = {
                                         val html = PrintAndExportService.buildPrcSheetHtml(company, prc)
@@ -981,16 +1012,29 @@ fun ProductionScreen(
 
             // ---------------- 6. OUTSOURCE (JOB WORK CHALLANS — GST SEC 143) ----------------
             "OUTSOURCE" -> {
-                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                    FilterChipStrip(
-                        options = listOf(
-                            "PENDING" to "Pending (${outsourceChallans.count { it.status != "COMPLETED" }})",
-                            "COMPLETED" to "Completed (${outsourceChallans.count { it.status == "COMPLETED" }})"
-                        ),
-                        selectedKey = outsourceTab,
-                        onSelect = { outsourceTab = it },
-                        testTagPrefix = "outsource_tab"
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        FilterChipStrip(
+                            options = listOf(
+                                "PENDING" to "Pending (${outsourceChallans.count { it.status != "COMPLETED" }})",
+                                "COMPLETED" to "Completed (${outsourceChallans.count { it.status == "COMPLETED" }})"
+                            ),
+                            selectedKey = outsourceTab,
+                            onSelect = { outsourceTab = it },
+                            testTagPrefix = "outsource_tab"
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showVendorRatesDialog = true },
+                        modifier = Modifier.heightIn(min = 40.dp).testTag("open_vendor_rates_btn"),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("Rate Contracts", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 val filtered = remember(outsourceChallans, outsourceTab, searchQuery) {
                     outsourceChallans.filter { c ->
@@ -1044,6 +1088,15 @@ fun ProductionScreen(
                                         Icon(GvplIcons.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Inward")
+                                    }
+                                }
+                                if (canWrite) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.generateJobWorkBillFromChallan(vc) },
+                                        modifier = Modifier.heightIn(min = 44.dp).testTag("jw_bill_${vc.challanNo}"),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Job-Work Bill", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                                 Spacer(Modifier.weight(1f))
@@ -1189,6 +1242,37 @@ fun ProductionScreen(
                     }
                 }
             }
+
+            // ---------------- 9. PATTERNS, FORGING DIES & TOOL ROOM INSERTS ----------------
+            "TOOLING_DIES" -> {
+                ProductionToolingAndDiesSection(
+                    assets = toolingAssets,
+                    parties = parties,
+                    employees = employees,
+                    configMasters = configMasters,
+                    prcs = allPrcs,
+                    searchQuery = searchQuery,
+                    canWrite = canWrite,
+                    canDelete = isAdmin,
+                    externalAddRequestCounter = toolingAddTrigger,
+                    onSaveAsset = { viewModel.saveToolingAsset(it) },
+                    onIncrementShots = { asset, delta -> viewModel.incrementToolingShots(asset, delta) },
+                    onDeleteAsset = { viewModel.deleteToolingAsset(it) }
+                )
+            }
+
+            // ---------------- 10. MACHINE & STAGE PRODUCTION PLANNING SCHEDULE ----------------
+            "PROD_SCHEDULE" -> {
+                ProductionScheduleSection(
+                    prcs = prcs,
+                    processLogs = processLogs,
+                    machineDowntime = machineDowntime,
+                    stageOptions = stageOptions,
+                    searchQuery = searchQuery,
+                    canWrite = canWrite,
+                    onUpdatePrc = { viewModel.savePrc(it) }
+                )
+            }
         }
     }
 
@@ -1300,6 +1384,21 @@ fun ProductionScreen(
                 viewModel.saveConfigMaster(rec)
                 showReasonDialog = false
             }
+        )
+    }
+
+    thermalPrcLabels?.let { labels ->
+        ThermalLabelQuickDialog(
+            labels = labels,
+            defaultSize = ThermalLabelSize.TAG_50X25,
+            onDismiss = { thermalPrcLabels = null }
+        )
+    }
+
+    if (showVendorRatesDialog) {
+        VendorRateContractsDialog(
+            viewModel = viewModel,
+            onDismiss = { showVendorRatesDialog = false }
         )
     }
 }

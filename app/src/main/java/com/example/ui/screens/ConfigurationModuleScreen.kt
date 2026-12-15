@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,6 +50,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.GvplConfigCatalog
+import com.example.data.Phase3Engines
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
@@ -465,9 +470,34 @@ private fun CompanyInfoFullEditorCard(
     onClearSample: () -> Unit
 ) {
     val t = LocalGvplTheme.current
+    val context = LocalContext.current
     var form by remember { mutableStateOf(company) }
-    LaunchedEffect(company.id, company.gstin, company.financialYear, company.deliveryCity) {
+    var uploadHint by remember { mutableStateOf("") }
+    LaunchedEffect(company.id, company.gstin, company.financialYear, company.deliveryCity, company.authorizedSignatoryName, company.exportLutNo) {
         form = company
+    }
+
+    val sigPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val dataUrl = Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 460, 72)
+            if (dataUrl != null) {
+                form = form.copy(signatureImageDataUrl = dataUrl)
+                uploadHint = "Authorized signature image attached (tap Save Company Info to sync)."
+            } else {
+                uploadHint = "Could not compress signature image under 120 KB."
+            }
+        }
+    }
+    val stampPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val dataUrl = Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 420, 72)
+            if (dataUrl != null) {
+                form = form.copy(stampImageDataUrl = dataUrl)
+                uploadHint = "Custom company stamp image attached (tap Save Company Info to sync)."
+            } else {
+                uploadHint = "Could not compress stamp image under 120 KB."
+            }
+        }
     }
 
     val canSave = form.companyName.isNotBlank() &&
@@ -585,6 +615,90 @@ private fun CompanyInfoFullEditorCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ErpTextField(form.ifscCode, { form = form.copy(ifscCode = it.uppercase()) }, "Company IFSC Code", Modifier.weight(1f))
                 ErpTextField(form.swiftCode, { form = form.copy(swiftCode = it.uppercase()) }, "Swift Code", Modifier.weight(1f))
+            }
+
+            HorizontalDivider(color = t.border)
+            SectionSubHeader("Authorized Digital Signature, GVPL Round Seal & Export LUT")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(
+                    form.authorizedSignatoryName,
+                    { form = form.copy(authorizedSignatoryName = it) },
+                    "Authorized Signatory Name",
+                    Modifier.weight(1f)
+                )
+                ErpTextField(
+                    form.authorizedSignatoryTitle,
+                    { form = form.copy(authorizedSignatoryTitle = it) },
+                    "Signatory Designation",
+                    Modifier.weight(1f)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(
+                    form.exportLutNo,
+                    { form = form.copy(exportLutNo = it.uppercase()) },
+                    "Export LUT ARN No.",
+                    Modifier.weight(1f)
+                )
+                ErpTextField(
+                    form.defaultPortOfLoading,
+                    { form = form.copy(defaultPortOfLoading = it) },
+                    "Default Port of Loading",
+                    Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Built-in Official GVPL Digital Round Seal", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+                    Text("Automatically stamps Invoices, POs, 3.1 MTCs & Export PDFs when no custom stamp is uploaded", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                }
+                Switch(
+                    checked = form.useBuiltInDigitalSeal,
+                    onCheckedChange = { form = form.copy(useBuiltInDigitalSeal = it) }
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { sigPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    enabled = isAdmin,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("upload_signature_btn"),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(if (form.signatureImageDataUrl.isNotBlank()) "Replace Signature" else "Upload Signature")
+                }
+                OutlinedButton(
+                    onClick = { stampPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    enabled = isAdmin,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("upload_stamp_btn"),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(if (form.stampImageDataUrl.isNotBlank()) "Replace Stamp" else "Upload Stamp")
+                }
+            }
+            if (form.signatureImageDataUrl.isNotBlank() || form.stampImageDataUrl.isNotBlank()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (form.signatureImageDataUrl.isNotBlank()) {
+                        StatusBadge("SIGNATURE UPLOADED", tone = BadgeTone.SUCCESS)
+                        TextButton(onClick = { form = form.copy(signatureImageDataUrl = "") }) { Text("Clear Sig") }
+                    }
+                    if (form.stampImageDataUrl.isNotBlank()) {
+                        StatusBadge("STAMP UPLOADED", tone = BadgeTone.INFO)
+                        TextButton(onClick = { form = form.copy(stampImageDataUrl = "") }) { Text("Clear Stamp") }
+                    }
+                }
+            }
+            if (uploadHint.isNotBlank()) {
+                Text(uploadHint, style = MaterialTheme.typography.bodySmall, color = t.accentPrimary)
             }
 
             Spacer(Modifier.height(4.dp))

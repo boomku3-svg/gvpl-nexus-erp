@@ -15,7 +15,12 @@ enum class QualitySection(val key: String, val label: String, val shortLabel: St
     FINAL_INSPECTION("FINAL_INSPECTION", "Final Inspection", "Final QC"),
     GAUGES_STOCK("GAUGES_STOCK", "Gauges & Inst. Stock", "Gauges"),
     QC_CHALLAN("QC_CHALLAN", "QC Challan", "QC Challan"),
-    HYDRO_NDT("HYDRO_NDT", "Hydro / NDT Tests", "Hydro/NDT")
+    HYDRO_NDT("HYDRO_NDT", "Hydro / NDT Tests", "Hydro/NDT"),
+    SERIALS_MTC("SERIALS_MTC", "Valve Serials & 3.1 MTC", "Serials & MTC"),
+    CAPA_8D("CAPA_8D", "Complaints & CAPA 8D", "CAPA 8D"),
+    CALIBRATION("CALIBRATION", "NABL Calibration", "Calibration"),
+    TPI_INSPECTION("TPI_INSPECTION", "TPI Witness & QAP", "TPI Witness"),
+    DOC_VAULT("DOC_VAULT", "Controlled Doc Vault", "Doc Vault")
 }
 
 data class QcParameterRow(

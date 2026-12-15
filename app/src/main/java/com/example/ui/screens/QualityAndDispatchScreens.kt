@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,6 +39,7 @@ import com.example.data.ErpDestination
 import com.example.data.FinancialYearHelper
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
+import com.example.data.Phase3Engines
 import com.example.data.PrcRecord
 import com.example.data.QcRecord
 import com.example.services.PrintAndExportService
@@ -196,6 +200,9 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
                                 Text(qc.reportNo, style = MonoCodeStyle, color = GvplRoyalBlue)
                                 StatusBadge(label = qc.testMethod, tone = BadgeTone.INFO)
                                 StatusBadge(label = qc.result)
+                                if (qc.photoProofDataUrl.isNotBlank()) {
+                                    StatusBadge(label = "Photo Proof", tone = BadgeTone.SUCCESS)
+                                }
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(qc.productName, style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
@@ -317,6 +324,13 @@ private fun QcFormDialog(
     var inspector by remember { mutableStateOf(initial.inspectorName) }
     var result by remember { mutableStateOf(initial.result) }
     var remarks by remember { mutableStateOf(initial.remarks) }
+    var photoProofDataUrl by remember { mutableStateOf(initial.photoProofDataUrl) }
+    val context = LocalContext.current
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 520, 70)?.let { photoProofDataUrl = it }
+        }
+    }
 
     val prcOptions = remember(prcs) {
         prcs.filter { it.prcNo.isNotBlank() }.map { p ->
@@ -374,7 +388,8 @@ private fun QcFormDialog(
                     rejectedQty = rejected.toDoubleOrNull() ?: 0.0,
                     inspectorName = inspector.trim(),
                     result = result,
-                    remarks = remarks.trim()
+                    remarks = remarks.trim(),
+                    photoProofDataUrl = photoProofDataUrl
                 )
             )
         }
@@ -454,6 +469,24 @@ private fun QcFormDialog(
             ErpDropdownField("Result", result, listOf("PASS", "HOLD", "FAIL"), { result = it }, modifier = Modifier.weight(0.8f))
         }
         ErpTextField(remarks, { remarks = it }, "Observations / Zero-Leakage Notes", singleLine = false, minLines = 2)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            androidx.compose.material3.OutlinedButton(
+                onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                modifier = Modifier.testTag("qc_photo_proof_btn")
+            ) {
+                Text(if (photoProofDataUrl.isNotBlank()) "Change Gauge/Test Photo" else "Attach Hydro/NDT Photo")
+            }
+            if (photoProofDataUrl.isNotBlank()) {
+                StatusBadge(label = "Photo Attached", tone = BadgeTone.SUCCESS)
+                androidx.compose.material3.TextButton(onClick = { photoProofDataUrl = "" }) {
+                    Text("Remove")
+                }
+            }
+        }
     }
 }
 
@@ -595,6 +628,9 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(dsp.dispatchNo, style = MonoCodeStyle, color = GvplRoyalBlue)
                                 StatusBadge(label = dsp.status)
+                                if (dsp.photoProofDataUrl.isNotBlank()) {
+                                    StatusBadge(label = "Photo Proof", tone = BadgeTone.SUCCESS)
+                                }
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(dsp.customerName, style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
@@ -713,7 +749,14 @@ private fun DispatchFormDialog(
     var lrNo by remember { mutableStateOf(initial.lrNo) }
     var boxDetails by remember { mutableStateOf(initial.boxDetailsText) }
     var status by remember { mutableStateOf(initial.status) }
+    var photoProofDataUrl by remember { mutableStateOf(initial.photoProofDataUrl) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    val context = LocalContext.current
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 520, 70)?.let { photoProofDataUrl = it }
+        }
+    }
 
     val customerOptions = remember(parties) {
         parties.filter { it.partyType == "CUSTOMER" || it.partyType == "BOTH" || it.partyType.isBlank() }
@@ -779,7 +822,8 @@ private fun DispatchFormDialog(
                     vehicleNo = vehicleNo.trim(),
                     lrNo = lrNo.trim(),
                     boxDetailsText = boxDetails.trim(),
-                    status = status
+                    status = status,
+                    photoProofDataUrl = photoProofDataUrl
                 )
             )
         }
@@ -857,6 +901,24 @@ private fun DispatchFormDialog(
         }
         ErpTextField(lrNo, { lrNo = it }, "LR / Consignment No.")
         ErpTextField(boxDetails, { boxDetails = it }, "Box-Wise Packing List Details", singleLine = false, minLines = 3)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            androidx.compose.material3.OutlinedButton(
+                onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                modifier = Modifier.testTag("dispatch_photo_proof_btn")
+            ) {
+                Text(if (photoProofDataUrl.isNotBlank()) "Change Crate/LR Photo" else "Attach Crate / LR Photo")
+            }
+            if (photoProofDataUrl.isNotBlank()) {
+                StatusBadge(label = "Photo Attached", tone = BadgeTone.SUCCESS)
+                androidx.compose.material3.TextButton(onClick = { photoProofDataUrl = "" }) {
+                    Text("Remove")
+                }
+            }
+        }
     }
 
     quickTarget?.let { target ->

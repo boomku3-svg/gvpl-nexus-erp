@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -29,8 +31,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,17 +47,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ComputedDuePmRow
 import com.example.data.ConfigMasterRecord
 import com.example.data.GvplMaintenanceCatalog
+import com.example.data.ItemRecord
 import com.example.data.MachineDowntimeRecord
 import com.example.data.MaintenanceSpareItem
+import com.example.data.Phase3Engines
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
+import com.example.ui.components.ErpFormatters
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KpiTile
 import com.example.ui.components.SectionToolbar
@@ -75,6 +83,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
     val allParties by viewModel.parties.collectAsStateWithLifecycle()
     val allPrcs by viewModel.prcs.collectAsStateWithLifecycle()
     val allEmployees by viewModel.employees.collectAsStateWithLifecycle()
+    val processLogs by viewModel.processLogs.collectAsStateWithLifecycle()
 
     val canWrite = viewModel.canCurrentUserWrite("Maintenance")
     val canModify = viewModel.canCurrentUserModify("Maintenance")
@@ -100,13 +109,14 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
         allDowntime.filter { GvplMaintenanceCatalog.effectiveRecordType(it) == "PM_PLAN" }
     }
 
-    // Top 5 module tabs matching GVPL Maintenance Suite
+    // Top 6 module tabs matching GVPL Maintenance Suite + Machine OEE Analytics
     val moduleTabs = listOf(
         "Machine Breakdown",
         "Preventive Activities",
         "Maintenance Plan",
         "Production Request",
-        "Reports"
+        "Reports",
+        "OEE Analytics"
     )
     var activeModuleTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -131,11 +141,16 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
     var showBreakdownDialog by remember { mutableStateOf(false) }
     var editingBreakdown by remember { mutableStateOf<MachineDowntimeRecord?>(null) }
     var resolvingBreakdown by remember { mutableStateOf<MachineDowntimeRecord?>(null) }
+    var issuingSpareFor by remember { mutableStateOf<MachineDowntimeRecord?>(null) }
     var showActivityDialog by remember { mutableStateOf(false) }
     var editingActivity by remember { mutableStateOf<ConfigMasterRecord?>(null) }
     var schedulingRows by remember { mutableStateOf<List<ComputedDuePmRow>?>(null) }
     var showAddManualPlan by remember { mutableStateOf(false) }
     var handoverCompletingRecord by remember { mutableStateOf<MachineDowntimeRecord?>(null) }
+
+    val oeeRows = remember(allConfigs, allDowntime, processLogs) {
+        Phase3Engines.computeMachineOee(allConfigs, allDowntime, processLogs)
+    }
 
     val duePmRows = remember(machines, activities, allDowntime, frequencyFilter) {
         GvplMaintenanceCatalog.computeAutoDuePmRows(machines, activities, allDowntime, frequencyFilter)
@@ -399,6 +414,16 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                 }
                             }
                             if (canModify) {
+                                OutlinedButton(
+                                    onClick = { issuingSpareFor = rec },
+                                    modifier = Modifier.heightIn(min = 44.dp).testTag("mnt_bd_spare_$idx"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(GvplIcons.Store, contentDescription = "Issue spare from store", modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Issue Spare", style = MaterialTheme.typography.labelMedium)
+                                }
                                 OutlinedButton(
                                     onClick = { editingBreakdown = rec; showBreakdownDialog = true },
                                     modifier = Modifier.heightIn(min = 44.dp).testTag("mnt_bd_edit_$idx"),
@@ -1075,6 +1100,120 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                 }
             }
         }
+
+        // ==================== TAB 5: MACHINE OEE ANALYTICS ====================
+        if (activeModuleTab == 5) {
+            val filteredOee = oeeRows.filter { row ->
+                q.isBlank() || row.machineName.lowercase().contains(q) || row.department.lowercase().contains(q)
+            }
+            val avgOee = if (oeeRows.isNotEmpty()) oeeRows.map { it.oeePct }.average() else 0.0
+            val totalDowntimeMin = oeeRows.sumOf { it.downtimeMin }
+            val totalSpareCost = oeeRows.sumOf { it.spareCostTotal }
+            val totalBreakdowns = oeeRows.sumOf { it.breakdownCount }
+
+            item {
+                SectionToolbar(
+                    title = "Machine OEE % Analytics",
+                    subtitle = "Availability x Performance x Quality computed live from Breakdowns & Process Logs",
+                    searchQuery = searchQuery,
+                    onSearchChange = { searchQuery = it },
+                    onExportCsv = {
+                        PrintAndExportService.exportCsvAndShare(
+                            context,
+                            "gvpl_machine_oee_analytics",
+                            listOf("Machine", "Department", "Availability %", "Performance %", "Quality %", "OEE %", "Downtime Min", "Breakdowns", "Produced Qty", "Rejected Qty", "Spare Cost INR"),
+                            filteredOee.map { r ->
+                                listOf(
+                                    r.machineName,
+                                    r.department,
+                                    ErpFormatters.pct(r.availabilityPct),
+                                    ErpFormatters.pct(r.performancePct),
+                                    ErpFormatters.pct(r.qualityPct),
+                                    ErpFormatters.pct(r.oeePct),
+                                    r.downtimeMin.toString(),
+                                    r.breakdownCount.toString(),
+                                    ErpFormatters.qty(r.producedQty),
+                                    ErpFormatters.qty(r.rejectedQty),
+                                    String.format(java.util.Locale.US, "%.2f", r.spareCostTotal)
+                                )
+                            }
+                        )
+                    },
+                    testTagPrefix = "mnt_oee"
+                )
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    KpiTile(
+                        title = "Plant Avg OEE",
+                        value = ErpFormatters.pct(avgOee),
+                        subtitle = "${oeeRows.size} machines analyzed",
+                        icon = GvplIcons.ValveProcess,
+                        accentColor = if (avgOee >= 75.0) t.successInk else t.warningInk,
+                        modifier = Modifier.weight(1f)
+                    )
+                    KpiTile(
+                        title = "Spare Parts Cost",
+                        value = ErpFormatters.inrCompact(totalSpareCost),
+                        subtitle = "$totalBreakdowns BDs • $totalDowntimeMin min",
+                        icon = GvplIcons.WrenchMaintenance,
+                        accentColor = if (totalDowntimeMin > 0) t.dangerInk else t.accentPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            if (filteredOee.isEmpty()) {
+                item {
+                    MaintenanceEmptyCard(
+                        title = "No Machines Found",
+                        subtitle = "Add machines in Configuration or log shop-floor jobs to track live Machine OEE %."
+                    )
+                }
+            } else {
+                itemsIndexed(filteredOee, key = { _, r -> r.machineName }) { idx, row ->
+                    val oeeTone = when {
+                        row.oeePct >= 80.0 -> BadgeTone.SUCCESS
+                        row.oeePct >= 65.0 -> BadgeTone.WARNING
+                        else -> BadgeTone.DANGER
+                    }
+                    GvplCard(modifier = Modifier.testTag("mnt_oee_card_$idx")) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = row.machineName,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = t.textPrimary
+                                )
+                                Text(
+                                    text = "${row.department} • Plan: ${row.plannedMin} min • Down: ${row.downtimeMin} min (${row.breakdownCount} BDs)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = t.textSecondary
+                                )
+                            }
+                            StatusBadge(label = "OEE ${ErpFormatters.pct(row.oeePct)}", tone = oeeTone)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("Availability: ${ErpFormatters.pct(row.availabilityPct)}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = t.accentPrimary)
+                            Text("Performance: ${ErpFormatters.pct(row.performancePct)}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = t.textPrimary)
+                            Text("Quality: ${ErpFormatters.pct(row.qualityPct)}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = t.successInk)
+                            Text("Prod: ${ErpFormatters.qty(row.producedQty)} / Rej: ${ErpFormatters.qty(row.rejectedQty)}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                            Text("Spares: ${ErpFormatters.inrCompact(row.spareCostTotal)}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.warningInk)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ==================== DIALOGS ====================
@@ -1173,6 +1312,80 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                 syncSparesToStoreOrPurchase(updated, spares)
             },
             onDismiss = { handoverCompletingRecord = null }
+        )
+    }
+
+    issuingSpareFor?.let { target ->
+        var selectedItemName by remember(target.id) { mutableStateOf(allItems.firstOrNull()?.itemName ?: "") }
+        var qtyStr by remember(target.id) { mutableStateOf("1") }
+        val selectedItem: ItemRecord? = remember(selectedItemName, allItems) {
+            allItems.firstOrNull { it.itemName.equals(selectedItemName, true) }
+        }
+        AlertDialog(
+            onDismissRequest = { issuingSpareFor = null },
+            containerColor = t.cardSurface,
+            title = {
+                Text(
+                    text = "Issue Store Spare — ${target.machineName}",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = t.textPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Auto-deducts Store stock, logs TOOL_ISSUE, and adds spare cost to ${target.logNo}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textSecondary
+                    )
+                    ErpDropdownField(
+                        label = "Select Spare / Store Item",
+                        selectedValue = selectedItemName,
+                        options = allItems.map { it.itemName }.sorted(),
+                        onSelect = { selectedItemName = it },
+                        modifier = Modifier.testTag("mnt_issue_spare_item_dd")
+                    )
+                    if (selectedItem != null) {
+                        Text(
+                            text = "Available Stock: ${ErpFormatters.qty(selectedItem.stockQty)} ${selectedItem.uom} • Std Rate: INR ${String.format(java.util.Locale.US, "%.2f", selectedItem.price)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = t.accentPrimary
+                        )
+                    }
+                    OutlinedTextField(
+                        value = qtyStr,
+                        onValueChange = { qtyStr = it },
+                        label = { Text("Issue Quantity") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mnt_issue_spare_qty_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val qty = qtyStr.toDoubleOrNull() ?: 0.0
+                        val item = selectedItem
+                        if (item != null && qty > 0.0) {
+                            viewModel.consumeSpareForBreakdown(target, item, qty)
+                            issuingSpareFor = null
+                        }
+                    },
+                    enabled = selectedItem != null && (qtyStr.toDoubleOrNull() ?: 0.0) > 0.0,
+                    modifier = Modifier.heightIn(min = 44.dp).testTag("mnt_issue_spare_confirm_btn"),
+                    colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                ) {
+                    Text("Issue & Deduct Stock")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { issuingSpareFor = null }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 }

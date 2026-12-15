@@ -5,6 +5,7 @@ import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField,
 import { SearchableSelect } from '../components/SearchableSelect';
 import { COUNTRIES, DEFAULT_COMPANY_INFO, INDIAN_STATES } from '../data/gvplCatalogs';
 import { exportToCsv } from '../lib/csv';
+import { buildGvplDigitalSealSvg, compressImageFileToDataUrl } from '../lib/phase3Engines';
 import { FIRESTORE_COLLECTIONS, type ConfigMasterRecord } from '../types/erp';
 
 type ConfigTab =
@@ -523,6 +524,120 @@ export const ConfigurationView: React.FC = () => {
             <Field label="Account No." value={ci.accountNo} onChange={(v) => setCi({ ...ci, accountNo: v })} mono />
             <Field label="IFSC Code" value={ci.ifscCode} onChange={(v) => setCi({ ...ci, ifscCode: v.toUpperCase() })} mono />
             <Field label="SWIFT Code" value={ci.swiftCode} onChange={(v) => setCi({ ...ci, swiftCode: v.toUpperCase() })} mono />
+          </div>
+
+          <div className="pt-3 border-t border-[var(--gvpl-border)] space-y-3">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-accent)]">
+              Authorized Digital Signature, Built-in GVPL Round Seal & Export LUT
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <Field
+                label="Authorized Signatory Name"
+                value={ci.authorizedSignatoryName || ''}
+                onChange={(v) => setCi({ ...ci, authorizedSignatoryName: v })}
+              />
+              <Field
+                label="Signatory Designation"
+                value={ci.authorizedSignatoryTitle || ''}
+                onChange={(v) => setCi({ ...ci, authorizedSignatoryTitle: v })}
+              />
+              <Field
+                label="Export LUT ARN No."
+                value={ci.exportLutNo || ''}
+                onChange={(v) => setCi({ ...ci, exportLutNo: v.toUpperCase() })}
+                mono
+              />
+              <Field
+                label="Default Port of Loading"
+                value={ci.defaultPortOfLoading || ''}
+                onChange={(v) => setCi({ ...ci, defaultPortOfLoading: v })}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center p-3.5 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-[var(--gvpl-text)]">Authorized Signature Image (JPG/PNG)</div>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={!isAdmin}
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    try {
+                      const dataUrl = await compressImageFileToDataUrl(f, 460, 0.72);
+                      setCi((prev) => ({ ...prev, signatureImageDataUrl: dataUrl }));
+                      notify('Signature image loaded. Click Save Company Info to sync.', 'success');
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : 'Failed to load signature.', 'error');
+                    }
+                  }}
+                  className="text-xs block w-full"
+                />
+                {ci.signatureImageDataUrl && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <img src={ci.signatureImageDataUrl} alt="Authorized Signature" className="h-12 max-w-[140px] object-contain border rounded bg-white p-1" />
+                    <button
+                      type="button"
+                      onClick={() => setCi({ ...ci, signatureImageDataUrl: '' })}
+                      className="text-[11px] font-semibold text-rose-600 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-[var(--gvpl-text)]">Custom Company Stamp Image (Optional)</div>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={!isAdmin}
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    try {
+                      const dataUrl = await compressImageFileToDataUrl(f, 420, 0.72);
+                      setCi((prev) => ({ ...prev, stampImageDataUrl: dataUrl }));
+                      notify('Company stamp image loaded. Click Save Company Info to sync.', 'success');
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : 'Failed to load stamp.', 'error');
+                    }
+                  }}
+                  className="text-xs block w-full"
+                />
+                {ci.stampImageDataUrl && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <img src={ci.stampImageDataUrl} alt="Company Stamp" className="h-14 w-14 object-contain border rounded bg-white p-1" />
+                    <button
+                      type="button"
+                      onClick={() => setCi({ ...ci, stampImageDataUrl: '' })}
+                      className="text-[11px] font-semibold text-rose-600 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-2 text-xs font-semibold text-[var(--gvpl-text)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ci.useBuiltInDigitalSeal !== false}
+                    onChange={(e) => setCi({ ...ci, useBuiltInDigitalSeal: e.target.checked })}
+                  />
+                  Use Built-in GVPL Round Seal
+                </label>
+                {ci.useBuiltInDigitalSeal !== false && !ci.stampImageDataUrl && (
+                  <div
+                    className="shrink-0 bg-white rounded-md p-1 border border-slate-200"
+                    dangerouslySetInnerHTML={{ __html: buildGvplDigitalSealSvg(ci.companyName, ci.city) }}
+                  />
+                )}
+              </div>
+            </div>
           </div>
         </div>
       ) : (

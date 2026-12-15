@@ -68,7 +68,11 @@ object StoreCatalog {
         "STOCK_VERIFICATION" to "Stock Verification",
         "MANUAL_REJECTION" to "Manual Rejection",
         "OPENING_STOCK" to "Opening Stock",
-        "OUT_CHALLAN" to "Out Challan"
+        "OUT_CHALLAN" to "Out Challan",
+        "CLIENT_FORGING" to "Client Forging",
+        "GATE_CONTROL" to "Gate & RGP",
+        "PHYSICAL_AUDIT" to "Stock Audit",
+        "SCRAP_REGISTER" to "Scrap Register"
     )
 
     val GRN_TYPES = listOf("Purchase", "Jobwork", "Client Forging", "Return")

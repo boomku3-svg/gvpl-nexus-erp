@@ -22,6 +22,7 @@ enum class ItemMasterSection(
 ) {
     ITEM_CATEGORY("ITEM_CATEGORY", "Item Category", "Add Category", true, "Category tree, final flags, returnable status & dimensional inspection"),
     FINISH_GOODS("FINISH_GOODS", "Products", "Add Finish Goods", false, "Existing products & new enquiries with group, customer, grade & thumbnails"),
+    VALVE_BOM("VALVE_BOM", "Valve BOM & Drawings", "Add BOM", false, "Structured multi-level valve BOMs, drawing revisions & 1-tap PRC RM auto-issue"),
     PRODUCT_GROUP("PRODUCT_GROUP", "Product Group", "Add Product Group", false, "Reusable valve kit groups & live multi-item BOM builder"),
     RAW_MATERIAL("RAW_MATERIAL", "Raw Material", "Add Raw Material", false, "ASTM forged bars, billets, castings, weight & HSN/GST"),
     CONSUMABLE("CONSUMABLE", "Consumable", "Add Consumable", false, "Valve trim parts, bolts, gaskets, stems & seat rings"),

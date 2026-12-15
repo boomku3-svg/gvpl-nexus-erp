@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Edit2, Printer, Trash2 } from 'lucide-react';
+import { Camera, Edit2, Printer, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { nextFyScopedDocNo } from '../lib/financialYear';
+import { compressImageFileToDataUrl } from '../lib/phase3Engines';
 import {
   openOfficialDispatchPrint,
   openOfficialQcCertPrint,
@@ -61,6 +62,7 @@ const HydroNdtSubView: React.FC = () => {
   const [acceptedQty, setAcceptedQty] = useState('10');
   const [result, setResult] = useState<QcRecord['result']>('PASS');
   const [remarks, setRemarks] = useState('');
+  const [photoProofDataUrl, setPhotoProofDataUrl] = useState('');
 
   const prcOptions = useMemo(
     () =>
@@ -109,6 +111,7 @@ const HydroNdtSubView: React.FC = () => {
     setAcceptedQty(String(q?.acceptedQty ?? 10));
     setResult(q?.result || 'PASS');
     setRemarks(q?.remarks || '');
+    setPhotoProofDataUrl(q?.photoProofDataUrl || '');
     setFormError(null);
     setOpen(true);
   };
@@ -137,7 +140,21 @@ const HydroNdtSubView: React.FC = () => {
     { key: 'testCategory', label: 'Test Type', accessor: (r) => r.testCategory.replace('_', ' ') },
     { key: 'pressures', label: 'Shell / Seat (Bar)', align: 'right', accessor: (r) => `${r.shellPressureBar} / ${r.seatPressureBar}` },
     { key: 'qty', label: 'Acc / Insp', align: 'right', accessor: (r) => `${r.acceptedQty} / ${r.inspectedQty}` },
-    { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
+    {
+      key: 'result',
+      label: 'Result',
+      accessor: (r) => r.result,
+      render: (r) => (
+        <div className="flex items-center gap-1.5">
+          <StatusBadge label={r.result} />
+          {r.photoProofDataUrl && (
+            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+              Photo
+            </span>
+          )}
+        </div>
+      ),
+    },
   ];
 
   const hydroNdtRows = useMemo(
@@ -224,6 +241,7 @@ const HydroNdtSubView: React.FC = () => {
                       inspectorName: editing?.inspectorName || 'GVPL QC Engineer',
                       result,
                       remarks: remarks.trim(),
+                      photoProofDataUrl,
                     },
                     'Quality & NDT',
                     reportNo.trim()
@@ -311,6 +329,35 @@ const HydroNdtSubView: React.FC = () => {
           <Field label="Accepted Qty" value={acceptedQty} onChange={setAcceptedQty} type="number" />
         </div>
         <TextAreaField label="Inspection Remarks" value={remarks} onChange={setRemarks} rows={2} />
+        <div className="mt-2 flex flex-wrap items-center gap-3 p-2.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
+          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-xs font-semibold cursor-pointer hover:border-[var(--gvpl-accent)]">
+            <Camera className="w-3.5 h-3.5" />
+            {photoProofDataUrl ? 'Change Hydro/NDT Photo' : 'Attach Gauge / Hydro Photo Proof'}
+            <input
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                try {
+                  const dataUrl = await compressImageFileToDataUrl(f, 520, 0.72);
+                  setPhotoProofDataUrl(dataUrl);
+                } catch {
+                  notify('Unable to compress photo.', 'error');
+                }
+              }}
+            />
+          </label>
+          {photoProofDataUrl && (
+            <div className="flex items-center gap-2">
+              <img src={photoProofDataUrl} alt="QC Proof" className="h-10 w-10 rounded object-cover border border-[var(--gvpl-border)]" />
+              <button type="button" onClick={() => setPhotoProofDataUrl('')} className="text-xs text-rose-600 font-semibold">
+                Remove
+              </button>
+            </div>
+          )}
+        </div>
       </Modal>
       <ItemQuickAddModal
         target={quickAddTarget}
@@ -361,6 +408,7 @@ export const DispatchView: React.FC = () => {
   const [transportName, setTransportName] = useState('CHAUDHARY PARCEL');
   const [lrNo, setLrNo] = useState('');
   const [status, setStatus] = useState<DispatchRecord['status']>('PACKING');
+  const [photoProofDataUrl, setPhotoProofDataUrl] = useState('');
 
   const customerOptions = useMemo(
     () =>
@@ -428,6 +476,7 @@ export const DispatchView: React.FC = () => {
     setTransportName(d?.transportName || 'CHAUDHARY PARCEL');
     setLrNo(d?.lrNo || '');
     setStatus(d?.status || 'PACKING');
+    setPhotoProofDataUrl(d?.photoProofDataUrl || '');
     setFormError(null);
     setOpen(true);
   };
@@ -440,7 +489,21 @@ export const DispatchView: React.FC = () => {
     { key: 'transportName', label: 'Transport', accessor: (r) => r.transportName },
     { key: 'lrNo', label: 'LR / Vehicle', mono: true, accessor: (r) => r.lrNo || r.vehicleNo || '-' },
     { key: 'boxes', label: 'Boxes / Qty', align: 'right', accessor: (r) => `${r.boxCount} / ${r.totalQty}` },
-    { key: 'status', label: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge label={r.status} /> },
+    {
+      key: 'status',
+      label: 'Status',
+      accessor: (r) => r.status,
+      render: (r) => (
+        <div className="flex items-center gap-1.5">
+          <StatusBadge label={r.status} />
+          {r.photoProofDataUrl && (
+            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+              Photo
+            </span>
+          )}
+        </div>
+      ),
+    },
   ];
 
   return (
@@ -537,6 +600,7 @@ export const DispatchView: React.FC = () => {
                       boxDetailsText: editing?.boxDetailsText || matchedPrc?.productName || '',
                       status,
                       remark: editing?.remark || '',
+                      photoProofDataUrl,
                     },
                     'Dispatch',
                     dispatchNo.trim()
@@ -626,6 +690,35 @@ export const DispatchView: React.FC = () => {
           />
           <Field label="LR / Docket No." value={lrNo} onChange={setLrNo} mono />
           <SelectField label="Status" value={status} options={['PACKING', 'READY', 'DISPATCHED', 'DELAYED']} onChange={(v) => setStatus(v as DispatchRecord['status'])} />
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-3 p-2.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
+          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-xs font-semibold cursor-pointer hover:border-[var(--gvpl-accent)]">
+            <Camera className="w-3.5 h-3.5" />
+            {photoProofDataUrl ? 'Change Crate/LR Photo' : 'Attach Crate / Loading / LR Photo'}
+            <input
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                try {
+                  const dataUrl = await compressImageFileToDataUrl(f, 520, 0.72);
+                  setPhotoProofDataUrl(dataUrl);
+                } catch {
+                  notify('Unable to compress photo.', 'error');
+                }
+              }}
+            />
+          </label>
+          {photoProofDataUrl && (
+            <div className="flex items-center gap-2">
+              <img src={photoProofDataUrl} alt="Dispatch Proof" className="h-10 w-10 rounded object-cover border border-[var(--gvpl-border)]" />
+              <button type="button" onClick={() => setPhotoProofDataUrl('')} className="text-xs text-rose-600 font-semibold">
+                Remove
+              </button>
+            </div>
+          )}
         </div>
       </Modal>
       <ItemQuickAddModal

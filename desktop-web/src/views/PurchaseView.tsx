@@ -6,6 +6,8 @@ import {
   Database,
   Edit2,
   FileSpreadsheet,
+  Mail,
+  MessageCircle,
   PackageCheck,
   Plus,
   Printer,
@@ -17,6 +19,7 @@ import { useErp } from '../context/ErpContext';
 import { DataGrid, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
 import { openOfficialGvplPoPrint } from '../lib/purchasePrint';
+import { openEmailShare, openWhatsAppShare, requiresManagementApproval } from '../lib/enterpriseEngines';
 import {
   formatAuditTimestamp,
   formatDateDmy,
@@ -38,6 +41,7 @@ import {
   type IndentPrefillDraft,
   type RfqPrefillDraft,
 } from './PurchaseRfqIndentModals';
+import { VendorScorecardTab } from './VendorRatesAndAvlComponents';
 
 interface PoExpandedRow {
   id: string;
@@ -62,6 +66,7 @@ export const PurchaseView: React.FC = () => {
     user,
     saveRecord,
     deleteRecord,
+    approvePurchaseOrder,
     seedSamplePurchaseOrders,
     agentDraftAction,
     setAgentDraftAction,
@@ -319,7 +324,22 @@ export const PurchaseView: React.FC = () => {
   ];
 
   const poCols: ColumnDef<PoExpandedRow>[] = [
-    { key: 'docNo', label: 'PO. No.', mono: true, accessor: (r) => r.doc.docNo },
+    {
+      key: 'docNo',
+      label: 'PO. No.',
+      mono: true,
+      accessor: (r) => r.doc.docNo,
+      render: (r) => (
+        <div className="space-y-0.5">
+          <div className="font-mono font-bold text-[var(--gvpl-accent)]">{r.doc.docNo}</div>
+          {requiresManagementApproval(r.doc) && (
+            <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-500/15 text-rose-600 border border-rose-500/30">
+              MD APPROVAL &gt;50K
+            </span>
+          )}
+        </div>
+      ),
+    },
     { key: 'docDate', label: 'PO. Date', mono: true, accessor: (r) => formatDateDmy(r.doc.docDate) },
     { key: 'partyName', label: 'Party Name', accessor: (r) => r.doc.partyName },
     { key: 'itemName', label: 'Item Name', accessor: (r) => r.line.itemName },
@@ -362,6 +382,7 @@ export const PurchaseView: React.FC = () => {
     PURCHASE_INDENT: indents.length,
     PURCHASE_RFQ: rfqs.length,
     PURCHASE_ORDER: pos.length,
+    VENDOR_SCORECARD: parties.filter((p) => ['SUPPLIER', 'VENDOR', 'BOTH'].includes(p.partyType)).length,
   };
 
   return (
@@ -737,14 +758,17 @@ export const PurchaseView: React.FC = () => {
                 f.map((r) => poCols.map((c) => c.accessor(r)))
               )
             }
-            renderActions={(row) => (
+            renderActions={(row) => {
+              const needsAdmin = requiresManagementApproval(row.doc);
+              const matchedParty = parties.find((p) => p.companyName.toLowerCase() === row.doc.partyName.toLowerCase());
+              return (
               <div className="flex items-center gap-1">
-                {canWrite && poStatus === 'PENDING' && (
+                {canWrite && poStatus === 'PENDING' && (!needsAdmin || isAdmin) && (
                   <button
                     type="button"
-                    title="Approve Purchase Order"
-                    onClick={() => void updateDocStatus(row.doc, 'APPROVED', 'Purchase Order')}
-                    className="p-1.5 rounded-full bg-blue-500/15 text-blue-600 hover:bg-blue-500/25"
+                    title={needsAdmin ? 'MD Approve High-Value PO (>50,000 INR)' : 'Approve Purchase Order'}
+                    onClick={() => void approvePurchaseOrder(row.doc)}
+                    className={`p-1.5 rounded-full ${needsAdmin ? 'bg-rose-500/15 text-rose-600 hover:bg-rose-500/25' : 'bg-blue-500/15 text-blue-600 hover:bg-blue-500/25'}`}
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
                   </button>
@@ -790,6 +814,33 @@ export const PurchaseView: React.FC = () => {
                 >
                   <Printer className="w-3.5 h-3.5" />
                 </button>
+                <button
+                  type="button"
+                  title="Share PO via WhatsApp"
+                  onClick={() =>
+                    openWhatsAppShare(
+                      matchedParty?.mobile,
+                      `GHANSHYAM VALVES PVT LTD - PURCHASE ORDER\nPO No: ${row.doc.docNo} | Date: ${row.doc.docDate}\nSupplier: ${row.doc.partyName}\nItem: ${row.doc.itemName}\nNet Payable: INR ${Number(row.doc.netAmount || 0).toFixed(2)}\nStatus: ${row.doc.status}`
+                    )
+                  }
+                  className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Email PO to Supplier"
+                  onClick={() =>
+                    openEmailShare(
+                      matchedParty?.email,
+                      `Purchase Order ${row.doc.docNo} - GVPL`,
+                      `Dear ${row.doc.partyName},\n\nPlease find Purchase Order ${row.doc.docNo} dated ${row.doc.docDate}.\nItem: ${row.doc.itemName}\nNet Payable: INR ${Number(row.doc.netAmount || 0).toFixed(2)}\n\nRegards,\nGhanshyam Valves Private Limited`
+                    )
+                  }
+                  className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                </button>
                 {canWrite && poStatus === 'PENDING' && (
                   <button
                     type="button"
@@ -818,10 +869,14 @@ export const PurchaseView: React.FC = () => {
                   </button>
                 )}
               </div>
-            )}
+              );
+            }}
           />
         </div>
       )}
+
+      {/* ---------------- TAB 4: AVL VENDOR SCORECARD ---------------- */}
+      {purchaseSubSection === 'VENDOR_SCORECARD' && <VendorScorecardTab />}
 
       {/* Modals */}
       <PurchaseIndentModal

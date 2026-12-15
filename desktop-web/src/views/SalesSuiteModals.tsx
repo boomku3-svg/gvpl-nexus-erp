@@ -48,6 +48,7 @@ import {
 } from '../lib/salesFeasibilityEngine';
 import { nextPrcNumber } from '../data/productionCatalog';
 import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
+import { evaluatePartyCreditStatus, fmtInr } from '../lib/phase4Engines';
 import { FIRESTORE_COLLECTIONS, type DispatchRecord, type PurchaseDocRecord, type SalesDocRecord } from '../types/erp';
 
 type SalesDocMode = 'ENQUIRY' | 'QUOTATION' | 'SALES_ORDER';
@@ -369,6 +370,8 @@ export const SalesDocumentModal: React.FC<{
     allPurchaseDocs,
     allPrcOrders,
     machineDowntime,
+    financeVouchers,
+    isAdmin,
     financialYear,
     currentMember,
     saveRecord,
@@ -410,6 +413,7 @@ export const SalesDocumentModal: React.FC<{
   const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [creditOverride, setCreditOverride] = useState(false);
 
   const customers = useMemo(
     () => parties.filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD' || p.partyType === 'BOTH'),
@@ -480,6 +484,11 @@ export const SalesDocumentModal: React.FC<{
     () => calculateSalesTaxSummary(lines, Number(freightAmount) || 0, Number(packingAmount) || 0, gstType),
     [lines, freightAmount, packingAmount, gstType]
   );
+
+  const creditStatus = useMemo(() => {
+    if (mode !== 'SALES_ORDER' || !customerName.trim()) return null;
+    return evaluatePartyCreditStatus(customerName, parties, financeVouchers, taxSummary.netAmount);
+  }, [mode, customerName, parties, financeVouchers, taxSummary.netAmount]);
 
   const currentOrderMeta = useMemo(
     () => ({
@@ -558,6 +567,16 @@ export const SalesDocumentModal: React.FC<{
     }
     setError(null);
     setSaving(true);
+    const breached = Boolean(creditStatus?.isBreached);
+    const creditTag = !breached
+      ? ''
+      : isAdmin && creditOverride
+        ? '[ADMIN CREDIT OVERRIDE]'
+        : isAdmin
+          ? '[ADMIN CREDIT WARNING ACKNOWLEDGED]'
+          : '[CREDIT HOLD — PENDING ADMIN APPROVAL]';
+    const finalRemark = [remark.trim(), creditTag].filter(Boolean).join(' | ');
+    const finalStatus = breached && !(isAdmin && creditOverride) ? 'PENDING' : status;
     try {
       await onSave(
         {
@@ -575,7 +594,7 @@ export const SalesDocumentModal: React.FC<{
           sourceDocId: customerId.trim(),
           sourceDocNo: refDocNo.trim(),
           feasibleStatus,
-          status,
+          status: finalStatus,
           itemsJson: serializeSalesLines(lines),
           subTotal: taxSummary.subTotal,
           freightAmount: taxSummary.freightAmount,
@@ -596,7 +615,7 @@ export const SalesDocumentModal: React.FC<{
           approvedDate: initial?.approvedDate || '',
           createdByName: salesExecutive.trim() || currentMember?.displayName || '',
           updatedByName: currentMember?.displayName || salesExecutive.trim() || '',
-          remark: remark.trim(),
+          remark: finalRemark,
         },
         initial?.id || null
       );
@@ -761,6 +780,46 @@ export const SalesDocumentModal: React.FC<{
               />
             </div>
           </div>
+
+          {creditStatus && (creditStatus.isBreached || creditStatus.currentOutstanding > 0) && (
+            <div
+              className={`rounded-lg border p-3 text-xs space-y-1.5 ${
+                creditStatus.isBreached
+                  ? 'border-rose-500/50 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold">
+                  {creditStatus.isBreached
+                    ? 'CREDIT LIMIT / 90+ DAYS OVERDUE RISK ALERT'
+                    : 'Customer Receivable Exposure'}
+                </div>
+                <div className="font-mono text-[11px]">
+                  Outstanding: INR {fmtInr(creditStatus.currentOutstanding)} / Limit: INR {fmtInr(creditStatus.creditLimitInr)}
+                </div>
+              </div>
+              {creditStatus.warningReason && (
+                <div className="text-[11px] font-semibold">{creditStatus.warningReason}</div>
+              )}
+              {creditStatus.isBreached && (
+                isAdmin ? (
+                  <label className="inline-flex items-center gap-2 text-[11px] font-bold cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={creditOverride}
+                      onChange={(e) => setCreditOverride(e.target.checked)}
+                    />
+                    Admin Override: Approve Sales Order despite Credit Limit / 90+ Day Overdue breach
+                  </label>
+                ) : (
+                  <div className="text-[11px]">
+                    Credit Hold Notice: Order will save as <b>PENDING</b> for GVPL Admin override approval.
+                  </div>
+                )
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <Field label="Ref. Doc No." value={refDocNo} onChange={setRefDocNo} mono placeholder={mode === 'SALES_ORDER' ? 'SQ/25-26/...' : 'SE/25-26/...'} />
@@ -1620,7 +1679,7 @@ export const DeliveryChallanModal: React.FC<{
     syncStockAndOrder: boolean
   ) => Promise<void>;
 }> = ({ open, initial, defaultNo, salesOrders, onClose, onSave }) => {
-  const { parties, configMasters, qcRecords } = useErp();
+  const { parties, configMasters, qcRecords, financeVouchers, isAdmin } = useErp();
 
   const [dispatchNo, setDispatchNo] = useState(defaultNo);
   const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
@@ -1647,6 +1706,7 @@ export const DeliveryChallanModal: React.FC<{
   const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [creditOverride, setCreditOverride] = useState(false);
 
   const customers = useMemo(
     () => parties.filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD' || p.partyType === 'BOTH'),
@@ -1736,6 +1796,11 @@ export const DeliveryChallanModal: React.FC<{
   };
 
   const totalQty = lines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
+  const estimatedDcValue = lines.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.price) || 0), 0);
+  const dcCreditStatus = useMemo(() => {
+    if (!customerName.trim()) return null;
+    return evaluatePartyCreditStatus(customerName, parties, financeVouchers, estimatedDcValue);
+  }, [customerName, parties, financeVouchers, estimatedDcValue]);
 
   const handleSubmit = async () => {
     if (saving) return;
@@ -1749,6 +1814,16 @@ export const DeliveryChallanModal: React.FC<{
     }
     setError(null);
     setSaving(true);
+    const breached = Boolean(dcCreditStatus?.isBreached);
+    const creditTag = !breached
+      ? ''
+      : isAdmin && creditOverride
+        ? '[ADMIN CREDIT OVERRIDE]'
+        : isAdmin
+          ? '[ADMIN CREDIT WARNING ACKNOWLEDGED]'
+          : '[CREDIT HOLD — PENDING ADMIN APPROVAL]';
+    const finalRemark = [remark.trim(), creditTag].filter(Boolean).join(' | ');
+    const finalStatus = breached && !(isAdmin && creditOverride) ? 'READY' : status;
     try {
       await onSave(
         {
@@ -1776,8 +1851,8 @@ export const DeliveryChallanModal: React.FC<{
           boxDetailsText: lines.map((l) => `${l.itemName} x ${l.qty} ${l.uom}`).join('; '),
           itemsJson: serializeSalesLines(lines),
           batchDetailsJson: serializeChallanBatches(batches),
-          status,
-          remark: remark.trim(),
+          status: finalStatus,
+          remark: finalRemark,
         },
         initial?.id || null,
         true
@@ -1947,6 +2022,46 @@ export const DeliveryChallanModal: React.FC<{
               <Field label="PO Date" value={poDate} onChange={setPoDate} type="date" />
             </div>
           </div>
+
+          {dcCreditStatus && (dcCreditStatus.isBreached || dcCreditStatus.currentOutstanding > 0) && (
+            <div
+              className={`rounded-lg border p-3 text-xs space-y-1.5 ${
+                dcCreditStatus.isBreached
+                  ? 'border-rose-500/50 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold">
+                  {dcCreditStatus.isBreached
+                    ? 'DISPATCH CREDIT HOLD / 90+ DAYS OVERDUE ALERT'
+                    : 'Customer Receivable Balance'}
+                </div>
+                <div className="font-mono text-[11px]">
+                  Outstanding: INR {fmtInr(dcCreditStatus.currentOutstanding)} / Limit: INR {fmtInr(dcCreditStatus.creditLimitInr)}
+                </div>
+              </div>
+              {dcCreditStatus.warningReason && (
+                <div className="text-[11px] font-semibold">{dcCreditStatus.warningReason}</div>
+              )}
+              {dcCreditStatus.isBreached && (
+                isAdmin ? (
+                  <label className="inline-flex items-center gap-2 text-[11px] font-bold cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={creditOverride}
+                      onChange={(e) => setCreditOverride(e.target.checked)}
+                    />
+                    Admin Override: Release Delivery Challan despite Credit / Overdue alert
+                  </label>
+                ) : (
+                  <div className="text-[11px]">
+                    Credit Hold Notice: Challan will save as <b>READY</b> awaiting Admin dispatch approval.
+                  </div>
+                )
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
             <div className="sm:col-span-4">

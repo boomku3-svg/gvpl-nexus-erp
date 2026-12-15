@@ -508,6 +508,11 @@ fun DashboardScreen(
             }
         }
 
+        // Executive MD Visual Analytics Charts (Revenue vs Cost, Rejections, Stage WIP, OEE & CAPA)
+        item {
+            MdAnalyticsChartsSection(viewModel = viewModel)
+        }
+
         // Monthly Sales Analysis Chart (Apr - Mar)
         item {
             GvplCard(contentPadding = PaddingValues(16.dp)) {

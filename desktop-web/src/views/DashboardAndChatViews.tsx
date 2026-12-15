@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { KpiCard, StatusBadge } from '../components/UiPrimitives';
+import { MdAnalyticsCharts } from '../components/MdAnalyticsCharts';
 import type { TeamMessageRecord } from '../types/erp';
 
 export const DashboardView: React.FC = () => {
@@ -158,6 +159,9 @@ export const DashboardView: React.FC = () => {
           onClick={() => setDestination('PACKING_DISPATCH')}
         />
       </div>
+
+      {/* Executive MD Visual Analytics Charts */}
+      <MdAnalyticsCharts />
 
       {/* Second Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -607,7 +611,7 @@ export const TeamChatView: React.FC = () => {
 };
 
 export const SmartAlertsView: React.FC = () => {
-  const { smartAlerts, items, setDestination, requestPurchaseIndentForItem } = useErp();
+  const { smartAlerts, items, purchaseDocs, isAdmin, setDestination, requestPurchaseIndentForItem, approvePurchaseOrder } = useErp();
 
   return (
     <div className="space-y-3">
@@ -670,6 +674,19 @@ export const SmartAlertsView: React.FC = () => {
                       Raise Indent <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   )}
+                  {isAdmin && a.id.startsWith('po_approval_') && (() => {
+                    const po = purchaseDocs.find((p) => p.id === a.id.replace('po_approval_', ''));
+                    if (!po) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => void approvePurchaseOrder(po)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-emerald-600 text-white text-xs font-bold"
+                      >
+                        MD Approve PO
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
             );

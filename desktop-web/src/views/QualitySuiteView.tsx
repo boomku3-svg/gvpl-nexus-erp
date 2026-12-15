@@ -46,6 +46,9 @@ import {
   TpQcCreateModal,
   VendorInspectionModal,
 } from './QualitySuiteModals';
+import { ValveSerialMtcTab } from '../components/ValveSerialMtcTab';
+import { Capa8DTab } from './Capa8DTab';
+import { QualityCompliancePhase4Tab } from './QualityPhase4Tabs';
 
 interface QualitySuiteViewProps {
   hydroNdtTab: React.ReactNode;
@@ -55,6 +58,9 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
   const {
     qcRecords,
     allQcRecords,
+    valveSerials,
+    capaRecords,
+    qaComplianceRecords,
     storeTxns,
     prcOrders,
     allPrcOrders,
@@ -689,6 +695,11 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     { key: 'GAUGES_STOCK', label: 'Gauges & Inst.', badge: allGauges.filter((g) => isGaugeDueForCalibration(parseQualityDetails(g.detailsJson).dueDate, 30)).length },
     { key: 'QC_CHALLAN', label: 'QC Challan', badge: allQcChallans.filter((c) => c.subStatus !== 'COMPLETED').length },
     { key: 'HYDRO_NDT', label: 'Hydro / NDT Tests' },
+    { key: 'SERIALS_MTC', label: 'Serials & 3.1 MTC', badge: valveSerials.length },
+    { key: 'CAPA_8D', label: 'Complaints & CAPA 8D', badge: capaRecords.filter((c) => c.status !== 'CLOSED').length },
+    { key: 'CALIBRATION', label: 'NABL Calibration', badge: qaComplianceRecords.filter((r) => r.recordType === 'CALIBRATION').length },
+    { key: 'TPI_INSPECTION', label: 'TPI Witness & QAP', badge: qaComplianceRecords.filter((r) => r.recordType === 'TPI_INSPECTION').length },
+    { key: 'DOC_VAULT', label: 'Controlled Doc Vault', badge: qaComplianceRecords.filter((r) => r.recordType === 'DOC_VAULT').length },
   ];
 
   // Shared print/delete actions for QcRecord grids
@@ -1481,6 +1492,17 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
 
       {/* 9. HYDRO / NDT TESTS (EXISTING API 598 / NDT SUITE) */}
       {section === 'HYDRO_NDT' && hydroNdtTab}
+
+      {/* 10. VALVE SERIALS & EN 10204 3.1 MTC */}
+      {section === 'SERIALS_MTC' && <ValveSerialMtcTab />}
+
+      {/* 11. CUSTOMER COMPLAINTS, RMA & 8D CAPA */}
+      {section === 'CAPA_8D' && <Capa8DTab />}
+
+      {/* 12–14. NABL CALIBRATION, TPI WITNESS & QAP, CONTROLLED DOC VAULT */}
+      {(section === 'CALIBRATION' || section === 'TPI_INSPECTION' || section === 'DOC_VAULT') && (
+        <QualityCompliancePhase4Tab mode={section} />
+      )}
 
       {/* MODALS */}
       <InwardQcInspectModal

@@ -15,7 +15,9 @@ import {
   openExternalUrl,
 } from '../lib/updater';
 import { clearStoredFirebaseConfig } from '../lib/firebase';
+import { computeFyRolloverPreview, downloadTextFile, fmtInr } from '../lib/phase4Engines';
 import { StorageHubSection } from './StorageHubSection';
+import { HrPayrollPhase4Tab } from './HrPayrollPhase4Tab';
 import { FIRESTORE_COLLECTIONS, type AccentPalette, type AuditLogRecord, type MachineDowntimeRecord, type ShiftAttendanceRecord, type ThemeMode } from '../types/erp';
 
 // ---------------- SHIFT, DOWNTIME & AUDIT ----------------
@@ -25,6 +27,7 @@ export const OperationsLogView: React.FC = () => {
     machineDowntime,
     allMachineDowntime,
     auditLogs,
+    payrollRecords,
     employees,
     configMasters,
     financialYear,
@@ -33,7 +36,7 @@ export const OperationsLogView: React.FC = () => {
     navigateToMasterCreator,
     notify,
   } = useErp();
-  const [tab, setTab] = useState<'ATTENDANCE' | 'DOWNTIME' | 'AUDIT'>('ATTENDANCE');
+  const [tab, setTab] = useState<'ATTENDANCE' | 'PAYROLL' | 'DOWNTIME' | 'AUDIT'>('ATTENDANCE');
   const [openAtt, setOpenAtt] = useState(false);
   const [savingAtt, setSavingAtt] = useState(false);
   const [attError, setAttError] = useState<string | null>(null);
@@ -81,10 +84,11 @@ export const OperationsLogView: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         {(
           [
             ['ATTENDANCE', `Shift Attendance (${shiftAttendance.length})`],
+            ['PAYROLL', `HR Payroll & Leaves (${payrollRecords.length})`],
             ['DOWNTIME', `Machine Downtime (${machineDowntime.length})`],
             ['AUDIT', `Cloud Audit Trail (${auditLogs.length})`],
           ] as const
@@ -120,6 +124,8 @@ export const OperationsLogView: React.FC = () => {
           onExport={(f) => exportToCsv('GVPL_Attendance.csv', attCols.map((c) => c.label), f.map((r) => attCols.map((c) => c.accessor(r))))}
         />
       )}
+
+      {tab === 'PAYROLL' && <HrPayrollPhase4Tab />}
 
       {tab === 'DOWNTIME' && (
         <DataGrid
@@ -430,13 +436,27 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
     parties,
     items,
     prcOrders,
+    allPrcOrders,
+    allSalesDocs,
+    allFinanceVouchers,
+    financialYear,
+    isAdmin,
     storeTxns,
     teamMessages,
     members,
     resolvedAiKey,
     setDestination,
     setAutoFixOpen,
+    buildWorkspaceBackupJson,
+    restoreWorkspaceBackupJson,
+    executeFyCarryForward,
+    notify,
   } = useErp();
+
+  const fyPreview = useMemo(
+    () => computeFyRolloverPreview(financialYear, items, allFinanceVouchers, allPrcOrders, allSalesDocs),
+    [financialYear, items, allFinanceVouchers, allPrcOrders, allSalesDocs]
+  );
 
   const liveWebUrl = `https://${GITHUB_OWNER}.github.io/${GITHUB_REPO}/`;
   const syncErrorEntries = Object.entries(syncErrors);
@@ -639,6 +659,104 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
           >
             Reset Local Firebase Config
           </button>
+        </div>
+      </div>
+
+      {/* FULL WORKSPACE JSON BACKUP & RESTORE + FINANCIAL YEAR ROLLOVER */}
+      <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5 space-y-3 lg:col-span-2">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="p-4 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] space-y-3">
+            <div>
+              <h3 className="text-sm font-bold text-[var(--gvpl-text)]">Full Workspace JSON Backup &amp; Restore</h3>
+              <p className="text-xs text-[var(--gvpl-text-sec)]">
+                Download a complete JSON snapshot of all 27 Firestore ERP collections or restore a snapshot (Admin only).
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const json = buildWorkspaceBackupJson();
+                  downloadTextFile(`GVPL_Backup_FY${financialYear}_${todayIsoDate()}.json`, json, 'application/json');
+                  notify('Downloaded complete GVPL workspace JSON backup.', 'success');
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Workspace Backup JSON
+              </button>
+              {isAdmin && (
+                <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-amber-400 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 text-xs font-semibold cursor-pointer">
+                  Restore JSON Backup (Admin)
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const text = typeof reader.result === 'string' ? reader.result : '';
+                        if (text && window.confirm(`Restore cloud workspace from ${file.name}? This will upsert records across Firestore collections.`)) {
+                          void restoreWorkspaceBackupJson(text);
+                        }
+                      };
+                      reader.readAsText(file);
+                    }}
+                  />
+                </label>
+              )}
+            </div>
+          </div>
+
+          <div className="p-4 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--gvpl-text)]">Financial Year Closing &amp; Rollover</h3>
+                <p className="text-xs text-[var(--gvpl-text-sec)]">
+                  Carry forward stock valuation &amp; open balances to FY {fyPreview.nextFy}.
+                </p>
+              </div>
+              <StatusBadge label={`FY ${fyPreview.currentFy}`} />
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+              <div className="p-2 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
+                <div className="text-[10px] text-[var(--gvpl-text-sec)]">Stock ({fyPreview.stockItemCount} items)</div>
+                <div className="font-bold">INR {fmtInr(fyPreview.totalClosingStockValue)}</div>
+              </div>
+              <div className="p-2 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
+                <div className="text-[10px] text-[var(--gvpl-text-sec)]">Open WIP / SOs</div>
+                <div className="font-bold">{fyPreview.openPrcCount} PRCs • {fyPreview.openSalesOrderCount} SOs</div>
+              </div>
+              <div className="p-2 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
+                <div className="text-[10px] text-[var(--gvpl-text-sec)]">Receivables ({fyPreview.receivablePartyCount})</div>
+                <div className="font-bold text-emerald-600">INR {fmtInr(fyPreview.totalReceivableCarryForward)}</div>
+              </div>
+              <div className="p-2 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
+                <div className="text-[10px] text-[var(--gvpl-text-sec)]">Payables ({fyPreview.payablePartyCount})</div>
+                <div className="font-bold text-amber-600">INR {fmtInr(fyPreview.totalPayableCarryForward)}</div>
+              </div>
+            </div>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Execute Financial Year Rollover from FY ${fyPreview.currentFy} to FY ${fyPreview.nextFy}?\nClosing stock INR ${fmtInr(fyPreview.totalClosingStockValue)} & open balances will carry forward.`
+                    )
+                  ) {
+                    void executeFyCarryForward(fyPreview.nextFy);
+                  }
+                }}
+                className="w-full px-3.5 py-2 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-bold hover:opacity-95"
+              >
+                Roll Over FY {fyPreview.currentFy} → FY {fyPreview.nextFy} (Admin)
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
