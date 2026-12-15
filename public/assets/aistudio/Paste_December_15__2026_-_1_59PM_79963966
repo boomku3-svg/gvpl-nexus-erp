@@ -1,0 +1,230 @@
+
+UPLOAD FILE NAME
+
+1. when i open app in android then open after few second show this error msg.jpeg
+2. fix_push_problem (2).png
+3. fix_push_problem.png
+4. in_purchase_section_pc (2).jpg
+5. in_purchase_section_pc.png
+6. inpurchasesectionpurchase add data not show in phone but data already add when i pc show then show add added phone app not show.jpeg
+7. push_problem.mp4
+8. image_3b0f44.png
+
+JAB SABHI FILE DEKHA LO TAB EE SABHI FILE KO HATA DENA CLEN RAHANA CHAHI EE UPSIDE TUM KO DEKHANE KE LIYE UPLOAD KIYU EE ONLY FILE HATA NA 
+
+
+
+and give me like i tell you when i add gst number then auto search online and fill auto name address pin code and city in Account Master and update when i add sales order and product  check and check full details what what need for make in this product and check store me kitna pada he or kya kya ghat rahahe ee product bana neme or jo jo nahi he us ki demand ubhi kars he ki kya kya jaru rat he eesa or auto fix check and auto fix kare or mere app ko pura dekho or samajo ki ee app kis liye bana ya ja raha he or sab kuch dekhane ke bad jobhi logic ghat raha he oo add karo or is mere app ko update karo mera jor laga do samajane me ki ee app kis ke leye bana rahehe or is me kya kya ghat rahga he or is me connecting level next level karo jese ki aager me koe product me kya kya aata he oo add kar na Item Master ko pura update kar do Finish Goods kya he  Item Category kya he Product Group kya he Raw Material etc etc all section me kya kya aana chahi ee oo sab kuch dekho jo nahi pata chale oo online dhekho or samajo or buid karo Account Master , Item Master , User Master  , Purchase , Store , Production , Quality (Quality check sabhi jagah par rehana chahi ee purchase kar te time , job work mese material aata he tab Quality sabhi jagah par add karo check hona chahi) , Maintenance , Sales ( Sales jab order aata he to check oo order complite hone ke liye kitana time lagega oo sab kuch dekhana he minimum time and maxmum time batana chahi ee ee erp softer dekha kar ) or kabhi kabhu special customer keli ye hi material banaya / purchase kiya jata he or kabhi kabhi kafi sara chij me jab salse po aata he to us ke sath special requments bhi hoti he or kabhi kabhi FORGING SUPPLY CLIENT wala bhi order hota he us me clint ka thoda bahut rahata he ee sab logic dhekha kar sab khuch update karo or ee app muje permant chalaba he to aage jakar koe dikhata nahi aani chahi ee or is me kafi logic ghat raha he us ko fix karo ki kon si chij kaha par click kar ke us ko kahap jana he or waha par kya kam kar na he or jab job work me jatahe jese ki cutting kitana round bar use hoga us me se bhukki kita ne nikalegi or kitana pcs nikalega  , forging kitana pcs bane ga  oo sab kuch dekho or online jakar dekho ki akk pura valve bana neme kya kya chije laga ti he kya kya process kar na hota he oo sab kuch dekhar update karo next level update and upgrade karo hamara softer ware kisi se kam nahi hona chahi ee pura update karo or jo bhi error aaye bugs aare ki koe fail aaye to us ko autofix kar ke he aageka process  folowe karo OR IS TXT ME add karo ki ek link jis me valve banane me kya kya process and insite items lagatihe valve type KA Photo deta hu eetana valbana te he or bhi kafi sara he valve he photo me nahi hoga photos dekho or online check kar ke mera pura softerko update karo ok give me  txt for ai studie tell her perfect understand ke satha example ke satha give me txt OR KON SI CHIJ KAHASE KAHA JANI CHAHI EE EE SAB LOGICS UPDATE KARO KARO PURA PROCESS SAMAJO OR UPDATE KARO
+
+
+I am working on the GVPL Nexus ERP project (GitHub repository: boomku3-svg/gvpl-nexus-erp, Company: Ghanshyam Valves Private Limited, FY 26-27). Please help me debug and fix all of the following issues together:
+
+====================================================================
+ISSUE 1: ANDROID APP SYNC DESERIALIZATION ERROR ('feasible' FIELD)
+====================================================================
+- Problem: When I open the Android app (currently showing v2.4.36 in the header), a few seconds after opening it displays this error toast/banner at the bottom:
+  "Sync notice: Could not deserialize object. Failed to convert value of type java.lang.Boolean to String (found in field 'feasible')"
+- Impact: Because object deserialization fails when converting a Boolean value into a String for the 'feasible' field, cloud data sync fails/aborts on Android.
+- What I need:
+  1. Locate every model, schema, Firestore/database mapper, and sync handler that defines, reads, writes, or parses the 'feasible' field.
+  2. Fix the type mismatch (e.g., handle both Boolean and String safely during deserialization/parsing, and standardize how 'feasible' is saved) so old and new records sync cleanly without crashing deserialization on Android.
+
+====================================================================
+ISSUE 2: PURCHASE DATA VISIBLE ON PC BUT NOT SHOWING ON ANDROID
+====================================================================
+- Problem: In the Purchase section on the Android app (Purchase Indent, Purchase RFQ, Purchase Order), all tabs and status filters (Pending, Approved, Completed, Short Close) show 0 records ("No Purchase Orders in pending").
+- However, on the PC app (GVPL Nexus ERP v2.6.18), the data is already present and visible:
+  - Purchase Indents (7 completed): IND/26-27/1, IND/26-27/2, IND/26-27/3, IND/26-27/4, PR/26-27/005, IND/26-27/5.
+  - Purchase RFQs (4).
+  - Purchase Orders (11 total / 9 pending): PO/26-27/5, PO/26-27/1, PO/26-27/8, PO/26-27/9, etc.
+- Also notice the version mismatch: PC is running v2.6.18 while the Android app shows v2.4.36, and the Android sync fails with the 'feasible' deserialization error above.
+- What I need:
+  1. Check how Purchase Indents, RFQs, and Purchase Orders are fetched, filtered (including FY 26-27 / status filters / allDocs fallback), and synced on Android vs. PC.
+  2. Fix the sync and filtering logic so all Purchase records created on PC immediately sync and display properly on the Android phone app.
+  3. Check if the Android app build/version update workflow also needs to be updated alongside v2.6.18.
+
+====================================================================
+ISSUE 3: GITHUB ACTIONS WORKFLOW (build-desktop.yml)
+====================================================================
+- Problem: In GitHub Actions for `boomku3-svg/gvpl-nexus-erp` (workflow: `build-desktop.yml`):
+  - In run #19 ("fix(purchase): use allDocs as fallback for document filtering"), Web PWA Bundle, Windows (.exe), Linux (.AppImage & .deb), Deploy Live Web ERP to GitHub Pages, and Publish Desktop & Web Installers all succeeded, while "Build macOS (.dmg)" showed "This job was skipped".
+  - In earlier run #17 ("feat(ai): integrate screen copilot and reporting features"), "Build macOS (.dmg)" was cancelled after ~15m with runner/server annotations ("The job was not acquired by Runner of type hosted even after multiple attempts" / "Internal server error").
+- What I need:
+  1. Review `.github/workflows/build-desktop.yml` and explain why "Build macOS (.dmg)" is skipped on push (e.g., `if:` condition / manual dispatch rule) and how to keep push builds clean, fast, and reliable without failing or blocking releases.
+
+====================================================================
+EXPECTED OUTPUT
+====================================================================
+Please inspect the codebase and provide:
+1. Root cause explanation for each issue.
+2. Exact file paths and complete code fixes for:
+   - Fixing the `'feasible'` Boolean-to-String deserialization error in Android/sync models.
+   - Ensuring Purchase Indent, RFQ, and Purchase Order data syncs and displays properly on Android.
+   - Cleaning up/verifying `.github/workflows/build-desktop.yml` (and Android build workflow if applicable).
+
+
+
+================================================================================
+MASTER PROMPT FOR AI STUDIO: GVPL NEXUS ERP — BUG FIXES & NEXT-LEVEL UPGRADE
+================================================================================
+Repository: boomku3-svg/gvpl-nexus-erp
+Company: Ghanshyam Valves Private Limited (GVPL) — Industrial Valve Manufacturer
+Financial Year: FY 26-27
+
+--------------------------------------------------------------------------------
+0. CORE INSTRUCTION & MINDSET FOR AI STUDIO
+--------------------------------------------------------------------------------
+First, inspect the entire codebase of `boomku3-svg/gvpl-nexus-erp` end-to-end so you deeply understand WHO this ERP is built for and HOW an Industrial Valve Manufacturing plant operates in real life.
+- This is NOT a generic trading app—this is a permanent, mission-critical **Industrial Valve Manufacturing ERP** for **Ghanshyam Valves Private Limited (GVPL)**.
+- Analyze every module, every click path, every database collection, and every missing business logic link.
+- Upgrade this ERP to an enterprise, next-level, zero-defect system where modules are tightly interconnected (Sales -> BOM & MRP -> Store -> Purchase / Job Work -> Production -> Quality Control -> Dispatch).
+- **Self-Healing & Auto-Fix Rule:** Before finishing any update, run full checks/tests/builds, auto-fix any TypeScript, deserialization, sync, or workflow errors, and ensure zero bugs remain so the software runs permanently without future breakdowns.
+
+================================================================================
+PART 1: CRITICAL BUGS TO FIX FIRST (SYNC, DATA & GITHUB WORKFLOW)
+================================================================================
+
+1.1 ANDROID SYNC DESERIALIZATION CRASH (`feasible` FIELD)
+- Symptom: Opening the Android app (v2.4.36) shows:
+  `Sync notice: Could not deserialize object. Failed to convert value of type java.lang.Boolean to String (found in field 'feasible')`
+- Root Cause & Fix:
+  - Locate every model, schema, Firestore/database converter, and sync parser that touches the `feasible` field.
+  - Make deserialization type-safe so it accepts both `Boolean` (`true`/`false`) and `String` (`"true"`/`"false"`/`"Yes"`/`"No"`), and standardize writes so Android never crashes on sync.
+
+1.2 PURCHASE DATA MISSING ON ANDROID (SHOWS ON PC v2.6.18, 0 ON PHONE)
+- Symptom: PC app (v2.6.18) shows Purchase Indents (7), Purchase RFQs (4), and Purchase Orders (11 total / 9 pending, e.g., PO/26-27/5, PO/26-27/1, PO/26-27/8, PO/26-27/9, IND/26-27/1..5), whereas the Android app shows `0` across all Purchase tabs and status filters.
+- Fix:
+  - Fix the sync & document filtering logic (FY 26-27 filter, status normalization, `allDocs` fallback) so all Purchase, Store, Production, and Sales documents sync reliably between PC, Web, and Android.
+  - Ensure Android build/version stays aligned with the latest release.
+
+1.3 GITHUB ACTIONS WORKFLOW (`.github/workflows/build-desktop.yml`)
+- Symptom: In run #19 (`fix(purchase): use allDocs as fallback for document filtering`), `Build macOS (.dmg)` was skipped, and in run #17 it timed out/failed waiting for a macOS runner.
+- Fix:
+  - Inspect `.github/workflows/build-desktop.yml`. Make push builds fast and reliable (only run macOS `.dmg` on manual dispatch or release tags if needed, or configure runner fallback cleanly) so Web PWA, Windows `.exe`, Linux, and GitHub Pages deploy smoothly every time without false failures.
+
+================================================================================
+PART 2: FULL INDUSTRIAL VALVE DOMAIN & MASTER DATA UPGRADE
+================================================================================
+
+2.1 REFERENCE KNOWLEDGE FOR INDUSTRIAL VALVE MANUFACTURING
+Use standard industrial valve engineering & manufacturing practices (API 600, API 602, API 6D, ASME B16.34, BS 1873, IS standards) and refer to:
+- Valve Manufacturing Process & Components Guide: https://www.sciencedirect.com/topics/engineering/valve-manufacturing
+- Industrial Valve Types, Parts & Standards Reference: https://www.thomasnet.com/articles/pumps-valves-accessories/types-of-valves/
+- Gate, Globe, Ball & Check Valve Internal Parts (BOM): https://www.valvemagazine.com/
+
+2.2 COMPLETE VALVE TYPE & PRESSURE CLASS MASTER (FROM GVPL PRODUCTION SHEET)
+Pre-load and support all GVPL Valve Types, Pressure Classes, Sizes (15MM / 1/2" up to 600MM / 24"+), End Connections (Screwed, Socket Weld, Butt Weld, Flanged RF/RTJ, Wafer, Lug), and Material Grades (A-105, WCB, CF8 / SS304, CF8M / SS316, SS410, F11, F22, Duplex, Alloy Steel, Brass, Cast Iron):
+
+| Valve Type | Pressure Classes | Typical Internal Parts / BOM |
+|---|---|---|
+| FB BALL (Full Bore Ball Valve) | 150#, 300#, 600#, 800#, 1500#, 2500# | Body, Side Piece/Adapter, Solid Ball, Stem, PTFE/RPTFE/PEEK Seats, Gland, Gland Nut, Belleville Washer, Handle/Lever, Fasteners |
+| RB BALL (Reduced Bore Ball Valve) | 150#, 300#, 600#, 800#, 1500#, 2500# | Body, End Connector, Ball, Stem, Seat Rings, Body Seal, Stem Packing, Lever |
+| WAFER BALL | 150#, 300#, 1500# | Wafer Body, Ball, Stem, Seats, Gland Flange, Locking Device |
+| BALL (General / 3-Piece / Trunnion) | 150# – 2500# | Body, End Caps, Ball, Trunnion/Stem, Spring-Energized Seats, O-Rings, Studs & Nuts |
+| GATE | 150#, 300#, 600#, 800#, 1500#, 2500# | Body, Bonnet, Solid/Flexible Wedge, Seat Rings, Stem, Backseat Bush, Gland Flange, Eye Bolts, Yoke Sleeve, Handwheel |
+| FB GATE (Full Bore Gate) | 150#, 180#, 300#, 600#, 800# | Full-Port Body, Bonnet, Wedge, Seat Rings, Rising Stem, Yoke, Handwheel |
+| GB GATE (Gunmetal / Cast / Bolted Gate) | 150#, 300# | Body, Bonnet, Wedge, Stem, Stuffing Box, Gland, Handwheel |
+| KNIFE GATE | 150#, 300#, PN10, PN16 | Wafer/Lug Body, Stainless Knife Gate Blade, Seat Perimeter Seal, Gland Packing, Yoke/Columns, Stem, Handwheel/Actuator |
+| GLOBE | 150#, 300#, 600#, 800#, 900#, 1500#, 2500# | Body, Bonnet, Plug/Disc, Seat Ring, Stem, Disc Nut, Bonnet Gasket, Gland Packing, Yoke Bush, Handwheel |
+| FB GLOBE (Full Bore Globe) | 150#, 300#, 600#, 900# | Full-Port Body, Bonnet, Conical/Plug Disc, Seat Ring, Stem, Handwheel |
+| Y-GLOBE & Y-FB GLOBE | 150#, 300#, 600#, 800#, 1500#, 2500# | Y-Pattern Body, Bonnet, Disc, Seat, Angled Stem, Gland, Handwheel |
+| NEEDLE GLOBE & FB NEEDLE GLOBE | 800#, 1500#, 3000#, 6000# | Forged Body, Bonnet, Needle Tip Stem, Packing Washer, Gland Nut, T-Bar Handle |
+| NEEDLE VALVE | 800#, 1500#, 3000#, 6000# | Bar-Stock/Forged Body, Needle Spindle, Lock Nut, Gland Packing, Handle |
+| CHECK (Lift / Piston Check) | 150#, 300#, 600#, 800#, 1500#, 2500# | Body, Cover/Cap, Piston/Disc, Spring (optional), Seat Ring, Cover Gasket, Studs & Nuts |
+| FB CHECK | 150#, 300#, 600#, 800# | Full-Bore Body, Cover, Disc/Piston, Seat, Gasket |
+| SWING CHECK | 150#, 300#, 600#, 900#, 1500# | Body, Cover, Disc, Hinge Arm, Hinge Pin, Seat Ring, Cover Gasket |
+| FLAP NRV & DUAL NRV (Dual Plate Check) | 150#, 300#, 600#, PN10, PN16 | Body, Dual Plates/Flap, Hinge Pin, Stop Pin, Torsion Springs, Body Liner/Seat |
+| BALL CHECK & NRV SPRING | 150#, 300#, 600#, 800# | Body, Cover/End Cap, Precision Ball or Spring-Loaded Disc, Seat, Seal |
+| WAFER CHECK | 150#, 300#, PN10, PN16 | Wafer Body, Disc/Flap, Spring, Hinge Pin, O-Ring/Metal Seat |
+| PISTON (Piston Valve) | 150#, 300#, 600# | Body, Bonnet, Stainless Piston, Upper & Lower Valve Rings (Graphite/PTFE), Lantern Bush, Disc Springs, Handwheel |
+| BUTTERFLY | 150#, PN10, PN16 | Wafer/Lug/Double-Flanged Body, Disc, Shaft/Stem, EPDM/NBR/PTFE/Metal Seat, Bushings, Lever/Gearbox |
+| STEAM TRAP & TD TRAPE (Thermodynamic Trap) | 150#, 300#, 600#, 800# | Body, Cap, Hardened Disc, Strainer Screen, Cap Gasket |
+| Y-STRAINER, BUCKET STRAINER, BASKET STRAINER | PN10, PN16, 150#, 300#, 600# | Body, Cover/Flange, Perforated/Mesh SS Screen Basket, Drain Plug, Cover Gasket |
+| SAFETY & PRESSURE RELIEF | 150#, 300#, 600#, 900#, 1500# | Inlet Nozzle, Body, Bonnet, Disc, Disc Holder, Guide, Spindle, Calibrated Spring, Adjusting Screw, Cap/Lifting Lever |
+| DIAPHRAGM | 150#, PN10, PN16 | Weir/Straight-Through Body, Bonnet, Rubber/PTFE Diaphragm, Compressor, Spindle, Handwheel |
+| GLASS & INLINE GLASS (Sight Glass) | 150#, PN10, PN16 | Body, Toughened Borosilicate Sight Glass, PTFE/Graphite Gaskets, Cover Flange, Tie Rods/Fasteners |
+| TEST & SPARE | Custom / All Classes | Hydro/Pneumatic Test Plugs, Spare Stems, Seats, Wedges, Glands, Repair Kits |
+
+================================================================================
+PART 3: END-TO-END CONNECTED ERP LOGIC & MODULE UPGRADES
+================================================================================
+
+3.1 ACCOUNT MASTER — AUTO GST ONLINE LOOKUP
+- Feature: When adding or editing a Customer, Supplier, or Job-Work Vendor in **Account Master**, entering a valid 15-digit **GSTIN** (e.g., `24AAKCG2599R1ZP`) must automatically fetch company details online (via GST public lookup API / fallback parser) and auto-fill:
+  - Legal / Trade Name
+  - Registered Address
+  - City & District
+  - State & State Code (auto-determines CGST+SGST vs. IGST)
+  - Pin Code
+  - PAN (extracted from characters 3–12 of GSTIN) & GST Status (Active/Inactive).
+- Include a "Fetch GST Details" button + automatic trigger on 15-character input, with graceful manual fallback if offline.
+
+3.2 ITEM MASTER — COMPLETE STRUCTURED HIERARCHY & BOM (BILL OF MATERIALS)
+Upgrade **Item Master** so every item is cleanly categorized with proper engineering attributes:
+- **Item Categories:**
+  1. `Finished Goods (FG)` — Complete assembled & tested Valves (linked to Valve Type, Size, Class, End Connection, Body MOC, Trim MOC, Drawing No.).
+  2. `Semi-Finished Goods (SFG)` — Machined Body, Machined Bonnet, Wedge, Plug, Ball, Stem, Seat Ring, Gland.
+  3. `Raw Material (RM)` — Round Bars (SS304, SS316, SS410, A105, EN8), Rough Forgings, Rough Castings (WCB, CF8, CF8M), Billets, Pipes/Plates.
+  4. `Bought-Out / Standard Components (BO)` — Fasteners (Studs, Nuts, Eye Bolts), Gaskets (Spiral Wound, PTFE, Graphite), Gland Packing, Springs, Handwheels, Bearings, O-Rings, Actuators, Nameplates.
+  5. `Consumables & Tooling` — Cutting Inserts, Drills, Taps, Welding Electrodes, Lapping Paste, Hydro-Test Oil, Paint/Primer.
+  6. `Scrap / By-Product` — Turning Scrap (Bhukki / Chips), End-Piece Bar Cutting Scrap, Rejected Castings/Forgings.
+- **Multi-Level BOM (Bill of Materials) inside Item Master:**
+  - When creating/editing any Finished Valve (e.g., `15MM GLOBE VALVE 800# A-105`), define its exact recipe:
+    - Required Semi-Finished parts (e.g., 1x Machined Body, 1x Bonnet, 1x Stem, 1x Plug, 1x Seat Ring) -> which in turn link to their Raw Material weights (e.g., `1.85 kg A-105 Forging` or `40mm Dia Round Bar x 120mm length`).
+    - Required Bought-Out items (e.g., 4x Studs, 1x Spiral Wound Gasket, 1x Gland Packing Set, 1x Handwheel).
+    - Standard Routing & Operation Cycle Times (Cutting -> Forging -> CNC/VMC Machining -> Drilling/Tapping -> Stellite/Hardfacing -> Lapping -> Assembly -> Hydro/Pneumatic Testing -> Painting & Packing).
+
+3.3 SALES ORDER -> LIVE FEASIBILITY, STORE CHECK, SHORTAGE DEMAND & DELIVERY TIME ENGINE
+When a user creates or opens a **Sales Order**:
+1. **Instant Product & BOM Explosion:** Automatically inspect every line item's BOM and process routing.
+2. **Real-Time Store Stock & Shortage Check:**
+   - Check current available stock in **Store** (Finished Goods, Semi-Finished parts, Raw Materials, and Bought-Out parts—subtracting quantities already reserved for other open Sales Orders!).
+   - Show a clear breakdown: **Required Qty | In Store (Free Stock) | Reserved | Shortage Qty**.
+3. **One-Click Auto-Demand Generation:**
+   - For all missing Raw Materials and Bought-Out items, allow 1-click **"Generate Purchase Indent for Shortages"** (auto-filling item, required qty, customer/SO reference, and required-by date).
+   - For missing Semi-Finished / Finished parts where raw material is available, allow 1-click **"Create Production Work Order / PRC"**.
+4. **Intelligent Lead Time Calculator (Minimum & Maximum Completion Time):**
+   - Based on current Store availability, pending Purchase lead times, Job-Work turnaround times, Machining/Assembly cycle times, and current shop-floor workload, automatically calculate and display:
+     - **Minimum Estimated Completion Days/Date** (best-case schedule)
+     - **Maximum Estimated Completion Days/Date** (worst-case buffer schedule)
+   - Show a step-by-step timeline breakdown (Material Procurement + Job Work + Machining + Assembly/QC + Dispatch).
+5. **Special Order Modes on Sales PO:**
+   - **Customer-Specific / Reserved Material Flag:** Lock specific purchased/manufactured material strictly to that Customer / Sales Order so other orders cannot consume it.
+   - **Special Customer Requirements Checklist:** Support custom specs attached to the Sales PO (e.g., Third-Party Inspection / TPI like BV/TUV/Lloyd's, IBR Certificate, NACE MR0175, Radiography/UT/DP NDT tests, Special Painting/RAL shade, Special Tagging/Export Packing) and carry those flags automatically into Purchase, Production, and QC!
+   - **FORGING SUPPLY CLIENT (Client-Supplied Material / Job-Work Order):**
+     - Support orders where the client supplies their own Forgings/Castings (or partial material) and GVPL provides machining, trim parts, assembly, testing, and remaining components.
+     - Track Client-Supplied inward challan, client stock ledger separately from GVPL-owned stock, balance client material, and bill only for GVPL scope + remaining parts!
+
+3.4 JOB WORK (OUTSOURCING) — ROUND BAR CUTTING, SCRAP ("BHUKKI") & FORGING YIELD TRACKING
+Upgrade **Outsource / Job Work** module with full material reconciliation and mass-balance math:
+- **Example 1 — Round Bar Cutting Job Work:**
+  - Input issued to vendor: e.g., `100 kg` of `40mm SS316 Round Bar` (or `6 meter` bar).
+  - Vendor returns:
+    - Cut Pieces: e.g., `85 pcs` (`1.05 kg/pc` = `89.25 kg` good cut billets)
+    - Turning / Sawing Scrap ("Bhukki" / Kerf loss): e.g., `8.50 kg` recoverable scrap + `2.25 kg` burning/kerf loss.
+  - System automatically tracks: **Issued Weight = Good Pcs Weight + Recoverable Scrap (Bhukki) + Process Loss (%)**, alerts if scrap/loss exceeds tolerance, adds Cut Pcs to Semi-Finished Store, and adds Bhukki to Scrap Inventory!
+- **Example 2 — Forging / Machining Job Work:**
+  - Input issued: `85 cut billets` (`89.25 kg`).
+  - Vendor returns: `82 Good Forged Bodies` + `2 Rejected Forgings` + `1 Short/Pending` + flash scrap weight.
+  - Auto-calculates vendor yield %, updates pending vendor balance, and routes received pieces directly to **Incoming Quality Control (IQC)** before they enter usable Store stock!
+
+3.5 MANDATORY QUALITY CONTROL (QC) GATES AT EVERY STAGE
+Embed **Quality Control (QC)** checkpoints across the entire lifecycle so uninspected material can never slip into finished valves:
+1. **Incoming Purchase QC (GRN QC):** Every raw material, casting, forging, or bought-out item received against a Purchase Order goes into `Quarantine / Pending QC` first; Heat Number, MTC (Material Test Certificate), and dimensional checks are verified before moving to Approved Store.
+2. **Job-Work Inward QC:** Every batch returning from Cutting, Forging, Heat Treatment, Plating, or Outside Machining must pass QC (Good Qty, Rework Qty, Scrap/Rejected Qty) before moving to the next operation.
+3. **In-Process Production QC:** Stage checks during CNC/VMC machining and seat lapping.
+4. **Final Valve Testing & Dispatch QC:** Hydrostatic Shell Test, Hydrostatic/Pneumatic Seat Leakage Test, Backseat Test, Torque Check, and Special PO Requirement verification (TPI/IBR/NDT) with downloadable Test Certificate before generating Dispatch Challan/Invoice.
+
+3.6 STORE, PRODUCTION & MAINTENANCE INTEGRATION
+- **Store:** Live stock ledger with Heat No. / Batch traceability, Min/Max Reorder Alerts, Customer-Reserved stock vs. Free stock, Client-Supplied Forging stock, and Scrap ("Bhukki") stock.
+- **Production (PRC):** Step-by-step route card tracking each valve batch across Cutting -> Forging -> Machining -> Assembly -> Hydro Test -> Packing, showing live bottlenecks and operator logs.
+- **Maintenance:** Machine Master (CNC, VMC, Lathe, Drill, Hydro Test Rig), Preventive Maintenance schedules, Breakdown logs, and impact on Production capacity/lead time.
+- **User Master:** Role-based access control (Admin, Sales, Purchase, Store, Production, Quality, Job-Work Coordinator) with clear navigation cues ("What to click next" workflow guidance badges on every screen).
+
+================================================================================
+PART 4: REQUIRED EXECUTION STEPS FROM AI STUDIO
+================================================================================
+1. Audit the entire repository (`boomku3-svg/gvpl-nexus-erp`) and list all found bugs, missing links, and schema mismatches.
+2. Fix the `'feasible'` Boolean-to-String deserialization error, Android Purchase sync visibility, and GitHub Actions `build-desktop.yml`.
+3. Implement the full connected upgrades across **Account Master (Auto GST)**, **Item Master (Valve Types/Classes & Multi-Level BOM)**, **Sales (Store Check, Auto Shortage Indent, Min/Max Lead Time, Special PO & Client Forging Supply)**, **Purchase**, **Job Work (Cutting/Bhukki/Forging Yield)**, **Store**, **Production**, **Quality (All-Stage QC Gates)**, **Maintenance**, and **User Master**.
+4. Run build/typecheck verification, auto-fix any compile or runtime errors, and provide clear documentation of the complete end-to-end click workflow from Sales Order to Dispatch.

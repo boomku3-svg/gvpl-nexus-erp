@@ -56,10 +56,13 @@ import com.example.data.BomSerializer
 import com.example.data.ConfigMasterRecord
 import com.example.data.ErpConstants
 import com.example.data.GvplItemCatalog
+import com.example.data.GvplValveEngineeringCatalog
 import com.example.data.ImageThumbHelper
+import com.example.data.ItemEngineeringMeta
 import com.example.data.ItemMasterSection
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
+import com.example.data.ValveRoutingStep
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpFormatters
@@ -146,7 +149,16 @@ fun ItemInventoryFormDialog(
         mutableStateOf(if (def == def.toLong().toDouble()) def.toLong().toString() else def.toString())
     }
 
-    // BOM state shared for both PRODUCT_GROUP (kit items) & FINISH_GOODS (direct valve sub-items)
+    // BOM & Valve Engineering Metadata (shared for PRODUCT_GROUP, FINISH_GOODS & SEMI_FINISH multi-level BOM)
+    val initialMeta = remember(initial.bomSummary) { GvplValveEngineeringCatalog.parseEngMeta(initial.bomSummary) }
+    var valveType by remember { mutableStateOf(initialMeta.valveType) }
+    var valveSize by remember { mutableStateOf(initialMeta.size.ifBlank { "15MM" }) }
+    var pressureClass by remember { mutableStateOf(initialMeta.pressureClass.ifBlank { "800#" }) }
+    var endConnection by remember { mutableStateOf(initialMeta.endConnection.ifBlank { "SW (Socket Weld)" }) }
+    var rmWeightKgPerPc by remember { mutableStateOf(if (initialMeta.rmWeightKgPerPc > 0.0) initialMeta.rmWeightKgPerPc.toString() else "") }
+    var routingDaysText by remember { mutableStateOf(if (initialMeta.totalRoutingDays > 0.0) initialMeta.totalRoutingDays.toString() else "") }
+    var routingSteps by remember { mutableStateOf(initialMeta.routingSteps) }
+
     var bomLines by remember { mutableStateOf(BomSerializer.parse(initial.bomSummary)) }
     var selectedBomItem by remember { mutableStateOf("") }
     var bomLineQty by remember { mutableStateOf("1") }
@@ -306,7 +318,8 @@ fun ItemInventoryFormDialog(
                 }
             }
             // Auto-commit any pending picked BOM sub-item so nothing selected is accidentally lost on Save
-            val finalBomLines = if (section == ItemMasterSection.PRODUCT_GROUP || section == ItemMasterSection.FINISH_GOODS) {
+            val supportsBom = section == ItemMasterSection.PRODUCT_GROUP || section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH
+            val finalBomLines = if (supportsBom) {
                 val pendingName = selectedBomItem.trim()
                 val pendingQty = bomLineQty.toDoubleOrNull() ?: 1.0
                 if (pendingName.isNotBlank() && pendingQty > 0.0) {
@@ -315,6 +328,18 @@ fun ItemInventoryFormDialog(
                     else bomLines + BomLine(pendingName, pendingQty)
                 } else bomLines
             } else bomLines
+
+            val builtEngMeta = if (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH) {
+                ItemEngineeringMeta(
+                    valveType = valveType.trim(),
+                    size = if (valveType.isNotBlank()) valveSize.trim() else "",
+                    pressureClass = if (valveType.isNotBlank()) pressureClass.trim() else "",
+                    endConnection = if (valveType.isNotBlank()) endConnection.trim() else "",
+                    rmWeightKgPerPc = rmWeightKgPerPc.toDoubleOrNull() ?: 0.0,
+                    totalRoutingDays = routingDaysText.toDoubleOrNull() ?: routingSteps.sumOf { it.days },
+                    routingSteps = routingSteps
+                )
+            } else null
 
             formError = null
             val builtRecord = initial.copy(
@@ -336,8 +361,8 @@ fun ItemInventoryFormDialog(
                 mfgStatus = mfgStatus.trim(),
                 makeBrand = makeBrand.trim(),
                 packingType = packingType.trim().ifBlank { "No" },
-                bomSummary = if (section == ItemMasterSection.PRODUCT_GROUP || section == ItemMasterSection.FINISH_GOODS) {
-                    BomSerializer.serialize(finalBomLines)
+                bomSummary = if (supportsBom) {
+                    GvplValveEngineeringCatalog.serializeBomWithMeta(finalBomLines, builtEngMeta)
                 } else {
                     initial.bomSummary
                 },
@@ -413,6 +438,106 @@ fun ItemInventoryFormDialog(
             ErpTextField(itemName, { itemName = it; formError = null }, "Item Name *")
 
             if (section == ItemMasterSection.FINISH_GOODS) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = t.headerSurface,
+                    border = BorderStroke(1.dp, t.accentBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "GVPL Valve Engineering Catalog & Auto-BOM (34 Types)",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = t.accentPrimary
+                        )
+                        ErpSearchableDropdownField(
+                            label = "Valve Type",
+                            selectedValue = valveType,
+                            placeholder = "Select Valve Type (FB Ball, Gate, Y-Globe, Knife Gate, Strainer...)",
+                            options = GvplValveEngineeringCatalog.valveTypes.map {
+                                SearchableOption(it.label, it.label, it.categoryName, it.family)
+                            },
+                            onSelect = { valveType = it },
+                            testTag = "valve_type_picker"
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ErpDropdownField(
+                                label = "Size",
+                                selectedValue = valveSize,
+                                options = GvplValveEngineeringCatalog.valveSizes,
+                                onSelect = { valveSize = it },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ErpDropdownField(
+                                label = "Class / Rating",
+                                selectedValue = pressureClass,
+                                options = GvplValveEngineeringCatalog.pressureClasses,
+                                onSelect = { pressureClass = it },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        ErpDropdownField(
+                            label = "End Connection",
+                            selectedValue = endConnection,
+                            options = GvplValveEngineeringCatalog.endConnections,
+                            onSelect = { endConnection = it }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ErpTextField(
+                                value = rmWeightKgPerPc,
+                                onValueChange = { rmWeightKgPerPc = it },
+                                label = "Raw Bar Wt (Kg/Pc)",
+                                keyboardType = KeyboardType.Decimal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ErpTextField(
+                                value = routingDaysText,
+                                onValueChange = { routingDaysText = it },
+                                label = "Std Routing (Days)",
+                                keyboardType = KeyboardType.Decimal,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val chosenType = valveType.ifBlank { GvplValveEngineeringCatalog.valveTypes.first().label }
+                                val tpl = GvplValveEngineeringCatalog.buildValveTemplate(
+                                    valveTypeLabel = chosenType,
+                                    size = valveSize,
+                                    pressureClass = pressureClass,
+                                    endConnection = endConnection,
+                                    materialGrade = materialGrade
+                                )
+                                valveType = tpl.meta.valveType
+                                if (itemCode.isBlank()) itemCode = tpl.suggestedCode
+                                if (itemName.isBlank()) itemName = tpl.suggestedName
+                                category = tpl.categoryName
+                                if (hsnCode.isBlank()) hsnCode = tpl.hsnCode
+                                weightKg = tpl.estimatedWeightKg.toString()
+                                rmWeightKgPerPc = tpl.rmWeightKgPerPc.toString()
+                                routingDaysText = tpl.meta.totalRoutingDays.toString()
+                                routingSteps = tpl.meta.routingSteps
+                                bomLines = tpl.bomLines
+                                formError = null
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("load_valve_template_btn"),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text("Load Standard Valve BOM, Weight & Process Routing")
+                        }
+                        if (routingSteps.isNotEmpty()) {
+                            Text(
+                                text = "Routing (${routingSteps.size} stages • ${routingDaysText.ifBlank { routingSteps.sumOf { it.days }.toString() }}d): " +
+                                    routingSteps.joinToString(" -> ") { "${it.stage} (${it.days}d${if (it.outsourced) " JW" else ""})" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.textSecondary
+                            )
+                        }
+                    }
+                }
                 HorizontalDivider(color = t.border)
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -515,6 +640,32 @@ fun ItemInventoryFormDialog(
                     },
                     emptyMessage = "No direct sub-items linked yet. Add individual parts here alongside Product Groups.",
                     testTagPrefix = "fg_bom"
+                )
+                HorizontalDivider(color = t.border)
+            }
+
+            if (section == ItemMasterSection.SEMI_FINISH) {
+                HorizontalDivider(color = t.border)
+                Text("Multi-Level Sub-BOM (Raw Bar / Forging / Components) (${bomLines.size})", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpTextField(rmWeightKgPerPc, { rmWeightKgPerPc = it }, "Raw Material Wt (Kg/Pc)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                    ErpTextField(routingDaysText, { routingDaysText = it }, "Machining Cycle (Days)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                }
+                BomLineEditorSection(
+                    selectedItem = selectedBomItem,
+                    onSelectItem = { selectedBomItem = it },
+                    qtyText = bomLineQty,
+                    onQtyChange = { bomLineQty = it },
+                    candidateOptions = bomCandidateItems,
+                    bomLines = bomLines,
+                    onUpdateLines = { bomLines = it },
+                    onQuickCreateSubItem = { q, onCreatedName ->
+                        openQuickAdd(QuickAddTarget.SubItem("RAW_MATERIAL", initialQuery = q)) { created, _ ->
+                            onCreatedName(created)
+                        }
+                    },
+                    emptyMessage = "Link Raw Material (Round Bar / Forging kg) so Sales Orders auto-explode multi-level shortages.",
+                    testTagPrefix = "sfg_bom"
                 )
                 HorizontalDivider(color = t.border)
             }

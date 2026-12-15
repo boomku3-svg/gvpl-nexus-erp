@@ -32,7 +32,7 @@ export const StoreGrnFormModal: React.FC<{
     items,
     financialYear,
     saveRecord,
-    applyItemStockDeltas,
+    syncItemOperationalCounters,
     applyGrnToPurchaseOrder,
     navigateToMasterCreator,
     notify,
@@ -228,28 +228,23 @@ export const StoreGrnFormModal: React.FC<{
         heatBatchNo: first.heatBatchNo || '',
         qty: totalQty,
         returnQty: 0,
-        acceptedQty: totalQty,
-        rejectedQty: 0,
+        acceptedQty: editing ? Number(editing.acceptedQty || 0) : 0,
+        rejectedQty: editing ? Number(editing.rejectedQty || 0) : 0,
         stockBefore: 0,
         price: Number(first.price) || 0,
         returnable: false,
         finalStore: false,
         issuedTo: '',
         lineItemsText: serializeStoreLineItems(activeLines),
-        status: editing?.status || 'COMPLETED',
+        status: editing?.status || 'PENDING',
         remark: remark.trim(),
       };
 
       await saveRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, editing?.id || null, payload, 'Store GRN', docNo.trim());
 
-      // Cross-module automatic sync for new GRN: update Item Master stock + linked PO receiveQty/status
+      // Cross-module automatic sync for new GRN: hold stock in QC Quarantine (do NOT credit usable stock yet),
+      // still update linked Purchase Order receiveQty/status and pendingQcQty counters immediately.
       if (!editing) {
-        const deltas: Record<string, number> = {};
-        for (const ln of activeLines) {
-          const qVal = Number(ln.qty) || 0;
-          if (ln.itemName && qVal !== 0) deltas[ln.itemName] = (deltas[ln.itemName] || 0) + qVal;
-        }
-        await applyItemStockDeltas(deltas);
         const poTarget = selectedPoNo.trim() || first.poNo || '';
         if (poTarget) {
           await applyGrnToPurchaseOrder(
@@ -257,6 +252,14 @@ export const StoreGrnFormModal: React.FC<{
             activeLines.map((l) => ({ itemName: l.itemName, qty: Number(l.qty) || 0 }))
           );
         }
+        const optimisticGrn: StoreTxnRecord = {
+          id: `grn_${Date.now()}`,
+          memberUids: [],
+          createdBy: '',
+          ...payload,
+        };
+        await syncItemOperationalCounters({ storeTxns: [...allStoreTxns, optimisticGrn] });
+        notify(`GRN ${docNo.trim()} logged into Inward QC Quarantine. Stock releases to Store once QC approves.`, 'success');
       }
       onClose();
     } catch (err) {
@@ -274,18 +277,23 @@ export const StoreGrnFormModal: React.FC<{
       open={open}
       onClose={() => !saving && onClose()}
       title={fromPo ? `Gate Inward (GRN) — Against ${fromPo.docNo}` : editing ? `Edit GRN — ${editing.docNo}` : 'Add Gate Inward (GRN)'}
-      subtitle="Auto-syncs Item Master stock & updates linked Purchase Order received/pending qty"
+      subtitle="Strict QC Quarantine: Incoming stock is held in Inward QC until approved, while linked PO receipt syncs immediately"
       maxWidthClass="max-w-5xl"
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
             Cancel
           </button>
-          <SaveActionButton saving={saving} label="Save GRN & Update Stock" onClick={handleSave} />
+          <SaveActionButton saving={saving} label={editing ? 'Update GRN' : 'Save GRN to QC Quarantine'} onClick={handleSave} />
         </>
       }
     >
       <InlineFormError message={error} />
+      {!editing && (
+        <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+          <strong>Strict QC Quarantine Active:</strong> Material received via GRN enters <strong>Pending Inward QC</strong> first and is released into usable Store Stock automatically once Quality Control completes Inward Inspection.
+        </div>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <Field label="GRN No. *" value={docNo} onChange={setDocNo} mono />
         <Field label="GRN Date *" value={txnDate} onChange={setTxnDate} type="date" />

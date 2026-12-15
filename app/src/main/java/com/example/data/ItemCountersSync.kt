@@ -116,7 +116,7 @@ object ItemCountersSync {
             if (qty > 0.0) qcMap[key] = StoreCatalog.round3((qcMap[key] ?: 0.0) + qty)
         }
 
-        // 3b. Open Inward QC GRNs (GRNs not yet inspected)
+        // 3b. Open Inward QC GRNs (Quarantined GRNs not yet verified/inspected)
         val inwardDoneGrns = qcRecords
             .filter { GvplQualityCatalog.effectiveModule(it) == "INWARD_QC" && it.refDocNo.isNotBlank() }
             .map { norm(it.refDocNo) }
@@ -124,7 +124,8 @@ object ItemCountersSync {
 
         storeTxns.forEach { txn ->
             if (txn.txnType != "GRN") return@forEach
-            if (txn.status.equals("INSPECTED", ignoreCase = true) ||
+            if (txn.status.equals("VERIFIED", ignoreCase = true) ||
+                txn.status.equals("INSPECTED", ignoreCase = true) ||
                 txn.status.equals("QC_DONE", ignoreCase = true) ||
                 txn.status.equals("COMPLETED", ignoreCase = true) ||
                 norm(txn.docNo) in inwardDoneGrns
@@ -136,6 +137,16 @@ object ItemCountersSync {
             } else if (txn.itemName.isNotBlank()) {
                 add(qcMap, txn.itemName, txn.qty)
             }
+        }
+
+        // 3c. Open Outsource / Job-Work Vendor Inspection QC records
+        qcRecords.forEach { q ->
+            val mod = GvplQualityCatalog.effectiveModule(q)
+            if (mod != "VENDOR_INSPECTION") return@forEach
+            val isOpen = q.result.equals("PENDING", ignoreCase = true) || q.result.equals("HOLD", ignoreCase = true)
+            if (!isOpen) return@forEach
+            val rem = max(0.0, q.inspectedQty - q.acceptedQty - q.rejectedQty)
+            if (rem > 0.0) add(qcMap, q.productName, rem)
         }
 
         // 4. Open Sales Order Demand minus Delivery Challans -> demandQty

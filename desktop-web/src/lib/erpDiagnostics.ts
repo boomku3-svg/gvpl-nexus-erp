@@ -53,8 +53,14 @@ function computeLedgerStockByItem(storeTxns: StoreTxnRecord[]): Map<string, numb
           handledLines = true;
           for (const ln of lines) {
             const q = Number(ln.qty) || 0;
-            if (txn.txnType === 'GRN' || txn.txnType === 'OPENING_STOCK') add(ln.itemName, q);
-            else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'MANUAL_REJECTION' || txn.txnType === 'OUT_CHALLAN') {
+            if (txn.txnType === 'OPENING_STOCK') add(ln.itemName, q);
+            else if (txn.txnType === 'GRN') {
+              const isQuarantined = (txn.status || '').toUpperCase() === 'PENDING' && Number(txn.acceptedQty || 0) <= 0;
+              if (!isQuarantined) {
+                const eff = lines.length === 1 && Number(txn.acceptedQty || 0) > 0 ? Number(txn.acceptedQty) : q;
+                add(ln.itemName, eff);
+              }
+            } else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'MANUAL_REJECTION' || txn.txnType === 'OUT_CHALLAN') {
               const ret = Number(txn.returnQty) || 0;
               add(ln.itemName, -(Math.max(0, q - ret)));
             }
@@ -67,8 +73,13 @@ function computeLedgerStockByItem(storeTxns: StoreTxnRecord[]): Map<string, numb
     if (!handledLines) {
       const q = Number(txn.qty) || 0;
       const ret = Number(txn.returnQty) || 0;
-      if (txn.txnType === 'GRN' || txn.txnType === 'OPENING_STOCK') add(txn.itemName, q);
-      else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'MANUAL_REJECTION' || txn.txnType === 'OUT_CHALLAN') {
+      if (txn.txnType === 'OPENING_STOCK') add(txn.itemName, q);
+      else if (txn.txnType === 'GRN') {
+        const isQuarantined = (txn.status || '').toUpperCase() === 'PENDING' && Number(txn.acceptedQty || 0) <= 0;
+        if (!isQuarantined) {
+          add(txn.itemName, Number(txn.acceptedQty || 0) > 0 ? Number(txn.acceptedQty) : q);
+        }
+      } else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'MANUAL_REJECTION' || txn.txnType === 'OUT_CHALLAN') {
         add(txn.itemName, -(Math.max(0, q - ret)));
       } else if (txn.txnType === 'STOCK_VERIFICATION' && typeof txn.acceptedQty === 'number' && txn.acceptedQty > 0) {
         // physical verification snapshot
@@ -486,6 +497,54 @@ export function scanErpHealth(input: DiagnosticsInput): DiagnosticIssue[] {
         ],
       });
     }
+  }
+
+  // 11. Normalize Purchase feasible values to YES / NO for cross-platform Android <-> PC sync safety
+  for (const doc of input.purchaseDocs) {
+    const raw = typeof doc.feasible === 'string' ? doc.feasible.trim().toUpperCase() : String(doc.feasible ?? '');
+    if (raw !== 'YES' && raw !== 'NO') {
+      const normalized = raw === 'FALSE' || raw === '0' || raw === 'NO' ? 'NO' : 'YES';
+      issues.push({
+        id: `purchase-feasible-norm-${doc.id}`,
+        severity: 'WARNING',
+        category: 'PURCHASE_SYNC',
+        title: `Normalize feasible flag on ${doc.docNo}`,
+        description: `Purchase document ${doc.docNo} has legacy feasible value "${raw}". Standardizing to "${normalized}" prevents cross-device sync mismatch.`,
+        beforeSummary: `feasible: ${JSON.stringify(doc.feasible)}`,
+        afterSummary: `feasible: "${normalized}"`,
+        autoFixable: true,
+        patches: [
+          {
+            collectionName: FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+            docId: doc.id,
+            docRef: doc.docNo,
+            fields: { feasible: normalized },
+            previousFields: { feasible: doc.feasible },
+          },
+        ],
+      });
+    }
+  }
+
+  // 12. Strict QC Quarantine Queue summary for GRNs awaiting Inward QC
+  const quarantinedGrns = input.storeTxns.filter(
+    (s) => s.txnType === 'GRN' && (s.status || '').toUpperCase() === 'PENDING'
+  );
+  if (quarantinedGrns.length > 0) {
+    issues.push({
+      id: 'qc-quarantine-pending-grns',
+      severity: 'INFO',
+      category: 'STOCK_LEDGER',
+      title: `${quarantinedGrns.length} GRN(s) awaiting Inward QC release`,
+      description: `GRNs in Strict QC Quarantine: ${quarantinedGrns
+        .slice(0, 5)
+        .map((g) => g.docNo)
+        .join(', ')}. Complete Inward QC to release stock into usable Store inventory.`,
+      beforeSummary: `${quarantinedGrns.length} PENDING GRN(s) held in QC`,
+      afterSummary: 'Inspect in Quality -> Inward QC',
+      autoFixable: false,
+      patches: [],
+    });
   }
 
   return issues;

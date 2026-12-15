@@ -130,8 +130,25 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
 
     // Cross-module live derived datasets
     val grns = remember(storeTxns) { storeTxns.filter { it.txnType == "GRN" } }
-    val pendingInwardGrns = remember(grns) { grns.filter { !it.status.equals("COMPLETED", true) && !it.status.equals("QC_DONE", true) } }
-    val doneInwardGrns = remember(grns) { grns.filter { it.status.equals("COMPLETED", true) || it.status.equals("QC_DONE", true) } }
+    val inwardDoneDocNos = remember(qcRecords) {
+        qcRecords.filter { GvplQualityCatalog.effectiveModule(it) == "INWARD_QC" && it.refDocNo.isNotBlank() }
+            .map { it.refDocNo.trim().lowercase() }
+            .toSet()
+    }
+    val pendingInwardGrns = remember(grns, inwardDoneDocNos) {
+        grns.filter { g ->
+            val st = g.status.uppercase()
+            st != "VERIFIED" && st != "COMPLETED" && st != "QC_DONE" && st != "INSPECTED" &&
+                g.docNo.trim().lowercase() !in inwardDoneDocNos
+        }
+    }
+    val doneInwardGrns = remember(grns, inwardDoneDocNos) {
+        grns.filter { g ->
+            val st = g.status.uppercase()
+            st == "VERIFIED" || st == "COMPLETED" || st == "QC_DONE" || st == "INSPECTED" ||
+                g.docNo.trim().lowercase() in inwardDoneDocNos
+        }
+    }
     val tpQcRecords = remember(qcRecords) { qcRecords.filter { GvplQualityCatalog.effectiveModule(it) == "TP_QC" } }
 
     val reviewedRejs = remember(qcRecords) { qcRecords.filter { GvplQualityCatalog.effectiveModule(it) == "REJECTION_REVIEW" } }

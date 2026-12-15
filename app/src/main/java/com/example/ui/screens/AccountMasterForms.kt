@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,15 +31,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +60,8 @@ import com.example.data.PartyGstBranchItem
 import com.example.data.PartyRecord
 import com.example.data.VendorProcessRateItem
 import com.example.data.WorkspaceMember
+import com.example.services.GstLookupService
+import com.example.services.GstOnlineLookupResult
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -85,6 +91,8 @@ fun PartySmartFormDialog(
     onSave: (PartyRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isEdit = initial.id.isNotBlank()
     val isCustomerOrLead = initial.partyType == "CUSTOMER" || initial.partyType == "LEAD"
 
@@ -113,7 +121,52 @@ fun PartySmartFormDialog(
     var city by remember { mutableStateOf(initial.city) }
     var pincode by remember { mutableStateOf(initial.pincode) }
     var address by remember { mutableStateOf(initial.address) }
-    var gstVerifyResult by remember { mutableStateOf<GstinVerifyResult?>(null) }
+    var gstLookupResult by remember { mutableStateOf<GstOnlineLookupResult?>(null) }
+    var gstFetching by remember { mutableStateOf(false) }
+    var lastAutoFetchedGstin by remember { mutableStateOf(initial.gstin.trim().uppercase()) }
+    var showGstApiKeyRow by remember { mutableStateOf(false) }
+    var gstApiKeyDraft by remember { mutableStateOf(GstLookupService.getSavedApiKey(context)) }
+
+    fun triggerOnlineGstLookup(targetGstin: String) {
+        val clean = targetGstin.trim().uppercase().replace(" ", "")
+        if (clean.length != 15) {
+            val local = GvplAccountCatalog.verifyIndianGstin(clean)
+            gstLookupResult = GstOnlineLookupResult(valid = false, normalizedGstin = clean, message = local.message)
+            return
+        }
+        gstFetching = true
+        lastAutoFetchedGstin = clean
+        scope.launch {
+            val res = GstLookupService.lookupGstin(context, clean)
+            gstLookupResult = res
+            gstFetching = false
+            if (res.valid) {
+                gstin = res.normalizedGstin
+                if (res.pan.isNotBlank()) pan = res.pan
+                if (res.state.isNotBlank()) {
+                    val matchedState = GvplConfigCatalog.INDIAN_STATES.firstOrNull {
+                        it.equals(res.state, ignoreCase = true)
+                    } ?: res.state
+                    state = matchedState
+                    country = "India"
+                }
+                if (res.onlineMatched) {
+                    val bestName = res.tradeName.ifBlank { res.legalName }
+                    if (bestName.isNotBlank()) companyName = bestName
+                    if (res.city.isNotBlank()) city = res.city
+                    if (res.pincode.isNotBlank()) pincode = res.pincode
+                    if (res.address.isNotBlank()) address = res.address
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(gstin) {
+        val clean = gstin.trim().uppercase()
+        if (clean.length == 15 && clean != lastAutoFetchedGstin && !gstFetching) {
+            triggerOnlineGstLookup(clean)
+        }
+    }
 
     // Dynamic Sales Executive list from Employee Master + Active Workspace Members
     val salesExecOptions = remember(employees, members, initial.salesExecutive) {
@@ -316,7 +369,7 @@ fun PartySmartFormDialog(
             )
         }
 
-        // Row 4: Party GSTIN * + inline Verify button
+        // Row 4: Party GSTIN * + Auto Online Fetch GST Details button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -327,55 +380,105 @@ fun PartySmartFormDialog(
                 onValueChange = { next ->
                     val cleaned = next.uppercase().replace(" ", "").take(15)
                     gstin = cleaned
-                    gstVerifyResult = null
-                    if (cleaned.length == 15 && pan.isBlank()) {
-                        val res = GvplAccountCatalog.verifyIndianGstin(cleaned)
-                        if (res.valid && res.extractedPan.isNotBlank()) {
-                            pan = res.extractedPan
-                        }
+                    if (cleaned.length < 15) {
+                        gstLookupResult = null
                     }
                 },
-                label = if (gstRequired) "Party GSTIN *" else "Party GSTIN",
+                label = if (gstRequired) "Party GSTIN * (Auto-Fetch on 15 chars)" else "Party GSTIN (Auto-Fetch)",
                 placeholder = "24AAKCG2599R1ZP",
                 modifier = Modifier.weight(1f).testTag("party_gstin_input")
             )
             OutlinedButton(
-                onClick = {
-                    val res = GvplAccountCatalog.verifyIndianGstin(gstin)
-                    gstVerifyResult = res
-                    if (res.valid) {
-                        gstin = res.normalizedGstin
-                        if (res.extractedPan.isNotBlank()) pan = res.extractedPan
-                        if (res.stateName.isNotBlank() && res.stateName in GvplConfigCatalog.INDIAN_STATES) {
-                            state = res.stateName
-                            country = "India"
-                        }
-                    }
-                },
+                onClick = { triggerOnlineGstLookup(gstin) },
+                enabled = !gstFetching,
                 modifier = Modifier
                     .height(50.dp)
                     .testTag("party_gstin_verify_btn"),
                 shape = RoundedCornerShape(6.dp),
                 border = BorderStroke(1.dp, t.accentPrimary),
-                contentPadding = PaddingValues(horizontal = 12.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp)
             ) {
-                Text("Verify", color = t.accentPrimary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                if (gstFetching) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = t.accentPrimary)
+                } else {
+                    Text("Fetch GST", color = t.accentPrimary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
-        gstVerifyResult?.let { vr ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Auto-fills Legal Name, Address, City, Pin Code, State & PAN",
+                style = MaterialTheme.typography.labelSmall,
+                color = t.textMeta
+            )
+            TextButton(
+                onClick = { showGstApiKeyRow = !showGstApiKeyRow },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+            ) {
+                Text(
+                    if (showGstApiKeyRow) "Hide API Key" else "GST API Key",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.accentPrimary
+                )
+            }
+        }
+
+        if (showGstApiKeyRow) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                ErpTextField(
+                    value = gstApiKeyDraft,
+                    onValueChange = { gstApiKeyDraft = it },
+                    label = "Optional GSTINCheck API Key",
+                    placeholder = "Paste key for guaranteed live address fill",
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = {
+                        GstLookupService.saveApiKey(context, gstApiKeyDraft)
+                        showGstApiKeyRow = false
+                        if (gstin.length == 15) triggerOnlineGstLookup(gstin)
+                    },
+                    modifier = Modifier.height(50.dp)
+                ) {
+                    Text("Save", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        gstLookupResult?.let { vr ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(6.dp),
                 color = if (vr.valid) t.successBg else t.dangerBg,
                 border = BorderStroke(1.dp, if (vr.valid) t.successBorder else t.dangerBorder)
             ) {
-                Text(
-                    text = vr.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (vr.valid) t.successInk else t.dangerInk,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                )
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = vr.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (vr.valid) t.successInk else t.dangerInk
+                    )
+                    if (vr.valid && (vr.entityType.isNotBlank() || vr.taxRegime.isNotBlank())) {
+                        Text(
+                            text = listOfNotNull(
+                                vr.entityType.takeIf { it.isNotBlank() },
+                                vr.taxRegime.takeIf { it.isNotBlank() },
+                                vr.gstStatus.takeIf { it.isNotBlank() }?.let { "GST: $it" }
+                            ).joinToString(" | "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = t.textSecondary
+                        )
+                    }
+                }
             }
         }
 

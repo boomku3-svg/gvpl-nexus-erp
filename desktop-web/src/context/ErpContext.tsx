@@ -395,6 +395,13 @@ function sanitizePayloadForCollection(collectionName: string, raw: Record<string
       out[key] = Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
     } else if (typeof value === 'number') {
       out[key] = Number.isFinite(value) ? value : 0;
+    } else if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS && key === 'feasible') {
+      if (typeof value === 'boolean') {
+        out[key] = value ? 'YES' : 'NO';
+      } else {
+        const s = String(value ?? '').trim();
+        out[key] = s.toLowerCase() === 'true' ? 'YES' : s.toLowerCase() === 'false' ? 'NO' : s;
+      }
     } else {
       out[key] = value;
     }
@@ -837,9 +844,23 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bindCollection<PurchaseDocRecord>(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, setRawPurchaseDocs, (id, data) => {
         const cTs = data.createdAt as { toMillis?: () => number } | null | undefined;
         const uTs = data.updatedAt as { toMillis?: () => number } | null | undefined;
+        const rawFeas = data.feasible;
+        const normFeas =
+          typeof rawFeas === 'boolean'
+            ? rawFeas
+              ? 'YES'
+              : 'NO'
+            : typeof rawFeas === 'string'
+              ? rawFeas.trim().toLowerCase() === 'true'
+                ? 'YES'
+                : rawFeas.trim().toLowerCase() === 'false'
+                  ? 'NO'
+                  : rawFeas
+              : '';
         return {
           id,
           ...(data as Omit<PurchaseDocRecord, 'id'>),
+          feasible: normFeas,
           createdAtMillis: typeof cTs?.toMillis === 'function' ? cTs.toMillis() : undefined,
           updatedAtMillis: typeof uTs?.toMillis === 'function' ? uTs.toMillis() : undefined,
         };

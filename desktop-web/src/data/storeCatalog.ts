@@ -34,7 +34,7 @@ export const STORE_SECTIONS: StoreSectionDef[] = [
   { id: 'OUT_CHALLAN', label: 'Out Challan', shortLabel: 'Out Challan' },
 ];
 
-export const GRN_TYPES = ['Purchase', 'Jobwork', 'Return'] as const;
+export const GRN_TYPES = ['Purchase', 'Jobwork', 'Client Forging', 'Return'] as const;
 
 export const STORE_ITEM_TYPE_FILTERS = [
   { value: 'ALL', label: 'All Item Types' },

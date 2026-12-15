@@ -129,23 +129,24 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
     }
 
     val effectiveDocs = remember(docs, allDocs) {
-        if (allDocs.isNotEmpty()) allDocs else docs
+        if (docs.isNotEmpty()) docs else allDocs
     }
-    val indents = remember(effectiveDocs) { effectiveDocs.filter { it.docType == "INDENT" } }
-    val rfqs = remember(effectiveDocs) { effectiveDocs.filter { it.docType == "RFQ" } }
-    val pos = remember(effectiveDocs) { effectiveDocs.filter { it.docType == "PO" } }
+    val indents = remember(effectiveDocs) { effectiveDocs.filter { it.docType.equals("INDENT", true) } }
+    val rfqs = remember(effectiveDocs) { effectiveDocs.filter { it.docType.equals("RFQ", true) } }
+    val pos = remember(effectiveDocs) { effectiveDocs.filter { it.docType.equals("PO", true) } }
 
     val filteredIndents = remember(indents, indentStatusTab, searchQuery) {
         indents.filter { d ->
-            d.status.uppercase() == indentStatusTab && matchesSearch(d, searchQuery)
+            d.status.trim().uppercase() == indentStatusTab && matchesSearch(d, searchQuery)
         }
     }
 
     val filteredRfqs = remember(rfqs, rfqStatusTab, searchQuery) {
         rfqs.filter { d ->
-            val st = d.status.uppercase()
+            val st = d.status.trim().uppercase()
+            val feas = PurchaseDocRecord.normalizeFeasible(d.feasible)
             val tabOk = when (rfqStatusTab) {
-                "REJECTED" -> st == "REJECTED" || d.feasible.equals("No", ignoreCase = true)
+                "REJECTED" -> st == "REJECTED" || feas.equals("NO", ignoreCase = true)
                 else -> st == rfqStatusTab
             }
             tabOk && matchesSearch(d, searchQuery)

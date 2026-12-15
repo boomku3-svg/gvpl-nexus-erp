@@ -173,6 +173,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       storeTxns.filter(
         (t) =>
           t.txnType === 'GRN' &&
+          t.status !== 'VERIFIED' &&
           t.status !== 'INSPECTED' &&
           !inspectedGrnDocNos.has((t.docNo || '').trim().toLowerCase())
       ),
@@ -455,26 +456,65 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       },
       'Inward QC'
     );
-    // Sync back to Store GRN & adjust Item Master stock delta
+    // Sync back to Store GRN (VERIFIED is Firestore-rules compliant) & release quarantined stock to usable Store
+    const wasQuarantined =
+      (grn.status || '').toUpperCase() === 'PENDING' && Number(grn.acceptedQty || 0) <= 0;
+    const updatedGrn: StoreTxnRecord = {
+      ...grn,
+      acceptedQty: okQty,
+      rejectedQty: rejQty,
+      rack: location || grn.rack,
+      status: 'VERIFIED',
+      remark: remark || grn.remark,
+    };
     await saveRecord(
       FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
       grn.id,
-      {
-        ...grn,
-        acceptedQty: okQty,
-        rejectedQty: rejQty,
-        rack: location || grn.rack,
-        status: 'INSPECTED',
-        remark: remark || grn.remark,
-      },
+      { ...updatedGrn },
       'Store GRN',
       grn.docNo
     );
-    const stockDelta = okQty - Number(grn.qty || 0);
-    if (stockDelta !== 0) {
-      await adjustItemStock(grn.itemName, stockDelta);
+
+    if (wasQuarantined) {
+      // Strict QC Quarantine release: credit approved OK qty to usable Store stock
+      let creditedViaLines = false;
+      if (grn.lineItemsText && grn.lineItemsText.trim().startsWith('[') && Math.abs(okQty - Number(grn.qty || 0)) <= 0.001) {
+        try {
+          const parsedLines = JSON.parse(grn.lineItemsText) as Array<{ itemName?: string; qty?: number }>;
+          if (Array.isArray(parsedLines) && parsedLines.length > 0) {
+            const deltas: Record<string, number> = {};
+            for (const ln of parsedLines) {
+              const qVal = Number(ln.qty) || 0;
+              if (ln.itemName && qVal > 0) deltas[ln.itemName] = (deltas[ln.itemName] || 0) + qVal;
+            }
+            if (Object.keys(deltas).length > 0) {
+              await applyItemStockDeltas(deltas);
+              creditedViaLines = true;
+            }
+          }
+        } catch {
+          creditedViaLines = false;
+        }
+      }
+      if (!creditedViaLines && okQty > 0 && grn.itemName) {
+        await adjustItemStock(grn.itemName, okQty);
+      }
+    } else {
+      // Legacy pre-quarantine GRN already credited stock at receipt; only apply rejection/shortage delta
+      const stockDelta = okQty - Number(grn.qty || 0);
+      if (stockDelta !== 0) {
+        await adjustItemStock(grn.itemName, stockDelta);
+      }
     }
-    notify(`Inward QC ${reportNo} completed & synced with Store GRN ${grn.docNo}`, 'success');
+
+    const nextStoreTxns = storeTxns.map((s) => (s.id === grn.id ? updatedGrn : s));
+    await syncItemOperationalCounters({ storeTxns: nextStoreTxns });
+    notify(
+      wasQuarantined
+        ? `Inward QC ${reportNo} passed: Released +${okQty} ${grn.uom} from QC Quarantine to usable Store stock.`
+        : `Inward QC ${reportNo} completed & synced with Store GRN ${grn.docNo}`,
+      'success'
+    );
   };
 
   const handleCompleteFirLot = async (lot: QcRecord, okQty: number, rejQty: number, remarks: string) => {

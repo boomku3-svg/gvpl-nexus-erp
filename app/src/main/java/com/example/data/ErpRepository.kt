@@ -264,7 +264,22 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
                     .collection(collectionName)
                     .snapshots()
                     .map { snap ->
-                        snap.toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        snap.documents.mapNotNull { doc ->
+                            if (clazz == PurchaseDocRecord::class.java) {
+                                @Suppress("UNCHECKED_CAST")
+                                PurchaseDocRecord.fromSnapshot(doc) as T
+                            } else {
+                                try {
+                                    doc.toObject(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                } catch (e: RuntimeException) {
+                                    android.util.Log.w(
+                                        "ErpRepository",
+                                        "Skipped malformed doc ${doc.id} in $collectionName: ${e.localizedMessage}"
+                                    )
+                                    null
+                                }
+                            }
+                        }
                     }
                     .catch { error ->
                         val fsError = generateSequence(error) { it.cause }

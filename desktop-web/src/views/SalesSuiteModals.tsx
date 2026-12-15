@@ -36,7 +36,19 @@ import {
   type PackingBatchRow,
   type SalesLineItem,
 } from '../lib/salesHelpers';
-import type { DispatchRecord, SalesDocRecord } from '../types/erp';
+import {
+  buildSpecialRequirementsBanner,
+  evaluateSalesFeasibility,
+  parseSalesOrderMeta,
+  SALES_ORDER_MODES,
+  serializeTermsWithOrderMeta,
+  SPECIAL_REQUIREMENTS_OPTIONS,
+  stripSalesOrderMeta,
+  type SalesOrderMode,
+} from '../lib/salesFeasibilityEngine';
+import { nextPrcNumber } from '../data/productionCatalog';
+import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
+import { FIRESTORE_COLLECTIONS, type DispatchRecord, type PurchaseDocRecord, type SalesDocRecord } from '../types/erp';
 
 type SalesDocMode = 'ENQUIRY' | 'QUOTATION' | 'SALES_ORDER';
 type SalesDocPayload = Omit<SalesDocRecord, 'id' | 'memberUids' | 'createdBy' | 'createdAtMillis' | 'updatedAtMillis'>;
@@ -350,7 +362,18 @@ export const SalesDocumentModal: React.FC<{
   onClose: () => void;
   onSave: (payload: SalesDocPayload, existingId: string | null) => Promise<void>;
 }> = ({ open, mode, initial, defaultDocNo, approvedQuotations, onClose, onSave }) => {
-  const { parties, currentMember } = useErp();
+  const {
+    parties,
+    items,
+    allSalesDocs,
+    allPurchaseDocs,
+    allPrcOrders,
+    machineDowntime,
+    financialYear,
+    currentMember,
+    saveRecord,
+    notify,
+  } = useErp();
 
   const [docNo, setDocNo] = useState(defaultDocNo);
   const [docDate, setDocDate] = useState(todayIsoDate());
@@ -372,6 +395,13 @@ export const SalesDocumentModal: React.FC<{
   const [termsText, setTermsText] = useState(DEFAULT_GVPL_QUOTATION_TERMS);
   const [remark, setRemark] = useState('');
   const [lines, setLines] = useState<SalesLineItem[]>([]);
+
+  // Special Order Modes & Special Customer Requirements
+  const [orderMode, setOrderMode] = useState<SalesOrderMode>('STANDARD');
+  const [specialReqs, setSpecialReqs] = useState<string[]>([]);
+  const [customSpecNote, setCustomSpecNote] = useState('');
+  const [clientSuppliedItems, setClientSuppliedItems] = useState('');
+  const [autoDemandBusy, setAutoDemandBusy] = useState(false);
 
   const [showTerms, setShowTerms] = useState(false);
   const [showImportQuo, setShowImportQuo] = useState(false);
@@ -410,7 +440,12 @@ export const SalesDocumentModal: React.FC<{
       setStatus(initial.status || 'PENDING');
       setFreightAmount(String(initial.freightAmount || 0));
       setPackingAmount(String(initial.packingAmount || 0));
-      setTermsText(initial.termsAndConditions || DEFAULT_GVPL_QUOTATION_TERMS);
+      const parsedMeta = parseSalesOrderMeta(initial.termsAndConditions);
+      setOrderMode(parsedMeta.orderMode);
+      setSpecialReqs(parsedMeta.specialRequirements);
+      setCustomSpecNote(parsedMeta.customSpecNote);
+      setClientSuppliedItems(parsedMeta.clientSuppliedItems);
+      setTermsText(stripSalesOrderMeta(initial.termsAndConditions) || DEFAULT_GVPL_QUOTATION_TERMS);
       setRemark(initial.remark || '');
       setLines(parseSalesLines(initial.itemsJson));
     } else {
@@ -431,6 +466,10 @@ export const SalesDocumentModal: React.FC<{
       setStatus('PENDING');
       setFreightAmount('0');
       setPackingAmount('0');
+      setOrderMode('STANDARD');
+      setSpecialReqs([]);
+      setCustomSpecNote('');
+      setClientSuppliedItems('');
       setTermsText(mode === 'QUOTATION' ? DEFAULT_GVPL_QUOTATION_TERMS : '');
       setRemark('');
       setLines([]);
@@ -440,6 +479,34 @@ export const SalesDocumentModal: React.FC<{
   const taxSummary = useMemo(
     () => calculateSalesTaxSummary(lines, Number(freightAmount) || 0, Number(packingAmount) || 0, gstType),
     [lines, freightAmount, packingAmount, gstType]
+  );
+
+  const currentOrderMeta = useMemo(
+    () => ({
+      orderMode,
+      specialRequirements: specialReqs,
+      customSpecNote,
+      clientSuppliedItems,
+      estMinDays: 0,
+      estMaxDays: 0,
+      estMinDate: '',
+      estMaxDate: '',
+    }),
+    [orderMode, specialReqs, customSpecNote, clientSuppliedItems]
+  );
+
+  const feasibility = useMemo(
+    () =>
+      evaluateSalesFeasibility({
+        lines,
+        allItems: items,
+        allSalesDocs,
+        allPurchaseDocs,
+        downtimeRecords: machineDowntime,
+        currentOrderId: initial?.id || '',
+        meta: currentOrderMeta,
+      }),
+    [lines, items, allSalesDocs, allPurchaseDocs, machineDowntime, initial?.id, currentOrderMeta]
   );
 
   if (!open) return null;
@@ -518,7 +585,13 @@ export const SalesDocumentModal: React.FC<{
           igstAmount: taxSummary.igstAmount,
           roundOffAmount: taxSummary.roundOffAmount,
           netAmount: taxSummary.netAmount,
-          termsAndConditions: termsText.trim(),
+          termsAndConditions: serializeTermsWithOrderMeta(termsText, {
+            ...currentOrderMeta,
+            estMinDays: feasibility.minTotalDays,
+            estMaxDays: feasibility.maxTotalDays,
+            estMinDate: feasibility.minDeliveryDate,
+            estMaxDate: feasibility.maxDeliveryDate,
+          }),
           approvedBy: initial?.approvedBy || '',
           approvedDate: initial?.approvedDate || '',
           createdByName: salesExecutive.trim() || currentMember?.displayName || '',
@@ -823,6 +896,289 @@ export const SalesDocumentModal: React.FC<{
               </table>
             </div>
           </div>
+
+          {/* Special Order Modes, Special Customer Requirements & Live BOM Store Stock / Lead-Time Feasibility */}
+          {(mode === 'SALES_ORDER' || mode === 'QUOTATION') && (
+            <div className="space-y-3">
+              <div className="rounded-lg border border-[var(--gvpl-accent)]/40 bg-[var(--gvpl-accent-soft)]/30 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-[var(--gvpl-accent)]">
+                    Order Execution Mode &amp; Special Customer Requirements
+                  </div>
+                  <div className="w-72">
+                    <SelectField
+                      label="Order Supply Mode"
+                      value={orderMode}
+                      onChange={(v) => setOrderMode(v as SalesOrderMode)}
+                      options={SALES_ORDER_MODES}
+                    />
+                  </div>
+                </div>
+                {orderMode === 'FORGING_SUPPLY_CLIENT' && (
+                  <Field
+                    label="Client-Supplied Forgings / Castings (Excluded from GVPL Purchase Shortage)"
+                    value={clientSuppliedItems}
+                    onChange={setClientSuppliedItems}
+                    placeholder="e.g. Forged Body, Forged Bonnet, Castings (tracked on Client-Forging GRN)"
+                  />
+                )}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-[var(--gvpl-text-sec)]">
+                    Special PO Requirements (automatically carried to Purchase Indents, Production PRCs &amp; QC):
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SPECIAL_REQUIREMENTS_OPTIONS.map((req) => {
+                      const active = specialReqs.includes(req);
+                      return (
+                        <button
+                          key={req}
+                          type="button"
+                          onClick={() =>
+                            setSpecialReqs((prev) =>
+                              prev.includes(req) ? prev.filter((x) => x !== req) : [...prev, req]
+                            )
+                          }
+                          className={`px-2.5 py-1 rounded text-[11px] font-semibold border transition ${
+                            active
+                              ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                              : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+                          }`}
+                        >
+                          {active ? '[x] ' : '[ ] '}
+                          {req}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <Field
+                  label="Custom Inspection / Painting / Packing Note"
+                  value={customSpecNote}
+                  onChange={setCustomSpecNote}
+                  placeholder="e.g. RAL 5015 Epoxy 150 microns, BV Third-Party Hydro Witness, Sea-worthy crate"
+                />
+              </div>
+
+              {lines.length > 0 && (
+                <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-[var(--gvpl-text)]">
+                        Live Multi-Level Store Stock Check &amp; Min/Max Delivery Lead Time
+                      </div>
+                      <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+                        Est. Delivery Window:{' '}
+                        <strong className="text-[var(--gvpl-accent)]">
+                          {feasibility.minDeliveryDate} ({feasibility.minTotalDays}d Best)
+                        </strong>{' '}
+                        to{' '}
+                        <strong className="text-[var(--gvpl-accent)]">
+                          {feasibility.maxDeliveryDate} ({feasibility.maxTotalDays}d Safe)
+                        </strong>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryDate(feasibility.maxDeliveryDate)}
+                        className="px-2.5 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] hover:border-[var(--gvpl-accent)]"
+                      >
+                        Set Safe Target ({feasibility.maxDeliveryDate})
+                      </button>
+                      {mode === 'SALES_ORDER' && feasibility.shortageRows.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={autoDemandBusy || !customerName.trim()}
+                          onClick={async () => {
+                            if (autoDemandBusy) return;
+                            setAutoDemandBusy(true);
+                            try {
+                              const banner = buildSpecialRequirementsBanner(currentOrderMeta, customerName.trim(), docNo.trim());
+                              const existingList = [...allPurchaseDocs];
+                              for (let idx = 0; idx < feasibility.shortageRows.length; idx++) {
+                                const row = feasibility.shortageRows[idx];
+                                const nextNo = nextPurchaseDocNo(existingList, 'INDENT', financialYear);
+                                const rate = row.item?.price || 0;
+                                const gst = row.item?.gstPercent ?? 18;
+                                const sub = row.shortageQty * rate;
+                                const rec = {
+                                  docType: 'INDENT' as const,
+                                  docNo: nextNo,
+                                  docDate: todayIsoDate(),
+                                  deliveryDate: feasibility.minDeliveryDate || todayIsoDate(),
+                                  partyName: customerName.trim(),
+                                  itemName: row.itemName,
+                                  uom: row.uom,
+                                  orderQty: row.shortageQty,
+                                  receiveQty: 0,
+                                  pendingQty: row.shortageQty,
+                                  rate,
+                                  discount: 0,
+                                  cgstPercent: gst / 2,
+                                  sgstPercent: gst / 2,
+                                  igstPercent: 0,
+                                  subTotal: sub,
+                                  netAmount: sub * (1 + gst / 100),
+                                  status: 'PENDING' as const,
+                                  feasible: 'YES',
+                                  refNo: docNo.trim(),
+                                  lineItemsText: serializePurchaseLineItems([
+                                    {
+                                      id: `so_ind_${Date.now()}_${idx}`,
+                                      itemCode: row.item?.itemCode || '',
+                                      itemName: row.itemName,
+                                      itemType: row.sourceType,
+                                      materialGrade: row.item?.materialGrade || '',
+                                      hsnCode: row.item?.hsnCode || '',
+                                      uom: row.uom,
+                                      qty: row.shortageQty,
+                                      receiveQty: 0,
+                                      rate,
+                                      discountPercent: 0,
+                                      gstPercent: gst,
+                                      deliveryDate: feasibility.minDeliveryDate || todayIsoDate(),
+                                      shortClosed: false,
+                                      remark: banner,
+                                    },
+                                  ]),
+                                  remark: `Auto-Shortage Indent | ${banner}`.slice(0, 390),
+                                };
+                                existingList.push({
+                                  id: `tmp_${idx}`,
+                                  memberUids: [],
+                                  createdBy: '',
+                                  ...rec,
+                                } as unknown as PurchaseDocRecord);
+                                await saveRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, null, rec, 'Auto-Shortage Purchase Indent', nextNo);
+                              }
+                              notify(`Generated ${feasibility.shortageRows.length} shortage Purchase Indent(s) for ${docNo}`, 'success');
+                            } finally {
+                              setAutoDemandBusy(false);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
+                        >
+                          Generate {feasibility.shortageRows.length} Shortage Indent(s)
+                        </button>
+                      )}
+                      {mode === 'SALES_ORDER' && (
+                        <button
+                          type="button"
+                          disabled={autoDemandBusy || !customerName.trim()}
+                          onClick={async () => {
+                            if (autoDemandBusy) return;
+                            setAutoDemandBusy(true);
+                            try {
+                              const banner = buildSpecialRequirementsBanner(currentOrderMeta, customerName.trim(), docNo.trim());
+                              const existingPrcs = [...allPrcOrders];
+                              for (let idx = 0; idx < lines.length; idx++) {
+                                const ln = lines[idx];
+                                const prcNo = nextPrcNumber(existingPrcs, financialYear);
+                                const matched = items.find((i) => i.itemName.toLowerCase() === ln.itemName.toLowerCase());
+                                const prcPayload = {
+                                  prcNo,
+                                  prcDate: todayIsoDate(),
+                                  targetDate: deliveryDate || feasibility.maxDeliveryDate || todayIsoDate(),
+                                  customerName: customerName.trim(),
+                                  soNo: docNo.trim(),
+                                  soDate: docDate || todayIsoDate(),
+                                  custPoNo: customerPoNo.trim(),
+                                  productName: ln.itemName,
+                                  valveCategory: matched?.category?.toLowerCase().includes('cast') ? ('CAST' as const) : ('FORGED' as const),
+                                  prcType: orderMode === 'FORGING_SUPPLY_CLIENT' ? ('JOBWORK' as const) : ('REGULAR' as const),
+                                  mfgRoute: 'REGULAR' as const,
+                                  revisionNo: 'R0',
+                                  qty: ln.qty,
+                                  completedQty: 0,
+                                  rejectedQty: 0,
+                                  pendingQcQty: 0,
+                                  stageStockQty: ln.qty,
+                                  currentStage: 'Cutting',
+                                  batchNo: `B-${prcNo.split('/').pop()}`,
+                                  heatNo: '',
+                                  orderValue: ln.qty * (ln.price || matched?.price || 0),
+                                  status: 'PLANNING' as const,
+                                  instruction: banner.slice(0, 390),
+                                  remark: orderMode === 'CUSTOMER_RESERVED' ? 'CUSTOMER-RESERVED MATERIAL' : '',
+                                };
+                                existingPrcs.push({ id: `tmp_prc_${idx}`, memberUids: [], createdBy: '', ...prcPayload });
+                                await saveRecord(FIRESTORE_COLLECTIONS.PRCS, null, prcPayload, 'Auto-Create PRC from Sales Order', prcNo);
+                              }
+                              notify(`Created ${lines.length} Production PRC(s) carrying Special PO Requirements`, 'success');
+                            } finally {
+                              setAutoDemandBusy(false);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          Create {lines.length} PRC(s)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {feasibility.activeBreakdowns.length > 0 && (
+                    <div className="px-2.5 py-1.5 rounded bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-700 dark:text-rose-300 font-semibold">
+                      Live Maintenance Breakdown Buffer Active: {feasibility.activeBreakdowns.join(', ')}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {feasibility.stages.map((st) => (
+                      <div key={st.stageName} className="p-2 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]">
+                        <div className="text-[11px] font-bold text-[var(--gvpl-text)]">{st.stageName}</div>
+                        <div className="text-xs font-mono font-bold text-[var(--gvpl-accent)]">
+                          {st.minDays}-{st.maxDays} days
+                        </div>
+                        <div className="text-[10px] text-[var(--gvpl-text-meta)]">{st.note}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="overflow-x-auto rounded border border-[var(--gvpl-border)]">
+                    <table className="w-full text-[11px]">
+                      <thead className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)]">
+                        <tr>
+                          <th className="px-2 py-1.5 text-left">Component / Material</th>
+                          <th className="px-2 py-1.5 text-right">Req.</th>
+                          <th className="px-2 py-1.5 text-right">Free Store</th>
+                          <th className="px-2 py-1.5 text-right">In QC</th>
+                          <th className="px-2 py-1.5 text-right">Client Sup.</th>
+                          <th className="px-2 py-1.5 text-right">Shortage</th>
+                          <th className="px-2 py-1.5 text-center">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--gvpl-border)]">
+                        {feasibility.components.map((c) => (
+                          <tr key={c.itemName}>
+                            <td className="px-2 py-1.5 font-medium text-[var(--gvpl-text)]">{c.itemName}</td>
+                            <td className="px-2 py-1.5 text-right font-mono">{c.requiredQty} {c.uom}</td>
+                            <td className="px-2 py-1.5 text-right font-mono text-emerald-700 dark:text-emerald-400">{c.freeStockQty}</td>
+                            <td className="px-2 py-1.5 text-right font-mono text-blue-600 dark:text-blue-400">{c.pendingQcQty}</td>
+                            <td className="px-2 py-1.5 text-right font-mono text-indigo-600 dark:text-indigo-400">{c.clientSuppliedQty}</td>
+                            <td className="px-2 py-1.5 text-right font-mono font-bold text-rose-600 dark:text-rose-400">{c.shortageQty}</td>
+                            <td className="px-2 py-1.5 text-center font-semibold">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                  c.status === 'AVAILABLE' || c.status === 'CLIENT_SUPPLIED'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : c.status === 'IN_QC'
+                                      ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                                      : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                }`}
+                              >
+                                {c.status.replace(/_/g, ' ')}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Commercial Totals & Terms */}
           {mode !== 'ENQUIRY' && (
@@ -1264,7 +1620,7 @@ export const DeliveryChallanModal: React.FC<{
     syncStockAndOrder: boolean
   ) => Promise<void>;
 }> = ({ open, initial, defaultNo, salesOrders, onClose, onSave }) => {
-  const { parties, configMasters } = useErp();
+  const { parties, configMasters, qcRecords } = useErp();
 
   const [dispatchNo, setDispatchNo] = useState(defaultNo);
   const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
@@ -1468,6 +1824,64 @@ export const DeliveryChallanModal: React.FC<{
               </button>
             </div>
           )}
+
+          {(() => {
+            const linkedSo = salesOrders.find(
+              (s) => s.docType === 'SALES_ORDER' && s.docNo.trim().toLowerCase() === soNo.trim().toLowerCase()
+            );
+            const soMeta = parseSalesOrderMeta(linkedSo?.termsAndConditions);
+            const lineNames = new Set(lines.map((l) => l.itemName.trim().toLowerCase()).filter(Boolean));
+            const passedReports =
+              lineNames.size === 0
+                ? []
+                : qcRecords.filter((q) => {
+                    const cat = (q.testCategory || '').toUpperCase();
+                    const mod = (q.qcModule || '').toUpperCase();
+                    const isFinal =
+                      cat === 'FINAL_INSPECTION' ||
+                      cat === 'HYDRO_PNEUMATIC' ||
+                      mod === 'FINAL_INSPECTION' ||
+                      mod === 'HYDRO_NDT' ||
+                      mod === 'PDI';
+                    const pName = (q.productName || '').trim().toLowerCase();
+                    return (
+                      isFinal &&
+                      q.result === 'PASS' &&
+                      Array.from(lineNames).some((nm) => pName === nm || pName.includes(nm))
+                    );
+                  });
+            if (lines.length === 0 && !linkedSo) return null;
+            const qcVerified = passedReports.length > 0;
+            return (
+              <div
+                className={`rounded-lg border p-3 text-xs space-y-1 ${
+                  qcVerified
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                }`}
+              >
+                <div className="font-bold">
+                  {qcVerified
+                    ? `Final Valve Testing QC Verified (${passedReports.length} PASS Report(s): ${passedReports
+                        .slice(0, 4)
+                        .map((r) => r.reportNo)
+                        .join(', ')})`
+                    : 'QC Gate Notice: No Final Inspection / Hydro-Pneumatic PASS report linked yet for dispatched item(s)'}
+                </div>
+                {!qcVerified && lines.length > 0 && (
+                  <div className="text-[11px]">
+                    Verify API 598 / BS EN 12266 Hydro-Pneumatic Test &amp; Final Inspection in Quality Suite before releasing valve shipment.
+                  </div>
+                )}
+                {(soMeta.specialRequirements.length > 0 || soMeta.customSpecNote) && (
+                  <div className="text-[11px] font-semibold text-[var(--gvpl-accent)]">
+                    Special PO Checklist ({linkedSo?.docNo}):{' '}
+                    {[...soMeta.specialRequirements, soMeta.customSpecNote].filter(Boolean).join(' | ')}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {showImportSo && (
             <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-3 space-y-2 max-h-48 overflow-y-auto">

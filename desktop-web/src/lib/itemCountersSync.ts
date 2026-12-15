@@ -116,7 +116,7 @@ export function computeExpectedItemCounters(input: ItemCountersInput): Map<strin
     if (qty > 0) qcMap.set(key, round3((qcMap.get(key) || 0) + qty));
   });
 
-  // 3b. Open Inward QC GRNs (GRNs not yet inspected)
+  // 3b. Open Inward QC GRNs (Quarantined GRNs not yet verified/inspected)
   const inwardDoneGrns = new Set<string>();
   for (const q of input.qcRecords) {
     const mod = (q.qcModule || q.testCategory || '').toUpperCase();
@@ -124,7 +124,8 @@ export function computeExpectedItemCounters(input: ItemCountersInput): Map<strin
   }
   for (const txn of input.storeTxns) {
     if (txn.txnType !== 'GRN') continue;
-    if (txn.status === 'INSPECTED' || inwardDoneGrns.has(norm(txn.docNo))) continue;
+    const st = (txn.status || '').toUpperCase();
+    if (st === 'VERIFIED' || st === 'INSPECTED' || st === 'QC_DONE' || st === 'COMPLETED' || inwardDoneGrns.has(norm(txn.docNo))) continue;
     let handledLines = false;
     if (txn.lineItemsText && txn.lineItemsText.trim().startsWith('[')) {
       try {
@@ -142,6 +143,15 @@ export function computeExpectedItemCounters(input: ItemCountersInput): Map<strin
     if (!handledLines && txn.itemName) {
       add(qcMap, txn.itemName, Number(txn.qty) || 0);
     }
+  }
+
+  // 3c. Open Outsource / Job-Work Vendor Inspection QC records
+  for (const q of input.qcRecords) {
+    const mod = (q.qcModule || q.testCategory || '').toUpperCase();
+    if (mod !== 'VENDOR_INSPECTION') continue;
+    if (q.result !== 'PENDING' && q.result !== 'HOLD') continue;
+    const rem = Math.max(0, (Number(q.inspectedQty) || 0) - (Number(q.acceptedQty) || 0) - (Number(q.rejectedQty) || 0));
+    if (rem > 0) add(qcMap, q.productName, rem);
   }
 
   // 4. Open Sales Order Demand minus Delivery Challans -> demandQty

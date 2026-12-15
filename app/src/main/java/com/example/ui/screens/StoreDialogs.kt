@@ -220,14 +220,32 @@ fun StoreGrnDialog(
                     rack = rack.trim(),
                     heatBatchNo = heatBatchNo.trim(),
                     qty = q,
+                    acceptedQty = editing?.acceptedQty ?: 0.0,
+                    rejectedQty = editing?.rejectedQty ?: 0.0,
                     price = r,
                     lineItemsText = StoreCatalog.serializeStoreLineItems(listOf(ln)),
-                    status = editing?.status ?: "COMPLETED",
+                    status = editing?.status ?: "PENDING",
                     remark = remark.trim()
                 )
             )
         }
     ) {
+        if (editing == null) {
+            val tGrn = LocalGvplTheme.current
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = tGrn.warningBg,
+                border = BorderStroke(1.dp, tGrn.warningInk.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Strict QC Quarantine: Incoming stock is held in Inward QC (Pending QC) until inspected and approved, then automatically released to usable Store stock.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tGrn.warningInk,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(docNo, { docNo = it }, "GI / GRN No. *", modifier = Modifier.weight(1f))
             ErpTextField(txnDate, { txnDate = it }, "GI Date *", modifier = Modifier.weight(1f))

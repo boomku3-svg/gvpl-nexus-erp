@@ -20,7 +20,15 @@ object ErpDiagnostics {
             if (lines.isNotEmpty()) {
                 lines.forEach { ln ->
                     when (txn.txnType) {
-                        "GRN", "OPENING_STOCK" -> add(ln.itemName, ln.qty)
+                        "OPENING_STOCK" -> add(ln.itemName, ln.qty)
+                        "GRN" -> {
+                            // Quarantined PENDING GRNs have not entered usable Store stock yet
+                            val isQuarantined = txn.status.equals("PENDING", true) && txn.acceptedQty <= 0.0
+                            if (!isQuarantined) {
+                                val effectiveQty = if (lines.size == 1 && txn.acceptedQty > 0.0) txn.acceptedQty else ln.qty
+                                add(ln.itemName, effectiveQty)
+                            }
+                        }
                         "RM_ISSUE", "TOOL_ISSUE", "MANUAL_REJECTION", "OUT_CHALLAN" -> {
                             val netOut = (ln.qty - txn.returnQty).coerceAtLeast(0.0)
                             add(ln.itemName, -netOut)
@@ -437,6 +445,55 @@ object ErpDiagnostics {
                     )
                 )
             }
+        }
+
+        // 11. Normalize Purchase feasible values to YES / NO for cross-platform Android <-> PC sync safety
+        snapshot.purchaseDocs.forEach { doc ->
+            val raw = doc.feasible.trim().uppercase()
+            if (raw != "YES" && raw != "NO") {
+                val normalized = PurchaseDocRecord.normalizeFeasible(doc.feasible)
+                issues.add(
+                    DiagnosticIssue(
+                        id = "purchase-feasible-norm-${doc.id}",
+                        severity = DiagnosticSeverity.WARNING,
+                        category = DiagnosticCategory.PURCHASE_SYNC,
+                        title = "Normalize feasible flag on ${doc.docNo}",
+                        description = "Purchase document ${doc.docNo} has legacy feasible value \"${doc.feasible}\". Standardizing to \"$normalized\" prevents sync mismatch.",
+                        beforeSummary = "feasible: \"${doc.feasible}\"",
+                        afterSummary = "feasible: \"$normalized\"",
+                        autoFixable = true,
+                        patches = listOf(
+                            DiagnosticPatch(
+                                collectionName = "purchase_orders",
+                                docId = doc.id,
+                                docRef = doc.docNo,
+                                fields = mapOf("feasible" to normalized),
+                                previousFields = mapOf("feasible" to doc.feasible)
+                            )
+                        )
+                    )
+                )
+            }
+        }
+
+        // 12. Strict QC Quarantine Queue summary for GRNs awaiting Inward QC
+        val quarantinedGrns = snapshot.storeTxns.filter {
+            it.txnType == "GRN" && it.status.equals("PENDING", true)
+        }
+        if (quarantinedGrns.isNotEmpty()) {
+            issues.add(
+                DiagnosticIssue(
+                    id = "qc-quarantine-pending-grns",
+                    severity = DiagnosticSeverity.INFO,
+                    category = DiagnosticCategory.STOCK_LEDGER,
+                    title = "${quarantinedGrns.size} GRN(s) awaiting Inward QC release",
+                    description = "GRNs in Strict QC Quarantine: ${quarantinedGrns.take(5).joinToString(", ") { it.docNo }}. Complete Inward QC to release stock into usable Store inventory.",
+                    beforeSummary = "${quarantinedGrns.size} PENDING GRN(s) held in QC",
+                    afterSummary = "Inspect in Quality -> Inward QC",
+                    autoFixable = false,
+                    patches = emptyList()
+                )
+            )
         }
 
         return issues

@@ -415,7 +415,97 @@ data class PurchaseDocRecord(
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    companion object {
+        fun normalizeFeasible(raw: Any?): String = when (raw) {
+            is Boolean -> if (raw) "YES" else "NO"
+            is String -> {
+                val t = raw.trim()
+                when (t.lowercase()) {
+                    "true", "yes", "y" -> "YES"
+                    "false", "no", "n" -> "NO"
+                    else -> t
+                }
+            }
+            is Number -> if (raw.toDouble() != 0.0) "YES" else "NO"
+            else -> ""
+        }
+
+        private fun Any?.asSafeString(default: String = ""): String = when (this) {
+            null -> default
+            is String -> this
+            is Boolean -> if (this) "YES" else "NO"
+            is Number -> this.toString()
+            else -> this.toString()
+        }
+
+        private fun Any?.asSafeDouble(default: Double = 0.0): Double = when (this) {
+            is Number -> this.toDouble().takeIf { it.isFinite() } ?: default
+            is String -> this.trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: default
+            else -> default
+        }
+
+        private fun Any?.asSafeInt(default: Int = 0): Int = when (this) {
+            is Number -> this.toInt()
+            is String -> this.trim().toDoubleOrNull()?.toInt() ?: default
+            else -> default
+        }
+
+        fun fromSnapshot(doc: com.google.firebase.firestore.DocumentSnapshot): PurchaseDocRecord {
+            val d = doc.data ?: return PurchaseDocRecord(id = doc.id)
+            val est = com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            @Suppress("UNCHECKED_CAST")
+            val members = (d["memberUids"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+            return PurchaseDocRecord(
+                id = doc.id,
+                docType = d["docType"].asSafeString("PO").ifBlank { "PO" },
+                docNo = d["docNo"].asSafeString(),
+                docDate = d["docDate"].asSafeString(),
+                deliveryDate = d["deliveryDate"].asSafeString(),
+                partyName = d["partyName"].asSafeString(),
+                gstin = d["gstin"].asSafeString(),
+                refNo = d["refNo"].asSafeString(),
+                refDate = d["refDate"].asSafeString(),
+                indentRefNo = d["indentRefNo"].asSafeString(),
+                deliveryAddress = d["deliveryAddress"].asSafeString(),
+                deliveryPincode = d["deliveryPincode"].asSafeString(),
+                itemName = d["itemName"].asSafeString(),
+                uom = d["uom"].asSafeString("NOS").ifBlank { "NOS" },
+                orderQty = d["orderQty"].asSafeDouble(0.0),
+                receiveQty = d["receiveQty"].asSafeDouble(0.0),
+                pendingQty = d["pendingQty"].asSafeDouble(0.0),
+                rate = d["rate"].asSafeDouble(0.0),
+                discount = d["discount"].asSafeDouble(0.0),
+                cgstPercent = d["cgstPercent"].asSafeDouble(9.0),
+                sgstPercent = d["sgstPercent"].asSafeDouble(9.0),
+                igstPercent = d["igstPercent"].asSafeDouble(0.0),
+                tcsPercent = d["tcsPercent"].asSafeDouble(0.0),
+                tcsAmount = d["tcsAmount"].asSafeDouble(0.0),
+                tdsPercent = d["tdsPercent"].asSafeDouble(0.0),
+                tdsAmount = d["tdsAmount"].asSafeDouble(0.0),
+                roundOff = d["roundOff"].asSafeDouble(0.0),
+                subTotal = d["subTotal"].asSafeDouble(0.0),
+                netAmount = d["netAmount"].asSafeDouble(0.0),
+                leadTimeDays = d["leadTimeDays"].asSafeInt(7),
+                moq = d["moq"].asSafeDouble(1.0),
+                quotNo = d["quotNo"].asSafeString(),
+                quotDate = d["quotDate"].asSafeString(),
+                feasible = normalizeFeasible(d["feasible"]),
+                quotRemark = d["quotRemark"].asSafeString(),
+                termsText = d["termsText"].asSafeString(),
+                status = d["status"].asSafeString("PENDING").ifBlank { "PENDING" },
+                lineItemsText = d["lineItemsText"].asSafeString(),
+                remark = d["remark"].asSafeString(),
+                createdByName = d["createdByName"].asSafeString(),
+                updatedByName = d["updatedByName"].asSafeString(),
+                memberUids = members,
+                createdBy = d["createdBy"].asSafeString(),
+                createdAt = doc.getTimestamp("createdAt", est),
+                updatedAt = doc.getTimestamp("updatedAt", est)
+            )
+        }
+    }
+}
 
 @Keep
 @IgnoreExtraProperties

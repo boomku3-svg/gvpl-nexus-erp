@@ -71,7 +71,7 @@ object StoreCatalog {
         "OUT_CHALLAN" to "Out Challan"
     )
 
-    val GRN_TYPES = listOf("Purchase", "Jobwork", "Return")
+    val GRN_TYPES = listOf("Purchase", "Jobwork", "Client Forging", "Return")
 
     fun round3(v: Double): Double = round(v * 1000.0) / 1000.0
 

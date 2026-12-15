@@ -33,6 +33,12 @@ import {
 } from '../data/gvplCatalogs';
 import { ERP_CONSTANTS, FIRESTORE_COLLECTIONS, type PartyRecord } from '../types/erp';
 import { exportToCsv } from '../lib/csv';
+import {
+  getSavedGstApiKey,
+  lookupGstinOnline,
+  saveGstApiKey,
+  type GstOnlineLookupResult,
+} from '../lib/gstLookup';
 
 type PrimaryTab = 'CUSTOMER' | 'SUPPLIER' | 'VENDOR';
 type CustomerSubTab = 'CUSTOMER' | 'LEAD';
@@ -78,10 +84,49 @@ export const AccountMasterView: React.FC = () => {
   const [pincode, setPincode] = useState('360024');
   const [address, setAddress] = useState('');
   const [verifyRes, setVerifyRes] = useState<GstinVerifyResult | null>(null);
+  const [gstOnlineRes, setGstOnlineRes] = useState<GstOnlineLookupResult | null>(null);
+  const [gstFetching, setGstFetching] = useState(false);
+  const [showGstKeyBox, setShowGstKeyBox] = useState(false);
+  const [gstApiKeyDraft, setGstApiKeyDraft] = useState(() => getSavedGstApiKey());
   const [savingParty, setSavingParty] = useState(false);
   const [partyError, setPartyError] = useState<string | null>(null);
   const [savingSub, setSavingSub] = useState(false);
   const [subError, setSubError] = useState<string | null>(null);
+
+  const runOnlineGstLookup = async (rawCode: string) => {
+    const clean = rawCode.trim().toUpperCase().replace(/\s+/g, '');
+    if (clean.length !== 15) {
+      const local = verifyIndianGstin(clean);
+      setVerifyRes(local);
+      setGstOnlineRes(null);
+      return;
+    }
+    setGstFetching(true);
+    setVerifyRes(null);
+    try {
+      const res = await lookupGstinOnline(clean);
+      setGstOnlineRes(res);
+      if (res.valid) {
+        setGstin(res.normalizedGstin);
+        if (res.pan) setPan(res.pan);
+        if (res.state) {
+          const matchedState = INDIAN_STATES.find((s) => s.toLowerCase() === res.state.toLowerCase()) || res.state;
+          setState(matchedState);
+          setCountry('India');
+        }
+        if (res.onlineMatched) {
+          const bestName = res.tradeName || res.legalName;
+          if (bestName) setCompanyName(bestName);
+          if (res.city) setCity(res.city);
+          if (res.pincode) setPincode(res.pincode);
+          if (res.address) setAddress(res.address);
+          notify(`GST Details auto-filled for ${bestName}`, 'success');
+        }
+      }
+    } finally {
+      setGstFetching(false);
+    }
+  };
 
   // Action popups (Contacts, GST Branches, Vendor Processes)
   const [contactsParty, setContactsParty] = useState<PartyRecord | null>(null);
@@ -469,17 +514,21 @@ export const AccountMasterView: React.FC = () => {
           />
         </div>
 
-        {/* Party GSTIN + Verify Row */}
+        {/* Party GSTIN + Auto Online Fetch Row */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end pt-2 border-t border-[var(--gvpl-border)]">
           <div className="sm:col-span-2 flex gap-2 items-end">
             <div className="flex-1">
               <Field
-                label="Party GSTIN *"
+                label="Party GSTIN * (Auto-Fetch on 15 chars)"
                 value={gstin}
                 onChange={(v) => {
                   const next = v.toUpperCase().replace(/\s+/g, '').slice(0, 15);
                   setGstin(next);
                   setVerifyRes(null);
+                  if (next.length < 15) setGstOnlineRes(null);
+                  if (next.length === 15 && !gstFetching) {
+                    void runOnlineGstLookup(next);
+                  }
                 }}
                 placeholder="24AAKCG2599R1ZP"
                 mono
@@ -487,36 +536,70 @@ export const AccountMasterView: React.FC = () => {
             </div>
             <button
               type="button"
-              onClick={() => {
-                const res = verifyIndianGstin(gstin);
-                setVerifyRes(res);
-                if (res.valid) {
-                  setGstin(res.normalizedGstin);
-                  if (res.extractedPan) setPan(res.extractedPan);
-                  if (res.stateName && INDIAN_STATES.includes(res.stateName)) {
-                    setState(res.stateName);
-                    setCountry('India');
-                  }
-                }
-              }}
-              className="px-4 py-2 text-xs font-bold rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent-soft)]"
+              disabled={gstFetching}
+              onClick={() => void runOnlineGstLookup(gstin)}
+              className="px-4 py-2 text-xs font-bold rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent-soft)] disabled:opacity-50 whitespace-nowrap"
             >
-              Verify
+              {gstFetching ? 'Fetching...' : 'Fetch GST Details'}
             </button>
           </div>
           <Field label="Party PAN" value={pan} onChange={(v) => setPan(v.toUpperCase().slice(0, 10))} mono />
           {isCustomerOrLead && <Field label="Distance (Km)" value={distanceKm} onChange={setDistanceKm} type="number" />}
         </div>
 
-        {verifyRes && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--gvpl-text-sec)]">
+          <span>Auto-fills Legal/Trade Name, Address, City, Pin Code, State, PAN &amp; Tax Regime (CGST+SGST vs IGST).</span>
+          <button
+            type="button"
+            onClick={() => setShowGstKeyBox((v) => !v)}
+            className="text-[var(--gvpl-accent)] font-semibold hover:underline"
+          >
+            {showGstKeyBox ? 'Hide GST API Key' : 'Configure Optional GST API Key'}
+          </button>
+        </div>
+
+        {showGstKeyBox && (
+          <div className="flex flex-wrap items-end gap-2 p-2.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]">
+            <div className="flex-1 min-w-[200px]">
+              <Field
+                label="GSTINCheck API Key (Optional)"
+                value={gstApiKeyDraft}
+                onChange={setGstApiKeyDraft}
+                placeholder="Paste your GST API key for guaranteed live address auto-fill"
+                mono
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                saveGstApiKey(gstApiKeyDraft);
+                setShowGstKeyBox(false);
+                notify('GST Lookup API key saved locally.', 'success');
+                if (gstin.length === 15) void runOnlineGstLookup(gstin);
+              }}
+              className="px-3.5 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+            >
+              Save Key
+            </button>
+          </div>
+        )}
+
+        {(gstOnlineRes || verifyRes) && (
           <div
-            className={`px-3 py-2 rounded-md border text-xs ${
-              verifyRes.valid
+            className={`px-3 py-2 rounded-md border text-xs space-y-1 ${
+              (gstOnlineRes ? gstOnlineRes.valid : verifyRes?.valid)
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-300'
                 : 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-950/60 dark:border-rose-800 dark:text-rose-300'
             }`}
           >
-            {verifyRes.message}
+            <div className="font-medium">{gstOnlineRes ? gstOnlineRes.message : verifyRes?.message}</div>
+            {gstOnlineRes?.valid && (gstOnlineRes.entityType || gstOnlineRes.taxRegime) && (
+              <div className="text-[11px] opacity-90">
+                {[gstOnlineRes.entityType, gstOnlineRes.taxRegime, gstOnlineRes.gstStatus ? `Status: ${gstOnlineRes.gstStatus}` : '']
+                  .filter(Boolean)
+                  .join(' | ')}
+              </div>
+            )}
           </div>
         )}
 

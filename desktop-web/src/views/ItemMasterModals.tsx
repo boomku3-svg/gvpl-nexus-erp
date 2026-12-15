@@ -11,6 +11,16 @@ import {
   serializeGroupNames,
   type BomLineItem,
 } from '../lib/imageThumb';
+import {
+  buildValveTemplate,
+  END_CONNECTIONS,
+  GVPL_VALVE_TYPES,
+  parseEngMeta,
+  PRESSURE_CLASSES,
+  serializeBomWithMeta,
+  VALVE_SIZES,
+  type ValveRoutingStep,
+} from '../data/valveEngineeringCatalog';
 import { GroupKitEditorModal, ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   ERP_CONSTANTS,
@@ -122,7 +132,15 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
   const [imageThumb, setImageThumb] = useState('');
   const [imageInfo, setImageInfo] = useState('');
 
-  // BOM Builder state (used for both PRODUCT_GROUP kits & direct sub-items inside FINISH_GOODS)
+  // BOM & Valve Engineering Metadata (supports PRODUCT_GROUP, FINISH_GOODS & SEMI_FINISH multi-level BOM)
+  const [valveType, setValveType] = useState('');
+  const [valveSize, setValveSize] = useState('15MM');
+  const [pressureClass, setPressureClass] = useState('800#');
+  const [endConnection, setEndConnection] = useState('SW (Socket Weld)');
+  const [rmWeightKgPerPc, setRmWeightKgPerPc] = useState('');
+  const [routingDays, setRoutingDays] = useState('');
+  const [routingSteps, setRoutingSteps] = useState<ValveRoutingStep[]>([]);
+
   const [bomLines, setBomLines] = useState<BomLineItem[]>([]);
   const [bomPickItem, setBomPickItem] = useState('');
   const [bomPickQty, setBomPickQty] = useState('1');
@@ -202,6 +220,14 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
     setRemark(editing?.remark || '');
     setImageThumb(editing?.imageThumb || '');
     setImageInfo(editing?.imageThumb ? 'Cloud thumbnail attached' : '');
+    const engMeta = parseEngMeta(editing?.bomSummary);
+    setValveType(engMeta.valveType || '');
+    setValveSize(engMeta.size || '15MM');
+    setPressureClass(engMeta.pressureClass || '800#');
+    setEndConnection(engMeta.endConnection || 'SW (Socket Weld)');
+    setRmWeightKgPerPc(engMeta.rmWeightKgPerPc > 0 ? String(engMeta.rmWeightKgPerPc) : '');
+    setRoutingDays(engMeta.totalRoutingDays > 0 ? String(engMeta.totalRoutingDays) : '');
+    setRoutingSteps(engMeta.routingSteps || []);
     setBomLines(parseBomLines(editing?.bomSummary));
     setBomPickItem('');
     setBomPickQty('1');
@@ -369,7 +395,8 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
       }
       return row;
     });
-    if ((section === 'PRODUCT_GROUP' || section === 'FINISH_GOODS') && bomPickItem.trim()) {
+    const supportsBom = section === 'PRODUCT_GROUP' || section === 'FINISH_GOODS' || section === 'SEMI_FINISH';
+    if (supportsBom && bomPickItem.trim()) {
       const pendingName = bomPickItem.trim();
       const pendingQtyNum = Number(bomPickQty);
       const safeQty = Number.isFinite(pendingQtyNum) && pendingQtyNum > 0 ? String(pendingQtyNum) : '1';
@@ -384,6 +411,22 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
         finalBomLines = [...finalBomLines, { itemName: pendingName, qty: safeQty }];
       }
     }
+
+    const builtMeta =
+      section === 'FINISH_GOODS' || section === 'SEMI_FINISH'
+        ? {
+            valveType: valveType.trim(),
+            size: valveType.trim() ? valveSize.trim() : '',
+            pressureClass: valveType.trim() ? pressureClass.trim() : '',
+            endConnection: valveType.trim() ? endConnection.trim() : '',
+            rmWeightKgPerPc: Math.max(0, Number(rmWeightKgPerPc) || 0),
+            totalRoutingDays: Math.max(
+              0,
+              Number(routingDays) || routingSteps.reduce((acc, s) => acc + s.days, 0)
+            ),
+            routingSteps,
+          }
+        : null;
 
     setFormError(null);
     setSaving(true);
@@ -415,10 +458,9 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
           customerName: customerName.trim(),
           enquiryStatus: section === 'FINISH_GOODS' ? enquiryStatus : 'EXISTING',
           imageThumb: section === 'FINISH_GOODS' || section === 'SEMI_FINISH' ? imageThumb : '',
-          bomSummary:
-            section === 'PRODUCT_GROUP' || section === 'FINISH_GOODS'
-              ? serializeBomLines(finalBomLines)
-              : (editing?.bomSummary || ''),
+          bomSummary: supportsBom
+            ? serializeBomWithMeta(finalBomLines, builtMeta)
+            : (editing?.bomSummary || ''),
           remark: remark.trim(),
         },
         `Item Master (${titleLabel[section]})`,
@@ -668,6 +710,94 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
             </div>
 
             {section === 'FINISH_GOODS' && (
+              <div className="p-3 rounded-lg border border-[var(--gvpl-accent)]/40 bg-[var(--gvpl-accent-soft)]/35 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-[var(--gvpl-accent)]">
+                    GVPL Industrial Valve Engineering Catalog & Auto-BOM (34 Types)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const chosen = valveType || GVPL_VALVE_TYPES[0].label;
+                      const tpl = buildValveTemplate(chosen, valveSize, pressureClass, endConnection, materialGrade);
+                      setValveType(tpl.meta.valveType);
+                      if (!itemCode.trim()) setItemCode(tpl.suggestedCode);
+                      if (!itemName.trim()) setItemName(tpl.suggestedName);
+                      setCategory(tpl.categoryName);
+                      if (!hsnCode.trim()) setHsnCode(tpl.hsnCode);
+                      setWeightKg(String(tpl.estimatedWeightKg));
+                      setRmWeightKgPerPc(String(tpl.rmWeightKgPerPc));
+                      setRoutingDays(String(tpl.meta.totalRoutingDays));
+                      setRoutingSteps(tpl.meta.routingSteps);
+                      setBomLines(tpl.bomLines);
+                      notify(`Loaded ${tpl.meta.valveType} (${tpl.bomLines.length} BOM parts, ${tpl.meta.totalRoutingDays}d routing)`, 'success');
+                    }}
+                    className="px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--gvpl-accent)] text-white hover:opacity-90"
+                  >
+                    Load Valve BOM & Routing
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <div className="col-span-2">
+                    <SearchableSelect
+                      label="Valve Type"
+                      value={valveType}
+                      options={GVPL_VALVE_TYPES.map((v) => ({
+                        value: v.label,
+                        label: v.label,
+                        sublabel: v.categoryName,
+                        badge: v.family,
+                      }))}
+                      onChange={setValveType}
+                      placeholder="FB Ball, Gate, Y-Globe, Knife Gate, Strainer..."
+                    />
+                  </div>
+                  <SelectField
+                    label="Size"
+                    value={valveSize}
+                    onChange={setValveSize}
+                    options={VALVE_SIZES.map((s) => ({ value: s, label: s }))}
+                  />
+                  <SelectField
+                    label="Class"
+                    value={pressureClass}
+                    onChange={setPressureClass}
+                    options={PRESSURE_CLASSES.map((c) => ({ value: c, label: c }))}
+                  />
+                  <SelectField
+                    label="End Conn."
+                    value={endConnection}
+                    onChange={setEndConnection}
+                    options={END_CONNECTIONS.map((e) => ({ value: e, label: e }))}
+                  />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <Field
+                    label="Raw Bar Wt (Kg/Pc)"
+                    value={rmWeightKgPerPc}
+                    onChange={setRmWeightKgPerPc}
+                    type="number"
+                    placeholder="Auto from template"
+                  />
+                  <Field
+                    label="Std Routing (Days)"
+                    value={routingDays}
+                    onChange={setRoutingDays}
+                    type="number"
+                    placeholder="e.g. 12.5"
+                  />
+                  <div className="col-span-2 text-[11px] text-[var(--gvpl-text-sec)] flex items-end pb-1">
+                    {routingSteps.length > 0
+                      ? `Routing (${routingSteps.length} stages): ${routingSteps
+                          .map((s) => `${s.stage} (${s.days}d${s.outsourced ? ' JW' : ''})`)
+                          .join(' -> ')}`
+                      : 'Select valve specs and click "Load Valve BOM & Routing" to auto-fill components & cycle days.'}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {section === 'FINISH_GOODS' && (
               <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
                   <div className="sm:col-span-7">
@@ -812,6 +942,54 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
                     );
                   })()}
                 </div>
+              </div>
+            )}
+
+            {section === 'SEMI_FINISH' && (
+              <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] space-y-2.5">
+                <div className="text-xs font-bold text-[var(--gvpl-text)]">
+                  Multi-Level Sub-BOM & Machining Cycle (Raw Round Bar / Forging Input)
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <Field label="Raw Material Wt (Kg/Pc)" value={rmWeightKgPerPc} onChange={setRmWeightKgPerPc} type="number" />
+                  <Field label="Machining Cycle (Days)" value={routingDays} onChange={setRoutingDays} type="number" />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-7">
+                    <SearchableSelect
+                      label="Raw Material / Sub-Component"
+                      value={bomPickItem}
+                      options={bomSelectableItems.map((it) => ({
+                        value: it.itemName,
+                        label: it.itemName,
+                        sublabel: [it.itemCode, it.materialGrade, it.itemType.replace(/_/g, ' ')].filter(Boolean).join(' • '),
+                        badge: it.uom || 'KGS',
+                      }))}
+                      onChange={setBomPickItem}
+                      placeholder="Link Raw Bar / Forging / Sub-component..."
+                      allowCustom
+                      addNewLabel="+ Create Raw Material"
+                      onAddNew={(q) =>
+                        openQuickAdd({ type: 'SUB_ITEM', initialQuery: q, defaultItemType: 'RAW_MATERIAL' }, (created) =>
+                          setBomPickItem(created)
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <Field label="Qty / Wt" value={bomPickQty} onChange={setBomPickQty} type="number" placeholder="1" />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <button
+                      type="button"
+                      onClick={addBomRow}
+                      className="w-full inline-flex items-center justify-center gap-1 px-3 py-2 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add
+                    </button>
+                  </div>
+                </div>
+                {renderBomTable('Add Raw Round Bar / Forging kg here so Sales Orders explode multi-level RM shortages.')}
               </div>
             )}
 

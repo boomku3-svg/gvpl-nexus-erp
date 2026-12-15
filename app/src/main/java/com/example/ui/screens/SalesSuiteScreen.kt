@@ -47,7 +47,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CompanyInfo
 import com.example.data.DispatchRecord
 import com.example.data.GvplSalesCatalog
+import com.example.data.GvplPurchaseCatalog
+import com.example.data.PrcRecord
+import com.example.data.ProductionCatalog
+import com.example.data.PurchaseDocRecord
+import com.example.data.PurchaseLineItem
 import com.example.data.SalesDocRecord
+import com.example.data.SalesFeasibilityEngine
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
@@ -80,6 +86,9 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     val allItems by viewModel.items.collectAsStateWithLifecycle()
     val allParties by viewModel.parties.collectAsStateWithLifecycle()
     val allPrcs by viewModel.prcs.collectAsStateWithLifecycle()
+    val allPurchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
+    val allQcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
+    val downtimeRecords by viewModel.machineDowntime.collectAsStateWithLifecycle()
     val allConfigs by viewModel.configMasters.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSalesPrefill by viewModel.pendingSalesPrefill.collectAsStateWithLifecycle()
@@ -741,10 +750,94 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             items = allItems,
             allConfigs = allConfigs,
             allParties = allParties,
+            allPurchaseDocs = allPurchaseDocs,
+            downtimeRecords = downtimeRecords,
             fyShort = fyShort,
             onSaveConfig = viewModel::saveConfigMaster,
             onSaveItem = viewModel::saveItem,
             onSaveParty = viewModel::saveParty,
+            onGenerateShortageIndents = { soNo, custName, shortages, meta ->
+                val banner = SalesFeasibilityEngine.buildSpecialRequirementsBanner(meta, custName, soNo)
+                val today = GvplSalesCatalog.todayIso()
+                val existingList = allPurchaseDocs.toMutableList()
+                shortages.forEachIndexed { idx, row ->
+                    val nextNo = GvplPurchaseCatalog.nextPurchaseDocNo(existingList, "INDENT", selectedFy)
+                    val rate = row.item?.price ?: 0.0
+                    val gst = row.item?.gstPercent ?: 18.0
+                    val sub = row.shortageQty * rate
+                    val indent = PurchaseDocRecord(
+                        docType = "INDENT",
+                        docNo = nextNo,
+                        docDate = today,
+                        deliveryDate = meta.estMinDate.ifBlank { today },
+                        partyName = custName,
+                        itemName = row.itemName,
+                        uom = row.uom,
+                        orderQty = row.shortageQty,
+                        receiveQty = 0.0,
+                        pendingQty = row.shortageQty,
+                        rate = rate,
+                        cgstPercent = gst / 2.0,
+                        sgstPercent = gst / 2.0,
+                        subTotal = sub,
+                        netAmount = sub * (1.0 + gst / 100.0),
+                        status = "PENDING",
+                        refNo = soNo,
+                        feasible = "YES",
+                        lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(
+                            listOf(
+                                PurchaseLineItem(
+                                    id = "so_ind_${System.currentTimeMillis()}_$idx",
+                                    itemName = row.itemName,
+                                    itemType = row.sourceType,
+                                    materialGrade = row.item?.materialGrade ?: "",
+                                    hsnCode = row.item?.hsnCode ?: "",
+                                    uom = row.uom,
+                                    qty = row.shortageQty,
+                                    rate = rate,
+                                    gstPercent = gst,
+                                    deliveryDate = meta.estMinDate.ifBlank { today },
+                                    remark = banner
+                                )
+                            )
+                        ),
+                        remark = "Auto-Shortage Indent | $banner".take(390)
+                    )
+                    existingList.add(indent)
+                    viewModel.savePurchaseDoc(indent)
+                }
+            },
+            onCreatePrcsFromOrder = { soNo, custName, orderLines, meta, targetDate ->
+                val banner = SalesFeasibilityEngine.buildSpecialRequirementsBanner(meta, custName, soNo)
+                val today = GvplSalesCatalog.todayIso()
+                val existingPrcs = allPrcs.toMutableList()
+                orderLines.forEach { ln ->
+                    val prcNo = ProductionCatalog.nextPrcNumber(existingPrcs, selectedFy)
+                    val matched = allItems.firstOrNull { it.itemName.equals(ln.itemName, true) }
+                    val prc = PrcRecord(
+                        prcNo = prcNo,
+                        prcDate = today,
+                        targetDate = targetDate.ifBlank { today },
+                        customerName = custName,
+                        soNo = soNo,
+                        soDate = today,
+                        productName = ln.itemName,
+                        valveCategory = if (matched?.category?.contains("CAST", true) == true) "CAST" else "FORGED",
+                        prcType = if (meta.orderMode == "FORGING_SUPPLY_CLIENT") "JOBWORK" else "REGULAR",
+                        mfgRoute = "REGULAR",
+                        qty = ln.qty,
+                        stageStockQty = ln.qty,
+                        currentStage = "Cutting",
+                        batchNo = "B-${prcNo.substringAfterLast('/')}",
+                        orderValue = ln.qty * (ln.price.takeIf { it > 0.0 } ?: matched?.price ?: 0.0),
+                        status = "PLANNING",
+                        instruction = banner.take(390),
+                        remark = if (meta.orderMode == "CUSTOMER_RESERVED") "CUSTOMER-RESERVED MATERIAL" else ""
+                    )
+                    existingPrcs.add(prc)
+                    viewModel.savePrc(prc)
+                }
+            },
             onSave = { rec, markSrcId ->
                 viewModel.saveSalesDoc(rec, markSrcId)
                 editingDocType = null
@@ -784,6 +877,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             items = allItems,
             allConfigs = allConfigs,
             allParties = allParties,
+            qcRecords = allQcRecords,
             fyShort = fyShort,
             onSaveConfig = viewModel::saveConfigMaster,
             onSaveItem = viewModel::saveItem,

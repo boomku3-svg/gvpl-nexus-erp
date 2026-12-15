@@ -10,8 +10,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,15 +35,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ChallanBatchRow
+import com.example.data.ComponentAvailabilityRow
 import com.example.data.ConfigMasterRecord
 import com.example.data.DispatchRecord
 import com.example.data.GvplSalesCatalog
 import com.example.data.ItemRecord
+import com.example.data.MachineDowntimeRecord
 import com.example.data.PackingBatchRow
 import com.example.data.PartyRecord
 import com.example.data.PrcRecord
+import com.example.data.PurchaseDocRecord
 import com.example.data.SalesDocRecord
+import com.example.data.SalesFeasibilityEngine
 import com.example.data.SalesLineItem
+import com.example.data.SalesOrderEngineeringMeta
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
@@ -242,6 +250,7 @@ fun SalesLineItemEditorDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SalesDocumentFormDialog(
     docType: String, // ENQUIRY | QUOTATION | SALES_ORDER
@@ -252,10 +261,14 @@ fun SalesDocumentFormDialog(
     items: List<ItemRecord>,
     allConfigs: List<ConfigMasterRecord>,
     allParties: List<PartyRecord>,
+    allPurchaseDocs: List<PurchaseDocRecord> = emptyList(),
+    downtimeRecords: List<MachineDowntimeRecord> = emptyList(),
     fyShort: String,
     onSaveConfig: (ConfigMasterRecord) -> Unit,
     onSaveItem: (ItemRecord) -> Unit,
     onSaveParty: (PartyRecord) -> Unit,
+    onGenerateShortageIndents: ((String, String, List<ComponentAvailabilityRow>, SalesOrderEngineeringMeta) -> Unit)? = null,
+    onCreatePrcsFromOrder: ((String, String, List<SalesLineItem>, SalesOrderEngineeringMeta, String) -> Unit)? = null,
     onSave: (SalesDocRecord, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -291,11 +304,22 @@ fun SalesDocumentFormDialog(
     var lines by remember { mutableStateOf(GvplSalesCatalog.parseSalesLines(seedDoc?.itemsJson)) }
     var freightText by remember { mutableStateOf((seedDoc?.freightAmount ?: 0.0).let { if (it == 0.0) "0" else it.toString() }) }
     var packingText by remember { mutableStateOf((seedDoc?.packingAmount ?: 0.0).let { if (it == 0.0) "0" else it.toString() }) }
+    val initialOrderMeta = remember(seedDoc?.termsAndConditions) {
+        SalesFeasibilityEngine.parseOrderMeta(seedDoc?.termsAndConditions)
+    }
+    var orderMode by remember { mutableStateOf(initialOrderMeta.orderMode) }
+    var specialReqs by remember { mutableStateOf(initialOrderMeta.specialRequirements) }
+    var customSpecNote by remember { mutableStateOf(initialOrderMeta.customSpecNote) }
+    var clientSuppliedItems by remember { mutableStateOf(initialOrderMeta.clientSuppliedItems) }
+    var autoActionNotice by remember { mutableStateOf<String?>(null) }
+
     var terms by remember {
         mutableStateOf(
-            initial?.termsAndConditions?.ifBlank {
-                if (docType == "ENQUIRY") "" else GvplSalesCatalog.DEFAULT_QUOTATION_TERMS
-            } ?: if (docType == "ENQUIRY") "" else (prefillSource?.termsAndConditions?.ifBlank { GvplSalesCatalog.DEFAULT_QUOTATION_TERMS } ?: GvplSalesCatalog.DEFAULT_QUOTATION_TERMS)
+            SalesFeasibilityEngine.stripOrderMeta(
+                initial?.termsAndConditions?.ifBlank {
+                    if (docType == "ENQUIRY") "" else GvplSalesCatalog.DEFAULT_QUOTATION_TERMS
+                } ?: if (docType == "ENQUIRY") "" else (prefillSource?.termsAndConditions?.ifBlank { GvplSalesCatalog.DEFAULT_QUOTATION_TERMS } ?: GvplSalesCatalog.DEFAULT_QUOTATION_TERMS)
+            )
         )
     }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
@@ -305,6 +329,29 @@ fun SalesDocumentFormDialog(
     var showTermsDialog by remember { mutableStateOf(false) }
     var showQuoteImportPicker by remember { mutableStateOf(false) }
     var quickAddTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+
+    val currentOrderMeta = remember(orderMode, specialReqs, customSpecNote, clientSuppliedItems) {
+        SalesOrderEngineeringMeta(
+            orderMode = orderMode,
+            specialRequirements = specialReqs,
+            customSpecNote = customSpecNote,
+            clientSuppliedItems = clientSuppliedItems
+        )
+    }
+
+    val feasibility = remember(
+        lines, items, allSalesDocs, allPurchaseDocs, downtimeRecords, initial?.id, currentOrderMeta
+    ) {
+        SalesFeasibilityEngine.evaluate(
+            lines = lines,
+            allItems = items,
+            allSalesDocs = allSalesDocs,
+            allPurchaseDocs = allPurchaseDocs,
+            downtimeRecords = downtimeRecords,
+            currentOrderId = initial?.id ?: "",
+            meta = currentOrderMeta
+        )
+    }
 
     val customerOptions = remember(customers) {
         customers.map {
@@ -343,6 +390,12 @@ fun SalesDocumentFormDialog(
         confirmEnabled = customerName.isNotBlank() && lines.isNotEmpty(),
         onConfirm = {
             val firstDel = deliveryDate.ifBlank { lines.firstOrNull { it.deliveryDate.isNotBlank() }?.deliveryDate ?: "" }
+            val metaWithLead = currentOrderMeta.copy(
+                estMinDays = feasibility.minTotalDays,
+                estMaxDays = feasibility.maxTotalDays,
+                estMinDate = feasibility.minDeliveryDate,
+                estMaxDate = feasibility.maxDeliveryDate
+            )
             val record = (initial ?: SalesDocRecord()).copy(
                 docType = docType,
                 docNo = docNo.trim(),
@@ -354,7 +407,7 @@ fun SalesDocumentFormDialog(
                 gstType = gstType,
                 refNo = refNo.trim(),
                 refDate = refDate.trim(),
-                deliveryDate = firstDel,
+                deliveryDate = firstDel.ifBlank { feasibility.maxDeliveryDate },
                 sourceDocId = sourceDocId,
                 sourceDocNo = sourceDocNo,
                 feasibleStatus = feasibleStatus,
@@ -368,7 +421,7 @@ fun SalesDocumentFormDialog(
                 igstAmount = taxSummary.igstAmount,
                 roundOffAmount = taxSummary.roundOffAmount,
                 netAmount = taxSummary.netAmount,
-                termsAndConditions = terms.trim(),
+                termsAndConditions = SalesFeasibilityEngine.serializeTermsWithMeta(terms, metaWithLead),
                 remark = remark.trim()
             )
             val markCompletedId = if (initial == null && sourceDocId.isNotBlank()) sourceDocId else null
@@ -522,6 +575,193 @@ fun SalesDocumentFormDialog(
                         }
                         IconButton(onClick = { lines = lines.filterIndexed { i, _ -> i != idx } }) {
                             Icon(GvplIcons.TrashDelete, contentDescription = "Remove line", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Special Order Modes, Special Requirements & Live BOM Store Stock / Lead-Time Feasibility
+        if (docType == "SALES_ORDER" || docType == "QUOTATION") {
+            HorizontalDivider(color = t.border)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = t.headerSurface,
+                border = BorderStroke(1.dp, t.accentBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Order Execution Mode & Special Customer Requirements",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = t.accentPrimary
+                    )
+                    ErpDropdownField(
+                        label = "Order Supply Mode",
+                        selectedValue = SalesFeasibilityEngine.ORDER_MODES.firstOrNull { it.first == orderMode }?.second
+                            ?: "Standard Make-to-Order",
+                        options = SalesFeasibilityEngine.ORDER_MODES.map { it.second },
+                        onSelect = { label ->
+                            orderMode = SalesFeasibilityEngine.ORDER_MODES.firstOrNull { it.second == label }?.first ?: "STANDARD"
+                        }
+                    )
+                    if (orderMode == "FORGING_SUPPLY_CLIENT") {
+                        ErpTextField(
+                            value = clientSuppliedItems,
+                            onValueChange = { clientSuppliedItems = it },
+                            label = "Client-Supplied Forging / Casting Items",
+                            placeholder = "e.g. Forged Body, Bonnet, Casting (excluded from GVPL purchase shortage)"
+                        )
+                    }
+                    Text(
+                        "Special PO Requirements (carried to Purchase, PRC & QC):",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.textSecondary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        SalesFeasibilityEngine.SPECIAL_REQUIREMENTS_OPTIONS.forEach { req ->
+                            val checked = req in specialReqs
+                            Surface(
+                                onClick = {
+                                    specialReqs = if (checked) specialReqs - req else specialReqs + req
+                                },
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (checked) t.accentContainer else t.cardSurface,
+                                border = BorderStroke(1.dp, if (checked) t.accentPrimary else t.border)
+                            ) {
+                                Text(
+                                    text = (if (checked) "[x] " else "[ ] ") + req,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (checked) t.accentPrimary else t.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    ErpTextField(
+                        value = customSpecNote,
+                        onValueChange = { customSpecNote = it },
+                        label = "Custom Inspection / Paint / Tagging Note",
+                        placeholder = "e.g. RAL 5015 Blue, IBR Form III-C, BV Witness"
+                    )
+                }
+            }
+
+            if (lines.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = t.cardSurface,
+                    border = BorderStroke(1.dp, if (feasibility.shortageCount > 0) t.warningInk else t.successInk),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Live Store Stock & Min/Max Lead Time",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = t.textPrimary
+                            )
+                            StatusBadge(
+                                label = "${feasibility.minTotalDays}-${feasibility.maxTotalDays} Days",
+                                tone = if (feasibility.shortageCount > 0) BadgeTone.WARNING else BadgeTone.SUCCESS
+                            )
+                        }
+                        Text(
+                            "Est. Delivery Window: ${feasibility.minDeliveryDate} (Best) to ${feasibility.maxDeliveryDate} (Safe)",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = t.accentPrimary
+                        )
+                        if (deliveryDate.isBlank()) {
+                            OutlinedButton(
+                                onClick = { deliveryDate = feasibility.maxDeliveryDate },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Apply Safe Target Date (${feasibility.maxDeliveryDate})")
+                            }
+                        }
+                        if (feasibility.activeBreakdowns.isNotEmpty()) {
+                            Text(
+                                "Maintenance Buffer Active: ${feasibility.activeBreakdowns.joinToString(", ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = t.dangerInk
+                            )
+                        }
+                        feasibility.stages.forEach { st ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(st.stageName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+                                    Text(st.note, style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                }
+                                Text("${st.minDays}-${st.maxDays}d", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                            }
+                        }
+                        HorizontalDivider(color = t.border)
+                        Text(
+                            "Exploded BOM Stock Check (${feasibility.readyCount}/${feasibility.totalComponents} Ready | ${feasibility.shortageCount} Short | ${feasibility.quarantineCount} In QC)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = t.textPrimary
+                        )
+                        feasibility.components.take(10).forEach { comp ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(comp.itemName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "Req ${ErpFormatters.qty(comp.requiredQty)} ${comp.uom} | Free ${ErpFormatters.qty(comp.freeStockQty)} | QC ${ErpFormatters.qty(comp.pendingQcQty)} | Short ${ErpFormatters.qty(comp.shortageQty)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = t.textMeta
+                                    )
+                                }
+                                StatusBadge(
+                                    label = comp.status.replace('_', ' '),
+                                    tone = when (comp.status) {
+                                        "AVAILABLE", "CLIENT_SUPPLIED" -> BadgeTone.SUCCESS
+                                        "IN_QC" -> BadgeTone.INFO
+                                        else -> BadgeTone.DANGER
+                                    }
+                                )
+                            }
+                        }
+                        if (docType == "SALES_ORDER" && customerName.isNotBlank()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (feasibility.shortageRows.isNotEmpty() && onGenerateShortageIndents != null) {
+                                    Button(
+                                        onClick = {
+                                            onGenerateShortageIndents(docNo.trim(), customerName.trim(), feasibility.shortageRows, currentOrderMeta)
+                                            autoActionNotice = "Created ${feasibility.shortageRows.size} shortage Purchase Indent(s) for $docNo."
+                                        },
+                                        modifier = Modifier.weight(1f).testTag("so_auto_indent_btn")
+                                    ) {
+                                        Text("Generate ${feasibility.shortageRows.size} Indents", maxLines = 1)
+                                    }
+                                }
+                                if (onCreatePrcsFromOrder != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onCreatePrcsFromOrder(
+                                                docNo.trim(),
+                                                customerName.trim(),
+                                                lines,
+                                                currentOrderMeta,
+                                                deliveryDate.ifBlank { feasibility.maxDeliveryDate }
+                                            )
+                                            autoActionNotice = "Created ${lines.size} Production PRC(s) carrying Special PO Requirements."
+                                        },
+                                        modifier = Modifier.weight(1f).testTag("so_auto_prc_btn")
+                                    ) {
+                                        Text("Create PRC(s)", maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                        autoActionNotice?.let { msg ->
+                            Text(msg, style = MaterialTheme.typography.labelSmall, color = t.successInk, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -872,6 +1112,7 @@ fun DeliveryChallanFormDialog(
     items: List<ItemRecord>,
     allConfigs: List<ConfigMasterRecord>,
     allParties: List<PartyRecord>,
+    qcRecords: List<com.example.data.QcRecord> = emptyList(),
     fyShort: String,
     onSaveConfig: (ConfigMasterRecord) -> Unit,
     onSaveItem: (ItemRecord) -> Unit,
@@ -1008,6 +1249,67 @@ fun DeliveryChallanFormDialog(
             ErpTextField(boxCountText, { boxCountText = it }, "Total Boxes", keyboardType = KeyboardType.Number, modifier = Modifier.weight(0.8f))
         }
         ErpTextField(shipTo, { shipTo = it }, "Ship To Address", singleLine = false, minLines = 2)
+
+        // Final Valve Testing QC Gate & Linked Sales Order Special Requirements Check
+        val linkedSo = remember(soNo, salesOrders) {
+            salesOrders.firstOrNull { it.docType == "SALES_ORDER" && it.docNo.equals(soNo.trim(), true) }
+        }
+        val soMeta = remember(linkedSo) {
+            SalesFeasibilityEngine.parseOrderMeta(linkedSo?.termsAndConditions)
+        }
+        val passedFinalReports = remember(lines, qcRecords) {
+            val lineNames = lines.map { it.itemName.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+            if (lineNames.isEmpty()) emptyList()
+            else qcRecords.filter { q ->
+                val cat = q.testCategory.uppercase()
+                val mod = q.qcModule.uppercase()
+                val isFinalOrHydro = cat == "FINAL_INSPECTION" || cat == "HYDRO_PNEUMATIC" ||
+                    mod == "FINAL_INSPECTION" || mod == "HYDRO_NDT" || mod == "PDI"
+                isFinalOrHydro && q.result.equals("PASS", true) &&
+                    lineNames.any { nm -> q.productName.trim().lowercase() == nm || q.productName.trim().lowercase().contains(nm) }
+            }
+        }
+        if (lines.isNotEmpty() || linkedSo != null) {
+            val qcPassed = passedFinalReports.isNotEmpty()
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (qcPassed) t.successBg else t.warningBg,
+                border = BorderStroke(1.dp, if (qcPassed) t.successInk.copy(alpha = 0.45f) else t.warningInk.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = if (qcPassed) {
+                            "Final Valve Testing QC Verified (${passedFinalReports.size} PASS Report(s))"
+                        } else {
+                            "QC Gate Notice: No Final Inspection / Hydro-Pneumatic PASS report linked yet"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (qcPassed) t.successInk else t.warningInk
+                    )
+                    if (qcPassed) {
+                        Text(
+                            text = "Certificates: ${passedFinalReports.take(4).joinToString(", ") { it.reportNo }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = t.textPrimary
+                        )
+                    } else if (lines.isNotEmpty()) {
+                        Text(
+                            text = "Confirm Hydro / Pneumatic Pressure Test & Final Inspection (API 598 / BS EN 12266) in Quality -> Final Inspection before releasing shipment.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = t.warningInk
+                        )
+                    }
+                    if (soMeta.specialRequirements.isNotEmpty() || soMeta.customSpecNote.isNotBlank()) {
+                        Text(
+                            text = "Special PO Checklist (${linkedSo?.docNo}): ${(soMeta.specialRequirements + listOfNotNull(soMeta.customSpecNote.takeIf { it.isNotBlank() })).joinToString(" | ")}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = t.accentPrimary
+                        )
+                    }
+                }
+            }
+        }
 
         HorizontalDivider(color = t.border)
 

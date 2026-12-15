@@ -1733,7 +1733,13 @@ class ErpViewModel(
                                 val key = ln.itemName.trim().lowercase()
                                 if (key.isNotBlank()) {
                                     when (txn.txnType) {
-                                        "GRN", "OPENING_STOCK" -> deltas[key] = (deltas[key] ?: 0.0) + ln.qty
+                                        "OPENING_STOCK" -> deltas[key] = (deltas[key] ?: 0.0) + ln.qty
+                                        "GRN" -> {
+                                            // Strict QC Quarantine: PENDING GRNs wait in Inward QC until verified
+                                            if (!txn.status.equals("PENDING", ignoreCase = true)) {
+                                                deltas[key] = (deltas[key] ?: 0.0) + ln.qty
+                                            }
+                                        }
                                         "RM_ISSUE", "TOOL_ISSUE", "MANUAL_REJECTION", "OUT_CHALLAN" ->
                                             deltas[key] = (deltas[key] ?: 0.0) - ln.qty
                                         "STOCK_VERIFICATION" -> {
@@ -1745,7 +1751,9 @@ class ErpViewModel(
                                     }
                                 }
                             }
-                            applyItemStockDeltas(deltas)
+                            if (deltas.isNotEmpty()) {
+                                applyItemStockDeltas(deltas)
+                            }
                             if (txn.txnType == "GRN" && txn.poNo.isNotBlank()) {
                                 val updatedPo = applyGrnToPurchaseOrder(txn.poNo, lines)
                                 if (updatedPo != null) {
@@ -1759,7 +1767,12 @@ class ErpViewModel(
                                 purchaseDocsOverride = nextDocsOverride
                             )
                         }
-                        showMessage("Recorded ${txn.txnType.replace('_', ' ')} ${txn.docNo}")
+                        val notice = if (txn.txnType == "GRN" && txn.status.equals("PENDING", ignoreCase = true)) {
+                            "GRN ${txn.docNo} logged into QC Quarantine (releases to Store after Inward QC)"
+                        } else {
+                            "Recorded ${txn.txnType.replace('_', ' ')} ${txn.docNo}"
+                        }
+                        showMessage(notice)
                     },
                     onFailure = { showMessage("Store entry failed: ${it.localizedMessage}") }
                 )
@@ -1888,11 +1901,14 @@ class ErpViewModel(
 
     fun completeStoreInspection(txn: StoreTxnRecord, acceptedQty: Double, rejectedQty: Double, rack: String, remark: String) {
         if (!requireModuleAction("Store", 'M')) return
+        val wasQuarantined = txn.txnType == "GRN" &&
+            txn.status.equals("PENDING", ignoreCase = true) &&
+            txn.acceptedQty <= 0.0
         val updatedTxn = txn.copy(
             acceptedQty = acceptedQty,
             rejectedQty = rejectedQty,
             rack = rack.trim().ifBlank { txn.rack },
-            status = "COMPLETED",
+            status = "VERIFIED",
             remark = remark.trim()
         )
         viewModelScope.launch {
@@ -1908,12 +1924,32 @@ class ErpViewModel(
                     "remark" to updatedTxn.remark
                 )
             ).onSuccess { savedId ->
-                if (rejectedQty > 0.0 && txn.itemName.isNotBlank()) {
-                    applyItemStockDeltas(mapOf(txn.itemName to -rejectedQty))
+                if (wasQuarantined) {
+                    // Release approved OK quantity from Strict QC Quarantine into usable Store stock
+                    val lines = StoreCatalog.parseStoreLineItems(txn)
+                    val deltas = mutableMapOf<String, Double>()
+                    if (lines.size > 1 && kotlin.math.abs(acceptedQty - txn.qty) <= 0.001) {
+                        lines.forEach { ln ->
+                            val k = ln.itemName.trim().lowercase()
+                            if (k.isNotBlank() && ln.qty > 0.0) deltas[k] = (deltas[k] ?: 0.0) + ln.qty
+                        }
+                    } else if (acceptedQty > 0.0 && txn.itemName.isNotBlank()) {
+                        deltas[txn.itemName.trim().lowercase()] = acceptedQty
+                    }
+                    if (deltas.isNotEmpty()) applyItemStockDeltas(deltas)
+                } else if (rejectedQty > 0.0 && txn.itemName.isNotBlank()) {
+                    // Legacy pre-quarantine GRN already credited full qty on receipt
+                    applyItemStockDeltas(mapOf(txn.itemName.trim().lowercase() to -rejectedQty))
                 }
                 val nextTxns = upsertOptimistic(allStoreTxns.value, savedId, updatedTxn.copy(id = savedId)) { it.id }
                 syncItemOperationalCounters(storeTxnsOverride = nextTxns)
-                showMessage("Recorded ${updatedTxn.txnType.replace('_', ' ')} ${updatedTxn.docNo}")
+                showMessage(
+                    if (wasQuarantined) {
+                        "Inward QC passed: Released +${StoreCatalog.round3(acceptedQty)} ${txn.uom} from QC Quarantine to usable Store stock"
+                    } else {
+                        "Verified ${updatedTxn.txnType.replace('_', ' ')} ${updatedTxn.docNo}"
+                    }
+                )
             }.onFailure {
                 showMessage("Store inspection failed: ${it.localizedMessage}")
             }
@@ -2271,6 +2307,82 @@ class ErpViewModel(
                 machineName = "Outsource Jobwork",
                 remark = "Inward from ${vc.challanNo}${if (remark.isNotBlank()) " — $remark" else ""}",
                 stageNameOverride = vc.processName
+            )
+        }
+        // Auto-post recoverable Bhukki / Turning Scrap into Store Scrap ledger when scrapWeight > 0
+        if (scrapWeight > 0.0) {
+            val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+            val scrapDocNo = FinancialYearHelper.nextFyScopedDocNo(
+                "SCR",
+                fy,
+                allStoreTxns.value.map { it.docNo },
+                3
+            )
+            val scrapItemName = items.value.firstOrNull {
+                it.itemName.contains("bhukki", ignoreCase = true) ||
+                    (it.itemName.contains("scrap", ignoreCase = true) && it.category.contains("scrap", ignoreCase = true))
+            }?.itemName ?: "Turning / Cutting Scrap (Bhukki)"
+            val scrapLine = com.example.data.StoreLineItem(
+                id = "scr_${System.currentTimeMillis()}",
+                itemName = scrapItemName,
+                itemCategory = "SCRAP",
+                uom = "KG",
+                location = "Scrap Yard",
+                rack = "SCRAP-01",
+                heatBatchNo = vc.batchNo,
+                qty = StoreCatalog.round3(scrapWeight),
+                remark = "Auto-posted Bhukki from Jobwork ${vc.challanNo} (${vc.vendorName})"
+            )
+            saveStoreTxn(
+                StoreTxnRecord(
+                    txnType = "OPENING_STOCK",
+                    docNo = scrapDocNo,
+                    txnDate = todayStr(),
+                    grnType = "Jobwork",
+                    partyName = vc.vendorName,
+                    prcNo = vc.prcNo,
+                    challanInvNo = vc.challanNo,
+                    itemName = scrapItemName,
+                    itemCategory = "SCRAP",
+                    uom = "KG",
+                    location = "Scrap Yard",
+                    rack = "SCRAP-01",
+                    heatBatchNo = vc.batchNo,
+                    qty = StoreCatalog.round3(scrapWeight),
+                    acceptedQty = StoreCatalog.round3(scrapWeight),
+                    lineItemsText = StoreCatalog.serializeStoreLineItems(listOf(scrapLine)),
+                    status = "COMPLETED",
+                    remark = "Bhukki / Recoverable Scrap from ${vc.challanNo} (${vc.processName}); Process Loss: ${StoreCatalog.round3(processLost)} kg"
+                )
+            )
+        }
+        // Strict Job-Work QC Gate: auto-queue received outsourced parts into Vendor Inspection QC
+        if (addOkQty > 0.0) {
+            val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+            val vqcNo = FinancialYearHelper.nextFyScopedDocNo("VQC", fy, allQcRecords.value.map { it.reportNo }, 3)
+            saveQcRecord(
+                QcRecord(
+                    reportNo = vqcNo,
+                    inspectionDate = todayStr(),
+                    prcNo = vc.prcNo,
+                    batchNo = vc.batchNo,
+                    productName = vc.productName,
+                    customerName = vc.vendorName,
+                    testCategory = "VENDOR_INSPECTION",
+                    testMethod = vc.processName.ifBlank { "JOBWORK_QC" },
+                    standardSpec = "GVPL Outsource Mass-Balance & Dimensional QC",
+                    inspectedQty = StoreCatalog.round3(addOkQty),
+                    acceptedQty = 0.0,
+                    rejectedQty = 0.0,
+                    inspectorName = session.value.member?.displayName ?: "QA Engineer",
+                    result = "PENDING",
+                    remarks = "Auto-queued from Jobwork ${vc.challanNo} (${vc.vendorName}). Wt: ${StoreCatalog.round3(netWeightBefore)}kg -> ${StoreCatalog.round3(netWeightAfter)}kg, Bhukki: ${StoreCatalog.round3(scrapWeight)}kg, Loss: ${StoreCatalog.round3(processLost)}kg",
+                    qcModule = "VENDOR_INSPECTION",
+                    subStatus = "PENDING",
+                    refDocNo = vc.challanNo,
+                    partyName = vc.vendorName,
+                    processName = vc.processName
+                )
             )
         }
     }

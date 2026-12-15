@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -13,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.ConfigMasterRecord
 import com.example.data.ErpDestination
@@ -26,6 +32,7 @@ import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.SearchableOption
+import com.example.ui.theme.LocalGvplTheme
 
 @Composable
 fun PrcEditorDialog(
@@ -500,29 +507,39 @@ fun ReceiveJobworkDialog(
     val initWt = if (challan.netWeightBefore > 0.0) challan.netWeightBefore else challan.challanQty * challan.materialWeight
     var netWtBefore by remember { mutableStateOf(String.format(java.util.Locale.US, "%.2f", initWt)) }
     var scrapWt by remember { mutableStateOf(challan.scrapWeight.toString()) }
-    var processLost by remember { mutableStateOf(challan.processLost.toString()) }
     var netWtAfter by remember { mutableStateOf(String.format(java.util.Locale.US, "%.2f", initWt)) }
     var remark by remember { mutableStateOf("") }
 
+    val wtBeforeNum = netWtBefore.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val wtAfterNum = netWtAfter.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val bhukkiNum = scrapWt.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val computedLossKg = (wtBeforeNum - wtAfterNum - bhukkiNum).coerceAtLeast(0.0)
+    val lossPct = if (wtBeforeNum > 0.0) (computedLossKg / wtBeforeNum) * 100.0 else 0.0
+    val okNum = okQty.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val rejNum = rejQty.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val yieldPct = if ((okNum + rejNum) > 0.0) (okNum / (okNum + rejNum)) * 100.0 else 100.0
+    val highLossAlert = wtBeforeNum > 0.0 && lossPct > 5.0
+
     ErpFormDialog(
         title = "Receive Jobwork — ${challan.challanNo}",
-        confirmLabel = "Record Inward",
+        confirmLabel = "Record Inward & Queue QC",
         onDismiss = onDismiss,
         confirmEnabled = ((okQty.toDoubleOrNull() ?: 0.0) + (rejQty.toDoubleOrNull() ?: 0.0) + (wpReturn.toDoubleOrNull() ?: 0.0)) > 0.0,
         onConfirm = {
             onConfirm(
-                okQty.toDoubleOrNull() ?: 0.0,
-                rejQty.toDoubleOrNull() ?: 0.0,
+                okNum,
+                rejNum,
                 wpReturn.toDoubleOrNull() ?: 0.0,
                 nextProcess,
-                netWtBefore.toDoubleOrNull() ?: 0.0,
-                scrapWt.toDoubleOrNull() ?: 0.0,
-                processLost.toDoubleOrNull() ?: 0.0,
-                netWtAfter.toDoubleOrNull() ?: 0.0,
+                wtBeforeNum,
+                bhukkiNum,
+                kotlin.math.round(computedLossKg * 1000.0) / 1000.0,
+                wtAfterNum,
                 remark.trim()
             )
         }
     ) {
+        val t = LocalGvplTheme.current
         Text(
             "${challan.vendorName} • ${challan.prcNo} (${challan.processName}) • Pending: ${challan.pendingQty.toInt()}",
             style = MaterialTheme.typography.labelMedium
@@ -533,13 +550,43 @@ fun ReceiveJobworkDialog(
             ErpTextField(wpReturn, { wpReturn = it }, "W.P. Ret", modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpTextField(netWtBefore, { netWtBefore = it }, "Wt Before (Kg)", modifier = Modifier.weight(1f))
-            ErpTextField(scrapWt, { scrapWt = it }, "Scrap Wt", modifier = Modifier.weight(1f))
+            ErpTextField(netWtBefore, { netWtBefore = it }, "Issued Wt Before (Kg)", modifier = Modifier.weight(1f))
+            ErpTextField(netWtAfter, { netWtAfter = it }, "Received Wt After (Kg)", modifier = Modifier.weight(1f))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpTextField(processLost, { processLost = it }, "Process Lost", modifier = Modifier.weight(1f))
-            ErpTextField(netWtAfter, { netWtAfter = it }, "Wt After (Kg)", modifier = Modifier.weight(1f))
+        ErpTextField(scrapWt, { scrapWt = it }, "Recoverable Scrap / Bhukki Returned (Kg) — Auto-posts to Scrap Stock")
+
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (highLossAlert) t.dangerBg else t.headerSurface,
+            border = BorderStroke(1.dp, if (highLossAlert) t.dangerInk else t.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Live Mass-Balance & Forging/Machining Yield",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (highLossAlert) t.dangerInk else t.accentPrimary
+                )
+                Text(
+                    "Kerf / Burning Loss: ${String.format(java.util.Locale.US, "%.2f", computedLossKg)} kg (${String.format(java.util.Locale.US, "%.1f", lossPct)}%) • Vendor Yield: ${String.format(java.util.Locale.US, "%.1f", yieldPct)}%",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (highLossAlert) t.dangerInk else t.textPrimary
+                )
+                if (highLossAlert) {
+                    Text(
+                        "WARNING: Process loss exceeds 5% tolerance! Verify vendor Bhukki scrap return before approving.",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = t.dangerInk
+                    )
+                }
+                Text(
+                    "Strict QC Gate: Received OK qty will automatically open a Vendor Inspection QC ticket.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.textMeta
+                )
+            }
         }
+
         ErpSearchableDropdownField(
             label = "Move PRC To Next Process",
             selectedValue = nextProcess,

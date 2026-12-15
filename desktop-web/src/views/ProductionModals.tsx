@@ -883,7 +883,19 @@ interface ReceiveJobworkModalProps {
 }
 
 export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challan, onClose }) => {
-  const { configMasters, prcOrders, saveRecord, navigateToMasterCreator, notify } = useErp();
+  const {
+    configMasters,
+    prcOrders,
+    items,
+    allStoreTxns,
+    allQcRecords,
+    financialYear,
+    saveRecord,
+    adjustItemStock,
+    syncItemOperationalCounters,
+    navigateToMasterCreator,
+    notify,
+  } = useErp();
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -893,7 +905,6 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
   const [wpReturnQty, setWpReturnQty] = useState('0');
   const [netWeightBefore, setNetWeightBefore] = useState('0');
   const [scrapWeight, setScrapWeight] = useState('0');
-  const [processLost, setProcessLost] = useState('0');
   const [netWeightAfter, setNetWeightAfter] = useState('0');
   const [nextProcess, setNextProcess] = useState('Shot Blasting');
   const [remark, setRemark] = useState('');
@@ -917,7 +928,6 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
     const beforeWt = challan.netWeightBefore || Number((challan.challanQty * (challan.materialWeight || 0)).toFixed(2));
     setNetWeightBefore(String(beforeWt));
     setScrapWeight(String(challan.scrapWeight || 0));
-    setProcessLost(String(challan.processLost || 0));
     setNetWeightAfter(String(beforeWt));
     const idx = GVPL_STAGE_ORDER.findIndex((s) => s.toLowerCase() === challan.processName.toLowerCase());
     const suggestedNext = idx >= 0 && idx < GVPL_STAGE_ORDER.length - 1 ? GVPL_STAGE_ORDER[idx + 1] : 'Final Inspection';
@@ -926,6 +936,16 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
   }, [challan]);
 
   if (!challan) return null;
+
+  const wtBeforeNum = Math.max(0, Number(netWeightBefore) || 0);
+  const wtAfterNum = Math.max(0, Number(netWeightAfter) || 0);
+  const bhukkiNum = Math.max(0, Number(scrapWeight) || 0);
+  const computedProcessLost = Number(Math.max(0, wtBeforeNum - wtAfterNum - bhukkiNum).toFixed(3));
+  const lossPercent = wtBeforeNum > 0 ? (computedProcessLost / wtBeforeNum) * 100 : 0;
+  const addOkPreview = Math.max(0, Number(okQty) || 0);
+  const addRejPreview = Math.max(0, Number(rejQty) || 0);
+  const vendorYieldPct = addOkPreview + addRejPreview > 0 ? (addOkPreview / (addOkPreview + addRejPreview)) * 100 : 100;
+  const highLossAlert = wtBeforeNum > 0 && lossPercent > 5;
 
   const handleReceive = async () => {
     if (saving) return;
@@ -957,10 +977,10 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
           pendingQty,
           nextProcess,
           nextProcessQty: totalOk,
-          netWeightBefore: Number(netWeightBefore) || 0,
-          scrapWeight: Number(scrapWeight) || 0,
-          processLost: Number(processLost) || 0,
-          netWeightAfter: Number(netWeightAfter) || 0,
+          netWeightBefore: wtBeforeNum,
+          scrapWeight: bhukkiNum,
+          processLost: computedProcessLost,
+          netWeightAfter: wtAfterNum,
           status: nextStatus,
           remark: remark.trim() || challan.remark || '',
         },
@@ -1013,7 +1033,115 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
         );
       }
 
-      notify(`Received ${addOk} OK / ${addRej} Rej against ${challan.challanNo}.`, 'success');
+      // Auto-post Recoverable Scrap / Bhukki into Store Scrap Stock when scrapWeight > 0
+      if (bhukkiNum > 0) {
+        const scrapDocNo = `SCR/${financialYear}/${String(allStoreTxns.length + 1).padStart(3, '0')}`;
+        const scrapItemName =
+          items.find(
+            (i) =>
+              i.itemName.toLowerCase().includes('bhukki') ||
+              (i.itemName.toLowerCase().includes('scrap') && (i.category || '').toLowerCase().includes('scrap'))
+          )?.itemName || 'Turning / Cutting Scrap (Bhukki)';
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+          null,
+          {
+            txnType: 'OPENING_STOCK',
+            docNo: scrapDocNo,
+            txnDate: inwardDate,
+            grnType: 'Jobwork',
+            partyName: challan.vendorName,
+            poNo: '',
+            prcNo: challan.prcNo,
+            challanInvNo: challan.challanNo,
+            challanInvDate: inwardDate,
+            itemName: scrapItemName,
+            itemCategory: 'SCRAP',
+            uom: 'KG',
+            location: 'Scrap Yard',
+            rack: 'SCRAP-01',
+            heatBatchNo: challan.batchNo || '',
+            qty: bhukkiNum,
+            returnQty: 0,
+            acceptedQty: bhukkiNum,
+            rejectedQty: 0,
+            stockBefore: 0,
+            price: 0,
+            returnable: false,
+            finalStore: false,
+            issuedTo: '',
+            lineItemsText: JSON.stringify([
+              {
+                id: `scr_${Date.now()}`,
+                itemName: scrapItemName,
+                itemCategory: 'SCRAP',
+                uom: 'KG',
+                qty: bhukkiNum,
+                rack: 'SCRAP-01',
+                location: 'Scrap Yard',
+                heatBatchNo: challan.batchNo || '',
+                remark: `Bhukki returned from ${challan.challanNo}`,
+              },
+            ]),
+            status: 'COMPLETED',
+            remark: `Bhukki / Recoverable Scrap from ${challan.challanNo} (${challan.processName}); Loss: ${computedProcessLost} kg`,
+          },
+          'Store Scrap Auto-Post',
+          scrapDocNo
+        );
+        await adjustItemStock(scrapItemName, bhukkiNum);
+      }
+
+      // Strict Job-Work QC Gate: auto-queue Vendor Inspection QC ticket for received OK batch
+      if (addOk > 0) {
+        const vqcNo = `VQC/${financialYear}/${String(allQcRecords.length + 1).padStart(3, '0')}`;
+        const qcPayload = {
+          reportNo: vqcNo,
+          inspectionDate: inwardDate,
+          prcNo: challan.prcNo,
+          batchNo: challan.batchNo || '',
+          heatNo: '',
+          productName: challan.productName,
+          customerName: challan.vendorName,
+          testCategory: 'VENDOR_INSPECTION' as const,
+          testMethod: challan.processName || 'JOBWORK_QC',
+          standardSpec: 'GVPL Outsource Mass-Balance & Dimensional QC',
+          shellPressureBar: 0,
+          seatPressureBar: 0,
+          pneumaticPressureBar: 0,
+          holdTimeSec: 0,
+          inspectedQty: addOk,
+          acceptedQty: 0,
+          rejectedQty: 0,
+          inspectorName: 'GVPL QC Engineer',
+          result: 'PENDING' as const,
+          remarks: `Auto-queued from Jobwork ${challan.challanNo} (${challan.vendorName}). Wt: ${wtBeforeNum}kg -> ${wtAfterNum}kg, Bhukki: ${bhukkiNum}kg, Loss: ${computedProcessLost}kg`,
+          qcModule: 'VENDOR_INSPECTION',
+          subStatus: 'PENDING',
+          refDocNo: challan.challanNo,
+          partyName: challan.vendorName,
+          processName: challan.processName,
+          machineName: '',
+          operatorName: challan.vendorName,
+          inspectionTime: '',
+          samplingQty: 0,
+          decision: '',
+          detailsJson: '',
+          reportImageThumb: '',
+        };
+        await saveRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, null, qcPayload, 'Jobwork Vendor QC Gate', vqcNo);
+        await syncItemOperationalCounters({
+          qcRecords: [
+            ...allQcRecords,
+            { id: `vqc_${Date.now()}`, memberUids: [], createdBy: '', ...qcPayload },
+          ],
+        });
+      }
+
+      notify(
+        `Received ${addOk} OK / ${addRej} Rej against ${challan.challanNo}.${bhukkiNum > 0 ? ` Auto-posted +${bhukkiNum} kg Bhukki scrap.` : ''} Queued for Vendor QC.`,
+        'success'
+      );
       onClose();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to receive jobwork challan.');
@@ -1038,7 +1166,7 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
           >
             Cancel
           </button>
-          <SaveActionButton saving={saving} label="Record Jobwork Inward" onClick={handleReceive} />
+          <SaveActionButton saving={saving} label="Record Inward & Queue QC" onClick={handleReceive} />
         </>
       }
     >
@@ -1063,11 +1191,37 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
         <Field label="W.P. Return Qty" value={wpReturnQty} onChange={setWpReturnQty} type="number" />
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <Field label="Net Wt Before (Kg)" value={netWeightBefore} onChange={setNetWeightBefore} type="number" />
-        <Field label="Scrap Weight (Kg)" value={scrapWeight} onChange={setScrapWeight} type="number" />
-        <Field label="Process Lost (Kg)" value={processLost} onChange={setProcessLost} type="number" />
-        <Field label="Net Wt After (Kg)" value={netWeightAfter} onChange={setNetWeightAfter} type="number" />
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Field label="Issued Wt Before (Kg)" value={netWeightBefore} onChange={setNetWeightBefore} type="number" />
+        <Field label="Received Wt After (Kg)" value={netWeightAfter} onChange={setNetWeightAfter} type="number" />
+        <Field label="Recoverable Scrap / Bhukki (Kg)" value={scrapWeight} onChange={setScrapWeight} type="number" />
+      </div>
+
+      <div
+        className={`rounded-lg border p-3 text-xs space-y-1 ${
+          highLossAlert
+            ? 'border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+            : 'border-[var(--gvpl-border)] bg-[var(--gvpl-header)] text-[var(--gvpl-text)]'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+          <span>Live Mass-Balance &amp; Vendor Yield</span>
+          <span className="font-mono">
+            Kerf / Burning Loss: {computedProcessLost.toFixed(2)} kg ({lossPercent.toFixed(1)}%) • Yield:{' '}
+            {vendorYieldPct.toFixed(1)}%
+          </span>
+        </div>
+        {highLossAlert && (
+          <div className="font-bold">
+            WARNING: Process weight loss exceeds 5% tolerance! Verify vendor Bhukki scrap return before confirming.
+          </div>
+        )}
+        <div className="text-[11px] opacity-80">
+          {bhukkiNum > 0
+            ? `Auto-posting +${bhukkiNum} kg Bhukki scrap to Scrap Yard Stock. `
+            : ''}
+          Strict QC Gate: Received OK quantity will automatically open a Vendor Inspection QC ticket.
+        </div>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

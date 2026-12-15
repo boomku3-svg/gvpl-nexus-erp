@@ -48,7 +48,7 @@ object BomSerializer {
         if (raw.isBlank()) return emptyList()
         return raw.lines()
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && !it.startsWith(GvplValveEngineeringCatalog.ENG_META_PREFIX) }
             .mapNotNull { line ->
                 val parts = line.split("::").map { it.trim() }
                 if (parts.size >= 2) {
@@ -265,13 +265,28 @@ object GvplItemCatalog {
         "itm_cat_mch" to cfg("ITEM_CATEGORY", "MCH", "Machineries", parentGroup = "NA", effectIn = "No"),
         "itm_cat_gau" to cfg("ITEM_CATEGORY", "GAU", "Gauges & Instruments", parentGroup = "NA", effectIn = "No"),
         "itm_cat_pkg" to cfg("ITEM_CATEGORY", "PKG", "Packing Material", parentGroup = "NA", effectIn = "No"),
-        // 17 Valve Sub-Categories
+        // Industrial Valve & Engineering Sub-Categories (Complete GVPL Catalog)
         "itm_cat_gv" to cfg("ITEM_CATEGORY", "GV", "GATE VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_kngv" to cfg("ITEM_CATEGORY", "KNGV", "KNIFE GATE VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
         "itm_cat_glv" to cfg("ITEM_CATEGORY", "GLV", "GLOBE VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_yglv" to cfg("ITEM_CATEGORY", "YGLV", "Y-GLOBE VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_ndlv" to cfg("ITEM_CATEGORY", "NDLV", "NEEDLE VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
         "itm_cat_bv" to cfg("ITEM_CATEGORY", "BV", "BALL VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
         "itm_cat_lcv" to cfg("ITEM_CATEGORY", "LCV", "LIFT CHECK VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_swcv" to cfg("ITEM_CATEGORY", "SWCV", "SWING CHECK VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_wfcv" to cfg("ITEM_CATEGORY", "WFCV", "WAFER CHECK VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_btfy" to cfg("ITEM_CATEGORY", "BTFY", "BUTTERFLY VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_sttp" to cfg("ITEM_CATEGORY", "STTP", "STEAM TRAP", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_ystr" to cfg("ITEM_CATEGORY", "YSTR", "Y-STRAINER", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_bsst" to cfg("ITEM_CATEGORY", "BSST", "BASKET STRAINER", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_sprv" to cfg("ITEM_CATEGORY", "SPRV", "SAFETY RELIEF VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_dphm" to cfg("ITEM_CATEGORY", "DPHM", "DIAPHRAGM VALVE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_igls" to cfg("ITEM_CATEGORY", "IGLS", "SIGHT GLASS", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
+        "itm_cat_tspr" to cfg("ITEM_CATEGORY", "TSPR", "TEST & SPARE", parentGroup = "Finish Goods", flagA = true, effectIn = "Yes"),
         "itm_cat_rb" to cfg("ITEM_CATEGORY", "RB", "ROUND BAR", parentGroup = "Raw Material", effectIn = "Yes"),
         "itm_cat_sb" to cfg("ITEM_CATEGORY", "SB", "SQUARE BAR", parentGroup = "Raw Material", effectIn = "Yes"),
+        "itm_cat_frg" to cfg("ITEM_CATEGORY", "FRG", "RAW FORGING / CASTING", parentGroup = "Raw Material", effectIn = "Yes"),
+        "itm_cat_bhk" to cfg("ITEM_CATEGORY", "BHK", "SCRAP / BHUKKI BY-PRODUCT", parentGroup = "Raw Material", effectIn = "No"),
         "itm_cat_bdy" to cfg("ITEM_CATEGORY", "BDY", "BODY", parentGroup = "Semi Finish", effectIn = "Yes"),
         "itm_cat_bnt" to cfg("ITEM_CATEGORY", "BNT", "BONNET", parentGroup = "Semi Finish", effectIn = "Yes"),
         "itm_cat_plg" to cfg("ITEM_CATEGORY", "PLG", "PLUG", parentGroup = "Semi Finish", effectIn = "Yes"),
@@ -282,11 +297,12 @@ object GvplItemCatalog {
         "itm_cat_ebt" to cfg("ITEM_CATEGORY", "EBT", "EYE BOLT", parentGroup = "Consumable", effectIn = "No"),
         "itm_cat_gbs" to cfg("ITEM_CATEGORY", "GBS", "GLAND BUSH", parentGroup = "Consumable", effectIn = "No"),
         "itm_cat_gfl" to cfg("ITEM_CATEGORY", "GFL", "GLAND FLANGED", parentGroup = "Consumable", effectIn = "No"),
+        "itm_cat_bto" to cfg("ITEM_CATEGORY", "BTO", "BOUGHT-OUT FASTENERS & SEALS", parentGroup = "Consumable", effectIn = "No"),
         "itm_cat_box" to cfg("ITEM_CATEGORY", "BOX", "Box", parentGroup = "Packing Material", effectIn = "No"),
-        // 3 Scrap Groups
+        // Scrap Groups (including Bhukki / Turning Chips)
         "itm_scr_01" to cfg("SCRAP_GROUP", "SCR-01", "Scrap & Waste", symbol = "NOS"),
-        "itm_scr_02" to cfg("SCRAP_GROUP", "SCR-02", "SS Turning Scrap", symbol = "KGS"),
-        "itm_scr_03" to cfg("SCRAP_GROUP", "SCR-03", "CS / MS Forging Scrap", symbol = "KGS"),
+        "itm_scr_02" to cfg("SCRAP_GROUP", "SCR-02", "SS Turning / Cutting Bhukki Scrap", symbol = "KGS"),
+        "itm_scr_03" to cfg("SCRAP_GROUP", "SCR-03", "CS / MS Forging & Bar Cutting Scrap", symbol = "KGS"),
         // 17 ASTM Material Grades
         "itm_grd_a105" to cfg("MATERIAL_GRADE", "A105", "ASTM A 105", parentGroup = "Scrap & Waste"),
         "itm_grd_f304l" to cfg("MATERIAL_GRADE", "F304L", "ASTM A 182 Gr. F-304/L", parentGroup = "Scrap & Waste", colorCode = "GREEN"),
