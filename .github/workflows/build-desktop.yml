@@ -282,7 +282,7 @@ jobs:
     name: Build macOS (.dmg)
     needs: build-web
     runs-on: macos-latest
-    continue-on-error: true
+    if: github.event_name == 'workflow_dispatch'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -365,7 +365,7 @@ jobs:
 
   publish-desktop-release:
     name: Publish Desktop & Web Installers to GitHub Releases
-    needs: [build-web, build-windows, build-linux, build-macos]
+    needs: [build-web, build-windows, build-linux]
     if: always() && (needs.build-web.result == 'success')
     runs-on: ubuntu-latest
     steps:
