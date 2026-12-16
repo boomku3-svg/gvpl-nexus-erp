@@ -10,6 +10,7 @@ import {
   Edit2,
   Factory,
   FileText,
+  Flame,
   Mail,
   MessageCircle,
   Plus,
@@ -23,8 +24,10 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { KpiCard, StatusBadge } from '../components/UiPrimitives';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import { openEmailShare, openWhatsAppShare } from '../lib/enterpriseEngines';
+import { matchDispatchIbrStatus, safeLower } from '../lib/cloudSanitizer';
 import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import {
   SalesDocumentModal,
@@ -41,6 +44,7 @@ import {
   todayIsoDate,
   type OrderMonitorLine,
 } from '../lib/salesHelpers';
+import { matchIbrForOrderLine, parseIbrOrderSpec } from '../lib/ibrEngine';
 import { evaluateSalesOrderCompletionUpdates } from '../lib/itemCountersSync';
 import { nextPrcNumber } from '../data/productionCatalog';
 import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
@@ -99,6 +103,10 @@ export const SalesSuiteView: React.FC = () => {
     canDeleteModule,
     pendingSalesPrefill,
     setPendingSalesPrefill,
+    ibrMtcs,
+    ibrLogs,
+    navigateToIbr,
+    setDestination,
     notify,
   } = useErp();
 
@@ -171,9 +179,9 @@ export const SalesSuiteView: React.FC = () => {
         (e) =>
           (statusFilter === 'ALL' || e.status === statusFilter) &&
           (!qLower ||
-            e.docNo.toLowerCase().includes(qLower) ||
-            e.customerName.toLowerCase().includes(qLower) ||
-            e.itemsJson.toLowerCase().includes(qLower))
+            safeLower(e.docNo).includes(qLower) ||
+            safeLower(e.customerName).includes(qLower) ||
+            safeLower(e.itemsJson).includes(qLower))
       ),
     [enquiries, statusFilter, qLower]
   );
@@ -184,10 +192,10 @@ export const SalesSuiteView: React.FC = () => {
         (q) =>
           (statusFilter === 'ALL' || q.status === statusFilter) &&
           (!qLower ||
-            q.docNo.toLowerCase().includes(qLower) ||
-            q.customerName.toLowerCase().includes(qLower) ||
-            q.sourceDocNo.toLowerCase().includes(qLower) ||
-            q.itemsJson.toLowerCase().includes(qLower))
+            safeLower(q.docNo).includes(qLower) ||
+            safeLower(q.customerName).includes(qLower) ||
+            safeLower(q.sourceDocNo).includes(qLower) ||
+            safeLower(q.itemsJson).includes(qLower))
       ),
     [quotations, statusFilter, qLower]
   );
@@ -198,10 +206,10 @@ export const SalesSuiteView: React.FC = () => {
         (o) =>
           (statusFilter === 'ALL' || o.status === statusFilter) &&
           (!qLower ||
-            o.docNo.toLowerCase().includes(qLower) ||
-            o.customerName.toLowerCase().includes(qLower) ||
-            o.refNo.toLowerCase().includes(qLower) ||
-            o.itemsJson.toLowerCase().includes(qLower))
+            safeLower(o.docNo).includes(qLower) ||
+            safeLower(o.customerName).includes(qLower) ||
+            safeLower(o.refNo).includes(qLower) ||
+            safeLower(o.itemsJson).includes(qLower))
       ),
     [orders, statusFilter, qLower]
   );
@@ -212,10 +220,10 @@ export const SalesSuiteView: React.FC = () => {
         (p) =>
           (statusFilter === 'ALL' || p.status === statusFilter) &&
           (!qLower ||
-            p.dispatchNo.toLowerCase().includes(qLower) ||
-            (p.productName || '').toLowerCase().includes(qLower) ||
-            p.customerName.toLowerCase().includes(qLower) ||
-            p.soNo.toLowerCase().includes(qLower))
+            safeLower(p.dispatchNo).includes(qLower) ||
+            safeLower(p.productName).includes(qLower) ||
+            safeLower(p.customerName).includes(qLower) ||
+            safeLower(p.soNo).includes(qLower))
       ),
     [packings, statusFilter, qLower]
   );
@@ -226,11 +234,11 @@ export const SalesSuiteView: React.FC = () => {
         (c) =>
           (statusFilter === 'ALL' || c.status === statusFilter) &&
           (!qLower ||
-            c.dispatchNo.toLowerCase().includes(qLower) ||
-            c.customerName.toLowerCase().includes(qLower) ||
-            c.soNo.toLowerCase().includes(qLower) ||
-            (c.poNo || '').toLowerCase().includes(qLower) ||
-            c.transportName.toLowerCase().includes(qLower))
+            safeLower(c.dispatchNo).includes(qLower) ||
+            safeLower(c.customerName).includes(qLower) ||
+            safeLower(c.soNo).includes(qLower) ||
+            safeLower(c.poNo).includes(qLower) ||
+            safeLower(c.transportName).includes(qLower))
       ),
     [challans, statusFilter, qLower]
   );
@@ -241,10 +249,10 @@ export const SalesSuiteView: React.FC = () => {
         if (overdueOnly && !(m.dueDays !== null && m.dueDays < 0 && m.pendingQty > 0)) return false;
         if (!qLower) return true;
         return (
-          m.order.docNo.toLowerCase().includes(qLower) ||
-          m.order.customerName.toLowerCase().includes(qLower) ||
-          m.order.refNo.toLowerCase().includes(qLower) ||
-          m.line.itemName.toLowerCase().includes(qLower)
+          safeLower(m.order.docNo).includes(qLower) ||
+          safeLower(m.order.customerName).includes(qLower) ||
+          safeLower(m.order.refNo).includes(qLower) ||
+          safeLower(m.line.itemName).includes(qLower)
         );
       }),
     [monitorLines, overdueOnly, qLower]
@@ -335,7 +343,7 @@ export const SalesSuiteView: React.FC = () => {
   const handlePlanPrcFromMonitor = async (m: OrderMonitorLine) => {
     const qtyToBuild = Math.max(1, m.pendingQty - m.stockQty - m.wipQty);
     const prcNo = nextPrcNumber(allPrcOrders, financialYear);
-    const matchedItem = items.find((i) => i.itemName.toLowerCase() === m.line.itemName.toLowerCase());
+    const matchedItem = items.find((i) => safeLower(i.itemName) === safeLower(m.line.itemName));
     await saveRecord(
       FIRESTORE_COLLECTIONS.PRCS,
       null,
@@ -348,7 +356,7 @@ export const SalesSuiteView: React.FC = () => {
         soDate: m.order.docDate || todayIsoDate(),
         custPoNo: m.order.refNo || '',
         productName: m.line.itemName,
-        valveCategory: matchedItem?.category?.toLowerCase().includes('cast') ? 'CAST' : 'FORGED',
+        valveCategory: safeLower(matchedItem?.category).includes('cast') ? 'CAST' : 'FORGED',
         prcType: 'REGULAR',
         mfgRoute: 'REGULAR',
         revisionNo: 'R0',
@@ -374,7 +382,7 @@ export const SalesSuiteView: React.FC = () => {
   const handleRaisePurchaseIndent = async (m: OrderMonitorLine) => {
     const shortQty = Math.max(1, m.pendingQty - m.stockQty - m.wipQty);
     const docNo = nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear);
-    const matchedItem = items.find((i) => i.itemName.toLowerCase() === m.line.itemName.toLowerCase());
+    const matchedItem = items.find((i) => safeLower(i.itemName) === safeLower(m.line.itemName));
     const gst = m.line.gstPercent || matchedItem?.gstPercent || 18;
     const rate = matchedItem?.price || 0;
     const subTotal = shortQty * rate;
@@ -786,7 +794,11 @@ export const SalesSuiteView: React.FC = () => {
           {activeTab === 'MONITOR' && (
             <button
               type="button"
-              onClick={() => openOfficialOrderMonitoringPrint(filteredMonitor, fyShort, companyInfo)}
+              onClick={() => {
+                if (!openOfficialOrderMonitoringPrint(filteredMonitor, fyShort, companyInfo)) {
+                  notify('Print popup was blocked by browser. Allow popups to print PDF.', 'error');
+                }
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:bg-[var(--gvpl-header)]"
             >
               <Printer className="w-3.5 h-3.5" /> Print Register
@@ -817,6 +829,14 @@ export const SalesSuiteView: React.FC = () => {
         </div>
       </div>
 
+      <ErrorBoundary
+        compact
+        resetKey={activeTab}
+        moduleName={`Sales: ${activeTab}`}
+        onResetSubTab={() => switchTab('ORDER')}
+        resetSubTabLabel="Switch to Sales Orders"
+        onResetToDashboard={() => setDestination('DASHBOARD')}
+      >
       {/* TAB 1: SALES ENQUIRY */}
       {activeTab === 'ENQUIRY' && (
         <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-x-auto">
@@ -927,7 +947,7 @@ export const SalesSuiteView: React.FC = () => {
               ) : (
                 filteredQuotations.map((q) => {
                   const lines = parseSalesLines(q.itemsJson);
-                  const customer = parties.find((p) => p.companyName.toLowerCase() === q.customerName.toLowerCase()) || null;
+                  const customer = parties.find((p) => safeLower(p.companyName) === safeLower(q.customerName)) || null;
                   return (
                     <tr key={q.id} className="hover:bg-[var(--gvpl-header)]/50">
                       <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{q.docNo}</td>
@@ -978,7 +998,11 @@ export const SalesSuiteView: React.FC = () => {
                           )}
                           <button
                             type="button"
-                            onClick={() => openOfficialSalesQuotationPrint(q, companyInfo, customer)}
+                            onClick={() => {
+                              if (!openOfficialSalesQuotationPrint(q, companyInfo, customer)) {
+                                notify('Print popup was blocked by browser. Allow popups to print PDF.', 'error');
+                              }
+                            }}
                             className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
                             title="Print Official GVPL Quotation PDF"
                           >
@@ -1069,7 +1093,7 @@ export const SalesSuiteView: React.FC = () => {
               ) : (
                 filteredOrders.map((o) => {
                   const lines = parseSalesLines(o.itemsJson);
-                  const customer = parties.find((p) => p.companyName.toLowerCase() === o.customerName.toLowerCase()) || null;
+                  const customer = parties.find((p) => safeLower(p.companyName) === safeLower(o.customerName)) || null;
                   return (
                     <tr key={o.id} className="hover:bg-[var(--gvpl-header)]/50">
                       <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{o.docNo}</td>
@@ -1081,7 +1105,32 @@ export const SalesSuiteView: React.FC = () => {
                         </div>
                       </td>
                       <td className="px-3 py-2.5">
-                        {lines[0]?.itemName || '-'} {lines.length > 1 ? `(+${lines.length - 1})` : ''}
+                        <div>{lines[0]?.itemName || '-'} {lines.length > 1 ? `(+${lines.length - 1})` : ''}</div>
+                        {(() => {
+                          const ibrLine = lines.find((ln) => {
+                            const sp = parseIbrOrderSpec(ln.itemName || '');
+                            return sp.nominalSizeMm > 0 && (sp.materialKey.length > 0 || (ln.itemName || '').toUpperCase().includes('IBR'));
+                          });
+                          if (!ibrLine) return null;
+                          const match = matchIbrForOrderLine(ibrLine.itemName, o.customerName, Number(ibrLine.qty || 0), ibrMtcs);
+                          const toneCls =
+                            match.statusTone === 'SUCCESS'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                              : match.statusTone === 'WARNING'
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                              : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
+                          return (
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${toneCls}`}>
+                                <Flame className="w-2.5 h-2.5" />
+                                Forging {match.spec.calculatedForgingMm}mm • Avail: {match.totalAvailable} ({match.primaryMtcNo})
+                              </span>
+                              <span className="text-[10px] text-[var(--gvpl-text-meta)]">
+                                {match.primaryOwnerLabel} • {match.primaryCustodyLabel}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-3 py-2.5 text-center font-mono">{o.deliveryDate || '-'}</td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold">
@@ -1090,6 +1139,25 @@ export const SalesSuiteView: React.FC = () => {
                       <td className="px-3 py-2.5 text-center"><StatusBadge label={o.status} /></td>
                       <td className="px-3 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigateToIbr({
+                                targetTab: 'ORDERS',
+                                clientName: o.customerName,
+                                orderNo: o.docNo,
+                                poNo: o.refNo || '',
+                                poDate: o.refDate || o.docDate,
+                                description: lines[0]?.itemName || '',
+                                qty: Number(lines[0]?.qty || 0),
+                                sourceModule: 'SALES_ORDER',
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                            title="Check IBR Forging Stock & Allocate MTC"
+                          >
+                            <Flame className="w-3 h-3" /> IBR
+                          </button>
                           {canModify && o.status === 'PENDING' && (
                             <button
                               type="button"
@@ -1112,7 +1180,11 @@ export const SalesSuiteView: React.FC = () => {
                           )}
                           <button
                             type="button"
-                            onClick={() => openOfficialSalesOrderPrint(o, companyInfo, customer)}
+                            onClick={() => {
+                              if (!openOfficialSalesOrderPrint(o, companyInfo, customer)) {
+                                notify('Print popup was blocked by browser. Allow popups to print PDF.', 'error');
+                              }
+                            }}
                             className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
                             title="Print Official GVPL Sales Order PDF"
                           >
@@ -1290,7 +1362,8 @@ export const SalesSuiteView: React.FC = () => {
                 </tr>
               ) : (
                 filteredChallans.map((c) => {
-                  const customer = parties.find((p) => p.companyName.toLowerCase() === c.customerName.toLowerCase()) || null;
+                  const customer = parties.find((p) => safeLower(p.companyName) === safeLower(c.customerName)) || null;
+                  const { linkedLog, custodyMtc } = matchDispatchIbrStatus(c, ibrLogs, ibrMtcs);
                   return (
                     <tr key={c.id} className="hover:bg-[var(--gvpl-header)]/50">
                       <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{c.dispatchNo}</td>
@@ -1305,12 +1378,46 @@ export const SalesSuiteView: React.FC = () => {
                         {c.vehicleNo && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{c.vehicleNo}</div>}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold">{Number(c.totalQty || 0).toFixed(2)}</td>
-                      <td className="px-3 py-2.5 text-center"><StatusBadge label={c.status} /></td>
+                      <td className="px-3 py-2.5 text-center">
+                        <StatusBadge label={c.status} />
+                        {linkedLog && (
+                          <div className="mt-1 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                            IBR: {linkedLog.status || 'MTC LINKED'}
+                          </div>
+                        )}
+                        {custodyMtc && (
+                          <div className="mt-0.5 text-[10px] font-mono text-sky-700 dark:text-sky-300">
+                            Custody: {custodyMtc.no}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => openOfficialDeliveryChallanPrint(c, companyInfo, customer)}
+                            onClick={() =>
+                              navigateToIbr({
+                                targetTab: 'DISPATCH',
+                                clientName: c.customerName,
+                                orderNo: c.soNo || '',
+                                invoiceNo: c.invoiceNo || c.dispatchNo,
+                                poNo: c.poNo || '',
+                                poDate: c.poDate || c.dispatchDate,
+                                sourceModule: 'DELIVERY_CHALLAN',
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                            title="Dispatch Physical IBR MTC Custody with Challan"
+                          >
+                            <Flame className="w-3 h-3" /> MTC Dispatch
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!openOfficialDeliveryChallanPrint(c, companyInfo, customer)) {
+                                notify('Print popup was blocked by browser. Allow popups to print Delivery Challan PDF.', 'error');
+                              }
+                            }}
                             className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
                             title="Print Official Delivery Challan PDF"
                           >
@@ -1431,7 +1538,21 @@ export const SalesSuiteView: React.FC = () => {
                         <div className="font-semibold">{m.order.customerName}</div>
                         <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{m.order.refNo || '-'}</div>
                       </td>
-                      <td className="px-2.5 py-2.5 font-medium">{m.line.itemName}</td>
+                      <td className="px-2.5 py-2.5 font-medium">
+                        <div>{m.line.itemName}</div>
+                        {(() => {
+                          const sp = parseIbrOrderSpec(m.line.itemName || '');
+                          if (sp.nominalSizeMm <= 0 || (!sp.materialKey && !(m.line.itemName || '').toUpperCase().includes('IBR'))) {
+                            return null;
+                          }
+                          const match = matchIbrForOrderLine(m.line.itemName, m.order.customerName, m.pendingQty, ibrMtcs);
+                          return (
+                            <div className="text-[10px] font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
+                              IBR {sp.calculatedForgingMm}mm • {match.totalAvailable} Avail • {match.primaryOwnerLabel} • {match.primaryCustodyLabel}
+                            </div>
+                          );
+                        })()}
+                      </td>
                       <td className="px-2.5 py-2.5 text-right font-mono">{m.stockQty.toFixed(1)}</td>
                       <td className="px-2.5 py-2.5 text-right font-mono font-bold">{m.orderQty.toFixed(1)}</td>
                       <td className="px-2.5 py-2.5 text-right font-mono text-blue-600">{m.wipQty.toFixed(1)}</td>
@@ -1453,6 +1574,25 @@ export const SalesSuiteView: React.FC = () => {
                       <td className="px-2.5 py-2.5 text-right">
                         {m.pendingQty > 0 && canWrite && (
                           <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigateToIbr({
+                                  targetTab: 'ORDERS',
+                                  clientName: m.order.customerName,
+                                  orderNo: m.order.docNo,
+                                  poNo: m.order.refNo || '',
+                                  poDate: m.order.refDate || m.order.docDate,
+                                  description: m.line.itemName,
+                                  qty: m.pendingQty,
+                                  sourceModule: 'ORDER_MONITORING',
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                              title="Open in Quality -> IBR Stock & Auto-Match"
+                            >
+                              <Flame className="w-3 h-3" /> IBR
+                            </button>
                             <button
                               type="button"
                               onClick={() => handlePlanPrcFromMonitor(m)}
@@ -1542,6 +1682,7 @@ export const SalesSuiteView: React.FC = () => {
         defaultSize="100x50"
         onClose={() => setThermalLabels([])}
       />
+      </ErrorBoundary>
     </div>
   );
 };

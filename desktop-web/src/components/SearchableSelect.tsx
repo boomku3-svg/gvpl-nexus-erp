@@ -45,15 +45,19 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const deferredQuery = useDeferredValue(query);
-  const normalizedValue = (value || '').trim().toLowerCase();
+  const normalizedValue = String(value ?? '').trim().toLowerCase();
 
   const indexedOptions = useMemo(
     () =>
-      options.map((opt) => ({
-        opt,
-        valueLower: opt.value.toLowerCase(),
-        hay: `${opt.label} ${opt.value} ${opt.sublabel || ''} ${opt.badge || ''} ${opt.keywords || ''}`.toLowerCase(),
-      })),
+      (Array.isArray(options) ? options : []).map((opt) => {
+        const val = String(opt?.value ?? '');
+        const lbl = String(opt?.label ?? val);
+        return {
+          opt: { ...opt, value: val, label: lbl },
+          valueLower: val.trim().toLowerCase(),
+          hay: `${lbl} ${val} ${String(opt?.sublabel ?? '')} ${String(opt?.badge ?? '')} ${String(opt?.keywords ?? '')}`.toLowerCase(),
+        };
+      }),
     [options]
   );
 

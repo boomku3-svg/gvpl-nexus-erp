@@ -14,7 +14,10 @@ data class WorkspaceIntegritySnapshot(
     val dispatchRecords: List<DispatchRecord> = emptyList(),
     val shiftAttendance: List<ShiftAttendanceRecord> = emptyList(),
     val machineDowntime: List<MachineDowntimeRecord> = emptyList(),
-    val salesDocs: List<SalesDocRecord> = emptyList()
+    val salesDocs: List<SalesDocRecord> = emptyList(),
+    val ibrMtcs: List<IbrMtcRecord> = emptyList(),
+    val ibrLogs: List<IbrLogRecord> = emptyList(),
+    val ibrMoves: List<IbrMoveRecord> = emptyList()
 )
 
 object ReferentialIntegrity {
@@ -412,6 +415,18 @@ object ReferentialIntegrity {
                     }
                     return "Store Location: ${st.location} (${st.rack})" to links
                 }
+            }
+
+            "ibr_mtcs" -> {
+                val mtc = snapshot.ibrMtcs.firstOrNull { it.id == recordId }
+                    ?: return "IBR MTC" to emptyList()
+                snapshot.ibrLogs.filter { it.mtcId == mtc.id }.forEach { log ->
+                    push(LinkedRecordRef("IBR Consumption Log", "ibr_logs", log.id, log.mtcNo, "Consumed ${IbrEngine.fmtQty(log.qty)} sets for ${log.clientName} (${log.status})", ErpDestination.QUALITY_NDT, "IBR"))
+                }
+                snapshot.ibrMoves.filter { it.mtcId == mtc.id && !it.returned }.forEach { mv ->
+                    push(LinkedRecordRef("IBR Physical Custody", "ibr_moves", mv.id, mv.recNo.ifBlank { mv.mtcNo }, "Original MTC held by ${mv.clientName} since ${mv.dispatchDate}", ErpDestination.QUALITY_NDT, "IBR"))
+                }
+                return "IBR MTC: ${mtc.no}" to links
             }
         }
         return "Record" to links

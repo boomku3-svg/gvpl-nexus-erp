@@ -584,6 +584,7 @@ private fun AdaptiveErpShell(
     val session by viewModel.session.collectAsStateWithLifecycle()
     val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val streamError by viewModel.streamError.collectAsStateWithLifecycle()
+    val sanitizedDocWarningCount by viewModel.sanitizedDocWarningCount.collectAsStateWithLifecycle()
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
     val availableFinancialYears by viewModel.availableFinancialYears.collectAsStateWithLifecycle()
@@ -645,6 +646,7 @@ private fun AdaptiveErpShell(
     var showAiAssistant by remember { mutableStateOf(false) }
     var showScreenCopilot by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
+    var dataHealthDismissed by remember { mutableStateOf(false) }
     var qrLookupQuery by remember { mutableStateOf("") }
     var showFyDropdown by remember { mutableStateOf(false) }
     var desktopSidebarExpanded by remember(appSettings.pcSidebarDefaultOpen) {
@@ -1089,6 +1091,40 @@ private fun AdaptiveErpShell(
                                     color = t.warningInk,
                                     modifier = Modifier.weight(1f)
                                 )
+                            }
+                        }
+                    }
+
+                    if (sanitizedDocWarningCount > 0 && !dataHealthDismissed) {
+                        Surface(
+                            color = t.warningBg,
+                            border = BorderStroke(1.dp, t.warningInk.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Data Health Shield: Auto-sanitized $sanitizedDocWarningCount legacy cloud record(s) safely.",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = t.warningInk,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { dataHealthDismissed = true },
+                                    modifier = Modifier.testTag("dismiss_data_health_btn")
+                                ) {
+                                    Icon(
+                                        GvplIcons.CloseX,
+                                        contentDescription = "Dismiss data health notice",
+                                        tint = t.warningInk,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }

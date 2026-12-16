@@ -18,6 +18,8 @@ import {
   type SalesDocRecord,
   type ShiftAttendanceRecord,
   type StoreTxnRecord,
+  type IbrLogRecord,
+  type IbrMoveRecord,
 } from '../types/erp';
 
 export interface WorkspaceIntegritySnapshot {
@@ -35,6 +37,8 @@ export interface WorkspaceIntegritySnapshot {
   dispatchRecords: DispatchRecord[];
   shiftAttendance: ShiftAttendanceRecord[];
   machineDowntime: MachineDowntimeRecord[];
+  ibrLogs?: IbrLogRecord[];
+  ibrMoves?: IbrMoveRecord[];
 }
 
 function norm(v?: string | null): string {
@@ -830,6 +834,36 @@ export function findLinkedRecordsForMaster(
       });
       return { targetLabel: `Store Location: ${st.location} (${st.rack})`, links };
     }
+  }
+
+  if (collectionName === FIRESTORE_COLLECTIONS.IBR_MTCS) {
+    (snapshot.ibrLogs || []).forEach((log) => {
+      if (log.mtcId === recordId) {
+        push({
+          module: 'Quality → IBR Logs',
+          collectionName: FIRESTORE_COLLECTIONS.IBR_LOGS,
+          recordId: log.id,
+          docRef: log.orderNo || log.clientName,
+          summary: `Consumption log of ${log.qty} sets for ${log.clientName} (${log.status})`,
+          targetDestination: 'QUALITY_NDT',
+          targetSubSection: 'IBR',
+        });
+      }
+    });
+    (snapshot.ibrMoves || []).forEach((mv) => {
+      if (mv.mtcId === recordId && !mv.returned) {
+        push({
+          module: 'Quality → IBR Logistics',
+          collectionName: FIRESTORE_COLLECTIONS.IBR_MOVES,
+          recordId: mv.id,
+          docRef: mv.recNo || mv.invoiceNo || mv.clientName,
+          summary: `Physical MTC currently dispatched to ${mv.clientName}`,
+          targetDestination: 'QUALITY_NDT',
+          targetSubSection: 'IBR',
+        });
+      }
+    });
+    return { targetLabel: 'IBR MTC Certificate', links };
   }
 
   return { targetLabel: 'Record', links };

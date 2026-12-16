@@ -159,6 +159,8 @@ const ErpWorkspaceShell: React.FC = () => {
     notify,
     syncStatus,
     syncErrors,
+    sanitizedRecordCount,
+    sanitizedCollections,
     lastSyncedAt,
     resyncAll,
     unreadChatCount,
@@ -175,6 +177,7 @@ const ErpWorkspaceShell: React.FC = () => {
   const [productionMenuExpanded, setProductionMenuExpanded] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [dataHealthDismissed, setDataHealthDismissed] = useState(false);
   const [qrLookupOpen, setQrLookupOpen] = useState(false);
 
   // Auto-update state
@@ -804,6 +807,30 @@ const ErpWorkspaceShell: React.FC = () => {
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 text-white text-[11px] font-semibold shrink-0"
             >
               <RefreshCw className="w-3 h-3" /> Force Re-Sync
+            </button>
+          </div>
+        )}
+
+        {sanitizedRecordCount > 0 && !dataHealthDismissed && (
+          <div className="px-4 py-1.5 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0" />
+              <span className="truncate">
+                Data Health Shield: Auto-sanitized <strong>{sanitizedRecordCount}</strong> legacy cloud record(s) (
+                {Object.entries(sanitizedCollections)
+                  .slice(0, 3)
+                  .map(([k, v]) => `${k}: ${v}`)
+                  .join(', ')}
+                ) to prevent screen crashes.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDataHealthDismissed(true)}
+              aria-label="Dismiss data health notice"
+              className="p-1 rounded hover:bg-amber-200/50 dark:hover:bg-amber-900/60"
+            >
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
         )}

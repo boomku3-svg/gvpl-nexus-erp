@@ -4,6 +4,7 @@ import {
   ClipboardCheck,
   Edit2,
   FileText,
+  Flame,
   Gauge,
   Plus,
   Printer,
@@ -12,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { DataGrid, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { nextFyScopedDocNo } from '../lib/financialYear';
@@ -49,6 +51,7 @@ import {
 import { ValveSerialMtcTab } from '../components/ValveSerialMtcTab';
 import { Capa8DTab } from './Capa8DTab';
 import { QualityCompliancePhase4Tab } from './QualityPhase4Tabs';
+import { IbrSuiteTab } from './IbrSuiteTab';
 
 interface QualitySuiteViewProps {
   hydroNdtTab: React.ReactNode;
@@ -61,6 +64,10 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     valveSerials,
     capaRecords,
     qaComplianceRecords,
+    ibrMtcs,
+    qualitySubSection: section,
+    setQualitySubSection: setSection,
+    navigateToIbr,
     storeTxns,
     prcOrders,
     allPrcOrders,
@@ -83,8 +90,6 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     syncItemOperationalCounters,
     notify,
   } = useErp();
-
-  const [section, setSection] = useState<QualitySectionKey>('INWARD_QC');
 
   // Sub-tabs matching walkthrough video
   const [inwardTab, setInwardTab] = useState<'PENDING' | 'DONE' | 'TP_QC'>('PENDING');
@@ -700,6 +705,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     { key: 'CALIBRATION', label: 'NABL Calibration', badge: qaComplianceRecords.filter((r) => r.recordType === 'CALIBRATION').length },
     { key: 'TPI_INSPECTION', label: 'TPI Witness & QAP', badge: qaComplianceRecords.filter((r) => r.recordType === 'TPI_INSPECTION').length },
     { key: 'DOC_VAULT', label: 'Controlled Doc Vault', badge: qaComplianceRecords.filter((r) => r.recordType === 'DOC_VAULT').length },
+    { key: 'IBR', label: 'IBR Forging & MTC', badge: ibrMtcs.filter((m) => m.qty - m.used > 0).length },
   ];
 
   // Shared print/delete actions for QcRecord grids
@@ -840,8 +846,15 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         })}
       </div>
 
-      {/* 1. INWARD QC */}
-      {section === 'INWARD_QC' && (
+      <ErrorBoundary
+        compact
+        resetKey={section}
+        moduleName={`Quality & NDT (${section})`}
+        onResetSubTab={section !== 'INWARD_QC' ? () => setSection('INWARD_QC') : undefined}
+        resetSubTabLabel="Switch to Inward QC"
+      >
+        {/* 1. INWARD QC */}
+        {section === 'INWARD_QC' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex gap-1.5">
@@ -893,13 +906,34 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                     <Printer className="w-3.5 h-3.5" />
                   </button>
                   {canWrite && (
-                    <button
-                      type="button"
-                      onClick={() => setInspectGrn(row)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                    >
-                      <ClipboardCheck className="w-3.5 h-3.5" /> Inspect
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setInspectGrn(row)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5" /> Inspect
+                      </button>
+                      <button
+                        type="button"
+                        title="Log this GRN into Quality -> IBR Forging & MTC Vault"
+                        onClick={() =>
+                          navigateToIbr({
+                            targetTab: 'INTAKE',
+                            certDate: row.challanInvDate || row.txnDate,
+                            heatNo: row.heatBatchNo || '',
+                            invoiceNo: row.challanInvNo || row.docNo,
+                            qty: Number(row.qty || 0),
+                            description: row.itemName,
+                            sourceModule: 'INWARD_QC',
+                            docUrl: '',
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
+                      >
+                        <Flame className="w-3.5 h-3.5" /> Log IBR
+                      </button>
+                    </>
                   )}
                 </div>
               )}
@@ -911,7 +945,32 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               rows={inwardDoneRecords}
               columns={inwardDoneCols}
               onExport={(f) => exportToCsv('GVPL_Inward_QC_Done.csv', inwardDoneCols.map((c) => c.label), f.map((r) => inwardDoneCols.map((c) => c.accessor(r))))}
-              renderActions={(row) => qcRowActions(row)}
+              renderActions={(row) =>
+                qcRowActions(
+                  row,
+                  canWrite ? (
+                    <button
+                      type="button"
+                      title="Log inspected material into Quality -> IBR MTC Vault"
+                      onClick={() =>
+                        navigateToIbr({
+                          targetTab: 'INTAKE',
+                          certDate: row.inspectionDate,
+                          heatNo: row.batchNo || row.heatNo || '',
+                          invoiceNo: row.refDocNo || row.reportNo,
+                          qty: Number(row.acceptedQty || row.inspectedQty || 0),
+                          description: row.productName,
+                          sourceModule: 'INWARD_QC',
+                          docUrl: row.photoProofDataUrl || row.reportImageThumb || '',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
+                    >
+                      <Flame className="w-3 h-3" /> Log IBR
+                    </button>
+                  ) : null
+                )
+              }
             />
           )}
 
@@ -1502,6 +1561,10 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       {(section === 'CALIBRATION' || section === 'TPI_INSPECTION' || section === 'DOC_VAULT') && (
         <QualityCompliancePhase4Tab mode={section} />
       )}
+
+        {/* 15. IBR FORGING & MTC TRACKING SUITE */}
+        {section === 'IBR' && <IbrSuiteTab />}
+      </ErrorBoundary>
 
       {/* MODALS */}
       <InwardQcInspectModal

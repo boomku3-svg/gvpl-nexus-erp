@@ -740,7 +740,51 @@ data class DispatchRecord(
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    companion object {
+        fun fromSnapshot(doc: com.google.firebase.firestore.DocumentSnapshot): DispatchRecord {
+            val d = doc.data ?: return DispatchRecord(id = doc.id)
+            val est = com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            return DispatchRecord(
+                id = doc.id,
+                dispatchNo = SnapshotCoercion.str(d["dispatchNo"]),
+                dispatchDate = SnapshotCoercion.str(d["dispatchDate"]),
+                targetDate = SnapshotCoercion.str(d["targetDate"]),
+                prcNo = SnapshotCoercion.str(d["prcNo"]),
+                customerName = SnapshotCoercion.str(d["customerName"]),
+                soNo = SnapshotCoercion.str(d["soNo"]),
+                invoiceNo = SnapshotCoercion.str(d["invoiceNo"]),
+                packingMaterial = SnapshotCoercion.str(d["packingMaterial"], "18*11*12 inch Box"),
+                boxCount = SnapshotCoercion.intVal(d["boxCount"], 1),
+                totalQty = SnapshotCoercion.dbl(d["totalQty"], 0.0),
+                netWeightKg = SnapshotCoercion.dbl(d["netWeightKg"], 0.0),
+                grossWeightKg = SnapshotCoercion.dbl(d["grossWeightKg"], 0.0),
+                transportName = SnapshotCoercion.str(d["transportName"], "CHAUDHARY PARCEL"),
+                vehicleNo = SnapshotCoercion.str(d["vehicleNo"]),
+                lrNo = SnapshotCoercion.str(d["lrNo"]),
+                boxDetailsText = SnapshotCoercion.str(d["boxDetailsText"]),
+                status = SnapshotCoercion.str(d["status"], "PACKING").ifBlank { "PACKING" },
+                remark = SnapshotCoercion.str(d["remark"]),
+                recordType = SnapshotCoercion.str(d["recordType"], "DELIVERY_CHALLAN").ifBlank { "DELIVERY_CHALLAN" },
+                productName = SnapshotCoercion.str(d["productName"]),
+                qtyPerBox = SnapshotCoercion.dbl(d["qtyPerBox"], 0.0),
+                packingStandard = SnapshotCoercion.str(d["packingStandard"]),
+                customerGstin = SnapshotCoercion.str(d["customerGstin"]),
+                poNo = SnapshotCoercion.str(d["poNo"]),
+                poDate = SnapshotCoercion.str(d["poDate"]),
+                shipTo = SnapshotCoercion.str(d["shipTo"]),
+                itemsJson = SnapshotCoercion.jsonArrayStr(d["itemsJson"]),
+                batchDetailsJson = SnapshotCoercion.jsonArrayStr(d["batchDetailsJson"]),
+                photoProofDataUrl = SnapshotCoercion.str(d["photoProofDataUrl"]),
+                photoCaption = SnapshotCoercion.str(d["photoCaption"]),
+                memberUids = SnapshotCoercion.members(d["memberUids"]),
+                createdBy = SnapshotCoercion.str(d["createdBy"]),
+                createdAt = doc.getTimestamp("createdAt", est),
+                updatedAt = doc.getTimestamp("updatedAt", est)
+            )
+        }
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -780,7 +824,94 @@ data class SalesDocRecord(
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    companion object {
+        fun fromSnapshot(doc: com.google.firebase.firestore.DocumentSnapshot): SalesDocRecord {
+            val d = doc.data ?: return SalesDocRecord(id = doc.id)
+            val est = com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            return SalesDocRecord(
+                id = doc.id,
+                docType = SnapshotCoercion.str(d["docType"], "ENQUIRY").ifBlank { "ENQUIRY" },
+                docNo = SnapshotCoercion.str(d["docNo"]),
+                docDate = SnapshotCoercion.str(d["docDate"]),
+                revNo = SnapshotCoercion.str(d["revNo"], "00").ifBlank { "00" },
+                customerName = SnapshotCoercion.str(d["customerName"]),
+                customerGstin = SnapshotCoercion.str(d["customerGstin"]),
+                currency = SnapshotCoercion.str(d["currency"], "INR").ifBlank { "INR" },
+                gstType = SnapshotCoercion.str(d["gstType"], "LOCAL").ifBlank { "LOCAL" },
+                refNo = SnapshotCoercion.str(d["refNo"]),
+                refDate = SnapshotCoercion.str(d["refDate"]),
+                deliveryDate = SnapshotCoercion.str(d["deliveryDate"]),
+                sourceDocId = SnapshotCoercion.str(d["sourceDocId"]),
+                sourceDocNo = SnapshotCoercion.str(d["sourceDocNo"]),
+                feasibleStatus = SnapshotCoercion.str(d["feasibleStatus"], "PENDING").ifBlank { "PENDING" },
+                status = SnapshotCoercion.str(d["status"], "PENDING").ifBlank { "PENDING" },
+                itemsJson = SnapshotCoercion.jsonArrayStr(d["itemsJson"]),
+                subTotal = SnapshotCoercion.dbl(d["subTotal"], 0.0),
+                freightAmount = SnapshotCoercion.dbl(d["freightAmount"], 0.0),
+                packingAmount = SnapshotCoercion.dbl(d["packingAmount"], 0.0),
+                cgstAmount = SnapshotCoercion.dbl(d["cgstAmount"], 0.0),
+                sgstAmount = SnapshotCoercion.dbl(d["sgstAmount"], 0.0),
+                igstAmount = SnapshotCoercion.dbl(d["igstAmount"], 0.0),
+                roundOffAmount = SnapshotCoercion.dbl(d["roundOffAmount"], 0.0),
+                netAmount = SnapshotCoercion.dbl(d["netAmount"], 0.0),
+                termsAndConditions = SnapshotCoercion.str(d["termsAndConditions"]),
+                approvedBy = SnapshotCoercion.str(d["approvedBy"]),
+                approvedDate = SnapshotCoercion.str(d["approvedDate"]),
+                createdByName = SnapshotCoercion.str(d["createdByName"]),
+                updatedByName = SnapshotCoercion.str(d["updatedByName"]),
+                remark = SnapshotCoercion.str(d["remark"]),
+                memberUids = SnapshotCoercion.members(d["memberUids"]),
+                createdBy = SnapshotCoercion.str(d["createdBy"]),
+                createdAt = doc.getTimestamp("createdAt", est),
+                updatedAt = doc.getTimestamp("updatedAt", est)
+            )
+        }
+    }
+}
+
+object SnapshotCoercion {
+    fun str(raw: Any?, default: String = ""): String = when (raw) {
+        null -> default
+        is String -> raw
+        is Boolean -> if (raw) "true" else "false"
+        is Number -> raw.toString()
+        else -> raw.toString()
+    }
+
+    fun dbl(raw: Any?, default: Double = 0.0): Double = when (raw) {
+        is Number -> raw.toDouble().takeIf { it.isFinite() } ?: default
+        is String -> raw.trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: default
+        else -> default
+    }
+
+    fun intVal(raw: Any?, default: Int = 0): Int = when (raw) {
+        is Number -> raw.toInt()
+        is String -> raw.trim().toDoubleOrNull()?.toInt() ?: default
+        else -> default
+    }
+
+    fun boolVal(raw: Any?, default: Boolean = false): Boolean = when (raw) {
+        is Boolean -> raw
+        is String -> when (raw.trim().lowercase()) {
+            "true", "1", "yes" -> true
+            "false", "0", "no" -> false
+            else -> default
+        }
+        is Number -> raw.toDouble() != 0.0
+        else -> default
+    }
+
+    fun jsonArrayStr(raw: Any?, default: String = ""): String = when (raw) {
+        null -> default
+        is String -> raw
+        is List<*> -> org.json.JSONArray(raw).toString()
+        else -> default
+    }
+
+    fun members(raw: Any?): List<String> =
+        (raw as? List<*>)?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } } ?: emptyList()
+}
 
 // Helper extensions for strict 1:1 rules-aligned create payloads (never include "id")
 fun CompanyInfo.toCreateMap(uid: String, members: List<String>): Map<String, Any> = mapOf(

@@ -7,6 +7,7 @@ import {
   Edit2,
   Factory,
   FileSpreadsheet,
+  Flame,
   PauseCircle,
   PlayCircle,
   Plus,
@@ -30,9 +31,11 @@ import { SearchableSelect, type SearchableOption } from '../components/Searchabl
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
+import { safeLower } from '../lib/cloudSanitizer';
 import { nextFyScopedDocNo } from '../lib/financialYear';
 import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
 import { openOfficialOutsourceChallanPrint, openOfficialPrcPrint } from '../lib/gvplPrintBrand';
+import { matchIbrForOrderLine } from '../lib/ibrEngine';
 import {
   computeMrpRows,
   computeOrderDemandRows,
@@ -102,6 +105,9 @@ export const ProductionView: React.FC = () => {
     syncItemOperationalCounters,
     seedProductionDefaults,
     showSampleAndDefaultLoaders,
+    ibrMtcs,
+    ibrLogs,
+    navigateToIbr,
     notify,
   } = useErp();
 
@@ -182,7 +188,7 @@ export const ProductionView: React.FC = () => {
       const p = agentDraftAction.payload || {};
       const matchedPrc =
         typeof p.prcNo === 'string'
-          ? prcOrders.find((o) => o.prcNo.toLowerCase() === String(p.prcNo).toLowerCase()) || null
+          ? prcOrders.find((o) => safeLower(o.prcNo) === safeLower(p.prcNo)) || null
           : null;
       setEditingChallan(null);
       setChallanPrefillPrc(matchedPrc);
@@ -237,11 +243,11 @@ export const ProductionView: React.FC = () => {
       .filter((c) => c.masterType === 'MACHINE' && c.status === 'ACTIVE')
       .map((c) => ({ value: c.name, label: c.name, sublabel: c.category || 'Machine Master', badge: c.code }));
     const fromItems: SearchableOption[] = items
-      .filter((i) => i.category.toLowerCase().includes('machin'))
+      .filter((i) => safeLower(i.category).includes('machin'))
       .map((m) => ({ value: m.itemName, label: m.itemName, sublabel: m.category || m.makeBrand, badge: m.itemCode }));
     const seen = new Set<string>();
     return [...fromMaster, ...fromItems].filter((opt) => {
-      const k = opt.value.toLowerCase();
+      const k = safeLower(opt.value);
       if (seen.has(k)) return false;
       seen.add(k);
       return true;
@@ -268,18 +274,18 @@ export const ProductionView: React.FC = () => {
 
   // Active PRC for QR Workbench
   const qrCandidatePrcs = useMemo(() => {
-    const q = qrPrcQuery.trim().toLowerCase();
+    const q = safeLower(qrPrcQuery);
     return prcOrders.filter((p) => {
       if (p.status === 'SHORT_CLOSED') return false;
-      if (selectedStageFilter !== 'ALL' && p.currentStage.toLowerCase() !== selectedStageFilter.toLowerCase()) {
+      if (selectedStageFilter !== 'ALL' && safeLower(p.currentStage) !== safeLower(selectedStageFilter)) {
         return false;
       }
       if (!q) return true;
       return (
-        p.prcNo.toLowerCase().includes(q) ||
-        p.productName.toLowerCase().includes(q) ||
-        (p.batchNo || '').toLowerCase().includes(q) ||
-        (p.customerName || '').toLowerCase().includes(q)
+        safeLower(p.prcNo).includes(q) ||
+        safeLower(p.productName).includes(q) ||
+        safeLower(p.batchNo).includes(q) ||
+        safeLower(p.customerName).includes(q)
       );
     });
   }, [prcOrders, qrPrcQuery, selectedStageFilter]);
@@ -295,7 +301,7 @@ export const ProductionView: React.FC = () => {
   const activePrcLogs = useMemo(() => {
     if (!activeQrPrc) return processLogs.slice(0, 20);
     return processLogs.filter(
-      (l) => l.prcId === activeQrPrc.id || l.prcNo.toLowerCase() === activeQrPrc.prcNo.toLowerCase()
+      (l) => l.prcId === activeQrPrc.id || safeLower(l.prcNo) === safeLower(activeQrPrc.prcNo)
     );
   }, [processLogs, activeQrPrc]);
 
@@ -312,7 +318,7 @@ export const ProductionView: React.FC = () => {
       return;
     }
     const indentNo = nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear);
-    const matchedItem = items.find((i) => i.itemName.trim().toLowerCase() === row.itemName.trim().toLowerCase());
+    const matchedItem = items.find((i) => safeLower(i.itemName) === safeLower(row.itemName));
     const orderQty = row.netShortage > 0 ? row.netShortage : Math.max(1, row.demand || 10);
     const rate = row.price || 0;
     const gstPct = matchedItem?.gstPercent ?? 18;
@@ -626,7 +632,36 @@ export const ProductionView: React.FC = () => {
     { key: 'customerName', label: 'Customer', accessor: (r) => r.customerName || 'SELF' },
     { key: 'soNo', label: 'SO No. / Date', mono: true, accessor: (r) => [r.soNo, r.soDate].filter(Boolean).join(' ') || '-' },
     { key: 'productName', label: 'Item / Valve Name', accessor: (r) => r.productName },
-    { key: 'batchNo', label: 'Batch / Heat', mono: true, accessor: (r) => [r.batchNo, r.heatNo].filter(Boolean).join(' / ') || '-' },
+    {
+      key: 'batchNo',
+      label: 'Batch / Heat / IBR',
+      mono: true,
+      accessor: (r) => [r.batchNo, r.heatNo].filter(Boolean).join(' / ') || '-',
+      render: (r) => {
+        const linkedLog = ibrLogs.find(
+          (l) =>
+            (l.prcNo && safeLower(l.prcNo) === safeLower(r.prcNo)) ||
+            (r.soNo && safeLower(l.orderNo) === safeLower(r.soNo))
+        );
+        const match = !linkedLog
+          ? matchIbrForOrderLine(r.productName, r.customerName || '', r.qty, ibrMtcs)
+          : null;
+        return (
+          <div>
+            <div className="font-mono">{[r.batchNo, r.heatNo].filter(Boolean).join(' / ') || '-'}</div>
+            {linkedLog ? (
+              <div className="text-[10px] font-sans text-emerald-700 dark:text-emerald-300">
+                IBR Consumed: {linkedLog.mtcNo} ({linkedLog.status})
+              </div>
+            ) : match && match.spec.nominalSizeMm > 0 && match.totalAvailable > 0 ? (
+              <div className="text-[10px] font-sans text-indigo-700 dark:text-indigo-300">
+                IBR {match.spec.calculatedForgingMm}mm: {match.primaryMtcNo} ({match.totalAvailable} Avail • {match.primaryOwnerLabel} • {match.primaryCustodyLabel})
+              </div>
+            ) : null}
+          </div>
+        );
+      },
+    },
     { key: 'currentStage', label: 'Current Stage', accessor: (r) => r.currentStage },
     { key: 'qty', label: 'Progress', align: 'right', accessor: (r) => `${r.completedQty} / ${r.qty}` },
     { key: 'remark', label: 'Remark', accessor: (r) => r.remark || r.instruction || '-' },
@@ -948,6 +983,25 @@ export const ProductionView: React.FC = () => {
                   className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
                 >
                   <QrCode className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title={`Consume IBR Forging Stock for ${row.prcNo}`}
+                  onClick={() =>
+                    navigateToIbr({
+                      targetTab: 'STOCK_LEDGER',
+                      clientName: row.customerName || 'GHANSHYAM VALVES',
+                      orderNo: row.soNo || row.prcNo,
+                      poNo: row.custPoNo || '',
+                      prcNo: row.prcNo,
+                      description: row.productName,
+                      qty: Math.max(1, Number(row.qty || 0) - Number(row.completedQty || 0)),
+                      sourceModule: 'PRODUCTION_PRC',
+                    })
+                  }
+                  className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
+                >
+                  <Flame className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
@@ -1441,16 +1495,16 @@ export const ProductionView: React.FC = () => {
                       const matchedRate = vendorRates.find(
                         (r) =>
                           r.status === 'ACTIVE' &&
-                          r.vendorName.trim().toLowerCase() === row.vendorName.trim().toLowerCase() &&
-                          r.processName.trim().toLowerCase() === row.processName.trim().toLowerCase() &&
-                          (!r.itemName.trim() || r.itemName.trim().toLowerCase() === row.productName.trim().toLowerCase())
+                          safeLower(r.vendorName) === safeLower(row.vendorName) &&
+                          safeLower(r.processName) === safeLower(row.processName) &&
+                          (!safeLower(r.itemName) || safeLower(r.itemName) === safeLower(row.productName))
                       );
                       const qty = Number(row.okQty || 0) > 0 ? Number(row.okQty) : Number(row.challanQty || 1);
                       const rate = matchedRate ? Number(matchedRate.contractRate) : Number(row.rate || row.approxRate || 0);
                       const taxable = Number((qty * rate).toFixed(2));
                       const gstAmt = Number((taxable * 0.12).toFixed(2));
                       const total = Number((taxable + gstAmt).toFixed(2));
-                      const party = parties.find((p) => p.companyName.trim().toLowerCase() === row.vendorName.trim().toLowerCase());
+                      const party = parties.find((p) => safeLower(p.companyName) === safeLower(row.vendorName));
                       const billNo = nextFyScopedDocNo('JWB', financialYear, allFinanceVouchers.map((v) => v.voucherNo), 3);
                       await saveRecord(
                         FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
@@ -1505,10 +1559,10 @@ export const ProductionView: React.FC = () => {
                   title={`Print 2-Page GST Sec 143 Challan (${row.challanNo})`}
                   onClick={() => {
                     const matchedVendor = parties.find(
-                      (p) => p.companyName.trim().toLowerCase() === row.vendorName.trim().toLowerCase()
+                      (p) => safeLower(p.companyName) === safeLower(row.vendorName)
                     );
                     const matchedItem = items.find(
-                      (i) => i.itemName.trim().toLowerCase() === row.productName.trim().toLowerCase()
+                      (i) => safeLower(i.itemName) === safeLower(row.productName)
                     );
                     openOfficialOutsourceChallanPrint(row, companyInfo, matchedVendor, matchedItem);
                   }}

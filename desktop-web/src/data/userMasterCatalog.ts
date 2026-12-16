@@ -515,6 +515,10 @@ export function collectionToModuleKey(collectionName: string): string {
       return 'Maintenance';
     case 'qc_records':
     case 'valve_serials':
+    case 'ibr_mtcs':
+    case 'ibr_logs':
+    case 'ibr_moves':
+    case 'ibr_orders':
       return 'Quality & NDT';
     case 'sales_docs':
     case 'dispatches':

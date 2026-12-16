@@ -886,6 +886,101 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["recordType", "docNo", "entryDate", "partyName", "status", "memberUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "IbrMtcRecord": {
+      "title": "IbrMtcRecord",
+      "description": "IBR MTC Stock Vault certificate records with custody location, client lock reservation, remarks, and Drive/inline scanned docs",
+      "type": "object",
+      "properties": {
+        "no": { "type": "string" },
+        "certDate": { "type": "string" },
+        "heatNo": { "type": "string" },
+        "material": { "type": "string" },
+        "invoiceNo": { "type": "string" },
+        "qty": { "type": "number" },
+        "used": { "type": "number" },
+        "description": { "type": "string" },
+        "custodyLocation": { "type": "string" },
+        "clientLock": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "remarksJson": { "type": "string" },
+        "docsJson": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["no", "certDate", "material", "description", "custodyLocation", "memberUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "IbrLogRecord": {
+      "title": "IbrLogRecord",
+      "description": "IBR material consumption release logs and internal QC inspection verification entries",
+      "type": "object",
+      "properties": {
+        "mtcId": { "type": "string" },
+        "mtcNo": { "type": "string" },
+        "logDate": { "type": "string" },
+        "clientName": { "type": "string" },
+        "orderNo": { "type": "string" },
+        "srNo": { "type": "string" },
+        "qty": { "type": "number" },
+        "status": { "type": "string", "enum": ["MTC SEND PENDING", "MTC SENT", "MTC ALREADY THERE", "INSPECTION PENDING", "INSPECTION OK", "OK"] },
+        "sentDate": { "type": "string" },
+        "insDate": { "type": "string" },
+        "insNo": { "type": "string" },
+        "sourceModule": { "type": "string" },
+        "prcNo": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mtcId", "mtcNo", "logDate", "clientName", "qty", "status", "memberUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "IbrMoveRecord": {
+      "title": "IbrMoveRecord",
+      "description": "Physical IBR MTC custody dispatch and returnable logistics tracking",
+      "type": "object",
+      "properties": {
+        "mtcId": { "type": "string" },
+        "mtcNo": { "type": "string" },
+        "recNo": { "type": "string" },
+        "invoiceNo": { "type": "string" },
+        "clientName": { "type": "string" },
+        "poNo": { "type": "string" },
+        "poDate": { "type": "string" },
+        "dispatchDate": { "type": "string" },
+        "returned": { "type": "boolean" },
+        "returnDate": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mtcId", "mtcNo", "clientName", "dispatchDate", "memberUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "IbrOrderRecord": {
+      "title": "IbrOrderRecord",
+      "description": "IBR Sales Orders for auto-size forging stepping matching and pending stock allocation",
+      "type": "object",
+      "properties": {
+        "orderNo": { "type": "string" },
+        "srNo": { "type": "string" },
+        "orderDate": { "type": "string" },
+        "poNo": { "type": "string" },
+        "poDate": { "type": "string" },
+        "clientName": { "type": "string" },
+        "description": { "type": "string" },
+        "qty": { "type": "number" },
+        "pending": { "type": "number" },
+        "specificClient": { "type": "string" },
+        "status": { "type": "string", "enum": ["Open", "Fulfilled"] },
+        "memberUids": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNo", "orderDate", "clientName", "description", "qty", "pending", "status", "memberUids", "createdBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -996,6 +1091,22 @@
     "/workspaces/{workspaceId}/banking_compliance_records/{docId}": {
       "schema": { "$ref": "#/entities/BankingComplianceRecord" },
       "description": "Post-Dated Cheques (PDC), Bank Reconciliation, and TDS/TCS Register"
+    },
+    "/workspaces/{workspaceId}/ibr_mtcs/{docId}": {
+      "schema": { "$ref": "#/entities/IbrMtcRecord" },
+      "description": "IBR MTC Stock Vault records with custody tracking and client reservations"
+    },
+    "/workspaces/{workspaceId}/ibr_logs/{docId}": {
+      "schema": { "$ref": "#/entities/IbrLogRecord" },
+      "description": "IBR consumption release and internal QC inspection logs"
+    },
+    "/workspaces/{workspaceId}/ibr_moves/{docId}": {
+      "schema": { "$ref": "#/entities/IbrMoveRecord" },
+      "description": "Physical IBR MTC document custody dispatch and returnable tracking"
+    },
+    "/workspaces/{workspaceId}/ibr_orders/{docId}": {
+      "schema": { "$ref": "#/entities/IbrOrderRecord" },
+      "description": "IBR Sales Orders for auto-size forging matching and allocation"
     }
   }
 }

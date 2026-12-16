@@ -66,7 +66,13 @@ import {
   type BankingComplianceRecord,
   type WorkspaceMember,
   type WorkspaceMeta,
+  type IbrMtcRecord,
+  type IbrLogRecord,
+  type IbrMoveRecord,
+  type IbrOrderRecord,
+  type IbrPrefillDraft,
 } from '../types/erp';
+import type { QualitySectionKey } from '../lib/qualityHelpers';
 import { requiresManagementApproval } from '../lib/enterpriseEngines';
 import { computeFyRolloverPreview, daysUntilDate, fmtInr, todayDisplayDate } from '../lib/phase4Engines';
 import { computeAutoDuePmRows, effectiveRecordType } from '../lib/maintenanceHelpers';
@@ -108,6 +114,7 @@ import { nowDisplayTime, slugId } from '../lib/csv';
 import { DEFAULT_LEGACY_FLAGS, normalizeLegacyFlags } from '../lib/legacyFlags';
 import { belongsToFy, buildAvailableFys, computeIndianFy } from '../lib/financialYear';
 import { findLinkedRecordsForMaster } from '../lib/referentialIntegrity';
+import { sanitizeFirestoreDoc } from '../lib/cloudSanitizer';
 
 export type AccessStatus = 'CONFIG_REQUIRED' | 'SIGNED_OUT' | 'LOADING' | 'PENDING_APPROVAL' | 'ACTIVE';
 
@@ -164,6 +171,11 @@ interface ErpContextValue {
   setProductionSubSection: (s: ProductionSection) => void;
   salesSubSection: SalesSection;
   setSalesSubSection: (s: SalesSection) => void;
+  qualitySubSection: QualitySectionKey;
+  setQualitySubSection: (s: QualitySectionKey) => void;
+  pendingIbrPrefill: IbrPrefillDraft | null;
+  setPendingIbrPrefill: (d: IbrPrefillDraft | null) => void;
+  navigateToIbr: (prefill: IbrPrefillDraft) => void;
   permissionTargetKey: string;
   setPermissionTargetKey: (key: string) => void;
   financialYear: string;
@@ -234,6 +246,8 @@ interface ErpContextValue {
   // Live Sync Diagnostics & Chat Unread State
   syncStatus: 'SYNCING' | 'LIVE' | 'ERROR';
   syncErrors: Record<string, string>;
+  sanitizedRecordCount: number;
+  sanitizedCollections: Record<string, number>;
   lastSyncedAt: string | null;
   resyncAll: () => Promise<void>;
   unreadChatCount: number;
@@ -286,6 +300,10 @@ interface ErpContextValue {
   qaComplianceRecords: QaComplianceRecord[];
   crmServiceRecords: CrmServiceRecord[];
   bankingComplianceRecords: BankingComplianceRecord[];
+  ibrMtcs: IbrMtcRecord[];
+  ibrLogs: IbrLogRecord[];
+  ibrMoves: IbrMoveRecord[];
+  ibrOrders: IbrOrderRecord[];
   smartAlerts: ErpSmartAlert[];
   approvePurchaseOrder: (po: PurchaseDocRecord) => Promise<void>;
   approveStockAudit: (audit: GateAndAuditRecord, approve: boolean) => Promise<void>;
@@ -515,6 +533,22 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'partyPan', 'voucherRefNo', 'direction', 'tdsSection', 'taxableBase', 'ratePercent',
     'amount', 'challanNo', 'clearedDate', 'status', 'remark',
   ]),
+  [FIRESTORE_COLLECTIONS.IBR_MTCS]: new Set([
+    'no', 'certDate', 'heatNo', 'material', 'invoiceNo', 'qty', 'used', 'description',
+    'custodyLocation', 'clientLock', 'pinned', 'remarksJson', 'docsJson',
+  ]),
+  [FIRESTORE_COLLECTIONS.IBR_LOGS]: new Set([
+    'mtcId', 'mtcNo', 'logDate', 'clientName', 'orderNo', 'srNo', 'qty', 'status',
+    'sentDate', 'insDate', 'insNo', 'sourceModule', 'prcNo',
+  ]),
+  [FIRESTORE_COLLECTIONS.IBR_MOVES]: new Set([
+    'mtcId', 'mtcNo', 'recNo', 'invoiceNo', 'clientName', 'poNo', 'poDate',
+    'dispatchDate', 'returned', 'returnDate',
+  ]),
+  [FIRESTORE_COLLECTIONS.IBR_ORDERS]: new Set([
+    'orderNo', 'srNo', 'orderDate', 'poNo', 'poDate', 'clientName', 'description',
+    'qty', 'pending', 'specificClient', 'status',
+  ]),
 };
 
 function sanitizePayloadForCollection(collectionName: string, raw: Record<string, unknown>): Record<string, unknown> {
@@ -672,6 +706,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [storeSubSection, setStoreSubSection] = useState<StoreSection>('GRN');
   const [productionSubSection, setProductionSubSection] = useState<ProductionSection>('SOP_DESK');
   const [salesSubSection, setSalesSubSection] = useState<SalesSection>('ENQUIRY');
+  const [qualitySubSection, setQualitySubSection] = useState<QualitySectionKey>('INWARD_QC');
+  const [pendingIbrPrefill, setPendingIbrPrefill] = useState<IbrPrefillDraft | null>(null);
   const [permissionTargetKey, setPermissionTargetKey] = useState<string>('');
 
   const setDestination = useCallback((d: ErpDestination) => {
@@ -711,6 +747,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
+  const [sanitizedCollections, setSanitizedCollections] = useState<Record<string, number>>({});
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [chatReadMap, setChatReadMap] = useState<Record<string, number>>(loadChatReadMap);
 
@@ -745,6 +782,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [rawQaComplianceRecords, setRawQaComplianceRecords] = useState<QaComplianceRecord[]>([]);
   const [rawCrmServiceRecords, setRawCrmServiceRecords] = useState<CrmServiceRecord[]>([]);
   const [rawBankingComplianceRecords, setRawBankingComplianceRecords] = useState<BankingComplianceRecord[]>([]);
+  const [rawIbrMtcs, setRawIbrMtcs] = useState<IbrMtcRecord[]>([]);
+  const [rawIbrLogs, setRawIbrLogs] = useState<IbrLogRecord[]>([]);
+  const [rawIbrMoves, setRawIbrMoves] = useState<IbrMoveRecord[]>([]);
+  const [rawIbrOrders, setRawIbrOrders] = useState<IbrOrderRecord[]>([]);
 
   const unsubsRef = useRef<Unsubscribe[]>([]);
   const bootstrappedUidRef = useRef<string | null>(null);
@@ -945,6 +986,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       setSyncErrors({});
+      setSanitizedCollections({});
       setAccessStatus('ACTIVE');
 
       const recordSyncOk = (key: string) => {
@@ -992,7 +1034,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
       );
 
-      // Helper for workspace subcollections (matches Android observeScopedCollection)
+      // Helper for workspace subcollections (matches Android observeScopedCollection + auto-sanitizes legacy/partial docs)
       const bindCollection = <T extends { id: string }>(
         colName: string,
         setter: React.Dispatch<React.SetStateAction<T[]>>,
@@ -1002,12 +1044,26 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           onSnapshot(
             wsCol(db, colName),
             (snap) => {
-              setter(
-                snap.docs.map((d) => {
-                  const data = d.data() as Record<string, unknown>;
-                  return mapper ? mapper(d.id, data) : ({ id: d.id, ...(data as Omit<T, 'id'>) } as T);
-                })
-              );
+              let fixedCount = 0;
+              const normalized = snap.docs.map((d) => {
+                const rawData = (d.data() || {}) as Record<string, unknown>;
+                const { doc: sanitized, hadFixes } = sanitizeFirestoreDoc<T>(colName, d.id, rawData);
+                if (hadFixes) fixedCount += 1;
+                if (!mapper) return sanitized;
+                const mapped = mapper(d.id, sanitized as unknown as Record<string, unknown>);
+                return { ...sanitized, ...mapped };
+              });
+              setter(normalized);
+              setSanitizedCollections((prev) => {
+                if (fixedCount === 0 && !(colName in prev)) return prev;
+                if (fixedCount === 0) {
+                  const next = { ...prev };
+                  delete next[colName];
+                  return next;
+                }
+                if (prev[colName] === fixedCount) return prev;
+                return { ...prev, [colName]: fixedCount };
+              });
               recordSyncOk(colName);
             },
             (err) => recordSyncErr(colName, err)
@@ -1123,6 +1179,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bindCollection<QaComplianceRecord>(FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS, setRawQaComplianceRecords);
       bindCollection<CrmServiceRecord>(FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS, setRawCrmServiceRecords);
       bindCollection<BankingComplianceRecord>(FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS, setRawBankingComplianceRecords);
+      bindCollection<IbrMtcRecord>(FIRESTORE_COLLECTIONS.IBR_MTCS, setRawIbrMtcs);
+      bindCollection<IbrLogRecord>(FIRESTORE_COLLECTIONS.IBR_LOGS, setRawIbrLogs);
+      bindCollection<IbrMoveRecord>(FIRESTORE_COLLECTIONS.IBR_MOVES, setRawIbrMoves);
+      bindCollection<IbrOrderRecord>(FIRESTORE_COLLECTIONS.IBR_ORDERS, setRawIbrOrders);
 
       // Workspace Shared AI Config & Legacy Feature Flags (ai_config/main)
       unsubsRef.current.push(
@@ -1448,6 +1508,14 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS && id && String(payload.docType || '').toUpperCase() === 'ENQUIRY'
         ? canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M')
+        : (collectionName === FIRESTORE_COLLECTIONS.IBR_MTCS ||
+            collectionName === FIRESTORE_COLLECTIONS.IBR_LOGS ||
+            collectionName === FIRESTORE_COLLECTIONS.IBR_MOVES ||
+            collectionName === FIRESTORE_COLLECTIONS.IBR_ORDERS)
+        ? canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Store', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Production', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', reqAction)
         : canPerformModuleAction(currentMember, isAdmin, targetMod, reqAction);
 
     if (!canWrite || !moduleAllowed) {
@@ -1665,6 +1733,22 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const bankingComplianceRecords = useMemo(
     () => filterNotPending(FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS, rawBankingComplianceRecords),
     [filterNotPending, rawBankingComplianceRecords]
+  );
+  const ibrMtcs = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.IBR_MTCS, rawIbrMtcs),
+    [filterNotPending, rawIbrMtcs]
+  );
+  const ibrLogs = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.IBR_LOGS, rawIbrLogs),
+    [filterNotPending, rawIbrLogs]
+  );
+  const ibrMoves = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.IBR_MOVES, rawIbrMoves),
+    [filterNotPending, rawIbrMoves]
+  );
+  const ibrOrders = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.IBR_ORDERS, rawIbrOrders),
+    [filterNotPending, rawIbrOrders]
   );
 
   const visibleRawPurchaseDocs = useMemo(
@@ -1893,7 +1977,17 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (dest === 'STORE') setStoreSubSection(sub as StoreSection);
     if (dest === 'PRODUCTION') setProductionSubSection(sub as ProductionSection);
     if (dest === 'SALES' || dest === 'PACKING_DISPATCH') setSalesSubSection(sub as SalesSection);
+    if (dest === 'QUALITY_NDT') setQualitySubSection(sub as QualitySectionKey);
   };
+
+  const navigateToIbr = useCallback(
+    (prefill: IbrPrefillDraft) => {
+      setPendingIbrPrefill(prefill);
+      setQualitySubSection('IBR');
+      setDestination('QUALITY_NDT');
+    },
+    [setDestination]
+  );
 
   const navigateToMasterCreator = (
     fromLabel: string,
@@ -1992,6 +2086,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         dispatchRecords: rawDispatchRecords,
         shiftAttendance: rawShiftAttendance,
         machineDowntime: rawMachineDowntime,
+        ibrLogs: rawIbrLogs,
+        ibrMoves: rawIbrMoves,
       });
       if (check.links.length > 0) {
         setDeleteBlocker({ open: true, targetLabel: check.targetLabel || docRefLabel, links: check.links });
@@ -3287,6 +3383,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         [FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS]: strip(qaComplianceRecords),
         [FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS]: strip(crmServiceRecords),
         [FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS]: strip(bankingComplianceRecords),
+        [FIRESTORE_COLLECTIONS.IBR_MTCS]: strip(ibrMtcs),
+        [FIRESTORE_COLLECTIONS.IBR_LOGS]: strip(ibrLogs),
+        [FIRESTORE_COLLECTIONS.IBR_MOVES]: strip(ibrMoves),
+        [FIRESTORE_COLLECTIONS.IBR_ORDERS]: strip(ibrOrders),
       },
     };
     return JSON.stringify(payload, null, 2);
@@ -3393,6 +3493,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setProductionSubSection,
     salesSubSection,
     setSalesSubSection,
+    qualitySubSection,
+    setQualitySubSection,
+    pendingIbrPrefill,
+    setPendingIbrPrefill,
+    navigateToIbr,
     permissionTargetKey,
     setPermissionTargetKey,
     financialYear,
@@ -3447,6 +3552,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     closeDeleteBlocker: () => setDeleteBlocker({ open: false, targetLabel: '', links: [] }),
     syncStatus,
     syncErrors,
+    sanitizedRecordCount: Object.values(sanitizedCollections).reduce((sum, n) => sum + n, 0),
+    sanitizedCollections,
     lastSyncedAt,
     resyncAll,
     unreadChatCount,
@@ -3497,6 +3604,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     qaComplianceRecords,
     crmServiceRecords,
     bankingComplianceRecords,
+    ibrMtcs,
+    ibrLogs,
+    ibrMoves,
+    ibrOrders,
     smartAlerts,
     approvePurchaseOrder,
     approveStockAudit,

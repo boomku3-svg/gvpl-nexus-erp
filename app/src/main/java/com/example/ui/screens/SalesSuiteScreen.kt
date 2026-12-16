@@ -48,6 +48,9 @@ import com.example.data.CompanyInfo
 import com.example.data.DispatchRecord
 import com.example.data.GvplSalesCatalog
 import com.example.data.GvplPurchaseCatalog
+import com.example.data.IbrEngine
+import com.example.data.IbrPrefillDraft
+import com.example.data.IbrSubTab
 import com.example.data.PrcRecord
 import com.example.data.ProductionCatalog
 import com.example.data.PurchaseDocRecord
@@ -104,6 +107,8 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSalesPrefill by viewModel.pendingSalesPrefill.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
+    val ibrLogs by viewModel.ibrLogs.collectAsStateWithLifecycle()
     var crmAddTrigger by remember { mutableStateOf(0) }
 
     val fyShort = remember(selectedFy) { selectedFy.takeLast(5).ifBlank { "26-27" } }
@@ -386,7 +391,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                     if (filtered.isEmpty()) {
                         item { EmptyStateCard("No Sales Enquiries in $enquirySubTab", "Tap + Add Enquiry to capture customer valve requirements.") }
                     } else {
-                        itemsIndexed(filtered, key = { _, it -> it.id.ifBlank { it.docNo } }) { idx, se ->
+                        itemsIndexed(filtered, key = { idx, it -> "se_${idx}_${it.id.ifBlank { it.docNo }}" }) { idx, se ->
                             val lines = GvplSalesCatalog.parseSalesLines(se.itemsJson)
                             GvplCard {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -459,7 +464,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                     if (filtered.isEmpty()) {
                         item { EmptyStateCard("No Sales Quotations in $quoteSubTab", "Create a new quotation or convert a Sales Enquiry.") }
                     } else {
-                        itemsIndexed(filtered, key = { _, it -> it.id.ifBlank { it.docNo } }) { idx, sq ->
+                        itemsIndexed(filtered, key = { idx, it -> "sq_${idx}_${it.id.ifBlank { it.docNo }}" }) { idx, sq ->
                             val lines = GvplSalesCatalog.parseSalesLines(sq.itemsJson)
                             val matchedCust = customers.firstOrNull { it.companyName.equals(sq.customerName, true) }
                             GvplCard {
@@ -555,7 +560,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                     if (filtered.isEmpty()) {
                         item { EmptyStateCard("No Sales Orders in $orderSubTab", "Add a Sales Order or import from an approved Quotation.") }
                     } else {
-                        itemsIndexed(filtered, key = { _, it -> it.id.ifBlank { it.docNo } }) { idx, so ->
+                        itemsIndexed(filtered, key = { idx, it -> "so_${idx}_${it.id.ifBlank { it.docNo }}" }) { idx, so ->
                             val soMon = monitorLines.filter { it.order.id == so.id }
                             val matchedCust = customers.firstOrNull { it.companyName.equals(so.customerName, true) }
                             GvplCard {
@@ -586,9 +591,27 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                                         StatusBadge(if (d < 0) "Overdue ${-d}d" else "Due ${d}d", if (d < 0) BadgeTone.DANGER else BadgeTone.NEUTRAL)
                                                     }
                                                 }
+                                                val ibrMatch = remember(ml.line.itemName, so.customerName, ml.pendingQty, ibrMtcs) {
+                                                    IbrEngine.matchForOrderLine(ml.line.itemName, so.customerName, ml.pendingQty, ibrMtcs)
+                                                }
+                                                if (ibrMatch.spec.nominalSizeMm > 0) {
+                                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        StatusBadge(
+                                                            "IBR Forging ${ibrMatch.spec.calculatedForgingMm}mm | ${IbrEngine.fmtQty(ibrMatch.totalAvailable)} sets",
+                                                            when (ibrMatch.statusTone) {
+                                                                "SUCCESS" -> BadgeTone.SUCCESS
+                                                                "WARNING" -> BadgeTone.WARNING
+                                                                else -> BadgeTone.DANGER
+                                                            }
+                                                        )
+                                                        if (ibrMatch.candidates.isNotEmpty()) {
+                                                            StatusBadge("${ibrMatch.primaryMtcNo} • ${ibrMatch.primaryOwnerLabel} • ${ibrMatch.primaryCustodyLabel}", BadgeTone.INFO)
+                                                        }
+                                                    }
+                                                }
                                                 if (canWrite && ml.pendingQty > 0 && so.status in listOf("PENDING", "APPROVED")) {
                                                     val shortQty = (ml.pendingQty - ml.stockQty - ml.wipQty).coerceAtLeast(0.0)
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                         OutlinedButton(
                                                             onClick = { viewModel.createPrcFromSalesOrder(so, ml.line, ml.pendingQty) },
                                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -598,6 +621,23 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                                                 onClick = { viewModel.createPurchaseIndentFromSalesOrder(so, ml.line, shortQty) },
                                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                                             ) { Text("Raise Indent (${ErpFormatters.qty(shortQty)})", style = MaterialTheme.typography.labelSmall) }
+                                                        }
+                                                        if (ibrMatch.spec.nominalSizeMm > 0) {
+                                                            OutlinedButton(
+                                                                onClick = {
+                                                                    viewModel.navigateToIbr(
+                                                                        IbrPrefillDraft(
+                                                                            subTab = IbrSubTab.ORDERS,
+                                                                            sourceModule = "SALES_ORDER",
+                                                                            clientName = so.customerName,
+                                                                            orderNo = so.docNo,
+                                                                            description = ml.line.itemName,
+                                                                            qty = IbrEngine.fmtQty(ml.pendingQty)
+                                                                        )
+                                                                    )
+                                                                },
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                            ) { Text("IBR Match", style = MaterialTheme.typography.labelSmall) }
                                                         }
                                                     }
                                                 }
@@ -659,7 +699,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                     if (filtered.isEmpty()) {
                         item { EmptyStateCard("No Packing Lists in $packingSubTab", "Tap + Add Packing to pack finished valve stock into boxes.") }
                     } else {
-                        itemsIndexed(filtered, key = { _, it -> it.id.ifBlank { it.dispatchNo } }) { _, pk ->
+                        itemsIndexed(filtered, key = { idx, it -> "pk_${idx}_${it.id.ifBlank { it.dispatchNo }}" }) { _, pk ->
                             GvplCard {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -721,7 +761,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                     if (filtered.isEmpty()) {
                         item { EmptyStateCard("No Delivery Challans", "Tap + Add Challan to dispatch finished valves against a Sales Order.") }
                     } else {
-                        itemsIndexed(filtered, key = { _, it -> it.id.ifBlank { it.dispatchNo } }) { _, dc ->
+                        itemsIndexed(filtered, key = { idx, it -> "dc_${idx}_${it.id.ifBlank { it.dispatchNo }}" }) { _, dc ->
                             val matchedCust = customers.firstOrNull { it.companyName.equals(dc.customerName, true) }
                             val dcLines = GvplSalesCatalog.parseSalesLines(dc.itemsJson)
                             GvplCard {
@@ -747,7 +787,40 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                     dcLines.take(2).forEach { ln ->
                                         Text("- ${ln.itemName} (${ErpFormatters.qty(ln.qty)} ${ln.uom})", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                     }
+                                    val dcIbrLogs = remember(dc.customerName, dc.soNo, ibrLogs) {
+                                        ibrLogs.filter { l ->
+                                            l.clientName.equals(dc.customerName, true) &&
+                                                (dc.soNo.isBlank() || l.orderNo.isBlank() || l.orderNo.equals(dc.soNo, true))
+                                        }
+                                    }
+                                    val dcCustodyMtcs = remember(dc.customerName, ibrMtcs) {
+                                        ibrMtcs.filter { it.custodyLocation.equals(dc.customerName, true) }
+                                    }
+                                    if (dcIbrLogs.isNotEmpty() || dcCustodyMtcs.isNotEmpty()) {
+                                        val latestStatus = dcIbrLogs.firstOrNull()?.status ?: "MTC AT CLIENT"
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            StatusBadge(
+                                                "IBR: $latestStatus",
+                                                if (latestStatus in listOf("OK", "INSPECTION OK", "MTC SENT", "MTC ALREADY THERE", "MTC AT CLIENT")) BadgeTone.SUCCESS else BadgeTone.WARNING
+                                            )
+                                            dcCustodyMtcs.firstOrNull()?.let { cm ->
+                                                StatusBadge("Custody: ${cm.no} w/ ${dc.customerName}", BadgeTone.INFO)
+                                            }
+                                        }
+                                    }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (viewModel.canCurrentUserAccessIbrWrite()) {
+                                            OutlinedButton(onClick = {
+                                                viewModel.navigateToIbr(
+                                                    IbrPrefillDraft(
+                                                        subTab = IbrSubTab.DISPATCH,
+                                                        sourceModule = "PACKING_DISPATCH",
+                                                        clientName = dc.customerName,
+                                                        orderNo = dc.soNo
+                                                    )
+                                                )
+                                            }) { Text("MTC Dispatch") }
+                                        }
                                         OutlinedButton(onClick = {
                                             val html = PrintAndExportService.buildDeliveryChallanHtml(company ?: CompanyInfo(), dc, matchedCust)
                                             PrintAndExportService.printHtmlDocument(context, "Delivery Challan ${dc.dispatchNo}", html)
@@ -818,6 +891,37 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                         StatusBadge("WIP ${ErpFormatters.qty(ml.wipQty)}", BadgeTone.WARNING)
                                         StatusBadge("Disp ${ErpFormatters.qty(ml.dispatchQty)}", BadgeTone.SUCCESS)
                                         StatusBadge("Pend ${ErpFormatters.qty(ml.pendingQty)}", if (ml.pendingQty > 0) BadgeTone.DANGER else BadgeTone.SUCCESS)
+                                    }
+                                    val monIbrMatch = remember(ml.line.itemName, ml.order.customerName, ml.pendingQty, ibrMtcs) {
+                                        IbrEngine.matchForOrderLine(ml.line.itemName, ml.order.customerName, ml.pendingQty, ibrMtcs)
+                                    }
+                                    if (monIbrMatch.spec.nominalSizeMm > 0) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            StatusBadge(
+                                                "IBR ${monIbrMatch.spec.calculatedForgingMm}mm: ${monIbrMatch.statusLabel} (${monIbrMatch.primaryMtcNo})",
+                                                when (monIbrMatch.statusTone) {
+                                                    "SUCCESS" -> BadgeTone.SUCCESS
+                                                    "WARNING" -> BadgeTone.WARNING
+                                                    else -> BadgeTone.DANGER
+                                                },
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            OutlinedButton(
+                                                onClick = {
+                                                    viewModel.navigateToIbr(
+                                                        IbrPrefillDraft(
+                                                            subTab = IbrSubTab.ORDERS,
+                                                            sourceModule = "SALES_ORDER",
+                                                            clientName = ml.order.customerName,
+                                                            orderNo = ml.order.docNo,
+                                                            description = ml.line.itemName,
+                                                            qty = IbrEngine.fmtQty(ml.pendingQty)
+                                                        )
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                            ) { Text("IBR", style = MaterialTheme.typography.labelSmall) }
+                                        }
                                     }
                                 }
                             }

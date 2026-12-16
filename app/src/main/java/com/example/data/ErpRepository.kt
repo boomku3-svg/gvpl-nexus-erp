@@ -49,6 +49,9 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
     private val _activeProfileName = MutableStateFlow("PRIMARY")
     val activeProfileName: StateFlow<String> = _activeProfileName.asStateFlow()
 
+    private val _sanitizedDocCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val sanitizedDocCounts: StateFlow<Map<String, Int>> = _sanitizedDocCounts.asStateFlow()
+
     private val db: FirebaseFirestore get() = activeDbFlow.value
 
     fun getActiveFirestore(): FirebaseFirestore = activeDbFlow.value
@@ -264,22 +267,74 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
                     .collection(collectionName)
                     .snapshots()
                     .map { snap ->
-                        snap.documents.mapNotNull { doc ->
-                            if (clazz == PurchaseDocRecord::class.java) {
-                                @Suppress("UNCHECKED_CAST")
-                                PurchaseDocRecord.fromSnapshot(doc) as T
-                            } else {
-                                try {
-                                    doc.toObject(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                                } catch (e: RuntimeException) {
-                                    android.util.Log.w(
-                                        "ErpRepository",
-                                        "Skipped malformed doc ${doc.id} in $collectionName: ${e.localizedMessage}"
-                                    )
-                                    null
+                        var badCount = 0
+                        val list = snap.documents.mapNotNull { doc ->
+                            when (clazz) {
+                                PurchaseDocRecord::class.java -> {
+                                    @Suppress("UNCHECKED_CAST")
+                                    PurchaseDocRecord.fromSnapshot(doc) as T
+                                }
+                                DispatchRecord::class.java -> {
+                                    val raw = doc.data
+                                    if (raw != null && (raw["customerName"] == null || raw["customerName"] !is String || raw["itemsJson"] is List<*>)) {
+                                        badCount += 1
+                                    }
+                                    @Suppress("UNCHECKED_CAST")
+                                    DispatchRecord.fromSnapshot(doc) as T
+                                }
+                                SalesDocRecord::class.java -> {
+                                    val raw = doc.data
+                                    if (raw != null && (raw["customerName"] == null || raw["customerName"] !is String || raw["itemsJson"] is List<*>)) {
+                                        badCount += 1
+                                    }
+                                    @Suppress("UNCHECKED_CAST")
+                                    SalesDocRecord.fromSnapshot(doc) as T
+                                }
+                                IbrMtcRecord::class.java -> {
+                                    val raw = doc.data
+                                    if (raw != null && (raw["no"] == null || raw["no"] !is String)) {
+                                        badCount += 1
+                                    }
+                                    @Suppress("UNCHECKED_CAST")
+                                    IbrMtcRecord.fromSnapshot(doc) as T
+                                }
+                                IbrLogRecord::class.java -> {
+                                    val raw = doc.data
+                                    if (raw != null && (raw["clientName"] == null || raw["clientName"] !is String)) {
+                                        badCount += 1
+                                    }
+                                    @Suppress("UNCHECKED_CAST")
+                                    IbrLogRecord.fromSnapshot(doc) as T
+                                }
+                                IbrMoveRecord::class.java -> {
+                                    @Suppress("UNCHECKED_CAST")
+                                    IbrMoveRecord.fromSnapshot(doc) as T
+                                }
+                                IbrOrderRecord::class.java -> {
+                                    @Suppress("UNCHECKED_CAST")
+                                    IbrOrderRecord.fromSnapshot(doc) as T
+                                }
+                                else -> {
+                                    try {
+                                        doc.toObject(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                    } catch (e: RuntimeException) {
+                                        badCount += 1
+                                        android.util.Log.w(
+                                            "ErpRepository",
+                                            "Skipped malformed doc ${doc.id} in $collectionName: ${e.localizedMessage}"
+                                        )
+                                        null
+                                    }
                                 }
                             }
                         }
+                        val currMap = _sanitizedDocCounts.value
+                        if (badCount == 0 && collectionName in currMap) {
+                            _sanitizedDocCounts.value = currMap - collectionName
+                        } else if (badCount > 0 && currMap[collectionName] != badCount) {
+                            _sanitizedDocCounts.value = currMap + (collectionName to badCount)
+                        }
+                        list
                     }
                     .catch { error ->
                         val fsError = generateSequence(error) { it.cause }
@@ -373,6 +428,10 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
     fun observeQaComplianceRecords(): Flow<List<QaComplianceRecord>> = observeScopedCollection("qa_compliance_records", QaComplianceRecord::class.java)
     fun observeCrmServiceRecords(): Flow<List<CrmServiceRecord>> = observeScopedCollection("crm_and_service_records", CrmServiceRecord::class.java)
     fun observeBankingComplianceRecords(): Flow<List<BankingComplianceRecord>> = observeScopedCollection("banking_compliance_records", BankingComplianceRecord::class.java)
+    fun observeIbrMtcs(): Flow<List<IbrMtcRecord>> = observeScopedCollection("ibr_mtcs", IbrMtcRecord::class.java)
+    fun observeIbrLogs(): Flow<List<IbrLogRecord>> = observeScopedCollection("ibr_logs", IbrLogRecord::class.java)
+    fun observeIbrMoves(): Flow<List<IbrMoveRecord>> = observeScopedCollection("ibr_moves", IbrMoveRecord::class.java)
+    fun observeIbrOrders(): Flow<List<IbrOrderRecord>> = observeScopedCollection("ibr_orders", IbrOrderRecord::class.java)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeSharedAiConfig(): Flow<SharedAiConfig?> = activeDbFlow.flatMapLatest { currentDb ->
@@ -1156,7 +1215,7 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
                 "valve_serials", "bom_definitions", "capa_records", "vendor_rates",
                 "factory_expenses", "payroll_records", "gate_and_audit_records",
                 "tooling_assets", "qa_compliance_records", "crm_and_service_records",
-                "banking_compliance_records"
+                "banking_compliance_records", "ibr_mtcs", "ibr_logs", "ibr_moves", "ibr_orders"
             )
             val root = org.json.JSONObject()
             root.put("schemaVersion", "GVPL_NEXUS_BACKUP_V4")
@@ -1209,7 +1268,7 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
                 "valve_serials", "bom_definitions", "capa_records", "vendor_rates",
                 "factory_expenses", "payroll_records", "gate_and_audit_records",
                 "tooling_assets", "qa_compliance_records", "crm_and_service_records",
-                "banking_compliance_records"
+                "banking_compliance_records", "ibr_mtcs", "ibr_logs", "ibr_moves", "ibr_orders"
             )
             var restoredCount = 0
             val keys = colsObj.keys()

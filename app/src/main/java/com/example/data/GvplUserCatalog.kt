@@ -234,7 +234,8 @@ object GvplUserCatalog {
                 PermissionPageDef("gen:quality:pdi", "PDI"),
                 PermissionPageDef("gen:quality:final_inspection", "Final Inspection"),
                 PermissionPageDef("gen:quality:gauges_inst_stock", "Gauges & Inst. Stock"),
-                PermissionPageDef("gen:quality:qc_challan", "QC Challan")
+                PermissionPageDef("gen:quality:qc_challan", "QC Challan"),
+                PermissionPageDef("gen:quality:ibr", "IBR Forging & MTC")
             )
         ),
         PermissionModuleDef(
@@ -593,7 +594,7 @@ object GvplUserCatalog {
         "store_transactions" -> "Store"
         "prcs", "process_logs", "outsource_challans", "shift_attendance" -> "Production"
         "machine_downtime" -> "Maintenance"
-        "qc_records" -> "Quality & NDT"
+        "qc_records", "ibr_mtcs", "ibr_logs", "ibr_moves", "ibr_orders" -> "Quality & NDT"
         "dispatches", "sales_docs" -> "Packing & Dispatch"
         else -> "Configuration"
     }

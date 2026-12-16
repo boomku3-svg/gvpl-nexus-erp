@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -38,6 +39,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.EnterpriseEngines
 import com.example.data.ErpDestination
 import com.example.data.GvplPurchaseCatalog
+import com.example.data.IbrEngine
+import com.example.data.IbrPrefillDraft
+import com.example.data.IbrSubTab
 import com.example.data.ItemRecord
 import com.example.data.PrcRecord
 import com.example.data.PurchaseDocRecord
@@ -426,12 +430,30 @@ fun StoreModuleScreen(
                                             )
                                         )
                                     },
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("print_qr_tag_${g.docNo}"),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("print_qr_tag_${g.docNo}"),
                                     colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
                                 ) {
                                     Icon(GvplIcons.QrScan, contentDescription = "Print Thermal QR Tag", modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.size(4.dp))
                                     Text("QC QR Tag", style = MaterialTheme.typography.labelMedium)
+                                }
+                                if (viewModel.canCurrentUserAccessIbrWrite()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val qtyVal = g.acceptedQty.takeIf { it > 0.0 } ?: g.qty
+                                            viewModel.navigateToIbr(
+                                                IbrPrefillDraft(
+                                                    subTab = IbrSubTab.INTAKE,
+                                                    sourceModule = "STORE_GRN",
+                                                    heatNo = g.heatBatchNo,
+                                                    invoiceNo = g.challanInvNo.ifBlank { g.docNo },
+                                                    qty = IbrEngine.fmtQty(qtyVal),
+                                                    description = g.itemName
+                                                )
+                                            )
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("store_log_ibr_${g.docNo}")
+                                    ) { Text("Log IBR", style = MaterialTheme.typography.labelMedium) }
                                 }
                             }
                         }
@@ -579,7 +601,7 @@ fun StoreModuleScreen(
                         )
                     }
                 } else {
-                    items(clientForgingRows, key = { "${it.customerName}_${it.itemName}" }) { row ->
+                    itemsIndexed(clientForgingRows, key = { idx, it -> "cf_${idx}_${it.customerName}_${it.itemName}" }) { _, row ->
                         GvplCard(contentPadding = PaddingValues(14.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {

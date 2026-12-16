@@ -82,8 +82,27 @@ function esc(v: string | number | undefined | null): string {
 }
 
 export function openBrandedPrintPopup(html: string, title: string): boolean {
-  const w = window.open('', '_blank', 'width=940,height=980,noopener=no');
-  if (!w) {
+  try {
+    const w = window.open('', '_blank', 'width=940,height=980,noopener=no');
+    if (w && w.document) {
+      try {
+        w.document.open();
+        w.document.write(html);
+        w.document.title = title;
+        w.document.close();
+        w.focus();
+        setTimeout(() => {
+          try {
+            w.print();
+          } catch {
+            // User can click Print button
+          }
+        }, 320);
+        return true;
+      } catch {
+        // Fall through to hidden iframe fallback if popup window access failed
+      }
+    }
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';
     iframe.style.right = '0';
@@ -93,32 +112,28 @@ export function openBrandedPrintPopup(html: string, title: string): boolean {
     iframe.style.border = '0';
     document.body.appendChild(iframe);
     const doc = iframe.contentWindow?.document;
-    if (!doc) return false;
+    if (!doc) {
+      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      return false;
+    }
     doc.open();
     doc.write(html);
     doc.close();
     setTimeout(() => {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        // Ignore restricted print calls
+      }
       setTimeout(() => {
         if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
       }, 1500);
     }, 320);
     return true;
+  } catch {
+    return false;
   }
-  w.document.open();
-  w.document.write(html);
-  w.document.title = title;
-  w.document.close();
-  w.focus();
-  setTimeout(() => {
-    try {
-      w.print();
-    } catch {
-      // User can click Print button
-    }
-  }, 320);
-  return true;
 }
 
 function wrapStandardA4Sheet(
@@ -717,7 +732,7 @@ export function openOfficialSalesQuotationPrint(
   doc: SalesDocRecord,
   company: CompanyInfo | null,
   customer?: PartyRecord | null
-): void {
+): boolean {
   const lines = parseSalesLines(doc.itemsJson);
   const curr = doc.currency || 'INR';
   const totalQty = lines.reduce((s, l) => s + (l.qty || 0), 0);
@@ -839,14 +854,14 @@ export function openOfficialSalesQuotationPrint(
     company,
     body
   );
-  openBrandedPrintPopup(html, `Sales Quotation ${doc.docNo}`);
+  return openBrandedPrintPopup(html, `Sales Quotation ${doc.docNo}`);
 }
 
 export function openOfficialSalesOrderPrint(
   doc: SalesDocRecord,
   company: CompanyInfo | null,
   customer?: PartyRecord | null
-): void {
+): boolean {
   const lines = parseSalesLines(doc.itemsJson);
   const curr = doc.currency || 'INR';
   const totalQty = lines.reduce((s, l) => s + (l.qty || 0), 0);
@@ -952,14 +967,14 @@ export function openOfficialSalesOrderPrint(
     company,
     body
   );
-  openBrandedPrintPopup(html, `Sales Order ${doc.docNo}`);
+  return openBrandedPrintPopup(html, `Sales Order ${doc.docNo}`);
 }
 
 export function openOfficialDeliveryChallanPrint(
   dc: DispatchRecord,
   company: CompanyInfo | null,
   customer?: PartyRecord | null
-): void {
+): boolean {
   const lines = parseSalesLines(dc.itemsJson);
   const batches = parseChallanBatches(dc.batchDetailsJson);
   const itemRows = lines.length
@@ -1062,14 +1077,14 @@ export function openOfficialDeliveryChallanPrint(
     company,
     body
   );
-  openBrandedPrintPopup(html, `Delivery Challan ${dc.dispatchNo}`);
+  return openBrandedPrintPopup(html, `Delivery Challan ${dc.dispatchNo}`);
 }
 
 export function openOfficialOrderMonitoringPrint(
   rows: OrderMonitorLine[],
   fyLabel: string,
   company: CompanyInfo | null
-): void {
+): boolean {
   const trs = rows.length
     ? rows
         .map(
@@ -1129,6 +1144,6 @@ export function openOfficialOrderMonitoringPrint(
     company,
     body
   ).replace('size: A4 portrait;', 'size: A4 landscape;');
-  openBrandedPrintPopup(html, `Sales Order Monitoring FY ${fyLabel}`);
+  return openBrandedPrintPopup(html, `Sales Order Monitoring FY ${fyLabel}`);
 }
 

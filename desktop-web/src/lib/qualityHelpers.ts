@@ -14,7 +14,8 @@ export type QualitySectionKey =
   | 'CAPA_8D'
   | 'CALIBRATION'
   | 'TPI_INSPECTION'
-  | 'DOC_VAULT';
+  | 'DOC_VAULT'
+  | 'IBR';
 
 export interface QcParameterRow {
   parameter: string;

@@ -14,6 +14,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
+    "test": "esbuild tests/crashGuards.test.ts --bundle --platform=node --format=esm --loader:.png=dataurl --outfile=/tmp/gvpl-crash-tests.mjs && node --test /tmp/gvpl-crash-tests.mjs",
     "preview": "vite preview --port 4173",
     "electron:start": "electron .",
     "dist:win": "npm run build && electron-builder --win nsis portable",

@@ -5,7 +5,10 @@ interface ErrorBoundaryProps {
   children: React.ReactNode;
   moduleName?: string;
   onResetToDashboard?: () => void;
+  onResetSubTab?: () => void;
+  resetSubTabLabel?: string;
   compact?: boolean;
+  resetKey?: string | number | null;
 }
 
 interface ErrorBoundaryState {
@@ -29,6 +32,12 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     };
   }
 
+  componentDidUpdate(prevProps: Readonly<ErrorBoundaryProps>): void {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, errorMessage: '' });
+    }
+  }
+
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
     console.error(`[GVPL ErrorBoundary${this.props.moduleName ? `: ${this.props.moduleName}` : ''}]`, error, info.componentStack);
   }
@@ -42,7 +51,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       return this.props.children;
     }
 
-    const { moduleName, onResetToDashboard, compact } = this.props;
+    const { moduleName, onResetToDashboard, onResetSubTab, resetSubTabLabel, compact } = this.props;
     return (
       <div
         className={`${
@@ -59,7 +68,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                 {moduleName ? `${moduleName} paused safely` : 'GVPL Nexus ERP paused safely'}
               </h2>
               <p className="text-xs text-[var(--gvpl-text-sec)] mt-0.5">
-                Any unsaved form entries are preserved locally. Use Retry below to resume without losing your session.
+                Any unsaved form entries are preserved locally. Use Retry below or switch tabs to resume without losing your session.
               </p>
             </div>
           </div>
@@ -71,6 +80,18 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {onResetSubTab && (
+              <button
+                type="button"
+                onClick={() => {
+                  onResetSubTab();
+                  this.handleRetry();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:bg-[var(--gvpl-header)]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> {resetSubTabLabel || 'Switch Sub-Tab'}
+              </button>
+            )}
             {onResetToDashboard && (
               <button
                 type="button"

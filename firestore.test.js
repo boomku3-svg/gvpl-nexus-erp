@@ -2810,6 +2810,119 @@ test("Phase 4 collections: Payroll, Gate/RGP/Admin-only Stock Audit, Tooling, QA
   );
 });
 
+test("IBR Quality collections: MTC vault, consumption logs, custody moves, and IBR orders RBAC & validation", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  // QC staff can write Quality & NDT IBR MTC, log, move, order
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ibr_mtcs").doc("MTC1001").set({
+      no: "GVPL/IBR/26/001",
+      certDate: "2026-12-10",
+      heatNo: "HT-A105-77",
+      material: "ASTM A105",
+      invoiceNo: "INV-882",
+      qty: 50,
+      used: 0,
+      description: "20mmx800# Body & Bonnet",
+      custodyLocation: "OFFICE",
+      clientLock: "",
+      pinned: true,
+      remarksJson: "[]",
+      docsJson: "[]",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ibr_logs").doc("LOG1001").set({
+      mtcId: "MTC1001",
+      mtcNo: "GVPL/IBR/26/001",
+      logDate: "2026-12-12",
+      clientName: "Ghanshyam Valves Pvt Ltd",
+      orderNo: "SO/26-27/12",
+      srNo: "SR-001/10",
+      qty: 10,
+      status: "INSPECTION PENDING",
+      sourceModule: "SALES_ORDER",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ibr_moves").doc("MOV1001").set({
+      mtcId: "MTC1001",
+      mtcNo: "GVPL/IBR/26/001",
+      recNo: "DOC-009",
+      invoiceNo: "INV/26-27/45",
+      clientName: "HAWA ENGINEERS LTD.",
+      poNo: "PO-778",
+      poDate: "2026-12-01",
+      dispatchDate: "2026-12-14",
+      returned: false,
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ibr_orders").doc("ORD1001").set({
+      orderNo: "IBR-SO-01",
+      srNo: "SR-01",
+      orderDate: "2026-12-12",
+      poNo: "PO-778",
+      poDate: "2026-12-01",
+      clientName: "HAWA ENGINEERS LTD.",
+      description: "15mm Gate Valve 800# A105 FB",
+      qty: 15,
+      pending: 15,
+      specificClient: "",
+      status: "Open",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Viewer can read IBR collections but cannot write
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("ibr_mtcs").get());
+  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("ibr_logs").get());
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("ibr_mtcs").doc("MTC_BAD").set({
+      no: "BAD",
+      certDate: "2026-12-12",
+      material: "ASTM A105",
+      description: "Bad item",
+      custodyLocation: "OFFICE",
+      memberUids: members,
+      createdBy: VIEWER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Outsider denied read
+  await assertFails(outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("ibr_mtcs").get());
+
+  // Admin can delete (staff cannot unless granted D on Quality & NDT — note STAFF_UID has RWMDA on quality, let's verify staff Permission key is 'Quality & NDT'!)
+  await assertSucceeds(adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("ibr_mtcs").doc("MTC1001").delete());
+});
+
+
 
 
 

@@ -20,7 +20,8 @@ enum class QualitySection(val key: String, val label: String, val shortLabel: St
     CAPA_8D("CAPA_8D", "Complaints & CAPA 8D", "CAPA 8D"),
     CALIBRATION("CALIBRATION", "NABL Calibration", "Calibration"),
     TPI_INSPECTION("TPI_INSPECTION", "TPI Witness & QAP", "TPI Witness"),
-    DOC_VAULT("DOC_VAULT", "Controlled Doc Vault", "Doc Vault")
+    DOC_VAULT("DOC_VAULT", "Controlled Doc Vault", "Doc Vault"),
+    IBR("IBR", "IBR Forging & MTC", "IBR")
 }
 
 data class QcParameterRow(

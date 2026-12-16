@@ -117,6 +117,34 @@ service cloud.firestore {
       );
     }
 
+    function memberDocAllowsIbr(m, actionChar) {
+      let perms = m.get('permissions', {});
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
+      let r = m.role is string ? m.role.lower() : '';
+      return m.active == true && (
+        r == 'admin' || (
+          r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
+            permFlagMatches(perms, isGranular, 'Quality & NDT', actionChar) ||
+            (actionChar != 'D' && (
+              permFlagMatches(perms, isGranular, 'Store', actionChar) ||
+              permFlagMatches(perms, isGranular, 'Production', actionChar) ||
+              permFlagMatches(perms, isGranular, 'Packing & Dispatch', actionChar)
+            ))
+          )
+        )
+      );
+    }
+
+    function canIbrAction(workspaceId, actionChar) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(path) &&
+        memberDocAllowsIbr(get(path).data, actionChar)
+      );
+    }
+
     function memberDocAllowsSalesUpdate(m, existingDocType) {
       let perms = m.get('permissions', {});
       let isGranular = perms is map && perms.get('_granular', '') == '1';
@@ -1017,6 +1045,83 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidIbrMtc(data) {
+      return reqString(data, 'no', 1, 80) &&
+        reqString(data, 'certDate', 4, 32) &&
+        optString(data, 'heatNo', 80) &&
+        reqString(data, 'material', 1, 80) &&
+        optString(data, 'invoiceNo', 80) &&
+        optNumber(data, 'qty') &&
+        optNumber(data, 'used') &&
+        data.get('qty', 0) >= 0 &&
+        data.get('used', 0) >= 0 &&
+        reqString(data, 'description', 1, 300) &&
+        reqString(data, 'custodyLocation', 1, 180) &&
+        optString(data, 'clientLock', 180) &&
+        optBool(data, 'pinned') &&
+        optString(data, 'remarksJson', 16000) &&
+        optString(data, 'docsJson', 160000) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidIbrLog(data) {
+      return reqString(data, 'mtcId', 1, 128) &&
+        reqString(data, 'mtcNo', 1, 80) &&
+        reqString(data, 'logDate', 4, 32) &&
+        reqString(data, 'clientName', 1, 180) &&
+        optString(data, 'orderNo', 80) &&
+        optString(data, 'srNo', 80) &&
+        data.qty is number && data.qty > 0 &&
+        data.status in ['MTC SEND PENDING', 'MTC SENT', 'MTC ALREADY THERE', 'INSPECTION PENDING', 'INSPECTION OK', 'OK'] &&
+        optString(data, 'sentDate', 32) &&
+        optString(data, 'insDate', 32) &&
+        optString(data, 'insNo', 80) &&
+        optString(data, 'sourceModule', 40) &&
+        optString(data, 'prcNo', 60) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidIbrMove(data) {
+      return reqString(data, 'mtcId', 1, 128) &&
+        reqString(data, 'mtcNo', 1, 80) &&
+        optString(data, 'recNo', 80) &&
+        optString(data, 'invoiceNo', 80) &&
+        reqString(data, 'clientName', 1, 180) &&
+        optString(data, 'poNo', 80) &&
+        optString(data, 'poDate', 32) &&
+        reqString(data, 'dispatchDate', 4, 32) &&
+        optBool(data, 'returned') &&
+        optString(data, 'returnDate', 32) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidIbrOrder(data) {
+      return reqString(data, 'orderNo', 1, 80) &&
+        optString(data, 'srNo', 80) &&
+        reqString(data, 'orderDate', 4, 32) &&
+        optString(data, 'poNo', 80) &&
+        optString(data, 'poDate', 32) &&
+        reqString(data, 'clientName', 1, 180) &&
+        reqString(data, 'description', 1, 300) &&
+        data.qty is number && data.qty > 0 &&
+        data.pending is number && data.pending >= 0 &&
+        optString(data, 'specificClient', 180) &&
+        data.status in ['Open', 'Fulfilled'] &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     function isValidAuditLog(data) {
       return reqString(data, 'logTime', 4, 40) &&
         reqString(data, 'actorEmail', 3, 180) &&
@@ -1679,6 +1784,82 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['recordType', 'docNo', 'entryDate', 'chequeDate', 'chequeNo', 'bankName', 'partyName', 'partyPan', 'voucherRefNo', 'direction', 'tdsSection', 'taxableBase', 'ratePercent', 'amount', 'challanNo', 'clearedDate', 'status', 'remark', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Account Master', 'Purchase', 'Packing & Dispatch', 'D');
+      }
+
+      // --- IBR MTC STOCK VAULT ---
+      match /ibr_mtcs/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['no', 'certDate', 'material', 'description', 'custodyLocation', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['no', 'certDate', 'heatNo', 'material', 'invoiceNo', 'qty', 'used', 'description', 'custodyLocation', 'clientLock', 'pinned', 'remarksJson', 'docsJson', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidIbrMtc(incoming()) &&
+          canIbrAction(workspaceId, 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidIbrMtc(incoming()) &&
+          canIbrAction(workspaceId, 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['no', 'certDate', 'heatNo', 'material', 'invoiceNo', 'qty', 'used', 'description', 'custodyLocation', 'clientLock', 'pinned', 'remarksJson', 'docsJson', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canIbrAction(workspaceId, 'D');
+      }
+
+      // --- IBR CONSUMPTION & QC INSPECTION LOGS ---
+      match /ibr_logs/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['mtcId', 'mtcNo', 'logDate', 'clientName', 'qty', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['mtcId', 'mtcNo', 'logDate', 'clientName', 'orderNo', 'srNo', 'qty', 'status', 'sentDate', 'insDate', 'insNo', 'sourceModule', 'prcNo', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidIbrLog(incoming()) &&
+          canIbrAction(workspaceId, 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidIbrLog(incoming()) &&
+          canIbrAction(workspaceId, 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['mtcId', 'mtcNo', 'logDate', 'clientName', 'orderNo', 'srNo', 'qty', 'status', 'sentDate', 'insDate', 'insNo', 'sourceModule', 'prcNo', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canIbrAction(workspaceId, 'D');
+      }
+
+      // --- IBR PHYSICAL MTC CUSTODY & LOGISTICS DISPATCH ---
+      match /ibr_moves/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['mtcId', 'mtcNo', 'clientName', 'dispatchDate', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['mtcId', 'mtcNo', 'recNo', 'invoiceNo', 'clientName', 'poNo', 'poDate', 'dispatchDate', 'returned', 'returnDate', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidIbrMove(incoming()) &&
+          canIbrAction(workspaceId, 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidIbrMove(incoming()) &&
+          canIbrAction(workspaceId, 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['mtcId', 'mtcNo', 'recNo', 'invoiceNo', 'clientName', 'poNo', 'poDate', 'dispatchDate', 'returned', 'returnDate', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canIbrAction(workspaceId, 'D');
+      }
+
+      // --- IBR SALES ORDERS & AUTO-SIZE MATCHING ---
+      match /ibr_orders/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['orderNo', 'orderDate', 'clientName', 'description', 'qty', 'pending', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['orderNo', 'srNo', 'orderDate', 'poNo', 'poDate', 'clientName', 'description', 'qty', 'pending', 'specificClient', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidIbrOrder(incoming()) &&
+          canIbrAction(workspaceId, 'W');
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isValidIbrOrder(incoming()) &&
+          canIbrAction(workspaceId, 'M') &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['orderNo', 'srNo', 'orderDate', 'poNo', 'poDate', 'clientName', 'description', 'qty', 'pending', 'specificClient', 'status', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && canIbrAction(workspaceId, 'D');
       }
     }
   }

@@ -55,6 +55,7 @@ import {
 import { nextPrcNumber } from '../data/productionCatalog';
 import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
 import { evaluatePartyCreditStatus, fmtInr } from '../lib/phase4Engines';
+import { safeLower, safeStr } from '../lib/cloudSanitizer';
 import { FIRESTORE_COLLECTIONS, type DispatchRecord, type PurchaseDocRecord, type SalesDocRecord } from '../types/erp';
 
 type SalesDocMode = 'ENQUIRY' | 'QUOTATION' | 'SALES_ORDER';
@@ -159,7 +160,7 @@ export const SalesLineItemDrawer: React.FC<{
 
   const applyItemSelection = (selectedName: string) => {
     setItemName(selectedName);
-    const matched = items.find((i) => i.itemName.toLowerCase() === selectedName.trim().toLowerCase());
+    const matched = items.find((i) => safeLower(i.itemName) === safeLower(selectedName));
     if (matched) {
       setItemId(matched.id);
       setItemCode(matched.itemCode || '');
@@ -538,8 +539,16 @@ export const SalesDocumentModal: React.FC<{
     const clean = buildCleanSalesDocValues();
     baselineRef.current = JSON.stringify(clean);
     const saved = loadLocalDraft<typeof clean>(sessionKey);
-    if (saved) {
-      applySalesDocValues({ ...clean, ...saved.data });
+    if (saved && saved.data && typeof saved.data === 'object') {
+      const sd = saved.data;
+      applySalesDocValues({
+        ...clean,
+        ...sd,
+        docNo: safeStr(sd.docNo, clean.docNo),
+        customerName: safeStr(sd.customerName, clean.customerName),
+        specialReqs: Array.isArray(sd.specialReqs) ? sd.specialReqs.filter((x) => typeof x === 'string') : clean.specialReqs,
+        lines: Array.isArray(sd.lines) ? sd.lines : clean.lines,
+      });
       setDraftRestoredAt(saved.updatedAt);
     } else {
       applySalesDocValues(clean);
@@ -660,7 +669,7 @@ export const SalesDocumentModal: React.FC<{
 
   const applyCustomer = (name: string) => {
     setCustomerName(name);
-    const matched = parties.find((p) => p.companyName.toLowerCase() === name.trim().toLowerCase());
+    const matched = parties.find((p) => safeLower(p.companyName) === safeLower(name));
     if (matched) {
       if (matched.gstin) {
         setCustomerGstin(matched.gstin);
@@ -1584,8 +1593,16 @@ export const SalesPackingModal: React.FC<{
     const clean = buildCleanPackingValues();
     baselineRef.current = JSON.stringify(clean);
     const saved = loadLocalDraft<typeof clean>(packingSessionKey);
-    if (saved) {
-      applyPackingValues({ ...clean, ...saved.data });
+    if (saved && saved.data && typeof saved.data === 'object') {
+      const sd = saved.data;
+      applyPackingValues({
+        ...clean,
+        ...sd,
+        dispatchNo: safeStr(sd.dispatchNo, clean.dispatchNo),
+        customerName: safeStr(sd.customerName, clean.customerName),
+        productName: safeStr(sd.productName, clean.productName),
+        batches: Array.isArray(sd.batches) ? sd.batches : clean.batches,
+      });
       setDraftRestoredAt(saved.updatedAt);
     } else {
       applyPackingValues(clean);
@@ -1641,9 +1658,9 @@ export const SalesPackingModal: React.FC<{
   const totalQty = (Number(qtyPerBox) || 0) * (Number(boxCount) || 0);
 
   const handleLoadBatchStock = () => {
-    const prod = productName.trim().toLowerCase();
-    const matchedItem = items.find((i) => i.itemName.toLowerCase() === prod);
-    const prcMatches = prcs.filter((p) => p.productName.toLowerCase() === prod);
+    const prod = safeLower(productName);
+    const matchedItem = items.find((i) => safeLower(i.itemName) === prod);
+    const prcMatches = prcs.filter((p) => safeLower(p.productName) === prod);
     const loaded: PackingBatchRow[] = [];
     prcMatches.forEach((p) => {
       const avail = Math.max(p.completedQty || 0, p.qty || 0);
@@ -2037,8 +2054,17 @@ export const DeliveryChallanModal: React.FC<{
     const clean = buildCleanChallanValues();
     baselineRef.current = JSON.stringify(clean);
     const saved = loadLocalDraft<typeof clean>(challanSessionKey);
-    if (saved) {
-      applyChallanValues({ ...clean, ...saved.data });
+    if (saved && saved.data && typeof saved.data === 'object') {
+      const sd = saved.data;
+      applyChallanValues({
+        ...clean,
+        ...sd,
+        dispatchNo: safeStr(sd.dispatchNo, clean.dispatchNo),
+        customerName: safeStr(sd.customerName, clean.customerName),
+        soNo: safeStr(sd.soNo, clean.soNo),
+        lines: Array.isArray(sd.lines) ? sd.lines : clean.lines,
+        batches: Array.isArray(sd.batches) ? sd.batches : clean.batches,
+      });
       setDraftRestoredAt(saved.updatedAt);
     } else {
       applyChallanValues(clean);
@@ -2108,7 +2134,7 @@ export const DeliveryChallanModal: React.FC<{
 
   const applyCustomer = (name: string) => {
     setCustomerName(name);
-    const p = parties.find((x) => x.companyName.toLowerCase() === name.trim().toLowerCase());
+    const p = parties.find((x) => safeLower(x.companyName) === safeLower(name));
     if (p) {
       if (p.gstin) setCustomerGstin(p.gstin);
       if (p.address && !shipTo) setShipTo(`${p.address}${p.city ? `, ${p.city}` : ''}`);
@@ -2116,19 +2142,19 @@ export const DeliveryChallanModal: React.FC<{
   };
 
   const handleImportSalesOrder = (so: SalesDocRecord) => {
-    setSoNo(so.docNo);
-    setCustomerName(so.customerName);
-    setCustomerGstin(so.customerGstin || '');
-    setPoNo(so.refNo || '');
-    setPoDate(so.refDate || '');
-    const p = parties.find((x) => x.companyName.toLowerCase() === so.customerName.toLowerCase());
+    setSoNo(safeStr(so.docNo));
+    setCustomerName(safeStr(so.customerName));
+    setCustomerGstin(safeStr(so.customerGstin));
+    setPoNo(safeStr(so.refNo));
+    setPoDate(safeStr(so.refDate));
+    const p = parties.find((x) => safeLower(x.companyName) === safeLower(so.customerName));
     if (p?.address) setShipTo(`${p.address}${p.city ? `, ${p.city}` : ''}`);
     const parsed = parseSalesLines(so.itemsJson);
     setLines(parsed);
     setBatches(
       parsed.map((l) => ({
         location: 'FG Store',
-        batchNo: l.itemCode || `SO-${so.docNo.split('/').pop()}`,
+        batchNo: l.itemCode || `SO-${safeStr(so.docNo).split('/').pop() || '0'}`,
         stock: l.qty,
         boxQty: l.qty,
       }))
@@ -2247,23 +2273,23 @@ export const DeliveryChallanModal: React.FC<{
 
           {(() => {
             const linkedSo = salesOrders.find(
-              (s) => s.docType === 'SALES_ORDER' && s.docNo.trim().toLowerCase() === soNo.trim().toLowerCase()
+              (s) => s.docType === 'SALES_ORDER' && safeLower(s.docNo) === safeLower(soNo)
             );
             const soMeta = parseSalesOrderMeta(linkedSo?.termsAndConditions);
-            const lineNames = new Set(lines.map((l) => l.itemName.trim().toLowerCase()).filter(Boolean));
+            const lineNames = new Set(lines.map((l) => safeLower(l.itemName)).filter(Boolean));
             const passedReports =
               lineNames.size === 0
                 ? []
                 : qcRecords.filter((q) => {
-                    const cat = (q.testCategory || '').toUpperCase();
-                    const mod = (q.qcModule || '').toUpperCase();
+                    const cat = safeStr(q.testCategory).toUpperCase();
+                    const mod = safeStr(q.qcModule).toUpperCase();
                     const isFinal =
                       cat === 'FINAL_INSPECTION' ||
                       cat === 'HYDRO_PNEUMATIC' ||
                       mod === 'FINAL_INSPECTION' ||
                       mod === 'HYDRO_NDT' ||
                       mod === 'PDI';
-                    const pName = (q.productName || '').trim().toLowerCase();
+                    const pName = safeLower(q.productName);
                     return (
                       isFinal &&
                       q.result === 'PASS' &&

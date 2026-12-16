@@ -38,6 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FinancialYearHelper
 import com.example.data.GvplQualityCatalog
+import com.example.data.IbrEngine
+import com.example.data.IbrPrefillDraft
+import com.example.data.IbrSubTab
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PrcRecord
 import com.example.data.QcRecord
@@ -80,6 +83,8 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
+    val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
 
     val canWrite = remember(session) { viewModel.canCurrentUserWrite("Quality & NDT") }
     val canModify = remember(session) { viewModel.canCurrentUserModify("Quality & NDT") }
@@ -118,6 +123,14 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     LaunchedEffect(agentDraftAction) {
         if (agentDraftAction?.type.equals("OPEN_QC", ignoreCase = true)) {
             activeSection = QualitySection.HYDRO_NDT
+        }
+    }
+
+    LaunchedEffect(pendingSubSection) {
+        val sub = pendingSubSection?.uppercase() ?: return@LaunchedEffect
+        viewModel.consumePendingSubSection()
+        QualitySection.entries.firstOrNull { it.key.equals(sub, ignoreCase = true) }?.let {
+            activeSection = it
         }
     }
 
@@ -253,6 +266,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                             QualitySection.CALIBRATION -> qaComplianceRecords.count { it.recordType == "CALIBRATION" }
                             QualitySection.TPI_INSPECTION -> qaComplianceRecords.count { it.recordType == "TPI_INSPECTION" }
                             QualitySection.DOC_VAULT -> qaComplianceRecords.count { it.recordType == "DOC_VAULT" }
+                            QualitySection.IBR -> ibrMtcs.size
                         }
                         sec.key to "${sec.shortLabel} ($count)"
                     },
@@ -266,7 +280,9 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             }
         }
 
-        if (activeSection == QualitySection.HYDRO_NDT) {
+        if (activeSection == QualitySection.IBR) {
+            IbrSuiteScreen(viewModel)
+        } else if (activeSection == QualitySection.HYDRO_NDT) {
             HydroNdtSubScreen(viewModel)
         } else if (activeSection == QualitySection.SERIALS_MTC) {
             ValveSerialMtcSection(viewModel)
@@ -374,12 +390,32 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text(grn.itemName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                                 Text("${grn.partyName} • Date: ${grn.txnDate} • Loc: ${grn.rack.ifBlank { grn.location }}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 IconButton(onClick = {
                                                     val party = parties.firstOrNull { it.companyName.equals(grn.partyName, true) }
                                                     PrintAndExportService.printHtmlDocument(context, "GVPL_${grn.docNo}", PrintAndExportService.buildOfficialGrnHtml(company, grn, party))
                                                 }) {
                                                     Icon(GvplIcons.PrintDoc, contentDescription = "Print Gate Receipt Note", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                                }
+                                                if (viewModel.canCurrentUserAccessIbrWrite()) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            val qtyVal = grn.acceptedQty.takeIf { it > 0.0 } ?: grn.qty
+                                                            viewModel.navigateToIbr(
+                                                                IbrPrefillDraft(
+                                                                    subTab = IbrSubTab.INTAKE,
+                                                                    sourceModule = "STORE_GRN",
+                                                                    heatNo = grn.heatBatchNo,
+                                                                    invoiceNo = grn.challanInvNo.ifBlank { grn.docNo },
+                                                                    qty = IbrEngine.fmtQty(qtyVal),
+                                                                    description = grn.itemName
+                                                                )
+                                                            )
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text("Log IBR", style = MaterialTheme.typography.labelSmall)
+                                                    }
                                                 }
                                                 if (canWrite && inwardTab == "PENDING") {
                                                     Button(onClick = { inspectingGrn = grn }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
@@ -955,6 +991,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                         }
                     }
 
+                    QualitySection.IBR,
                     QualitySection.HYDRO_NDT,
                     QualitySection.SERIALS_MTC,
                     QualitySection.CAPA_8D,

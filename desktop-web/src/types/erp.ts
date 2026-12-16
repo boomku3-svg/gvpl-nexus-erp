@@ -81,6 +81,10 @@ export const FIRESTORE_COLLECTIONS = {
   QA_COMPLIANCE_RECORDS: 'qa_compliance_records',
   CRM_AND_SERVICE_RECORDS: 'crm_and_service_records',
   BANKING_COMPLIANCE_RECORDS: 'banking_compliance_records',
+  IBR_MTCS: 'ibr_mtcs',
+  IBR_LOGS: 'ibr_logs',
+  IBR_MOVES: 'ibr_moves',
+  IBR_ORDERS: 'ibr_orders',
 } as const;
 
 export type ErpDestination =
@@ -1287,6 +1291,128 @@ export interface FactoryExpenseRecord {
   memberUids: string[];
   createdBy: string;
 }
+
+export type IbrLogStatus =
+  | 'MTC SEND PENDING'
+  | 'MTC SENT'
+  | 'MTC ALREADY THERE'
+  | 'INSPECTION PENDING'
+  | 'INSPECTION OK'
+  | 'OK';
+
+export type IbrSubTabKey =
+  | 'DASHBOARD'
+  | 'INTAKE'
+  | 'STOCK_LEDGER'
+  | 'ORDERS'
+  | 'DISPATCH'
+  | 'LOGS'
+  | 'TRACEABILITY';
+
+export interface IbrRemarkItem {
+  text: string;
+  by: string;
+  date: string;
+}
+
+export interface IbrMtcRecord {
+  id: string;
+  no: string;
+  certDate: string;
+  heatNo: string;
+  material: string;
+  invoiceNo: string;
+  qty: number;
+  used: number;
+  description: string;
+  custodyLocation: string;
+  clientLock: string;
+  pinned: boolean;
+  remarksJson: string;
+  docsJson: string;
+  memberUids: string[];
+  createdBy: string;
+  createdAtMillis?: number;
+  updatedAtMillis?: number;
+}
+
+export interface IbrLogRecord {
+  id: string;
+  mtcId: string;
+  mtcNo: string;
+  logDate: string;
+  clientName: string;
+  orderNo: string;
+  srNo: string;
+  qty: number;
+  status: IbrLogStatus;
+  sentDate: string;
+  insDate: string;
+  insNo: string;
+  sourceModule?: string;
+  prcNo?: string;
+  memberUids: string[];
+  createdBy: string;
+  createdAtMillis?: number;
+  updatedAtMillis?: number;
+}
+
+export interface IbrMoveRecord {
+  id: string;
+  mtcId: string;
+  mtcNo: string;
+  recNo: string;
+  invoiceNo: string;
+  clientName: string;
+  poNo: string;
+  poDate: string;
+  dispatchDate: string;
+  returned: boolean;
+  returnDate: string;
+  memberUids: string[];
+  createdBy: string;
+  createdAtMillis?: number;
+  updatedAtMillis?: number;
+}
+
+export interface IbrOrderRecord {
+  id: string;
+  orderNo: string;
+  srNo: string;
+  orderDate: string;
+  poNo: string;
+  poDate: string;
+  clientName: string;
+  description: string;
+  qty: number;
+  pending: number;
+  specificClient: string;
+  status: 'Open' | 'Fulfilled';
+  memberUids: string[];
+  createdBy: string;
+  createdAtMillis?: number;
+  updatedAtMillis?: number;
+}
+
+export interface IbrPrefillDraft {
+  targetTab: IbrSubTabKey;
+  mtcId?: string;
+  no?: string;
+  certDate?: string;
+  heatNo?: string;
+  material?: string;
+  invoiceNo?: string;
+  qty?: number;
+  description?: string;
+  clientName?: string;
+  orderNo?: string;
+  poNo?: string;
+  poDate?: string;
+  prcNo?: string;
+  sourceModule?: string;
+  docUrl?: string;
+}
+
 
 
 

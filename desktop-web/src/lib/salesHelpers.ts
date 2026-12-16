@@ -82,10 +82,11 @@ export function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export function effectiveDispatchType(d: DispatchRecord): 'PACKING' | 'DELIVERY_CHALLAN' {
-  const raw = (d.recordType || '').toUpperCase();
+export function effectiveDispatchType(d: Partial<DispatchRecord> | null | undefined): 'PACKING' | 'DELIVERY_CHALLAN' {
+  if (!d) return 'DELIVERY_CHALLAN';
+  const raw = String(d.recordType ?? '').toUpperCase();
   if (raw === 'PACKING' || raw === 'DELIVERY_CHALLAN') return raw;
-  if ((d.dispatchNo || '').toUpperCase().startsWith('PP/') || (d.status || '').toUpperCase() === 'PACKED') {
+  if (String(d.dispatchNo ?? '').toUpperCase().startsWith('PP/') || String(d.status ?? '').toUpperCase() === 'PACKED') {
     return 'PACKING';
   }
   return 'DELIVERY_CHALLAN';
@@ -97,37 +98,45 @@ export function lineTaxableAmount(line: SalesLineItem): number {
   return Math.max(0, gross - (gross * discPct) / 100);
 }
 
-export function parseSalesLines(json?: string): SalesLineItem[] {
-  if (!json || !json.trim()) return [];
-  try {
-    const parsed = JSON.parse(json);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((x) => x && typeof x.itemName === 'string' && x.itemName.trim())
-      .map((x) => ({
-        itemId: String(x.itemId || ''),
-        itemCode: String(x.itemCode || ''),
-        itemName: String(x.itemName || '').trim(),
-        partDrgNo: String(x.partDrgNo || ''),
-        materialGrade: String(x.materialGrade || ''),
-        hsnCode: String(x.hsnCode || '84818030') || '84818030',
-        uom: String(x.uom || 'NOS') || 'NOS',
-        fgWeightKg: Number(x.fgWeightKg) || 0,
-        annualVol: Number(x.annualVol) || 0,
-        moqQty: Number(x.moqQty) || 1,
-        qty: Number(x.qty ?? x.moqQty) || 1,
-        price: Number(x.price) || 0,
-        toolCost: Number(x.toolCost) || 0,
-        discPercent: Number(x.discPercent) || 0,
-        gstPercent: x.gstPercent === undefined ? 18 : Number(x.gstPercent) || 0,
-        revisionNo: String(x.revisionNo || ''),
-        drawingReceipt: String(x.drawingReceipt || 'NO').toUpperCase() === 'YES' ? 'YES' : 'NO',
-        deliveryDate: String(x.deliveryDate || ''),
-        remark: String(x.remark || ''),
-      }));
-  } catch {
+export function parseSalesLines(json?: unknown): SalesLineItem[] {
+  let parsed: unknown = null;
+  if (Array.isArray(json)) {
+    parsed = json;
+  } else if (typeof json === 'string') {
+    const trimmed = json.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  } else {
     return [];
   }
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object' && typeof x.itemName === 'string' && x.itemName.trim().length > 0)
+    .map((x) => ({
+      itemId: String(x.itemId ?? ''),
+      itemCode: String(x.itemCode ?? ''),
+      itemName: String(x.itemName ?? '').trim(),
+      partDrgNo: String(x.partDrgNo ?? ''),
+      materialGrade: String(x.materialGrade ?? ''),
+      hsnCode: String(x.hsnCode || '84818030') || '84818030',
+      uom: String(x.uom || 'NOS') || 'NOS',
+      fgWeightKg: Number(x.fgWeightKg) || 0,
+      annualVol: Number(x.annualVol) || 0,
+      moqQty: Number(x.moqQty) || 1,
+      qty: Number(x.qty ?? x.moqQty) || 1,
+      price: Number(x.price) || 0,
+      toolCost: Number(x.toolCost) || 0,
+      discPercent: Number(x.discPercent) || 0,
+      gstPercent: x.gstPercent === undefined ? 18 : Number(x.gstPercent) || 0,
+      revisionNo: String(x.revisionNo ?? ''),
+      drawingReceipt: String(x.drawingReceipt || 'NO').toUpperCase() === 'YES' ? 'YES' : 'NO',
+      deliveryDate: String(x.deliveryDate ?? ''),
+      remark: String(x.remark ?? ''),
+    }));
 }
 
 export function serializeSalesLines(lines: SalesLineItem[]): string {
@@ -229,8 +238,8 @@ export function calculateSalesTaxSummary(
 export function nextSalesDocNo(prefix: string, fyShort: string, docs: SalesDocRecord[]): string {
   const base = `${prefix}/${fyShort}/`;
   let maxSeq = 0;
-  docs.forEach((d) => {
-    const no = (d.docNo || '').trim();
+  (Array.isArray(docs) ? docs : []).forEach((d) => {
+    const no = String(d?.docNo ?? '').trim();
     if (no.toUpperCase().startsWith(base.toUpperCase())) {
       const seq = Number(no.split('/').pop());
       if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
@@ -242,8 +251,8 @@ export function nextSalesDocNo(prefix: string, fyShort: string, docs: SalesDocRe
 export function nextDispatchDocNo(prefix: string, fyShort: string, dispatches: DispatchRecord[]): string {
   const base = `${prefix}/${fyShort}/`;
   let maxSeq = 0;
-  dispatches.forEach((d) => {
-    const no = (d.dispatchNo || '').trim();
+  (Array.isArray(dispatches) ? dispatches : []).forEach((d) => {
+    const no = String(d?.dispatchNo ?? '').trim();
     if (no.toUpperCase().startsWith(base.toUpperCase())) {
       const seq = Number(no.split('/').pop());
       if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
@@ -327,48 +336,47 @@ export function buildOrderMonitorLines(
       return;
     }
     lines.forEach((line, idx) => {
-      const matchedItem = items.find(
+      const lineItemLow = String(line.itemName ?? '').trim().toLowerCase();
+      const orderNoLow = String(order.docNo ?? '').trim().toLowerCase();
+      const matchedItem = (Array.isArray(items) ? items : []).find(
         (it) =>
           (line.itemId && it.id === line.itemId) ||
-          it.itemName.toLowerCase() === line.itemName.toLowerCase()
+          String(it.itemName ?? '').trim().toLowerCase() === lineItemLow
       );
-      const stockQty = matchedItem?.stockQty ?? 0;
-      const wipQty = prcs
-        .filter(
-          (p) =>
-            p.status !== 'COMPLETED' &&
-            p.status !== 'SHORT_CLOSED' &&
-            ((p.soNo &&
-              p.soNo.toLowerCase() === order.docNo.toLowerCase() &&
-              p.productName.toLowerCase() === line.itemName.toLowerCase()) ||
-              (!p.soNo && p.productName.toLowerCase() === line.itemName.toLowerCase()))
-        )
-        .reduce((sum, p) => sum + Math.max(0, (p.qty || 0) - (p.completedQty || 0)), 0);
+      const stockQty = Number(matchedItem?.stockQty ?? 0) || 0;
+      const wipQty = (Array.isArray(prcs) ? prcs : [])
+        .filter((p) => {
+          if (p.status === 'COMPLETED' || p.status === 'SHORT_CLOSED') return false;
+          const pSoLow = String(p.soNo ?? '').trim().toLowerCase();
+          const pProdLow = String(p.productName ?? '').trim().toLowerCase();
+          return (pSoLow && pSoLow === orderNoLow && pProdLow === lineItemLow) || (!pSoLow && pProdLow === lineItemLow);
+        })
+        .reduce((sum, p) => sum + Math.max(0, (Number(p.qty) || 0) - (Number(p.completedQty) || 0)), 0);
       const dispatchQty = challans
-        .filter((dc) => (dc.soNo || '').toLowerCase() === order.docNo.toLowerCase())
+        .filter((dc) => String(dc.soNo ?? '').trim().toLowerCase() === orderNoLow && orderNoLow.length > 0)
         .reduce((sum, dc) => {
           const dcLines = parseSalesLines(dc.itemsJson);
           if (dcLines.length > 0) {
             return (
               sum +
               dcLines
-                .filter((dl) => dl.itemName.toLowerCase() === line.itemName.toLowerCase())
-                .reduce((s, dl) => s + (dl.qty || 0), 0)
+                .filter((dl) => String(dl.itemName ?? '').trim().toLowerCase() === lineItemLow)
+                .reduce((s, dl) => s + (Number(dl.qty) || 0), 0)
             );
           }
-          if ((dc.productName || '').toLowerCase() === line.itemName.toLowerCase() || lines.length === 1) {
-            return sum + (dc.totalQty || 0);
+          if (String(dc.productName ?? '').trim().toLowerCase() === lineItemLow || lines.length === 1) {
+            return sum + (Number(dc.totalQty) || 0);
           }
           return sum;
         }, 0);
-      const pendingQty = Math.max(0, (line.qty || 0) - dispatchQty);
+      const pendingQty = Math.max(0, (Number(line.qty) || 0) - dispatchQty);
       const effDel = line.deliveryDate || order.deliveryDate || '';
       out.push({
         order,
         lineIndex: idx,
         line,
         stockQty,
-        orderQty: line.qty || 0,
+        orderQty: Number(line.qty) || 0,
         wipQty,
         dispatchQty,
         pendingQty,

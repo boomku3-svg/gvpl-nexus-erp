@@ -6,6 +6,7 @@ import {
   Database,
   Download,
   Edit3,
+  Flame,
   History,
   Layers,
   MapPin,
@@ -25,6 +26,7 @@ import {
 import { useErp } from '../context/ErpContext';
 import { KpiCard } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
+import { safeLower } from '../lib/cloudSanitizer';
 import { openOfficialGvplGrnPrint, openOfficialGvplIirTagPrint, openOfficialOutChallanPrint } from '../lib/storePrint';
 import { computeClientForgingLedger } from '../lib/enterpriseEngines';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
@@ -130,6 +132,7 @@ export const StoreView: React.FC = () => {
     notify,
     setDestination,
     setPurchaseSubSection,
+    navigateToIbr,
   } = useErp();
 
   const canDeleteStore = canDeleteModule('Store');
@@ -207,9 +210,9 @@ export const StoreView: React.FC = () => {
       .filter(
         (row) =>
           !q ||
-          row.po.docNo.toLowerCase().includes(q) ||
-          row.po.partyName.toLowerCase().includes(q) ||
-          row.po.itemName.toLowerCase().includes(q)
+          safeLower(row.po.docNo).includes(q) ||
+          safeLower(row.po.partyName).includes(q) ||
+          safeLower(row.po.itemName).includes(q)
       );
   }, [purchaseDocs, q]);
 
@@ -227,9 +230,9 @@ export const StoreView: React.FC = () => {
         .filter(
           (p) =>
             !q ||
-            p.prcNo.toLowerCase().includes(q) ||
-            p.productName.toLowerCase().includes(q) ||
-            p.customerName.toLowerCase().includes(q)
+            safeLower(p.prcNo).includes(q) ||
+            safeLower(p.productName).includes(q) ||
+            safeLower(p.customerName).includes(q)
         ),
     [prcOrders, q]
   );
@@ -863,6 +866,25 @@ export const StoreView: React.FC = () => {
                                 title="Queue into Store Inspection"
                               >
                                 <ClipboardCheck className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  navigateToIbr({
+                                    targetTab: 'INTAKE',
+                                    certDate: g.challanInvDate || g.txnDate,
+                                    heatNo: g.heatBatchNo || '',
+                                    invoiceNo: g.challanInvNo || g.docNo,
+                                    qty: Number(g.qty || 0),
+                                    description: g.itemName,
+                                    sourceModule: 'STORE_GRN',
+                                    docUrl: '',
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
+                                title="Log GRN Forging/Raw Material into Quality -> IBR MTC Vault"
+                              >
+                                <Flame className="w-3 h-3" /> Log IBR
                               </button>
                               <button
                                 type="button"

@@ -84,9 +84,18 @@ import com.example.data.WorkspaceMember
 import com.example.data.WorkspaceMeta
 import com.example.data.EnterpriseEngines
 import com.example.data.FinanceVoucherRecord
+import com.example.data.IbrEngine
+import com.example.data.IbrLogRecord
+import com.example.data.IbrMoveRecord
+import com.example.data.IbrMtcRecord
+import com.example.data.IbrOrderRecord
+import com.example.data.IbrPrefillDraft
+import com.example.data.IbrRemarkItem
+import com.example.data.IbrSubTab
 import com.example.data.ValveSerialRecord
 import com.example.data.WorkspaceSession
 import com.example.data.toCreateMap
+import com.example.data.toUpdateMap
 import com.google.firebase.firestore.FirebaseFirestoreException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -101,6 +110,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.DecimalFormat
@@ -168,6 +178,10 @@ class ErpViewModel(
 
     private val _streamError = MutableStateFlow<String?>(null)
     val streamError: StateFlow<String?> = _streamError.asStateFlow()
+
+    val sanitizedDocWarningCount: StateFlow<Int> = repository.sanitizedDocCounts
+        .map { it.values.sum() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
 
     // Live Firestore streams (only subscribed after authorization via UI mounting)
     private fun <T> Flow<List<T>>.safeListState(): StateFlow<List<T>> = this
@@ -299,6 +313,10 @@ class ErpViewModel(
     val qaComplianceRecords: StateFlow<List<QaComplianceRecord>> = repository.observeQaComplianceRecords().safeListState().filterNotPending("qa_compliance_records") { it.id }
     val crmServiceRecords: StateFlow<List<CrmServiceRecord>> = repository.observeCrmServiceRecords().safeListState().filterNotPending("crm_and_service_records") { it.id }
     val bankingComplianceRecords: StateFlow<List<BankingComplianceRecord>> = repository.observeBankingComplianceRecords().safeListState().filterNotPending("banking_compliance_records") { it.id }
+    val ibrMtcs: StateFlow<List<IbrMtcRecord>> = repository.observeIbrMtcs().safeListState().filterNotPending("ibr_mtcs") { it.id }
+    val ibrLogs: StateFlow<List<IbrLogRecord>> = repository.observeIbrLogs().safeListState().filterNotPending("ibr_logs") { it.id }
+    val ibrMoves: StateFlow<List<IbrMoveRecord>> = repository.observeIbrMoves().safeListState().filterNotPending("ibr_moves") { it.id }
+    val ibrOrders: StateFlow<List<IbrOrderRecord>> = repository.observeIbrOrders().safeListState().filterNotPending("ibr_orders") { it.id }
 
     private fun <T> Flow<List<T>>.filterByFy(
         docNoOf: (T) -> String?,
@@ -766,6 +784,9 @@ class ErpViewModel(
     private val _pendingPrcPrefill = MutableStateFlow<PrcRecord?>(null)
     val pendingPrcPrefill: StateFlow<PrcRecord?> = _pendingPrcPrefill.asStateFlow()
 
+    private val _pendingIbrPrefill = MutableStateFlow<IbrPrefillDraft?>(null)
+    val pendingIbrPrefill: StateFlow<IbrPrefillDraft?> = _pendingIbrPrefill.asStateFlow()
+
     private val _agentDraftAction = MutableStateFlow<AgentAction?>(null)
     val agentDraftAction: StateFlow<AgentAction?> = _agentDraftAction.asStateFlow()
 
@@ -787,8 +808,11 @@ class ErpViewModel(
         },
         combine(allOutsourceChallans, allQcRecords, allDispatches, allShiftAttendance, allMachineDowntime) { oc, qc, dp, sa, md ->
             listOf<Any>(oc, qc, dp, sa, md)
+        },
+        combine(ibrMtcs, ibrLogs, ibrMoves) { mtcs, logs, moves ->
+            Triple(mtcs, logs, moves)
         }
-    ) { g1, g2, g3 ->
+    ) { g1, g2, g3, ibr ->
         @Suppress("UNCHECKED_CAST")
         WorkspaceIntegritySnapshot(
             configMasters = g1[0] as List<ConfigMasterRecord>,
@@ -804,7 +828,10 @@ class ErpViewModel(
             qcRecords = g3[1] as List<QcRecord>,
             dispatchRecords = g3[2] as List<DispatchRecord>,
             shiftAttendance = g3[3] as List<ShiftAttendanceRecord>,
-            machineDowntime = g3[4] as List<MachineDowntimeRecord>
+            machineDowntime = g3[4] as List<MachineDowntimeRecord>,
+            ibrMtcs = ibr.first,
+            ibrLogs = ibr.second,
+            ibrMoves = ibr.third
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WorkspaceIntegritySnapshot())
 
@@ -961,6 +988,18 @@ class ErpViewModel(
         val sub = _pendingSubSection.value
         _pendingSubSection.value = null
         return sub
+    }
+
+    fun consumePendingIbrPrefill(): IbrPrefillDraft? {
+        val draft = _pendingIbrPrefill.value
+        _pendingIbrPrefill.value = null
+        return draft
+    }
+
+    fun navigateToIbr(draft: IbrPrefillDraft) {
+        _pendingIbrPrefill.value = draft
+        _pendingSubSection.value = "IBR"
+        _activeDestination.value = ErpDestination.QUALITY_NDT
     }
 
     fun consumeAgentDraftAction(): AgentAction? {
@@ -5878,7 +5917,449 @@ class ErpViewModel(
             )
         }
     }
+
+    // ==================== QUALITY -> IBR FORGING & MTC ENGINE ====================
+
+    fun canCurrentUserAccessIbrWrite(): Boolean =
+        _session.value.isAdmin ||
+            canCurrentUserWrite("Quality & NDT") ||
+            canCurrentUserWrite("Store") ||
+            canCurrentUserWrite("Production") ||
+            canCurrentUserWrite("Packing & Dispatch")
+
+    fun canCurrentUserAccessIbrModify(): Boolean =
+        _session.value.isAdmin ||
+            canCurrentUserModify("Quality & NDT") ||
+            canCurrentUserModify("Store") ||
+            canCurrentUserModify("Production") ||
+            canCurrentUserModify("Packing & Dispatch")
+
+    fun isIbrAdminOrManager(): Boolean {
+        val s = _session.value
+        val roleLower = s.member?.role?.trim()?.lowercase(Locale.US).orEmpty()
+        return s.isAdmin || roleLower == "admin" || roleLower == "manager"
+    }
+
+    fun saveIbrMtc(mtc: IbrMtcRecord, onSuccess: () -> Unit = {}) {
+        val isNew = mtc.id.isBlank()
+        if (isNew && !canCurrentUserAccessIbrWrite()) {
+            showMessage("Read-Only / Access Denied: You cannot add IBR MTC certificates.")
+            return
+        }
+        if (!isNew && !canCurrentUserAccessIbrModify()) {
+            showMessage("Read-Only / Access Denied: You cannot modify IBR MTC certificates.")
+            return
+        }
+        if (mtc.no.isBlank() || mtc.description.isBlank() || mtc.qty <= 0.0) {
+            showMessage("MTC No., Description, and positive Quantity (Sets) are required.")
+            return
+        }
+        val cleanDate = mtc.certDate.trim().ifBlank { IbrEngine.todayIso() }
+        val parsedCertDate = IbrEngine.parseFlexDate(cleanDate)
+        if (parsedCertDate != null && parsedCertDate.isAfter(java.time.LocalDate.now())) {
+            showMessage("Certification Date cannot be in the future.")
+            return
+        }
+        if (!isNew) {
+            val existing = ibrMtcs.value.firstOrNull { it.id == mtc.id }
+            if (existing != null) {
+                val guard = IbrEngine.canEditMtc(existing, ibrLogs.value, isIbrAdminOrManager())
+                if (!guard.allowed) {
+                    showMessage(guard.reason ?: "MTC record is locked.")
+                    return
+                }
+                if (mtc.qty < existing.used) {
+                    showMessage("Inward quantity cannot be less than already used quantity (${IbrEngine.fmtQty(existing.used)}).")
+                    return
+                }
+            }
+        }
+        viewModelScope.launch {
+            val clean = mtc.copy(
+                no = mtc.no.trim(),
+                certDate = mtc.certDate.ifBlank { IbrEngine.todayIso() },
+                heatNo = mtc.heatNo.trim(),
+                material = mtc.material.ifBlank { "ASTM A105" },
+                invoiceNo = mtc.invoiceNo.trim(),
+                description = mtc.description.trim(),
+                custodyLocation = mtc.custodyLocation.ifBlank { "OFFICE" }.trim(),
+                clientLock = mtc.clientLock.trim()
+            )
+            repository.saveDocument("ibr_mtcs", clean.id.ifBlank { null }, { u, m -> clean.toCreateMap(u, m) }, clean.toUpdateMap())
+                .fold(
+                    onSuccess = {
+                        showMessage(if (isNew) "MTC ${clean.no} logged in IBR Vault." else "Updated MTC ${clean.no}.")
+                        repository.recordAuditLog("Quality -> IBR", if (isNew) "CREATE" else "UPDATE", clean.no, "MTC ${clean.no} (${clean.material}, ${IbrEngine.fmtQty(clean.qty)} sets)")
+                        onSuccess()
+                    },
+                    onFailure = { showMessage("Failed to save MTC: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun toggleIbrMtcPin(mtc: IbrMtcRecord) {
+        if (mtc.id.isBlank() || !canCurrentUserAccessIbrModify()) return
+        val nextPin = !mtc.pinned
+        viewModelScope.launch {
+            repository.updateFields("ibr_mtcs", mtc.id, mapOf("pinned" to nextPin)).fold(
+                onSuccess = { showMessage(if (nextPin) "Pinned ${mtc.no} to IBR Dashboard." else "Unpinned ${mtc.no}.") },
+                onFailure = { showMessage("Pin update failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun addIbrMtcRemark(mtc: IbrMtcRecord, remarkText: String, onSuccess: () -> Unit = {}) {
+        val clean = remarkText.trim()
+        if (mtc.id.isBlank() || clean.isBlank()) return
+        if (!canCurrentUserAccessIbrModify()) {
+            showMessage("Read-Only / Access Denied: Cannot append traceability remarks.")
+            return
+        }
+        val actor = _session.value.member?.displayName?.ifBlank { "GVPL User" } ?: "GVPL Admin"
+        val existing = IbrEngine.parseRemarks(mtc.remarksJson)
+        val updatedJson = IbrEngine.serializeRemarks(existing + IbrRemarkItem(clean, actor, IbrEngine.todayIso()))
+        viewModelScope.launch {
+            repository.updateFields("ibr_mtcs", mtc.id, mapOf("remarksJson" to updatedJson)).fold(
+                onSuccess = {
+                    showMessage("Added remark to ${mtc.no}.")
+                    onSuccess()
+                },
+                onFailure = { showMessage("Remark update failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun deleteIbrMtc(mtc: IbrMtcRecord) {
+        if (mtc.id.isBlank()) return
+        if (!requireModuleAction("Quality & NDT", 'D')) return
+        val guard = IbrEngine.canDeleteMtc(mtc, ibrLogs.value, ibrMoves.value)
+        if (!guard.allowed) {
+            showMessage(guard.reason ?: "MTC cannot be deleted.")
+            return
+        }
+        scheduleDeferredDelete("ibr_mtcs", mtc.id, "IBR MTC ${mtc.no}") {
+            repository.deleteDocument("ibr_mtcs", mtc.id).fold(
+                onSuccess = {
+                    showMessage("Deleted IBR MTC ${mtc.no}.")
+                    repository.recordAuditLog("Quality -> IBR", "DELETE", mtc.no, "Deleted MTC ${mtc.no}")
+                },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun bulkDeleteIbrMtcs(mtcs: List<IbrMtcRecord>, onDone: () -> Unit = {}) {
+        if (!requireModuleAction("Quality & NDT", 'D')) return
+        val logs = ibrLogs.value
+        val moves = ibrMoves.value
+        val eligible = mtcs.filter { IbrEngine.canDeleteMtc(it, logs, moves).allowed }
+        val blockedCount = mtcs.size - eligible.size
+        if (eligible.isEmpty()) {
+            showMessage("All selected MTCs have active logs or external custody and cannot be deleted.")
+            return
+        }
+        viewModelScope.launch {
+            var deleted = 0
+            eligible.forEach { m ->
+                if (repository.deleteDocument("ibr_mtcs", m.id).isSuccess) deleted++
+            }
+            val msg = if (blockedCount > 0) "Deleted $deleted MTC(s); skipped $blockedCount with active logs/custody." else "Deleted $deleted IBR MTC(s)."
+            showMessage(msg)
+            onDone()
+        }
+    }
+
+    fun consumeIbrMaterial(
+        mtc: IbrMtcRecord,
+        clientName: String,
+        orderNo: String,
+        srNo: String,
+        qty: Double,
+        logDate: String = IbrEngine.todayIso(),
+        manualOrderId: String? = null,
+        sourceModule: String = "QUALITY_IBR",
+        prcNo: String = "",
+        onSuccess: () -> Unit = {}
+    ) {
+        if (!canCurrentUserAccessIbrWrite() || !canCurrentUserAccessIbrModify()) {
+            showMessage("Read-Only / Access Denied: Cannot consume IBR material.")
+            return
+        }
+        val check = IbrEngine.validateRelease(mtc, clientName, qty)
+        if (!check.allowed) {
+            showMessage(check.reason ?: "Release blocked.")
+            return
+        }
+        val assignedStatus = check.assignedStatus ?: "MTC SEND PENDING"
+        val cleanClient = clientName.trim()
+        val cleanDate = logDate.trim().ifBlank { IbrEngine.todayIso() }
+
+        viewModelScope.launch {
+            val newUsed = mtc.used + qty
+            repository.updateFields("ibr_mtcs", mtc.id, mapOf("used" to newUsed)).fold(
+                onSuccess = {
+                    val logRec = IbrLogRecord(
+                        mtcId = mtc.id,
+                        mtcNo = mtc.no,
+                        logDate = cleanDate,
+                        clientName = cleanClient,
+                        orderNo = orderNo.trim(),
+                        srNo = srNo.trim(),
+                        qty = qty,
+                        status = assignedStatus,
+                        sentDate = if (assignedStatus == "MTC ALREADY THERE") cleanDate else "",
+                        sourceModule = sourceModule,
+                        prcNo = prcNo.trim()
+                    )
+                    repository.saveDocument("ibr_logs", null, { u, m -> logRec.toCreateMap(u, m) }, null)
+                    if (!manualOrderId.isNullOrBlank()) {
+                        val ord = ibrOrders.value.firstOrNull { it.id == manualOrderId }
+                        if (ord != null) {
+                            val nextPend = (ord.pending - qty).coerceAtLeast(0.0)
+                            val nextStat = if (nextPend <= 0.0) "Fulfilled" else "Open"
+                            repository.updateFields("ibr_orders", ord.id, mapOf("pending" to nextPend, "status" to nextStat))
+                        }
+                    }
+                    showMessage("Consumed ${IbrEngine.fmtQty(qty)} sets from ${mtc.no} -> $assignedStatus")
+                    repository.recordAuditLog("Quality -> IBR", "CREATE", mtc.no, "Consumed ${IbrEngine.fmtQty(qty)} for $cleanClient ($assignedStatus)")
+                    onSuccess()
+                },
+                onFailure = { showMessage("Stock deduction failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun verifyIbrInspection(log: IbrLogRecord, insDate: String, insNo: String, onSuccess: () -> Unit = {}) {
+        if (!canCurrentUserAccessIbrModify()) {
+            showMessage("Read-Only / Access Denied: Cannot verify QC inspection.")
+            return
+        }
+        if (insNo.isBlank()) {
+            showMessage("Internal QC Inspection Report No. is required.")
+            return
+        }
+        viewModelScope.launch {
+            repository.updateFields(
+                "ibr_logs",
+                log.id,
+                mapOf(
+                    "status" to "INSPECTION OK",
+                    "insDate" to insDate.trim().ifBlank { IbrEngine.todayIso() },
+                    "insNo" to insNo.trim()
+                )
+            ).fold(
+                onSuccess = {
+                    showMessage("QC Verified (${insNo.trim()}) -> INSPECTION OK")
+                    onSuccess()
+                },
+                onFailure = { showMessage("QC verification failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun deleteIbrLogWithReversal(log: IbrLogRecord) {
+        if (log.id.isBlank()) return
+        if (!requireModuleAction("Quality & NDT", 'D')) return
+        scheduleDeferredDelete("ibr_logs", log.id, "IBR Log ${log.mtcNo} (${IbrEngine.fmtQty(log.qty)})") {
+            repository.deleteDocument("ibr_logs", log.id).fold(
+                onSuccess = {
+                    val mtc = ibrMtcs.value.firstOrNull { it.id == log.mtcId }
+                    if (mtc != null) {
+                        val restoredUsed = (mtc.used - log.qty).coerceAtLeast(0.0)
+                        repository.updateFields("ibr_mtcs", mtc.id, mapOf("used" to restoredUsed))
+                    }
+                    if (log.orderNo.isNotBlank()) {
+                        val ord = ibrOrders.value.firstOrNull {
+                            it.orderNo.equals(log.orderNo, true) && it.clientName.equals(log.clientName, true)
+                        }
+                        if (ord != null) {
+                            val restoredPending = (ord.pending + log.qty).coerceAtMost(ord.qty)
+                            repository.updateFields(
+                                "ibr_orders",
+                                ord.id,
+                                mapOf("pending" to restoredPending, "status" to if (restoredPending > 0.0) "Open" else "Fulfilled")
+                            )
+                        }
+                    }
+                    showMessage("Deleted log and restored ${IbrEngine.fmtQty(log.qty)} sets to ${log.mtcNo}.")
+                    repository.recordAuditLog("Quality -> IBR", "DELETE", log.mtcNo, "Reversed ${IbrEngine.fmtQty(log.qty)} sets from log")
+                },
+                onFailure = { showMessage("Log deletion failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun dispatchIbrCustody(
+        mtc: IbrMtcRecord,
+        recNo: String,
+        invoiceNo: String,
+        clientName: String,
+        poNo: String,
+        poDate: String,
+        dispatchDate: String = IbrEngine.todayIso(),
+        onSuccess: () -> Unit = {}
+    ) {
+        if (!canCurrentUserAccessIbrWrite() || !canCurrentUserAccessIbrModify()) {
+            showMessage("Read-Only / Access Denied: Cannot dispatch IBR MTC custody.")
+            return
+        }
+        if (!mtc.custodyLocation.trim().equals("OFFICE", ignoreCase = true)) {
+            showMessage("Cannot dispatch: Original MTC ${mtc.no} is currently held by ${mtc.custodyLocation}.")
+            return
+        }
+        val cleanClient = clientName.trim()
+        if (cleanClient.isBlank()) {
+            showMessage("Client / Custodian Name is required.")
+            return
+        }
+        val cleanDate = dispatchDate.trim().ifBlank { IbrEngine.todayIso() }
+        viewModelScope.launch {
+            val move = IbrMoveRecord(
+                mtcId = mtc.id,
+                mtcNo = mtc.no,
+                recNo = recNo.trim(),
+                invoiceNo = invoiceNo.trim(),
+                clientName = cleanClient,
+                poNo = poNo.trim(),
+                poDate = poDate.trim(),
+                dispatchDate = cleanDate,
+                returned = false
+            )
+            repository.saveDocument("ibr_moves", null, { u, m -> move.toCreateMap(u, m) }, null).fold(
+                onSuccess = {
+                    repository.updateFields("ibr_mtcs", mtc.id, mapOf("custodyLocation" to cleanClient))
+                    ibrLogs.value.filter {
+                        it.mtcId == mtc.id &&
+                            it.status == "MTC SEND PENDING" &&
+                            it.clientName.trim().equals(cleanClient, ignoreCase = true)
+                    }.forEach { pendingLog ->
+                        repository.updateFields(
+                            "ibr_logs",
+                            pendingLog.id,
+                            mapOf("status" to "MTC SENT", "sentDate" to cleanDate)
+                        )
+                    }
+                    showMessage("Dispatched original MTC ${mtc.no} to $cleanClient.")
+                    repository.recordAuditLog("Quality -> IBR", "TRANSFER", mtc.no, "Original MTC custody -> $cleanClient (Inv: ${invoiceNo.ifBlank { "-" }})")
+                    onSuccess()
+                },
+                onFailure = { showMessage("Custody dispatch failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun returnIbrCustodyToOffice(move: IbrMoveRecord, returnDate: String = IbrEngine.todayIso()) {
+        if (!canCurrentUserAccessIbrModify()) {
+            showMessage("Read-Only / Access Denied: Cannot mark MTC returned.")
+            return
+        }
+        val cleanDate = returnDate.trim().ifBlank { IbrEngine.todayIso() }
+        viewModelScope.launch {
+            repository.updateFields("ibr_moves", move.id, mapOf("returned" to true, "returnDate" to cleanDate)).fold(
+                onSuccess = {
+                    repository.updateFields("ibr_mtcs", move.mtcId, mapOf("custodyLocation" to "OFFICE"))
+                    ibrLogs.value.filter {
+                        it.mtcId == move.mtcId &&
+                            it.status == "MTC SENT" &&
+                            it.clientName.trim().equals(move.clientName.trim(), ignoreCase = true)
+                    }.forEach { sentLog ->
+                        repository.updateFields("ibr_logs", sentLog.id, mapOf("status" to "OK"))
+                    }
+                    showMessage("MTC ${move.mtcNo} returned to OFFICE custody.")
+                    repository.recordAuditLog("Quality -> IBR", "UPDATE", move.mtcNo, "Original MTC returned from ${move.clientName} to OFFICE")
+                },
+                onFailure = { showMessage("Return update failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun bulkReturnIbrCustodyToOffice(mtcs: List<IbrMtcRecord>, onDone: () -> Unit = {}) {
+        if (!canCurrentUserAccessIbrModify()) {
+            showMessage("Read-Only / Access Denied.")
+            return
+        }
+        val today = IbrEngine.todayIso()
+        viewModelScope.launch {
+            var count = 0
+            mtcs.filter { !it.custodyLocation.trim().equals("OFFICE", true) }.forEach { mtc ->
+                val activeMoves = ibrMoves.value.filter { it.mtcId == mtc.id && !it.returned }
+                activeMoves.forEach { mv ->
+                    repository.updateFields("ibr_moves", mv.id, mapOf("returned" to true, "returnDate" to today))
+                    ibrLogs.value.filter {
+                        it.mtcId == mv.mtcId && it.status == "MTC SENT" && it.clientName.equals(mv.clientName, true)
+                    }.forEach { l -> repository.updateFields("ibr_logs", l.id, mapOf("status" to "OK")) }
+                }
+                if (repository.updateFields("ibr_mtcs", mtc.id, mapOf("custodyLocation" to "OFFICE")).isSuccess) {
+                    count++
+                }
+            }
+            showMessage("Returned $count MTC certificate(s) to OFFICE custody.")
+            onDone()
+        }
+    }
+
+    fun saveIbrOrder(order: IbrOrderRecord, onSuccess: () -> Unit = {}) {
+        if (!canCurrentUserAccessIbrWrite()) {
+            showMessage("Read-Only / Access Denied: Cannot create manual IBR orders.")
+            return
+        }
+        if (order.orderNo.isBlank() || order.clientName.isBlank() || order.description.isBlank() || order.qty <= 0.0) {
+            showMessage("Order No., Client Name, Description, and Qty > 0 are required.")
+            return
+        }
+        viewModelScope.launch {
+            val clean = order.copy(
+                orderNo = order.orderNo.trim(),
+                orderDate = order.orderDate.ifBlank { IbrEngine.todayIso() },
+                clientName = order.clientName.trim(),
+                description = order.description.trim(),
+                pending = if (order.id.isBlank()) order.qty else order.pending.coerceIn(0.0, order.qty),
+                status = if (order.pending <= 0.0) "Fulfilled" else "Open"
+            )
+            repository.saveDocument("ibr_orders", clean.id.ifBlank { null }, { u, m -> clean.toCreateMap(u, m) }, null)
+                .fold(
+                    onSuccess = {
+                        showMessage("Saved IBR Order ${clean.orderNo}.")
+                        onSuccess()
+                    },
+                    onFailure = { showMessage("Order save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun deleteIbrOrder(order: IbrOrderRecord) {
+        if (order.id.isBlank()) return
+        if (!requireModuleAction("Quality & NDT", 'D')) return
+        scheduleDeferredDelete("ibr_orders", order.id, "IBR Order ${order.orderNo}") {
+            repository.deleteDocument("ibr_orders", order.id).fold(
+                onSuccess = { showMessage("Deleted IBR Order ${order.orderNo}.") },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
+    fun deleteIbrMove(move: IbrMoveRecord) {
+        if (move.id.isBlank()) return
+        if (!requireModuleAction("Quality & NDT", 'D')) return
+        scheduleDeferredDelete("ibr_moves", move.id, "IBR Custody ${move.mtcNo}") {
+            repository.deleteDocument("ibr_moves", move.id).fold(
+                onSuccess = {
+                    if (!move.returned) {
+                        val otherActive = ibrMoves.value.any {
+                            it.id != move.id && it.mtcId == move.mtcId && !it.returned
+                        }
+                        if (!otherActive) {
+                            repository.updateFields("ibr_mtcs", move.mtcId, mapOf("custodyLocation" to "OFFICE"))
+                        }
+                    }
+                    showMessage("Deleted custody move for ${move.mtcNo}.")
+                },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
+        }
+    }
 }
+
 
 
 

@@ -45,6 +45,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ConfigMasterRecord
 import com.example.data.ErpDestination
+import com.example.data.IbrEngine
+import com.example.data.IbrPrefillDraft
+import com.example.data.IbrSubTab
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PrcRecord
 import com.example.data.ProductionCatalog
@@ -130,6 +133,8 @@ fun ProductionScreen(
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
     val pendingPrcPrefill by viewModel.pendingPrcPrefill.collectAsStateWithLifecycle()
     val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
+    val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
+    val ibrLogs by viewModel.ibrLogs.collectAsStateWithLifecycle()
 
     val canWrite = remember(session) { viewModel.canCurrentUserWrite("Production") }
     val isAdmin = remember(session) { viewModel.canCurrentUserDelete("Production") }
@@ -563,6 +568,76 @@ fun ProductionScreen(
                             KeyValueLine("Progress", "${ErpFormatters.qty(prc.completedQty)} / ${ErpFormatters.qty(prc.qty)} (Rej: ${ErpFormatters.qty(prc.rejectedQty)})")
                             if (prc.remark.isNotBlank() || prc.instruction.isNotBlank()) {
                                 KeyValueLine("Note", prc.remark.ifBlank { prc.instruction })
+                            }
+                            val linkedIbrLog = remember(prc.prcNo, prc.soNo, prc.customerName, ibrLogs) {
+                                ibrLogs.firstOrNull {
+                                    it.prcNo.equals(prc.prcNo, true) ||
+                                        (prc.soNo.isNotBlank() && it.orderNo.equals(prc.soNo, true) && it.clientName.equals(prc.customerName, true))
+                                }
+                            }
+                            val prcIbrMatch = remember(prc.productName, prc.customerName, prc.qty, ibrMtcs) {
+                                IbrEngine.matchForOrderLine(prc.productName, prc.customerName, prc.qty, ibrMtcs)
+                            }
+                            if (linkedIbrLog != null || prcIbrMatch.spec.nominalSizeMm > 0) {
+                                Spacer(Modifier.height(6.dp))
+                                Surface(
+                                    color = t.headerSurface,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, t.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            if (linkedIbrLog != null) {
+                                                Text(
+                                                    "IBR MTC: ${linkedIbrLog.mtcNo} (${IbrEngine.fmtQty(linkedIbrLog.qty)} sets)",
+                                                    style = MonoCodeStyle,
+                                                    color = t.successInk
+                                                )
+                                                Text(
+                                                    "Status: ${linkedIbrLog.status}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = t.textSecondary
+                                                )
+                                            } else {
+                                                Text(
+                                                    "IBR ${prcIbrMatch.spec.calculatedForgingMm}mm: ${prcIbrMatch.statusLabel} (${prcIbrMatch.primaryMtcNo})",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = t.accentPrimary
+                                                )
+                                                Text(
+                                                    "${prcIbrMatch.primaryOwnerLabel} • ${prcIbrMatch.primaryCustodyLabel}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = t.textSecondary
+                                                )
+                                            }
+                                        }
+                                        if (viewModel.canCurrentUserAccessIbrWrite()) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    viewModel.navigateToIbr(
+                                                        IbrPrefillDraft(
+                                                            subTab = IbrSubTab.STOCK,
+                                                            sourceModule = "PRODUCTION_PRC",
+                                                            clientName = prc.customerName,
+                                                            orderNo = prc.soNo,
+                                                            prcNo = prc.prcNo,
+                                                            description = prc.productName,
+                                                            qty = IbrEngine.fmtQty(prc.qty)
+                                                        )
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) { Text("Consume IBR", style = MaterialTheme.typography.labelSmall) }
+                                        }
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(8.dp))
                             HorizontalDivider()
