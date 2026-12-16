@@ -1005,7 +1005,7 @@ export interface AuditLogRecord {
   actorEmail: string;
   actorName: string;
   module: string;
-  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'APPROVE' | 'REJECT' | 'SCHEDULE' | 'TRANSFER' | 'RESTORE' | 'EXPORT' | 'SETTINGS';
+  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'APPROVE' | 'REJECT' | 'SCHEDULE' | 'TRANSFER' | 'RESTORE' | 'EXPORT' | 'SETTINGS' | 'CLEAR';
   docRef: string;
   summary: string;
   memberUids: string[];

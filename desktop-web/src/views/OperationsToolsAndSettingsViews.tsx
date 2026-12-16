@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Bot, Calculator, Download, ExternalLink, KeyRound, RefreshCw, Shield, Wrench } from 'lucide-react';
+import { Bot, Calculator, Download, ExternalLink, KeyRound, RefreshCw, Shield, Trash2, Wrench } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
@@ -451,9 +451,15 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
     setAutoFixOpen,
     buildWorkspaceBackupJson,
     restoreWorkspaceBackupJson,
+    clearWorkspaceForGoLive,
     executeFyCarryForward,
     notify,
   } = useErp();
+
+  const [goLiveModalOpen, setGoLiveModalOpen] = useState(false);
+  const [goLiveIncludeMasters, setGoLiveIncludeMasters] = useState(false);
+  const [goLiveConfirmText, setGoLiveConfirmText] = useState('');
+  const [clearingGoLive, setClearingGoLive] = useState(false);
 
   const fyPreview = useMemo(
     () => computeFyRolloverPreview(financialYear, items, allFinanceVouchers, allPrcOrders, allSalesDocs),
@@ -744,6 +750,20 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
                   />
                 </label>
               )}
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGoLiveIncludeMasters(false);
+                    setGoLiveConfirmText('');
+                    setGoLiveModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-rose-400 text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 text-xs font-semibold hover:opacity-95"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Company Go-Live: Clear Test &amp; Completed Data (Admin)
+                </button>
+              )}
             </div>
           </div>
 
@@ -796,6 +816,67 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
         </div>
       </div>
     </div>
+
+      <Modal
+        open={goLiveModalOpen}
+        onClose={() => {
+          if (!clearingGoLive) setGoLiveModalOpen(false);
+        }}
+        title="Company Go-Live: Clear Test & Completed Data"
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[var(--gvpl-text-sec)] leading-relaxed">
+            This clears all test &amp; completed entries across Sales, Purchase, Store, Production, Quality, IBR, HR &amp; Finance,
+            resets Item stock counters to <strong>0</strong>, and automatically hides sample loaders so your company can start live operations cleanly.
+            Your <strong>Company Info &amp; Staff Logins</strong> remain 100% safe.
+          </p>
+          <div className="p-2.5 rounded border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
+            Tip: Download a Workspace Backup JSON first if you want an archive copy of your test entries.
+          </div>
+          <label className="flex items-start gap-2.5 p-2.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] cursor-pointer text-xs text-[var(--gvpl-text)]">
+            <input
+              type="checkbox"
+              checked={goLiveIncludeMasters}
+              onChange={(e) => setGoLiveIncludeMasters(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              <strong>Also delete Items, Parties, Employees &amp; Config Masters</strong> (Full Reset — leave unchecked to keep your real Item &amp; Party Masters)
+            </span>
+          </label>
+          <Field
+            label="Type CLEAR to confirm"
+            value={goLiveConfirmText}
+            onChange={setGoLiveConfirmText}
+            placeholder="CLEAR"
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={clearingGoLive}
+              onClick={() => setGoLiveModalOpen(false)}
+              className="px-3.5 py-2 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={clearingGoLive || goLiveConfirmText.trim().toUpperCase() !== 'CLEAR'}
+              onClick={() => {
+                setClearingGoLive(true);
+                void clearWorkspaceForGoLive(goLiveIncludeMasters).finally(() => {
+                  setClearingGoLive(false);
+                  setGoLiveModalOpen(false);
+                });
+              }}
+              className="px-4 py-2 rounded-md bg-rose-600 text-white text-xs font-bold disabled:opacity-40"
+            >
+              {clearingGoLive ? 'Clearing Cloud Data...' : 'Clear Data for Go-Live'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

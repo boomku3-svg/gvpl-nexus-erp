@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -120,9 +121,13 @@ fun AppSettingsScreen(
     val allFinanceVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
     val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
     val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
+    val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
 
     var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
     var showFyRolloverConfirm by remember { mutableStateOf(false) }
+    var showGoLiveCleanupDialog by remember { mutableStateOf(false) }
+    var goLiveIncludeMasters by remember { mutableStateOf(false) }
+    var goLiveConfirmText by remember { mutableStateOf("") }
 
     val jsonRestoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -903,6 +908,29 @@ fun AppSettingsScreen(
                             ) {
                                 Text("Restore Workspace JSON Backup (Admin)", color = t.warningInk)
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    goLiveIncludeMasters = false
+                                    goLiveConfirmText = ""
+                                    showGoLiveCleanupDialog = true
+                                },
+                                enabled = !isSeeding,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_go_live_cleanup_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.dangerBorder)
+                            ) {
+                                Icon(GvplIcons.TrashDelete, contentDescription = null, tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (isSeeding) "Clearing Test Data..." else "Company Go-Live: Clear Test & Completed Data",
+                                    color = t.dangerInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1170,6 +1198,56 @@ fun AppSettingsScreen(
                     text = "Confirm Financial Year closing carry-forward to FY ${preview.nextFy}. Open Stock (${preview.stockItemCount} items, INR ${Phase4Engines.fmtInr(preview.totalClosingStockValue)}), open Receivables/Payables, and ${preview.openPrcCount} open PRCs / ${preview.openSalesOrderCount} Sales Orders will carry into FY ${preview.nextFy}.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = t.textSecondary
+                )
+            }
+        }
+    }
+
+    if (showGoLiveCleanupDialog) {
+        ErpFormDialog(
+            title = "Company Go-Live: Clear Test & Completed Data?",
+            confirmLabel = if (isSeeding) "Clearing..." else "Clear Data",
+            onDismiss = { if (!isSeeding) showGoLiveCleanupDialog = false },
+            onConfirm = {
+                if (goLiveConfirmText.trim().equals("CLEAR", ignoreCase = true)) {
+                    viewModel.clearWorkspaceForGoLive(goLiveIncludeMasters) {
+                        onUpdateSettings { it.copy(showSampleAndDefaultLoaders = false) }
+                        showGoLiveCleanupDialog = false
+                    }
+                } else {
+                    viewModel.showMessage("Type CLEAR in the box below to confirm Go-Live cleanup.")
+                }
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Deletes all test & completed entries across Sales, Purchase, Store, Production, Quality, IBR, HR & Finance, resets Item stock counters to 0, and hides sample loaders. Your Company Info & Staff Logins remain 100% safe. (Recommended: Export JSON Backup first.)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.textSecondary
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { goLiveIncludeMasters = !goLiveIncludeMasters },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = goLiveIncludeMasters,
+                        onCheckedChange = { goLiveIncludeMasters = it }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Also delete Items, Parties, Employees & Config Masters (Full Reset)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textPrimary
+                    )
+                }
+                ErpTextField(
+                    value = goLiveConfirmText,
+                    onValueChange = { goLiveConfirmText = it },
+                    label = "Type CLEAR to confirm",
+                    placeholder = "CLEAR"
                 )
             }
         }

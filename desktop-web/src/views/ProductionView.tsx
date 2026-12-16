@@ -1314,12 +1314,13 @@ export const ProductionView: React.FC = () => {
                       <th className="text-right px-3 py-2">OK / Rej</th>
                       <th className="text-left px-3 py-2">Operator / Machine</th>
                       <th className="text-left px-3 py-2">Reason / Remark</th>
+                      {isAdmin && <th className="text-right px-3 py-2">Action</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--gvpl-border)]">
                     {activePrcLogs.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="px-3 py-6 text-center text-[var(--gvpl-text-meta)]">
+                        <td colSpan={isAdmin ? 8 : 7} className="px-3 py-6 text-center text-[var(--gvpl-text-meta)]">
                           No process transactions logged for this PRC yet.
                         </td>
                       </tr>
@@ -1343,6 +1344,25 @@ export const ProductionView: React.FC = () => {
                           <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">
                             {[log.reasonCode, log.reasonText, log.remark].filter(Boolean).join(' — ') || '-'}
                           </td>
+                          {isAdmin && (
+                            <td className="px-3 py-2 text-right">
+                              <button
+                                type="button"
+                                title="Delete Process Log"
+                                onClick={() =>
+                                  void deleteRecord(
+                                    FIRESTORE_COLLECTIONS.PROCESS_LOGS,
+                                    log.id,
+                                    'Process Log',
+                                    `${log.prcNo} (${log.stageName})`
+                                  )
+                                }
+                                className="p-1.5 rounded text-rose-600 hover:bg-rose-500/10"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       ))
                     )}

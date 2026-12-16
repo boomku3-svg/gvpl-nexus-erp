@@ -5,10 +5,12 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   serverTimestamp,
   setDoc,
   updateDoc,
+  writeBatch,
   type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -314,6 +316,7 @@ interface ErpContextValue {
   ) => Promise<void>;
   buildWorkspaceBackupJson: () => string;
   restoreWorkspaceBackupJson: (jsonText: string) => Promise<number>;
+  clearWorkspaceForGoLive: (includeMasters: boolean) => Promise<number>;
   executeFyCarryForward: (nextFy: string) => Promise<void>;
 
   // Mutations
@@ -3429,6 +3432,118 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const clearWorkspaceForGoLive = async (includeMasters: boolean): Promise<number> => {
+    if (!handles || !user) return 0;
+    if (!isAdmin) {
+      notify('Only GVPL Admin can run Company Go-Live Data Cleanup.', 'error');
+      return 0;
+    }
+    try {
+      const transactionCollections = [
+        FIRESTORE_COLLECTIONS.SALES_DOCS,
+        FIRESTORE_COLLECTIONS.DISPATCHES,
+        FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        FIRESTORE_COLLECTIONS.PRCS,
+        FIRESTORE_COLLECTIONS.PROCESS_LOGS,
+        FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
+        FIRESTORE_COLLECTIONS.QC_RECORDS,
+        FIRESTORE_COLLECTIONS.IBR_MTCS,
+        FIRESTORE_COLLECTIONS.IBR_LOGS,
+        FIRESTORE_COLLECTIONS.IBR_MOVES,
+        FIRESTORE_COLLECTIONS.IBR_ORDERS,
+        FIRESTORE_COLLECTIONS.VALVE_SERIALS,
+        FIRESTORE_COLLECTIONS.CAPA_RECORDS,
+        FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS,
+        FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS,
+        FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS,
+        FIRESTORE_COLLECTIONS.TOOLING_ASSETS,
+        FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE,
+        FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+        FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+        FIRESTORE_COLLECTIONS.FACTORY_EXPENSES,
+        FIRESTORE_COLLECTIONS.PAYROLL_RECORDS,
+        FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS,
+        FIRESTORE_COLLECTIONS.AUDIT_LOGS,
+      ];
+      const masterCollections = [
+        FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+        FIRESTORE_COLLECTIONS.EMPLOYEES,
+        FIRESTORE_COLLECTIONS.PARTIES,
+        FIRESTORE_COLLECTIONS.ITEMS,
+        FIRESTORE_COLLECTIONS.BOM_DEFINITIONS,
+        FIRESTORE_COLLECTIONS.VENDOR_RATES,
+      ];
+      const toClear = includeMasters ? [...transactionCollections, ...masterCollections] : transactionCollections;
+      let deletedCount = 0;
+
+      for (const colName of toClear) {
+        const snap = await getDocs(wsCol(handles.db, colName));
+        const docs = snap.docs;
+        for (let i = 0; i < docs.length; i += 350) {
+          const chunk = docs.slice(i, i + 350);
+          const batch = writeBatch(handles.db);
+          chunk.forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+          deletedCount += chunk.length;
+        }
+      }
+
+      if (!includeMasters) {
+        const itemsSnap = await getDocs(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS));
+        const itemDocs = itemsSnap.docs;
+        for (let i = 0; i < itemDocs.length; i += 350) {
+          const chunk = itemDocs.slice(i, i + 350);
+          const batch = writeBatch(handles.db);
+          chunk.forEach((d) =>
+            batch.update(d.ref, {
+              stockQty: 0,
+              wipQty: 0,
+              demandQty: 0,
+              poQty: 0,
+              pendingQcQty: 0,
+              updatedAt: serverTimestamp(),
+            })
+          );
+          await batch.commit();
+        }
+      }
+
+      try {
+        await updateDoc(doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID), {
+          seeded: false,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal metadata update
+      }
+
+      setShowSampleAndDefaultLoaders(false);
+
+      await writeAudit(
+        handles.db,
+        user,
+        'Go-Live Cleanup',
+        'CLEAR',
+        'WORKSPACE',
+        includeMasters
+          ? `Full Reset: cleared ${deletedCount} records (transactions + masters)`
+          : `Go-Live Ready: cleared ${deletedCount} transaction records, preserved Masters & reset Item stock to 0`
+      );
+
+      notify(
+        includeMasters
+          ? `Go-Live Full Reset complete: cleared ${deletedCount} records. Company Info & staff logins preserved.`
+          : `Go-Live Ready! Cleared ${deletedCount} test/completed entries and reset Item stock to 0. Masters & Company Info preserved.`,
+        'success'
+      );
+      return deletedCount;
+    } catch (err) {
+      notify(formatCloudError(err, 'Go-Live cleanup failed.'), 'error');
+      return 0;
+    }
+  };
+
   const executeFyCarryForward = async (nextFy: string) => {
     if (!handles || !user) return;
     if (!isAdmin) {
@@ -3614,6 +3729,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     updateVoucherEInvoice,
     buildWorkspaceBackupJson,
     restoreWorkspaceBackupJson,
+    clearWorkspaceForGoLive,
     executeFyCarryForward,
     saveCompanyInfo,
     saveRecord,

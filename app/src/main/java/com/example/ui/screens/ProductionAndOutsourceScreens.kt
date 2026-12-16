@@ -1083,9 +1083,25 @@ fun ProductionScreen(
                     }
                     items(matchingLogs, key = { it.id }) { log ->
                         GvplCard {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${log.prcNo} • ${log.logDate}", style = MonoCodeStyle, fontWeight = FontWeight.Bold)
-                                StatusBadge(log.actionType, BadgeTone.INFO)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${log.prcNo} • ${log.logDate}", style = MonoCodeStyle, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    StatusBadge(log.actionType, BadgeTone.INFO)
+                                    if (session.isAdmin) {
+                                        IconButton(onClick = { viewModel.deleteRecord("process_logs", log.id, "${log.prcNo} ${log.stageName}") }) {
+                                            Icon(
+                                                GvplIcons.TrashDelete,
+                                                contentDescription = "Delete Process Log ${log.prcNo}",
+                                                tint = MutedCrimson,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             KeyValueLine("Stage", "${log.stageName}${if (log.nextStage.isNotBlank() && log.nextStage != log.stageName) " → ${log.nextStage}" else ""}")
                             KeyValueLine("OK / Rej", "${log.acceptedQty.toInt()} OK / ${log.rejectedQty.toInt()} Rej")

@@ -1173,6 +1173,31 @@ class ErpViewModel(
         }
     }
 
+    fun clearWorkspaceForGoLive(includeMasters: Boolean, onDone: ((Int) -> Unit)? = null) {
+        if (!_session.value.isAdmin) {
+            showMessage("Access Denied: Only Workspace Administrators can run Company Go-Live cleanup.")
+            return
+        }
+        viewModelScope.launch {
+            _isSeeding.value = true
+            val res = repository.clearWorkspaceForGoLive(includeMasters)
+            _isSeeding.value = false
+            res.fold(
+                onSuccess = { count ->
+                    showMessage(
+                        if (includeMasters) {
+                            "Go-Live Full Reset complete: cleared $count records. Company Info & staff logins kept safe."
+                        } else {
+                            "Go-Live Ready! Cleared $count test/completed entries and reset Item stock to 0. Masters & Company Info kept safe."
+                        }
+                    )
+                    onDone?.invoke(count)
+                },
+                onFailure = { showMessage("Go-Live cleanup failed: ${it.localizedMessage}") }
+            )
+        }
+    }
+
     fun updateFinancialYear(fy: String) {
         val cleanFy = fy.trim()
         if (cleanFy.isBlank()) return
@@ -5956,7 +5981,8 @@ class ErpViewModel(
         }
         val cleanDate = mtc.certDate.trim().ifBlank { IbrEngine.todayIso() }
         val parsedCertDate = IbrEngine.parseFlexDate(cleanDate)
-        if (parsedCertDate != null && parsedCertDate.isAfter(java.time.LocalDate.now())) {
+        val todayStr = IbrEngine.todayIso()
+        if (parsedCertDate != null && cleanDate > todayStr) {
             showMessage("Certification Date cannot be in the future.")
             return
         }

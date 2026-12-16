@@ -724,6 +724,76 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
         }
     }
 
+    suspend fun clearWorkspaceForGoLive(includeMasters: Boolean): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
+        return try {
+            requireUserId()
+            val transactionCollections = listOf(
+                "sales_docs", "dispatches", "purchase_orders", "store_transactions",
+                "prcs", "process_logs", "outsource_challans", "qc_records",
+                "ibr_mtcs", "ibr_logs", "ibr_moves", "ibr_orders",
+                "valve_serials", "capa_records", "qa_compliance_records",
+                "crm_and_service_records", "gate_and_audit_records", "tooling_assets",
+                "shift_attendance", "machine_downtime", "finance_vouchers",
+                "factory_expenses", "payroll_records", "banking_compliance_records",
+                "audit_logs"
+            )
+            val masterCollections = listOf(
+                "config_masters", "employees", "parties", "items",
+                "bom_definitions", "vendor_rates"
+            )
+            val toClear = if (includeMasters) transactionCollections + masterCollections else transactionCollections
+            var deletedCount = 0
+            for (colName in toClear) {
+                val snap = workspaceRef.collection(colName).get().await()
+                snap.documents.chunked(350).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { doc -> batch.delete(doc.reference) }
+                    batch.commit().await()
+                    deletedCount += chunk.size
+                }
+            }
+            if (!includeMasters) {
+                val itemsSnap = workspaceRef.collection("items").get().await()
+                itemsSnap.documents.chunked(350).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { doc ->
+                        batch.update(
+                            doc.reference,
+                            mapOf(
+                                "stockQty" to 0.0,
+                                "wipQty" to 0.0,
+                                "demandQty" to 0.0,
+                                "poQty" to 0.0,
+                                "pendingQcQty" to 0.0,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                }
+            }
+            workspaceRef.update(
+                mapOf(
+                    "seeded" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            val modeLabel = if (includeMasters) {
+                "FULL RESET (Transactions + Masters cleared)"
+            } else {
+                "GO-LIVE READY (Transactions cleared, Masters preserved & Stock reset to 0)"
+            }
+            recordAuditLog("Go-Live Cleanup", "CLEAR", "WORKSPACE", "$modeLabel: $deletedCount records deleted")
+            Result.success(deletedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateFinancialYear(fy: String): Result<Unit> {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
         return try {

@@ -496,7 +496,8 @@ fun StoreModuleScreen(
                         StoreTxnSummaryCard(
                             txn = issue,
                             actionLabel = if (issue.returnable && issue.qty > issue.returnQty) "Return" else null,
-                            onAction = { returnTarget = issue }
+                            onAction = { returnTarget = issue },
+                            onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(issue) }) else null
                         )
                     }
                 }
@@ -507,7 +508,8 @@ fun StoreModuleScreen(
                     StoreTxnSummaryCard(
                         txn = issue,
                         actionLabel = if (issue.returnable && issue.qty > issue.returnQty) "Return" else null,
-                        onAction = { returnTarget = issue }
+                        onAction = { returnTarget = issue },
+                        onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(issue) }) else null
                     )
                 }
             }
@@ -532,7 +534,8 @@ fun StoreModuleScreen(
                         onAction = {
                             if (ins.status != "COMPLETED") inspectTarget = ins
                             else PrintAndExportService.printHtmlDocument(context, "IIR_TAG_${ins.docNo}", PrintAndExportService.buildOfficialIirQrTagHtml(company, ins))
-                        }
+                        },
+                        onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(ins) }) else null
                     )
                 }
             }
@@ -540,20 +543,50 @@ fun StoreModuleScreen(
             "PURCHASE_REQUEST" -> {
                 items(purchaseRequests, key = { it.id }) { pr ->
                     GvplCard(contentPadding = PaddingValues(14.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("${pr.docNo} • ${pr.docDate}", style = MonoCodeStyle, color = GvplRoyalBlue)
                                 Text(pr.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                 Text("Req Qty: ${ErpFormatters.qty(pr.orderQty)} ${pr.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                             }
-                            StatusBadge(pr.status, if (pr.status == "PENDING") BadgeTone.WARNING else BadgeTone.SUCCESS)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                StatusBadge(pr.status, if (pr.status == "PENDING") BadgeTone.WARNING else BadgeTone.SUCCESS)
+                                if (canDeleteStore) {
+                                    IconButton(onClick = { viewModel.deleteRecord("purchase_orders", pr.id, pr.docNo) }) {
+                                        Icon(
+                                            GvplIcons.TrashDelete,
+                                            contentDescription = "Delete Purchase Request ${pr.docNo}",
+                                            tint = MutedCrimson,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            "MANUAL_REJECTION" -> items(rejections, key = { it.id }) { StoreTxnSummaryCard(it, null, {}) }
-            "OPENING_STOCK" -> items(openings, key = { it.id }) { StoreTxnSummaryCard(it, null, {}) }
+            "MANUAL_REJECTION" -> items(rejections, key = { it.id }) {
+                StoreTxnSummaryCard(
+                    txn = it,
+                    actionLabel = null,
+                    onAction = {},
+                    onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(it) }) else null
+                )
+            }
+            "OPENING_STOCK" -> items(openings, key = { it.id }) {
+                StoreTxnSummaryCard(
+                    txn = it,
+                    actionLabel = null,
+                    onAction = {},
+                    onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(it) }) else null
+                )
+            }
             "OUT_CHALLAN" -> {
                 items(outChallans, key = { it.id }) { ch ->
                     StoreTxnSummaryCard(
@@ -561,7 +594,8 @@ fun StoreModuleScreen(
                         actionLabel = "Print",
                         onAction = {
                             PrintAndExportService.printHtmlDocument(context, "OUT_CHALLAN_${ch.docNo}", PrintAndExportService.buildStoreOutChallanHtml(company, ch))
-                        }
+                        },
+                        onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(ch) }) else null
                     )
                 }
             }
@@ -777,7 +811,8 @@ fun StoreModuleScreen(
 private fun StoreTxnSummaryCard(
     txn: StoreTxnRecord,
     actionLabel: String?,
-    onAction: () -> Unit
+    onAction: () -> Unit,
+    onDelete: (() -> Unit)? = null
 ) {
     val t = LocalGvplTheme.current
     GvplCard(contentPadding = PaddingValues(14.dp)) {
@@ -789,8 +824,20 @@ private fun StoreTxnSummaryCard(
                 }
                 Text(txn.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
             }
-            if (actionLabel != null) {
-                Button(onClick = onAction, modifier = Modifier.heightIn(min = 44.dp)) { Text(actionLabel) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (actionLabel != null) {
+                    Button(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) { Text(actionLabel) }
+                }
+                if (onDelete != null) {
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            GvplIcons.TrashDelete,
+                            contentDescription = "Delete ${txn.docNo}",
+                            tint = MutedCrimson,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
         Spacer(Modifier.height(4.dp))
