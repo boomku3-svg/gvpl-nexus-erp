@@ -69,6 +69,7 @@ import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.GvplRoyalBlue
 import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.MutedCrimson
 import com.example.ui.theme.WarmAmber
@@ -106,6 +107,7 @@ fun ProductionScreen(
 ) {
     val context = LocalContext.current
     val t = LocalGvplTheme.current
+    val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
     val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
     val processLogs by viewModel.processLogs.collectAsStateWithLifecycle()
@@ -312,7 +314,7 @@ fun ProductionScreen(
                 testTagPrefix = "production"
             )
 
-            if (canWrite) {
+            if (canWrite && showSampleLoaders) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -530,7 +532,7 @@ fun ProductionScreen(
                         item {
                             EmptyStateCard(
                                 title = "No PRCs in ${sopStatusTab.replace('_', ' ')}",
-                                subtitle = "Tap + New PRC or Load GVPL Defaults to get started."
+                                subtitle = if (showSampleLoaders) "Tap + New PRC or Load GVPL Defaults to get started." else "Tap + New PRC to get started."
                             )
                         }
                     }
@@ -1149,7 +1151,7 @@ fun ProductionScreen(
                         item {
                             EmptyStateCard(
                                 title = "No Processes Configured",
-                                subtitle = "Tap GVPL Defaults to load all 18 GVPL manufacturing stages or + Add Process."
+                                subtitle = if (showSampleLoaders) "Tap GVPL Defaults to load all 18 GVPL manufacturing stages or + Add Process." else "Tap + Add Process to configure manufacturing stages."
                             )
                         }
                     }
@@ -1216,7 +1218,7 @@ fun ProductionScreen(
                         item {
                             EmptyStateCard(
                                 title = "No Reasons Found",
-                                subtitle = "Tap GVPL Defaults to load all standard GVPL rejection, idle, rework & non-feasibility reasons."
+                                subtitle = if (showSampleLoaders) "Tap GVPL Defaults to load all standard GVPL rejection, idle, rework & non-feasibility reasons." else "Tap + Add Reason to add standard rejection, idle, rework & non-feasibility reasons."
                             )
                         }
                     }

@@ -47,6 +47,7 @@ data class GvplThemeExtras(
 )
 
 val LocalGvplTheme = staticCompositionLocalOf { GvplThemeExtras() }
+val LocalShowSampleAndDefaultLoaders = staticCompositionLocalOf { false }
 
 val GvplShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),

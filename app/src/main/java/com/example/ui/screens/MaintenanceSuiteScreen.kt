@@ -68,12 +68,14 @@ import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.viewmodel.ErpViewModel
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
     val t = LocalGvplTheme.current
+    val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
     val context = LocalContext.current
     val session by viewModel.session.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
@@ -474,9 +476,9 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                     onAddClick = if (canWrite) {
                         { editingActivity = null; showActivityDialog = true }
                     } else null,
-                    extraActionLabel = if (canWrite && activities.isEmpty()) "Load Standard" else null,
+                    extraActionLabel = if (canWrite && activities.isEmpty() && showSampleLoaders) "Load Standard" else null,
                     extraActionIcon = GvplIcons.RefreshSync,
-                    onExtraAction = if (canWrite && activities.isEmpty()) {
+                    onExtraAction = if (canWrite && activities.isEmpty() && showSampleLoaders) {
                         { viewModel.seedDefaultPreventiveActivities() }
                     } else null,
                     testTagPrefix = "mnt_act"
@@ -490,7 +492,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                 item {
                     MaintenanceEmptyCard(
                         title = "No Preventive Activities Defined",
-                        subtitle = "Tap + Add Activities (or Load Standard) to configure checklists like Lubrication Oil (Daily) and Machine Spindle (Quarterly)."
+                        subtitle = if (showSampleLoaders) "Tap + Add Activities (or Load Standard) to configure checklists like Lubrication Oil (Daily) and Machine Spindle (Quarterly)." else "Tap + Add Activities to configure checklists like Lubrication Oil (Daily) and Machine Spindle (Quarterly)."
                     )
                 }
             } else {

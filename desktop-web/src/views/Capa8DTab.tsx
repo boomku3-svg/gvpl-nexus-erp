@@ -192,7 +192,7 @@ export const Capa8DTab: React.FC = () => {
                     <button type="button" onClick={() => openModal(c)} className="p-1.5 rounded bg-amber-50 text-amber-700"><Edit2 className="w-3.5 h-3.5 inline" /></button>
                   )}
                   {isAdmin && (
-                    <button type="button" onClick={() => window.confirm(`Delete ${c.capaNo}?`) && void deleteRecord(FIRESTORE_COLLECTIONS.CAPA_RECORDS, c.id, 'Quality & NDT', c.capaNo)} className="p-1.5 rounded bg-rose-50 text-rose-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
+                    <button type="button" onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.CAPA_RECORDS, c.id, 'Quality & NDT', c.capaNo)} className="p-1.5 rounded bg-rose-50 text-rose-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
                   )}
                 </td>
               </tr>

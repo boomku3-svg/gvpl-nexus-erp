@@ -172,7 +172,6 @@ export const VendorRateContractsModal: React.FC<{ open: boolean; onClose: () => 
                     <button
                       type="button"
                       onClick={() =>
-                        window.confirm(`Delete rate contract for ${r.vendorName}?`) &&
                         void deleteRecord(FIRESTORE_COLLECTIONS.VENDOR_RATES, r.id, 'Vendor Rate', r.vendorName)
                       }
                       className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"

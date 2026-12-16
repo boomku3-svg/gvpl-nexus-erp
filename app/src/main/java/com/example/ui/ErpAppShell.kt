@@ -5,6 +5,11 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,6 +48,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -63,10 +69,12 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -143,17 +151,21 @@ import com.example.ui.screens.StoreScreen
 import com.example.ui.screens.TeamChatScreen
 import com.example.ui.screens.UserMasterScreen
 import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.updater.ApkInstallResult
 import com.example.updater.GitHubUpdater
 import com.example.updater.ReleaseUpdateInfo
 import com.example.updater.UpdateUiState
 import com.example.viewmodel.ErpViewModel
+import com.example.viewmodel.PendingDeleteEntry
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.ceil
 
 @Composable
 fun ErpRootApp(
@@ -349,6 +361,7 @@ fun ErpRootApp(
                         onCheckUpdatesNow = { triggerUpdateCheck(manualOrNotification = true) },
                         onLockNow = { isPinUnlocked = false },
                         onSignOut = {
+                            viewModel.clearPendingDeletes()
                             viewModel.setOnlinePresence(false)
                             signOutFromErp(context, credentialManager, scope) {
                                 currentUserUid = null
@@ -581,6 +594,7 @@ private fun AdaptiveErpShell(
     val isApplyingAutoFix by viewModel.isApplyingAutoFix.collectAsStateWithLifecycle()
     val lastAutoFixUndo by viewModel.lastAutoFixUndo.collectAsStateWithLifecycle()
     val pendingReturnContext by viewModel.pendingReturnContext.collectAsStateWithLifecycle()
+    val pendingDeletes by viewModel.pendingDeletes.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val onlineStaffCount = remember(members) {
@@ -659,6 +673,9 @@ private fun AdaptiveErpShell(
         scope.launch { if (drawerState.isOpen) drawerState.close() }
     }
 
+    CompositionLocalProvider(
+        LocalShowSampleAndDefaultLoaders provides appSettings.showSampleAndDefaultLoaders
+    ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideViewport = maxWidth >= 840.dp
         val isPcLayout = when (appSettings.displayMode) {
@@ -672,7 +689,18 @@ private fun AdaptiveErpShell(
             Scaffold(
                 containerColor = t.pageBackground,
                 contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
+                snackbarHost = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        UndoDeleteBannerStack(
+                            pendingDeletes = pendingDeletes,
+                            onUndo = { token -> viewModel.undoPendingDelete(token) }
+                        )
+                        SnackbarHost(snackbarHostState)
+                    }
+                },
                 topBar = {
                     Surface(
                         color = t.cardSurface,
@@ -1325,6 +1353,107 @@ private fun AdaptiveErpShell(
             onUndoLast = { viewModel.undoLastAutoFix() },
             onClose = { viewModel.closeAutoFixDialog() }
         )
+    }
+    }
+}
+
+@Composable
+private fun UndoDeleteBannerStack(
+    pendingDeletes: List<PendingDeleteEntry>,
+    onUndo: (String) -> Unit
+) {
+    val t = LocalGvplTheme.current
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(pendingDeletes.isNotEmpty()) {
+        if (pendingDeletes.isNotEmpty()) {
+            while (true) {
+                nowMillis = System.currentTimeMillis()
+                delay(80L)
+            }
+        }
+    }
+
+    AnimatedVisibility(
+        visible = pendingDeletes.isNotEmpty(),
+        enter = slideInVertically { it } + fadeIn(),
+        exit = slideOutVertically { it } + fadeOut()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            pendingDeletes.forEach { entry ->
+                val remainingMs = (entry.expiresAtMillis - nowMillis).coerceIn(0L, 3000L)
+                val secondsLeft = ceil(remainingMs / 1000.0).toInt().coerceIn(1, 3)
+                val progress = (remainingMs / 3000f).coerceIn(0f, 1f)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (t.isDark) Color(0xFF1E293B) else Color(0xFF0F172A),
+                    border = BorderStroke(1.dp, t.warningInk.copy(alpha = 0.7f)),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("undo_delete_banner_${entry.docId}")
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = GvplIcons.TrashDelete,
+                                contentDescription = "Pending delete",
+                                tint = Color(0xFFFBBF24),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Deleted ${entry.label}",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Removing from cloud in ${secondsLeft}s...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFCBD5E1),
+                                    maxLines = 1
+                                )
+                            }
+                            TextButton(
+                                onClick = { onUndo(entry.token) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("undo_delete_btn"),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "UNDO",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = Color(0xFFFBBF24)
+                                )
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp),
+                            color = Color(0xFFFBBF24),
+                            trackColor = Color(0xFF334155)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

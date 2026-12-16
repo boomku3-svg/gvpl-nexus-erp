@@ -101,6 +101,7 @@ export const ProductionView: React.FC = () => {
     deleteRecord,
     syncItemOperationalCounters,
     seedProductionDefaults,
+    showSampleAndDefaultLoaders,
     notify,
   } = useErp();
 
@@ -695,7 +696,7 @@ export const ProductionView: React.FC = () => {
           })}
         </div>
 
-        {canWrite && (
+        {canWrite && showSampleAndDefaultLoaders && (
           <button
             type="button"
             disabled={seeding}
@@ -975,7 +976,6 @@ export const ProductionView: React.FC = () => {
                     type="button"
                     title={`Delete ${row.prcNo}`}
                     onClick={() =>
-                      window.confirm(`Delete ${row.prcNo}?`) &&
                       void deleteRecord(FIRESTORE_COLLECTIONS.PRCS, row.id, 'Production', row.prcNo)
                     }
                     className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
@@ -1535,7 +1535,6 @@ export const ProductionView: React.FC = () => {
                     type="button"
                     title={`Delete ${row.challanNo}`}
                     onClick={() =>
-                      window.confirm(`Delete ${row.challanNo}?`) &&
                       void deleteRecord(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, row.id, 'Outsource', row.challanNo)
                     }
                     className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
@@ -1588,7 +1587,6 @@ export const ProductionView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() =>
-                    window.confirm(`Delete process ${row.name}?`) &&
                     void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Process Master', row.name)
                   }
                   className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
@@ -1668,7 +1666,6 @@ export const ProductionView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() =>
-                      window.confirm(`Delete reason ${row.name}?`) &&
                       void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Reason Master', row.name)
                     }
                     className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"

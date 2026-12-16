@@ -385,7 +385,6 @@ export const ValveSerialMtcTab: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    window.confirm(`Delete serial ${s.serialNo}?`) &&
                                     void deleteRecord(FIRESTORE_COLLECTIONS.VALVE_SERIALS, s.id, 'Valve Serial', s.serialNo)
                                   }
                                   className="p-1.5 rounded bg-rose-500/15 text-rose-600"

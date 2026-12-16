@@ -68,6 +68,7 @@ export const PurchaseView: React.FC = () => {
     deleteRecord,
     approvePurchaseOrder,
     seedSamplePurchaseOrders,
+    showSampleAndDefaultLoaders,
     agentDraftAction,
     setAgentDraftAction,
     pendingIndentPrefill,
@@ -406,7 +407,7 @@ export const PurchaseView: React.FC = () => {
           ))}
         </div>
 
-        {purchaseSubSection === 'PURCHASE_ORDER' && canWrite && (
+        {purchaseSubSection === 'PURCHASE_ORDER' && canWrite && showSampleAndDefaultLoaders && (
           <button
             type="button"
             disabled={seedingSamples}
@@ -564,7 +565,6 @@ export const PurchaseView: React.FC = () => {
                     type="button"
                     title="Delete Indent"
                     onClick={() =>
-                      window.confirm(`Delete ${row.docNo}?`) &&
                       void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.id, 'Purchase Indent', row.docNo)
                     }
                     className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
@@ -693,7 +693,6 @@ export const PurchaseView: React.FC = () => {
                     type="button"
                     title="Delete Enquiry"
                     onClick={() =>
-                      window.confirm(`Delete ${row.docNo}?`) &&
                       void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.id, 'Purchase Desk (RFQ)', row.docNo)
                     }
                     className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
@@ -860,7 +859,6 @@ export const PurchaseView: React.FC = () => {
                     type="button"
                     title="Delete Purchase Order"
                     onClick={() =>
-                      window.confirm(`Delete ${row.doc.docNo}?`) &&
                       void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.doc.id, 'Purchase Order', row.doc.docNo)
                     }
                     className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"

@@ -62,6 +62,7 @@ import com.example.ui.components.KeyValueLine
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
 import java.text.DecimalFormat
@@ -275,23 +276,24 @@ fun ConfigurationModuleScreen(viewModel: ErpViewModel) {
 
                     if (rawRecords.isEmpty()) {
                         item {
+                            val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
                             EmptyStateCard(
                                 title = "No entries in ${moduleMeta.first}",
                                 subtitle = if (!canWriteConfig) {
                                     "No entries available yet (Read-Only access)."
-                                } else if (session.isAdmin && sectionGroup == "CONFIG") {
+                                } else if (showSampleLoaders && session.isAdmin && sectionGroup == "CONFIG") {
                                     "Add a new record or load the authentic GVPL Configuration defaults (HSN, Tax, Tax Class, Expense, Groups & 109 Currencies)."
                                 } else {
                                     "Tap ${moduleMeta.second} to create your first cloud-synced record."
                                 },
                                 actionLabel = when {
-                                    session.isAdmin && sectionGroup == "CONFIG" -> "Load GVPL Config Defaults"
+                                    showSampleLoaders && session.isAdmin && sectionGroup == "CONFIG" -> "Load GVPL Config Defaults"
                                     canWriteConfig -> moduleMeta.second
                                     else -> null
                                 },
                                 onAction = if (canWriteConfig) {
                                     {
-                                        if (session.isAdmin && sectionGroup == "CONFIG") {
+                                        if (showSampleLoaders && session.isAdmin && sectionGroup == "CONFIG") {
                                             viewModel.seedConfigurationDefaults()
                                         } else {
                                             showAddMaster = true
@@ -717,7 +719,8 @@ private fun CompanyInfoFullEditorCard(
                 Text(if (isAdmin) "Save Company Info" else "Admin Permission Required to Save", color = Color.White)
             }
 
-            if (isAdmin) {
+            val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
+            if (isAdmin && showSampleLoaders) {
                 HorizontalDivider(color = t.border)
                 SectionSubHeader("GVPL Workspace Dataset Controls (Admin)")
                 Button(

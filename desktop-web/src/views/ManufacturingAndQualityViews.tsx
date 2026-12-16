@@ -182,7 +182,7 @@ const HydroNdtSubView: React.FC = () => {
               </button>
             )}
             {isAdmin && (
-              <button type="button" onClick={() => window.confirm(`Delete ${row.reportNo}?`) && void deleteRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality & NDT', row.reportNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
+              <button type="button" onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality & NDT', row.reportNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
@@ -515,7 +515,7 @@ export const DispatchView: React.FC = () => {
               </button>
             )}
             {isAdmin && (
-              <button type="button" onClick={() => window.confirm(`Delete ${row.dispatchNo}?`) && void deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, row.id, 'Dispatch', row.dispatchNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
+              <button type="button" onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, row.id, 'Dispatch', row.dispatchNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}

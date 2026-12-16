@@ -61,6 +61,7 @@ import com.example.ui.components.KeyValueLine
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.TabularNumberStyle
 import com.example.viewmodel.ErpViewModel
@@ -82,6 +83,7 @@ private data class PartyColumnDef(
 @Composable
 fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
     val t = LocalGvplTheme.current
+    val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
     val context = LocalContext.current
 
     val parties by viewModel.parties.collectAsStateWithLifecycle()
@@ -127,7 +129,6 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
     var contactsParty by remember { mutableStateOf<PartyRecord?>(null) }
     var gstParty by remember { mutableStateOf<PartyRecord?>(null) }
     var vendorProcessParty by remember { mutableStateOf<PartyRecord?>(null) }
-    var deletingParty by remember { mutableStateOf<PartyRecord?>(null) }
 
     LaunchedEffect(effectivePartyType) {
         searchQuery = ""
@@ -231,7 +232,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
             }
 
             // 3. Admin Non-Destructive GVPL Account Catalog Banner (when missing authentic accounts)
-            if (session.isAdmin && missingDefaultAccounts > 0 && effectivePartyType != "LEAD") {
+            if (showSampleLoaders && session.isAdmin && missingDefaultAccounts > 0 && effectivePartyType != "LEAD") {
                 item {
                     GvplCard(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -337,17 +338,17 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                         },
                         subtitle = when {
                             effectivePartyType == "LEAD" -> "Track prospective valve buyers here and convert them into active Customers in one tap."
-                            session.isAdmin -> "Add a new account or load all 26 authentic GVPL Customers, Suppliers & Vendors."
+                            showSampleLoaders && session.isAdmin -> "Add a new account or load all 26 authentic GVPL Customers, Suppliers & Vendors."
                             else -> "Tap $addLabel to add your first cloud-synced account."
                         },
                         actionLabel = when {
-                            session.isAdmin && effectivePartyType != "LEAD" -> "Load 26 GVPL Accounts"
+                            showSampleLoaders && session.isAdmin && effectivePartyType != "LEAD" -> "Load 26 GVPL Accounts"
                             canWriteAccount -> addLabel
                             else -> null
                         },
                         onAction = if (canWriteAccount) {
                             {
-                                if (session.isAdmin && effectivePartyType != "LEAD") {
+                                if (showSampleLoaders && session.isAdmin && effectivePartyType != "LEAD") {
                                     viewModel.seedAccountDefaults()
                                 } else {
                                     showAddParty = true
@@ -376,7 +377,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                         onVendorProcesses = { vendorProcessParty = it },
                         onConvertLead = { viewModel.convertLeadToCustomer(it) },
                         onEdit = { editingParty = it },
-                        onDelete = { deletingParty = it }
+                        onDelete = { viewModel.deleteRecord("parties", it.id, it.companyName) }
                     )
                 }
                 item {
@@ -401,7 +402,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                         onVendorProcesses = { vendorProcessParty = party },
                         onConvertLead = { viewModel.convertLeadToCustomer(party) },
                         onEdit = { editingParty = party },
-                        onDelete = { deletingParty = party }
+                        onDelete = { viewModel.deleteRecord("parties", party.id, party.companyName) }
                     )
                 }
                 item {
@@ -490,17 +491,6 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
             onSave = { updated ->
                 viewModel.saveParty(updated)
                 vendorProcessParty = null
-            }
-        )
-    }
-
-    deletingParty?.let { target ->
-        DeletePartyConfirmDialog(
-            party = target,
-            onDismiss = { deletingParty = null },
-            onConfirm = {
-                viewModel.deleteRecord("parties", target.id, target.companyName)
-                deletingParty = null
             }
         )
     }

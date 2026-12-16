@@ -61,6 +61,7 @@ import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
 
@@ -77,6 +78,7 @@ private data class ExpandedPoRow(
 fun PurchaseModuleScreen(viewModel: ErpViewModel) {
     val context = LocalContext.current
     val t = LocalGvplTheme.current
+    val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
     val docs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
     val allDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
@@ -401,9 +403,9 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                         )
                     }
                 } } else null,
-                extraActionLabel = if (section == "PO") "Load Sample POs" else null,
-                extraActionIcon = if (section == "PO") GvplIcons.DownloadCloud else null,
-                onExtraAction = if (section == "PO") ({ viewModel.seedSamplePurchaseOrders() }) else null,
+                extraActionLabel = if (section == "PO" && showSampleLoaders) "Load Sample POs" else null,
+                extraActionIcon = if (section == "PO" && showSampleLoaders) GvplIcons.DownloadCloud else null,
+                onExtraAction = if (section == "PO" && showSampleLoaders) ({ viewModel.seedSamplePurchaseOrders() }) else null,
                 onExportCsv = {
                     val res = when (section) {
                         "INDENT" -> PrintAndExportService.exportCsvAndShare(
@@ -745,7 +747,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                     item {
                         EmptyStateCard(
                             title = "No Purchase Orders in ${poStatusTab.replace("_", " ").lowercase()}",
-                            subtitle = "Create a multi-item Purchase Order or tap 'Load Sample POs' to load PO/26-27/1 through PO/26-27/7.",
+                            subtitle = if (showSampleLoaders) "Create a multi-item Purchase Order or tap 'Load Sample POs' to load PO/26-27/1 through PO/26-27/7." else "Create a multi-item Purchase Order or convert approved Indents/RFQs.",
                             actionLabel = "Add Purchase Order",
                             onAction = {
                                 editingPo = PurchaseDocRecord(

@@ -54,12 +54,14 @@ import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
 
 @Composable
 fun UserMasterModuleScreen(viewModel: ErpViewModel) {
     val t = LocalGvplTheme.current
+    val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
     val context = LocalContext.current
 
     val employees by viewModel.employees.collectAsStateWithLifecycle()
@@ -533,7 +535,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                 UserMasterSection.SHIFT
             )
         ) {
-            if (session.isAdmin) {
+            if (session.isAdmin && showSampleLoaders) {
                 item {
                     OutlinedButton(
                         onClick = { viewModel.seedUserMasterDefaults() },
@@ -588,7 +590,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                 item {
                     EmptyStateCard(
                         title = "No ${selectedSection.label} records",
-                        subtitle = "Tap Add or Load GVPL HR Defaults to populate this section."
+                        subtitle = if (showSampleLoaders) "Tap Add or Load GVPL HR Defaults to populate this section." else "Tap Add to populate this section."
                     )
                 }
             } else {

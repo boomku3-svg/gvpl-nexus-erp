@@ -425,6 +425,8 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
     setThemeMode,
     accentPalette,
     setAccentPalette,
+    showSampleAndDefaultLoaders,
+    setShowSampleAndDefaultLoaders,
     firebaseConfig,
     user,
     currentMember,
@@ -511,6 +513,40 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
               </button>
             ))}
           </div>
+        </div>
+
+        {/* Sample & Default Loaders Preference */}
+        <div className="pt-4 border-t border-[var(--gvpl-border)] flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-bold text-[var(--gvpl-text)]">Show Sample &amp; Default Data Loaders</div>
+            <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+              Show or hide &ldquo;Load GVPL Defaults&rdquo; and &ldquo;Load Sample&rdquo; buttons across Configuration, Masters, Purchase, Store, Production, and Maintenance. Off by default.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showSampleAndDefaultLoaders}
+            onClick={() => {
+              const next = !showSampleAndDefaultLoaders;
+              setShowSampleAndDefaultLoaders(next);
+              notify(
+                next
+                  ? 'Sample & GVPL Default Loaders enabled across modules.'
+                  : 'Sample & GVPL Default Loaders hidden across modules.',
+                'info'
+              );
+            }}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+              showSampleAndDefaultLoaders ? 'bg-[var(--gvpl-accent)]' : 'bg-slate-300 dark:bg-slate-700'
+            }`}
+          >
+            <span
+              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                showSampleAndDefaultLoaders ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
         </div>
 
         {/* Live Cloud Sync Diagnostics */}

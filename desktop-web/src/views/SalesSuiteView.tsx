@@ -508,29 +508,31 @@ export const SalesSuiteView: React.FC = () => {
   };
 
   const handleDeleteChallan = async (c: DispatchRecord) => {
-    if (!window.confirm(`Delete Delivery Challan ${c.dispatchNo} and restore Finish Goods stock?`)) return;
-    const deleted = await deleteRecord(
+    await deleteRecord(
       FIRESTORE_COLLECTIONS.DISPATCHES,
       c.id,
       'Delivery Challan',
-      c.dispatchNo
-    );
-    if (!deleted) return;
-    if (c.status !== 'CANCELLED') {
-      const deltas: Record<string, number> = {};
-      const dcLines = parseSalesLines(c.itemsJson);
-      if (dcLines.length > 0) {
-        dcLines.forEach((l) => {
-          if (l.itemName && l.qty > 0) deltas[l.itemName] = (deltas[l.itemName] || 0) + l.qty;
-        });
-      } else if (c.productName && c.totalQty > 0) {
-        deltas[c.productName] = (deltas[c.productName] || 0) + c.totalQty;
+      c.dispatchNo,
+      {
+        onCommit: async () => {
+          if (c.status !== 'CANCELLED') {
+            const deltas: Record<string, number> = {};
+            const dcLines = parseSalesLines(c.itemsJson);
+            if (dcLines.length > 0) {
+              dcLines.forEach((l) => {
+                if (l.itemName && l.qty > 0) deltas[l.itemName] = (deltas[l.itemName] || 0) + l.qty;
+              });
+            } else if (c.productName && c.totalQty > 0) {
+              deltas[c.productName] = (deltas[c.productName] || 0) + c.totalQty;
+            }
+            await applyItemStockDeltas(deltas);
+          }
+          const nextDispatches = allDispatchRecords.filter((d) => d.id !== c.id);
+          await reconcileDispatchesAndSalesOrders(nextDispatches);
+          notify(`Deleted ${c.dispatchNo} and restored FG stock.`, 'success');
+        },
       }
-      await applyItemStockDeltas(deltas);
-    }
-    const nextDispatches = allDispatchRecords.filter((d) => d.id !== c.id);
-    await reconcileDispatchesAndSalesOrders(nextDispatches);
-    notify(`Deleted ${c.dispatchNo} and restored FG stock.`, 'success');
+    );
   };
 
   const handleExportCurrentTab = () => {

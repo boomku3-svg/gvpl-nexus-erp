@@ -44,6 +44,7 @@ export const ItemMasterView: React.FC = () => {
     canWrite,
     deleteRecord,
     seedItemMasterDefaults,
+    showSampleAndDefaultLoaders,
   } = useErp();
 
   const [fgEnquiryTab, setFgEnquiryTab] = useState<'EXISTING' | 'NEW_ENQUIRY'>('EXISTING');
@@ -348,7 +349,9 @@ export const ItemMasterView: React.FC = () => {
   };
 
   const showDefaultsButton =
-    canWrite && (itemSubSection === 'ITEM_CATEGORY' || itemSubSection === 'MATERIAL_GRADE' || itemSubSection === 'SCRAP_GROUP');
+    canWrite &&
+    showSampleAndDefaultLoaders &&
+    (itemSubSection === 'ITEM_CATEGORY' || itemSubSection === 'MATERIAL_GRADE' || itemSubSection === 'SCRAP_GROUP');
 
   return (
     <div className="space-y-4">
@@ -476,9 +479,7 @@ export const ItemMasterView: React.FC = () => {
                   type="button"
                   title="Delete"
                   onClick={() => {
-                    if (window.confirm(`Delete "${row.itemName}"?`)) {
-                      void deleteRecord(FIRESTORE_COLLECTIONS.ITEMS, row.id, `Item Master (${activeDef.label})`, row.itemName);
-                    }
+                    void deleteRecord(FIRESTORE_COLLECTIONS.ITEMS, row.id, `Item Master (${activeDef.label})`, row.itemName);
                   }}
                   className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300"
                 >
@@ -536,9 +537,7 @@ export const ItemMasterView: React.FC = () => {
                   type="button"
                   title="Delete"
                   onClick={() => {
-                    if (window.confirm(`Delete "${row.name}"?`)) {
-                      void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, `Item Master (${activeDef.label})`, row.name);
-                    }
+                    void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, `Item Master (${activeDef.label})`, row.name);
                   }}
                   className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300"
                 >

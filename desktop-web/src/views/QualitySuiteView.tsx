@@ -719,7 +719,6 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
           type="button"
           title={`Delete ${row.reportNo}`}
           onClick={() =>
-            window.confirm(`Delete ${row.reportNo}?`) &&
             void deleteRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality', row.reportNo)
           }
           className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"

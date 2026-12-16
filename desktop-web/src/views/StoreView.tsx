@@ -126,6 +126,7 @@ export const StoreView: React.FC = () => {
     deleteStoreTxnWithReversal,
     saveRecord,
     seedStoreDefaults,
+    showSampleAndDefaultLoaders,
     notify,
     setDestination,
     setPurchaseSubSection,
@@ -393,16 +394,18 @@ export const StoreView: React.FC = () => {
           })}
         </div>
 
-        <button
-          type="button"
-          disabled={seeding}
-          onClick={() => void handleSeedDefaults()}
-          title="Load authentic GVPL Store Locations, Opening Stock, and Sample GRNs (GI/26-27/1..8)"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] hover:border-[var(--gvpl-accent)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)] disabled:opacity-60"
-        >
-          <Database className="w-3.5 h-3.5" />
-          {seeding ? 'Loading...' : 'Load GVPL Store Defaults'}
-        </button>
+        {showSampleAndDefaultLoaders && (
+          <button
+            type="button"
+            disabled={seeding}
+            onClick={() => void handleSeedDefaults()}
+            title="Load authentic GVPL Store Locations, Opening Stock, and Sample GRNs (GI/26-27/1..8)"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] hover:border-[var(--gvpl-accent)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)] disabled:opacity-60"
+          >
+            <Database className="w-3.5 h-3.5" />
+            {seeding ? 'Loading...' : 'Load GVPL Store Defaults'}
+          </button>
+        )}
       </div>
 
       {/* ======================== 1. STORE LOCATION ======================== */}
@@ -500,7 +503,14 @@ export const StoreView: React.FC = () => {
               </tbody>
             </table>
             {locations.length === 0 && (
-              <EmptyState title="No Store Locations yet" subtitle="Add racks/bins or click Load GVPL Store Defaults." />
+              <EmptyState
+                title="No Store Locations yet"
+                subtitle={
+                  showSampleAndDefaultLoaders
+                    ? 'Add racks/bins or click Load GVPL Store Defaults.'
+                    : 'Add racks and store bins using Add Store Location.'
+                }
+              />
             )}
           </div>
         </div>
@@ -869,10 +879,7 @@ export const StoreView: React.FC = () => {
                               {canDeleteStore && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    window.confirm(`Delete GRN ${g.docNo} and reverse its Item Master stock?`) &&
-                                    void deleteStoreTxnWithReversal(g, 'GRN')
-                                  }
+                                  onClick={() => void deleteStoreTxnWithReversal(g, 'GRN')}
                                   className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
                                   title="Delete GRN (Reverses Stock)"
                                 >
@@ -1048,10 +1055,7 @@ export const StoreView: React.FC = () => {
                             {canDeleteStore && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  window.confirm(`Delete RM Issue ${t.docNo} and restore stock?`) &&
-                                  void deleteStoreTxnWithReversal(t, 'RM Issue')
-                                }
+                                onClick={() => void deleteStoreTxnWithReversal(t, 'RM Issue')}
                                 className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
                                 title="Delete RM Issue (Restores Stock)"
                               >
@@ -1167,10 +1171,7 @@ export const StoreView: React.FC = () => {
                           {canDeleteStore && (
                             <button
                               type="button"
-                              onClick={() =>
-                                window.confirm(`Delete Tool Issue ${t.docNo} and restore stock?`) &&
-                                void deleteStoreTxnWithReversal(t, 'Tool Issue')
-                              }
+                              onClick={() => void deleteStoreTxnWithReversal(t, 'Tool Issue')}
                               className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
                               title="Delete Tool Issue (Restores Stock)"
                             >
@@ -1417,7 +1418,6 @@ export const StoreView: React.FC = () => {
                               type="button"
                               title="Delete Purchase Request"
                               onClick={() =>
-                                window.confirm(`Delete Purchase Request ${pr.docNo}?`) &&
                                 void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, pr.id, 'Purchase Request', pr.docNo)
                               }
                               className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
@@ -1560,10 +1560,7 @@ export const StoreView: React.FC = () => {
                         {canDeleteStore && (
                           <button
                             type="button"
-                            onClick={() =>
-                              window.confirm(`Delete Manual Rejection ${r.docNo} and restore stock?`) &&
-                              void deleteStoreTxnWithReversal(r, 'Manual Rejection')
-                            }
+                            onClick={() => void deleteStoreTxnWithReversal(r, 'Manual Rejection')}
                             className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
                             title="Delete Rejection (Restores Stock)"
                           >
@@ -1634,10 +1631,7 @@ export const StoreView: React.FC = () => {
                         {canDeleteStore && (
                           <button
                             type="button"
-                            onClick={() =>
-                              window.confirm(`Delete Opening Stock ${o.docNo} and reverse Item Master stock?`) &&
-                              void deleteStoreTxnWithReversal(o, 'Opening Stock')
-                            }
+                            onClick={() => void deleteStoreTxnWithReversal(o, 'Opening Stock')}
                             className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
                             title="Delete Opening Stock (Reverses Stock)"
                           >
@@ -1734,10 +1728,7 @@ export const StoreView: React.FC = () => {
                             {canDeleteStore && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  window.confirm(`Delete Out Challan ${c.docNo} and restore stock?`) &&
-                                  void deleteStoreTxnWithReversal(c, 'Out Challan')
-                                }
+                                onClick={() => void deleteStoreTxnWithReversal(c, 'Out Challan')}
                                 className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
                                 title="Delete Out Challan (Restores Stock)"
                               >

@@ -411,7 +411,6 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
                           <button
                             type="button"
                             onClick={() =>
-                              window.confirm(`Delete ${rec.docNo}?`) &&
                               void deleteRecord(FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS, rec.id, 'QA Compliance', rec.docNo)
                             }
                             className="p-1.5 rounded bg-rose-500/15 text-rose-600"

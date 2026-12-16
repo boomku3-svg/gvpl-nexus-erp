@@ -353,7 +353,6 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
                           <button
                             type="button"
                             onClick={() =>
-                              window.confirm(`Delete ${rec.docNo}?`) &&
                               void deleteRecord(FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS, rec.id, 'CRM / Service', rec.docNo)
                             }
                             className="p-1.5 rounded bg-rose-500/15 text-rose-600"

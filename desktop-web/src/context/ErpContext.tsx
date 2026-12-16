@@ -111,6 +111,14 @@ import { findLinkedRecordsForMaster } from '../lib/referentialIntegrity';
 
 export type AccessStatus = 'CONFIG_REQUIRED' | 'SIGNED_OUT' | 'LOADING' | 'PENDING_APPROVAL' | 'ACTIVE';
 
+export interface PendingDeleteNotice {
+  token: string;
+  collectionName: string;
+  id: string;
+  label: string;
+  expiresAt: number;
+}
+
 interface ToastMessage {
   id: number;
   text: string;
@@ -174,6 +182,10 @@ interface ErpContextValue {
   setThemeMode: (m: ThemeMode) => void;
   accentPalette: AccentPalette;
   setAccentPalette: (p: AccentPalette) => void;
+  showSampleAndDefaultLoaders: boolean;
+  setShowSampleAndDefaultLoaders: (enabled: boolean) => void;
+  pendingDeletes: PendingDeleteNotice[];
+  undoPendingDelete: (token: string) => void;
   toasts: ToastMessage[];
   notify: (text: string, tone?: 'info' | 'success' | 'error') => void;
 
@@ -295,7 +307,13 @@ interface ErpContextValue {
     moduleLabel: string,
     docRef: string
   ) => Promise<void>;
-  deleteRecord: (collectionName: string, id: string, moduleLabel: string, docRef: string) => Promise<boolean>;
+  deleteRecord: (
+    collectionName: string,
+    id: string,
+    moduleLabel: string,
+    docRef: string,
+    options?: { onCommit?: () => Promise<void> }
+  ) => Promise<boolean>;
   deleteStoreTxnWithReversal: (txn: StoreTxnRecord, moduleLabel?: string) => Promise<boolean>;
   approveOrUpdateMember: (member: WorkspaceMember, role: WorkspaceMember['role'], active: boolean, permissions?: Record<string, string>) => Promise<void>;
   saveUserPermissions: (
@@ -556,7 +574,13 @@ function loadChatReadMap(): Record<string, number> {
   return {};
 }
 
-function loadPrefs(): { themeMode: ThemeMode; accentPalette: AccentPalette; financialYear: string; lastAutoRolloverFy: string } {
+function loadPrefs(): {
+  themeMode: ThemeMode;
+  accentPalette: AccentPalette;
+  financialYear: string;
+  lastAutoRolloverFy: string;
+  showSampleAndDefaultLoaders: boolean;
+} {
   const autoFy = computeIndianFy();
   try {
     const raw = localStorage.getItem(PREFS_KEY);
@@ -570,12 +594,19 @@ function loadPrefs(): { themeMode: ThemeMode; accentPalette: AccentPalette; fina
         // Automatically start the new FY on April 1 rollover while preserving Masters
         financialYear: rolledOver ? autoFy : (p.financialYear || autoFy),
         lastAutoRolloverFy: autoFy,
+        showSampleAndDefaultLoaders: Boolean(p.showSampleAndDefaultLoaders),
       };
     }
   } catch {
     // ignore
   }
-  return { themeMode: 'LIGHT', accentPalette: 'ROYAL_BLUE', financialYear: autoFy, lastAutoRolloverFy: autoFy };
+  return {
+    themeMode: 'LIGHT',
+    accentPalette: 'ROYAL_BLUE',
+    financialYear: autoFy,
+    lastAutoRolloverFy: autoFy,
+    showSampleAndDefaultLoaders: false,
+  };
 }
 
 function loadAiPrefs(): { apiKey: string; model: string; preference: AiKeyPreference } {
@@ -655,6 +686,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [financialYear, setFinancialYear] = useState<string>(initialPrefs.financialYear);
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialPrefs.themeMode);
   const [accentPalette, setAccentPalette] = useState<AccentPalette>(initialPrefs.accentPalette);
+  const [showSampleAndDefaultLoaders, setShowSampleAndDefaultLoaders] = useState<boolean>(
+    initialPrefs.showSampleAndDefaultLoaders
+  );
+  const [pendingDeletes, setPendingDeletes] = useState<PendingDeleteNotice[]>([]);
+  const pendingDeleteTimersRef = useRef<Map<string, { timerId: number; label: string }>>(new Map());
 
   const [personalAiKey, setPersonalAiKey] = useState<string>(initialAiPrefs.apiKey);
   const [personalAiModel, setPersonalAiModel] = useState<string>(initialAiPrefs.model);
@@ -681,10 +717,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [workspace, setWorkspace] = useState<WorkspaceMeta | null>(null);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [companyInfo, setCompanyInfo] = useState<CompanyInfo | null>(null);
-  const [configMasters, setConfigMasters] = useState<ConfigMasterRecord[]>([]);
-  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
-  const [parties, setParties] = useState<PartyRecord[]>([]);
-  const [items, setItems] = useState<ItemRecord[]>([]);
+  const [rawConfigMasters, setRawConfigMasters] = useState<ConfigMasterRecord[]>([]);
+  const [rawEmployees, setRawEmployees] = useState<EmployeeRecord[]>([]);
+  const [rawParties, setRawParties] = useState<PartyRecord[]>([]);
+  const [rawItems, setRawItems] = useState<ItemRecord[]>([]);
   const [rawPurchaseDocs, setRawPurchaseDocs] = useState<PurchaseDocRecord[]>([]);
   const [rawStoreTxns, setRawStoreTxns] = useState<StoreTxnRecord[]>([]);
   const [rawPrcOrders, setRawPrcOrders] = useState<PrcRecord[]>([]);
@@ -696,19 +732,19 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [rawShiftAttendance, setRawShiftAttendance] = useState<ShiftAttendanceRecord[]>([]);
   const [rawMachineDowntime, setRawMachineDowntime] = useState<MachineDowntimeRecord[]>([]);
   const [rawAuditLogs, setRawAuditLogs] = useState<AuditLogRecord[]>([]);
-  const [teamMessages, setTeamMessages] = useState<TeamMessageRecord[]>([]);
+  const [rawTeamMessages, setRawTeamMessages] = useState<TeamMessageRecord[]>([]);
   const [rawFinanceVouchers, setRawFinanceVouchers] = useState<FinanceVoucherRecord[]>([]);
   const [rawValveSerials, setRawValveSerials] = useState<ValveSerialRecord[]>([]);
-  const [bomDefinitions, setBomDefinitions] = useState<BomDefinitionRecord[]>([]);
+  const [rawBomDefinitions, setRawBomDefinitions] = useState<BomDefinitionRecord[]>([]);
   const [rawCapaRecords, setRawCapaRecords] = useState<CapaRecord[]>([]);
-  const [vendorRates, setVendorRates] = useState<VendorRateRecord[]>([]);
+  const [rawVendorRates, setRawVendorRates] = useState<VendorRateRecord[]>([]);
   const [rawFactoryExpenses, setRawFactoryExpenses] = useState<FactoryExpenseRecord[]>([]);
-  const [payrollRecords, setPayrollRecords] = useState<PayrollRecord[]>([]);
-  const [gateAndAuditRecords, setGateAndAuditRecords] = useState<GateAndAuditRecord[]>([]);
-  const [toolingAssets, setToolingAssets] = useState<ToolingAssetRecord[]>([]);
-  const [qaComplianceRecords, setQaComplianceRecords] = useState<QaComplianceRecord[]>([]);
-  const [crmServiceRecords, setCrmServiceRecords] = useState<CrmServiceRecord[]>([]);
-  const [bankingComplianceRecords, setBankingComplianceRecords] = useState<BankingComplianceRecord[]>([]);
+  const [rawPayrollRecords, setRawPayrollRecords] = useState<PayrollRecord[]>([]);
+  const [rawGateAndAuditRecords, setRawGateAndAuditRecords] = useState<GateAndAuditRecord[]>([]);
+  const [rawToolingAssets, setRawToolingAssets] = useState<ToolingAssetRecord[]>([]);
+  const [rawQaComplianceRecords, setRawQaComplianceRecords] = useState<QaComplianceRecord[]>([]);
+  const [rawCrmServiceRecords, setRawCrmServiceRecords] = useState<CrmServiceRecord[]>([]);
+  const [rawBankingComplianceRecords, setRawBankingComplianceRecords] = useState<BankingComplianceRecord[]>([]);
 
   const unsubsRef = useRef<Unsubscribe[]>([]);
   const bootstrappedUidRef = useRef<string | null>(null);
@@ -720,18 +756,34 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pushErpToast(text, tone);
   }, []);
 
-  // Persist & apply theme/palette/FY to root HTML element
+  const clearPendingDeleteTimers = useCallback(() => {
+    pendingDeleteTimersRef.current.forEach((entry) => {
+      window.clearTimeout(entry.timerId);
+    });
+    pendingDeleteTimersRef.current.clear();
+    setPendingDeletes([]);
+  }, []);
+
+  useEffect(() => clearPendingDeleteTimers, [clearPendingDeleteTimers]);
+
+  // Persist & apply theme/palette/FY/prefs to root HTML element
   useEffect(() => {
     localStorage.setItem(
       PREFS_KEY,
-      JSON.stringify({ themeMode, accentPalette, financialYear, lastAutoRolloverFy: currentIndianFy })
+      JSON.stringify({
+        themeMode,
+        accentPalette,
+        financialYear,
+        lastAutoRolloverFy: currentIndianFy,
+        showSampleAndDefaultLoaders,
+      })
     );
     const root = document.documentElement;
     const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
     const isDark = themeMode === 'DARK' || (themeMode === 'SYSTEM' && prefersDark);
     root.classList.toggle('dark', isDark);
     root.setAttribute('data-palette', accentPalette);
-  }, [themeMode, accentPalette, financialYear, currentIndianFy]);
+  }, [themeMode, accentPalette, financialYear, currentIndianFy, showSampleAndDefaultLoaders]);
 
   useEffect(() => {
     try {
@@ -986,7 +1038,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
       );
 
-      bindCollection<ConfigMasterRecord>(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, setConfigMasters, (id, data) => {
+      bindCollection<ConfigMasterRecord>(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, setRawConfigMasters, (id, data) => {
         const cTs = data.createdAt as { toMillis?: () => number } | null | undefined;
         const uTs = data.updatedAt as { toMillis?: () => number } | null | undefined;
         return {
@@ -996,9 +1048,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedAtMillis: typeof uTs?.toMillis === 'function' ? uTs.toMillis() : undefined,
         };
       });
-      bindCollection<EmployeeRecord>(FIRESTORE_COLLECTIONS.EMPLOYEES, setEmployees);
-      bindCollection<PartyRecord>(FIRESTORE_COLLECTIONS.PARTIES, setParties);
-      bindCollection<ItemRecord>(FIRESTORE_COLLECTIONS.ITEMS, setItems, (id, data) => {
+      bindCollection<EmployeeRecord>(FIRESTORE_COLLECTIONS.EMPLOYEES, setRawEmployees);
+      bindCollection<PartyRecord>(FIRESTORE_COLLECTIONS.PARTIES, setRawParties);
+      bindCollection<ItemRecord>(FIRESTORE_COLLECTIONS.ITEMS, setRawItems, (id, data) => {
         const cTs = data.createdAt as { toMillis?: () => number } | null | undefined;
         const uTs = data.updatedAt as { toMillis?: () => number } | null | undefined;
         return {
@@ -1051,7 +1103,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bindCollection<ShiftAttendanceRecord>(FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE, setRawShiftAttendance);
       bindCollection<MachineDowntimeRecord>(FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME, setRawMachineDowntime);
       bindCollection<AuditLogRecord>(FIRESTORE_COLLECTIONS.AUDIT_LOGS, setRawAuditLogs);
-      bindCollection<TeamMessageRecord>(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, setTeamMessages, (id, data) => {
+      bindCollection<TeamMessageRecord>(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, setRawTeamMessages, (id, data) => {
         const ts = data.createdAt as { toMillis?: () => number } | null | undefined;
         return {
           id,
@@ -1061,16 +1113,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       bindCollection<FinanceVoucherRecord>(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, setRawFinanceVouchers);
       bindCollection<ValveSerialRecord>(FIRESTORE_COLLECTIONS.VALVE_SERIALS, setRawValveSerials);
-      bindCollection<BomDefinitionRecord>(FIRESTORE_COLLECTIONS.BOM_DEFINITIONS, setBomDefinitions);
+      bindCollection<BomDefinitionRecord>(FIRESTORE_COLLECTIONS.BOM_DEFINITIONS, setRawBomDefinitions);
       bindCollection<CapaRecord>(FIRESTORE_COLLECTIONS.CAPA_RECORDS, setRawCapaRecords);
-      bindCollection<VendorRateRecord>(FIRESTORE_COLLECTIONS.VENDOR_RATES, setVendorRates);
+      bindCollection<VendorRateRecord>(FIRESTORE_COLLECTIONS.VENDOR_RATES, setRawVendorRates);
       bindCollection<FactoryExpenseRecord>(FIRESTORE_COLLECTIONS.FACTORY_EXPENSES, setRawFactoryExpenses);
-      bindCollection<PayrollRecord>(FIRESTORE_COLLECTIONS.PAYROLL_RECORDS, setPayrollRecords);
-      bindCollection<GateAndAuditRecord>(FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS, setGateAndAuditRecords);
-      bindCollection<ToolingAssetRecord>(FIRESTORE_COLLECTIONS.TOOLING_ASSETS, setToolingAssets);
-      bindCollection<QaComplianceRecord>(FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS, setQaComplianceRecords);
-      bindCollection<CrmServiceRecord>(FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS, setCrmServiceRecords);
-      bindCollection<BankingComplianceRecord>(FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS, setBankingComplianceRecords);
+      bindCollection<PayrollRecord>(FIRESTORE_COLLECTIONS.PAYROLL_RECORDS, setRawPayrollRecords);
+      bindCollection<GateAndAuditRecord>(FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS, setRawGateAndAuditRecords);
+      bindCollection<ToolingAssetRecord>(FIRESTORE_COLLECTIONS.TOOLING_ASSETS, setRawToolingAssets);
+      bindCollection<QaComplianceRecord>(FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS, setRawQaComplianceRecords);
+      bindCollection<CrmServiceRecord>(FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS, setRawCrmServiceRecords);
+      bindCollection<BankingComplianceRecord>(FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS, setRawBankingComplianceRecords);
 
       // Workspace Shared AI Config & Legacy Feature Flags (ai_config/main)
       unsubsRef.current.push(
@@ -1243,6 +1295,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const signOutUser = async () => {
     if (!handles) return;
+    clearPendingDeleteTimers();
     if (user) {
       try {
         await updateDoc(doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, user.uid), {
@@ -1306,34 +1359,6 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return next;
     });
   };
-
-  const unreadByThread = useMemo(() => {
-    const counts: Record<string, number> = {};
-    if (!user?.uid) return counts;
-    teamMessages.forEach((msg) => {
-      if (msg.senderUid === user.uid) return;
-      let key: string | null = null;
-      if (msg.channel === 'DIRECT') {
-        if (msg.recipientUid === user.uid) {
-          key = `DM:${msg.senderUid}`;
-        }
-      } else {
-        key = msg.channel;
-      }
-      if (!key) return;
-      const lastRead = chatReadMap[key] || 0;
-      const msgTime = msg.createdAtMillis ?? 0;
-      if (msgTime > lastRead) {
-        counts[key] = (counts[key] || 0) + 1;
-      }
-    });
-    return counts;
-  }, [teamMessages, chatReadMap, user]);
-
-  const unreadChatCount = useMemo(
-    () => Object.values(unreadByThread).reduce((sum, n) => sum + n, 0),
-    [unreadByThread]
-  );
 
   const syncStatus: 'SYNCING' | 'LIVE' | 'ERROR' = useMemo(() => {
     if (Object.keys(syncErrors).length > 0) return 'ERROR';
@@ -1553,70 +1578,216 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     workspace,
   ]);
 
+  const pendingDeleteKeys = useMemo(() => new Set(pendingDeletes.map((p) => p.token)), [pendingDeletes]);
+
+  const filterNotPending = useCallback(
+    <T extends { id: string }>(colName: string, list: T[]) =>
+      pendingDeleteKeys.size === 0 ? list : list.filter((item) => !pendingDeleteKeys.has(`${colName}::${item.id}`)),
+    [pendingDeleteKeys]
+  );
+
+  const configMasters = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, rawConfigMasters),
+    [filterNotPending, rawConfigMasters]
+  );
+  const employees = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.EMPLOYEES, rawEmployees),
+    [filterNotPending, rawEmployees]
+  );
+  const parties = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.PARTIES, rawParties),
+    [filterNotPending, rawParties]
+  );
+  const items = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.ITEMS, rawItems),
+    [filterNotPending, rawItems]
+  );
+  const teamMessages = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, rawTeamMessages),
+    [filterNotPending, rawTeamMessages]
+  );
+
+  const unreadByThread = useMemo(() => {
+    const counts: Record<string, number> = {};
+    if (!user?.uid) return counts;
+    teamMessages.forEach((msg) => {
+      if (msg.senderUid === user.uid) return;
+      let key: string | null = null;
+      if (msg.channel === 'DIRECT') {
+        if (msg.recipientUid === user.uid) {
+          key = `DM:${msg.senderUid}`;
+        }
+      } else {
+        key = msg.channel;
+      }
+      if (!key) return;
+      const lastRead = chatReadMap[key] || 0;
+      const msgTime = msg.createdAtMillis ?? 0;
+      if (msgTime > lastRead) {
+        counts[key] = (counts[key] || 0) + 1;
+      }
+    });
+    return counts;
+  }, [teamMessages, chatReadMap, user]);
+
+  const unreadChatCount = useMemo(
+    () => Object.values(unreadByThread).reduce((sum, n) => sum + n, 0),
+    [unreadByThread]
+  );
+  const bomDefinitions = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.BOM_DEFINITIONS, rawBomDefinitions),
+    [filterNotPending, rawBomDefinitions]
+  );
+  const vendorRates = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.VENDOR_RATES, rawVendorRates),
+    [filterNotPending, rawVendorRates]
+  );
+  const payrollRecords = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.PAYROLL_RECORDS, rawPayrollRecords),
+    [filterNotPending, rawPayrollRecords]
+  );
+  const gateAndAuditRecords = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS, rawGateAndAuditRecords),
+    [filterNotPending, rawGateAndAuditRecords]
+  );
+  const toolingAssets = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.TOOLING_ASSETS, rawToolingAssets),
+    [filterNotPending, rawToolingAssets]
+  );
+  const qaComplianceRecords = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS, rawQaComplianceRecords),
+    [filterNotPending, rawQaComplianceRecords]
+  );
+  const crmServiceRecords = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS, rawCrmServiceRecords),
+    [filterNotPending, rawCrmServiceRecords]
+  );
+  const bankingComplianceRecords = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS, rawBankingComplianceRecords),
+    [filterNotPending, rawBankingComplianceRecords]
+  );
+
+  const visibleRawPurchaseDocs = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, rawPurchaseDocs),
+    [filterNotPending, rawPurchaseDocs]
+  );
+  const visibleRawStoreTxns = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, rawStoreTxns),
+    [filterNotPending, rawStoreTxns]
+  );
+  const visibleRawPrcOrders = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.PRCS, rawPrcOrders),
+    [filterNotPending, rawPrcOrders]
+  );
+  const visibleRawProcessLogs = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.PROCESS_LOGS, rawProcessLogs),
+    [filterNotPending, rawProcessLogs]
+  );
+  const visibleRawOutsourceChallans = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, rawOutsourceChallans),
+    [filterNotPending, rawOutsourceChallans]
+  );
+  const visibleRawQcRecords = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.QC_RECORDS, rawQcRecords),
+    [filterNotPending, rawQcRecords]
+  );
+  const visibleRawSalesDocs = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.SALES_DOCS, rawSalesDocs),
+    [filterNotPending, rawSalesDocs]
+  );
+  const visibleRawDispatchRecords = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.DISPATCHES, rawDispatchRecords),
+    [filterNotPending, rawDispatchRecords]
+  );
+  const visibleRawShiftAttendance = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE, rawShiftAttendance),
+    [filterNotPending, rawShiftAttendance]
+  );
+  const visibleRawMachineDowntime = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME, rawMachineDowntime),
+    [filterNotPending, rawMachineDowntime]
+  );
+  const visibleRawFinanceVouchers = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, rawFinanceVouchers),
+    [filterNotPending, rawFinanceVouchers]
+  );
+  const visibleRawValveSerials = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.VALVE_SERIALS, rawValveSerials),
+    [filterNotPending, rawValveSerials]
+  );
+  const visibleRawCapaRecords = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.CAPA_RECORDS, rawCapaRecords),
+    [filterNotPending, rawCapaRecords]
+  );
+  const visibleRawFactoryExpenses = useMemo(
+    () => filterNotPending(FIRESTORE_COLLECTIONS.FACTORY_EXPENSES, rawFactoryExpenses),
+    [filterNotPending, rawFactoryExpenses]
+  );
+
   const legacyAll = legacyFlags.legacyAllYearsUnfiltered;
 
   const purchaseDocs = useMemo(
-    () => rawPurchaseDocs.filter((d) => belongsToFy(financialYear, d.docNo, d.docDate, legacyAll)),
-    [rawPurchaseDocs, financialYear, legacyAll]
+    () => visibleRawPurchaseDocs.filter((d) => belongsToFy(financialYear, d.docNo, d.docDate, legacyAll)),
+    [visibleRawPurchaseDocs, financialYear, legacyAll]
   );
   const storeTxns = useMemo(
     () =>
-      rawStoreTxns.filter(
+      visibleRawStoreTxns.filter(
         (s) => s.txnType === 'STORE_LOCATION' || belongsToFy(financialYear, s.docNo, s.txnDate, legacyAll)
       ),
-    [rawStoreTxns, financialYear, legacyAll]
+    [visibleRawStoreTxns, financialYear, legacyAll]
   );
   const prcOrders = useMemo(
-    () => rawPrcOrders.filter((p) => belongsToFy(financialYear, p.prcNo, p.prcDate, legacyAll)),
-    [rawPrcOrders, financialYear, legacyAll]
+    () => visibleRawPrcOrders.filter((p) => belongsToFy(financialYear, p.prcNo, p.prcDate, legacyAll)),
+    [visibleRawPrcOrders, financialYear, legacyAll]
   );
   const processLogs = useMemo(
-    () => rawProcessLogs.filter((l) => belongsToFy(financialYear, l.prcNo, l.logDate, legacyAll)),
-    [rawProcessLogs, financialYear, legacyAll]
+    () => visibleRawProcessLogs.filter((l) => belongsToFy(financialYear, l.prcNo, l.logDate, legacyAll)),
+    [visibleRawProcessLogs, financialYear, legacyAll]
   );
   const outsourceChallans = useMemo(
-    () => rawOutsourceChallans.filter((o) => belongsToFy(financialYear, o.challanNo, o.challanDate, legacyAll)),
-    [rawOutsourceChallans, financialYear, legacyAll]
+    () => visibleRawOutsourceChallans.filter((o) => belongsToFy(financialYear, o.challanNo, o.challanDate, legacyAll)),
+    [visibleRawOutsourceChallans, financialYear, legacyAll]
   );
   const qcRecords = useMemo(
-    () => rawQcRecords.filter((q) => belongsToFy(financialYear, q.reportNo, q.inspectionDate, legacyAll)),
-    [rawQcRecords, financialYear, legacyAll]
+    () => visibleRawQcRecords.filter((q) => belongsToFy(financialYear, q.reportNo, q.inspectionDate, legacyAll)),
+    [visibleRawQcRecords, financialYear, legacyAll]
   );
   const salesDocs = useMemo(
-    () => rawSalesDocs.filter((s) => belongsToFy(financialYear, s.docNo, s.docDate, legacyAll)),
-    [rawSalesDocs, financialYear, legacyAll]
+    () => visibleRawSalesDocs.filter((s) => belongsToFy(financialYear, s.docNo, s.docDate, legacyAll)),
+    [visibleRawSalesDocs, financialYear, legacyAll]
   );
   const dispatchRecords = useMemo(
-    () => rawDispatchRecords.filter((d) => belongsToFy(financialYear, d.dispatchNo, d.dispatchDate, legacyAll)),
-    [rawDispatchRecords, financialYear, legacyAll]
+    () => visibleRawDispatchRecords.filter((d) => belongsToFy(financialYear, d.dispatchNo, d.dispatchDate, legacyAll)),
+    [visibleRawDispatchRecords, financialYear, legacyAll]
   );
   const shiftAttendance = useMemo(
-    () => rawShiftAttendance.filter((s) => belongsToFy(financialYear, null, s.attendanceDate, legacyAll)),
-    [rawShiftAttendance, financialYear, legacyAll]
+    () => visibleRawShiftAttendance.filter((s) => belongsToFy(financialYear, null, s.attendanceDate, legacyAll)),
+    [visibleRawShiftAttendance, financialYear, legacyAll]
   );
   const machineDowntime = useMemo(
-    () => rawMachineDowntime.filter((m) => belongsToFy(financialYear, m.logNo, m.logDate, legacyAll)),
-    [rawMachineDowntime, financialYear, legacyAll]
+    () => visibleRawMachineDowntime.filter((m) => belongsToFy(financialYear, m.logNo, m.logDate, legacyAll)),
+    [visibleRawMachineDowntime, financialYear, legacyAll]
   );
   const auditLogs = useMemo(
     () => rawAuditLogs.filter((a) => belongsToFy(financialYear, a.docRef, a.logTime, legacyAll)),
     [rawAuditLogs, financialYear, legacyAll]
   );
   const financeVouchers = useMemo(
-    () => rawFinanceVouchers.filter((v) => belongsToFy(financialYear, v.voucherNo, v.voucherDate, legacyAll)),
-    [rawFinanceVouchers, financialYear, legacyAll]
+    () => visibleRawFinanceVouchers.filter((v) => belongsToFy(financialYear, v.voucherNo, v.voucherDate, legacyAll)),
+    [visibleRawFinanceVouchers, financialYear, legacyAll]
   );
   const valveSerials = useMemo(
-    () => rawValveSerials.filter((s) => !s.mtcDate || belongsToFy(financialYear, s.prcNo, s.mtcDate, legacyAll)),
-    [rawValveSerials, financialYear, legacyAll]
+    () => visibleRawValveSerials.filter((s) => !s.mtcDate || belongsToFy(financialYear, s.prcNo, s.mtcDate, legacyAll)),
+    [visibleRawValveSerials, financialYear, legacyAll]
   );
   const capaRecords = useMemo(
-    () => rawCapaRecords.filter((c) => c.status !== 'CLOSED' || belongsToFy(financialYear, c.capaNo, c.complaintDate, legacyAll)),
-    [rawCapaRecords, financialYear, legacyAll]
+    () => visibleRawCapaRecords.filter((c) => c.status !== 'CLOSED' || belongsToFy(financialYear, c.capaNo, c.complaintDate, legacyAll)),
+    [visibleRawCapaRecords, financialYear, legacyAll]
   );
   const factoryExpenses = useMemo(
-    () => rawFactoryExpenses.filter((e) => belongsToFy(financialYear, e.expenseNo, e.expenseDate, legacyAll)),
-    [rawFactoryExpenses, financialYear, legacyAll]
+    () => visibleRawFactoryExpenses.filter((e) => belongsToFy(financialYear, e.expenseNo, e.expenseDate, legacyAll)),
+    [visibleRawFactoryExpenses, financialYear, legacyAll]
   );
 
   const approvePurchaseOrder = async (po: PurchaseDocRecord) => {
@@ -1755,11 +1926,49 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const clearReturnContext = () => setPendingReturnContext(null);
 
+  const undoPendingDelete = useCallback(
+    (token: string) => {
+      const entry = pendingDeleteTimersRef.current.get(token);
+      if (entry) {
+        window.clearTimeout(entry.timerId);
+        pendingDeleteTimersRef.current.delete(token);
+        notify(`Restored ${entry.label} (delete cancelled).`, 'success');
+      }
+      setPendingDeletes((prev) => prev.filter((p) => p.token !== token));
+    },
+    [notify]
+  );
+
+  const scheduleDeferredDelete = useCallback(
+    (
+      collectionName: string,
+      id: string,
+      label: string,
+      commitFn: () => Promise<void>
+    ): boolean => {
+      const token = `${collectionName}::${id}`;
+      if (pendingDeleteTimersRef.current.has(token)) {
+        return false;
+      }
+      const expiresAt = Date.now() + 3000;
+      const timerId = window.setTimeout(() => {
+        pendingDeleteTimersRef.current.delete(token);
+        setPendingDeletes((prev) => prev.filter((p) => p.token !== token));
+        void commitFn();
+      }, 3000);
+      pendingDeleteTimersRef.current.set(token, { timerId, label });
+      setPendingDeletes((prev) => [...prev, { token, collectionName, id, label, expiresAt }]);
+      return true;
+    },
+    []
+  );
+
   const deleteRecord = async (
     collectionName: string,
     id: string,
     moduleLabel: string,
-    docRefLabel: string
+    docRefLabel: string,
+    options?: { onCommit?: () => Promise<void> }
   ): Promise<boolean> => {
     if (!handles || !user) return false;
     const targetMod = collectionToModuleKey(collectionName);
@@ -1790,29 +1999,34 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       }
     }
-    try {
-      await deleteDoc(doc(wsCol(handles.db, collectionName), id));
-      await writeAudit(handles.db, user, moduleLabel, 'DELETE', docRefLabel, `Deleted ${docRefLabel} from Desktop`);
-      if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
-        void syncItemOperationalCounters({ purchaseDocs: rawPurchaseDocs.filter((x) => x.id !== id) });
-      } else if (collectionName === FIRESTORE_COLLECTIONS.PRCS) {
-        void syncItemOperationalCounters({ prcOrders: rawPrcOrders.filter((x) => x.id !== id) });
-      } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
-        void syncItemOperationalCounters({ qcRecords: rawQcRecords.filter((x) => x.id !== id) });
-      } else if (collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS) {
-        void syncItemOperationalCounters({ salesDocs: rawSalesDocs.filter((x) => x.id !== id) });
-      } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
-        void syncItemOperationalCounters({ dispatchRecords: rawDispatchRecords.filter((x) => x.id !== id) });
-      } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS) {
-        void syncItemOperationalCounters({ storeTxns: rawStoreTxns.filter((x) => x.id !== id) });
+    const db = handles.db;
+    const actor = user;
+    return scheduleDeferredDelete(collectionName, id, docRefLabel, async () => {
+      try {
+        await deleteDoc(doc(wsCol(db, collectionName), id));
+        await writeAudit(db, actor, moduleLabel, 'DELETE', docRefLabel, `Deleted ${docRefLabel} from Desktop`);
+        if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
+          void syncItemOperationalCounters({ purchaseDocs: rawPurchaseDocs.filter((x) => x.id !== id) });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.PRCS) {
+          void syncItemOperationalCounters({ prcOrders: rawPrcOrders.filter((x) => x.id !== id) });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
+          void syncItemOperationalCounters({ qcRecords: rawQcRecords.filter((x) => x.id !== id) });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS) {
+          void syncItemOperationalCounters({ salesDocs: rawSalesDocs.filter((x) => x.id !== id) });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
+          void syncItemOperationalCounters({ dispatchRecords: rawDispatchRecords.filter((x) => x.id !== id) });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS) {
+          void syncItemOperationalCounters({ storeTxns: rawStoreTxns.filter((x) => x.id !== id) });
+        }
+        if (options?.onCommit) {
+          await options.onCommit();
+        }
+        notify(`${docRefLabel} deleted.`, 'info');
+      } catch (err) {
+        const msg = formatCloudError(err, `Failed to delete ${docRefLabel}.`);
+        notify(msg, 'error');
       }
-      notify(`${docRefLabel} deleted.`, 'info');
-      return true;
-    } catch (err) {
-      const msg = formatCloudError(err, `Failed to delete ${docRefLabel}.`);
-      notify(msg, 'error');
-      return false;
-    }
+    });
   };
 
   const deleteStoreTxnWithReversal = async (txn: StoreTxnRecord, moduleLabel = 'Store'): Promise<boolean> => {
@@ -1824,65 +2038,67 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (txn.txnType === 'STORE_LOCATION') {
       return deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, txn.id, moduleLabel, txn.docNo);
     }
-    try {
-      // Reverse item stock impact before deleting using accumulated delta map per item
-      const lines: Array<{ itemName: string; qty: number }> = [];
-      if (txn.lineItemsText && txn.lineItemsText.trim().startsWith('[')) {
-        try {
-          const arr = JSON.parse(txn.lineItemsText) as Array<{ itemName?: string; qty?: number }>;
-          arr.forEach((l) => {
-            if (l.itemName && Number(l.qty)) lines.push({ itemName: l.itemName, qty: Number(l.qty) });
-          });
-        } catch {
-          // ignore
-        }
-      }
-      if (lines.length === 0 && txn.itemName) {
-        lines.push({ itemName: txn.itemName, qty: Number(txn.qty) || 0 });
-      }
-      const stockDeltas: Record<string, number> = {};
-      const addDelta = (name: string, d: number) => {
-        const key = name.trim().toLowerCase();
-        if (!key || !d) return;
-        stockDeltas[key] = Number(((stockDeltas[key] || 0) + d).toFixed(3));
-      };
-      if (txn.txnType === 'STOCK_VERIFICATION' && txn.itemName) {
-        const varianceDelta = Number(((Number(txn.stockBefore) || 0) - (Number(txn.qty) || 0)).toFixed(3));
-        if (varianceDelta !== 0) addDelta(txn.itemName, varianceDelta);
-      } else {
-        for (const ln of lines) {
-          const netOut = Math.max(0, ln.qty - (Number(txn.returnQty) || 0));
-          if (txn.txnType === 'GRN' || txn.txnType === 'OPENING_STOCK') {
-            addDelta(ln.itemName, -ln.qty);
-          } else if (
-            txn.txnType === 'RM_ISSUE' ||
-            txn.txnType === 'TOOL_ISSUE' ||
-            txn.txnType === 'MANUAL_REJECTION' ||
-            txn.txnType === 'OUT_CHALLAN'
-          ) {
-            addDelta(ln.itemName, netOut);
+    const db = handles.db;
+    const actor = user;
+    return scheduleDeferredDelete(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, txn.id, txn.docNo, async () => {
+      try {
+        // Reverse item stock impact before deleting using accumulated delta map per item
+        const lines: Array<{ itemName: string; qty: number }> = [];
+        if (txn.lineItemsText && txn.lineItemsText.trim().startsWith('[')) {
+          try {
+            const arr = JSON.parse(txn.lineItemsText) as Array<{ itemName?: string; qty?: number }>;
+            arr.forEach((l) => {
+              if (l.itemName && Number(l.qty)) lines.push({ itemName: l.itemName, qty: Number(l.qty) });
+            });
+          } catch {
+            // ignore
           }
         }
+        if (lines.length === 0 && txn.itemName) {
+          lines.push({ itemName: txn.itemName, qty: Number(txn.qty) || 0 });
+        }
+        const stockDeltas: Record<string, number> = {};
+        const addDelta = (name: string, d: number) => {
+          const key = name.trim().toLowerCase();
+          if (!key || !d) return;
+          stockDeltas[key] = Number(((stockDeltas[key] || 0) + d).toFixed(3));
+        };
+        if (txn.txnType === 'STOCK_VERIFICATION' && txn.itemName) {
+          const varianceDelta = Number(((Number(txn.stockBefore) || 0) - (Number(txn.qty) || 0)).toFixed(3));
+          if (varianceDelta !== 0) addDelta(txn.itemName, varianceDelta);
+        } else {
+          for (const ln of lines) {
+            const netOut = Math.max(0, ln.qty - (Number(txn.returnQty) || 0));
+            if (txn.txnType === 'GRN' || txn.txnType === 'OPENING_STOCK') {
+              addDelta(ln.itemName, -ln.qty);
+            } else if (
+              txn.txnType === 'RM_ISSUE' ||
+              txn.txnType === 'TOOL_ISSUE' ||
+              txn.txnType === 'MANUAL_REJECTION' ||
+              txn.txnType === 'OUT_CHALLAN'
+            ) {
+              addDelta(ln.itemName, netOut);
+            }
+          }
+        }
+        if (Object.keys(stockDeltas).length > 0) {
+          await applyItemStockDeltas(stockDeltas);
+        }
+        if (txn.txnType === 'GRN' && txn.poNo) {
+          await applyGrnToPurchaseOrder(
+            txn.poNo,
+            lines.map((l) => ({ itemName: l.itemName, qty: -l.qty }))
+          );
+        }
+        await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), txn.id));
+        await writeAudit(db, actor, moduleLabel, 'DELETE', txn.docNo, `Deleted & reversed stock for ${txn.txnType} ${txn.docNo}`);
+        void syncItemOperationalCounters({ storeTxns: rawStoreTxns.filter((t) => t.id !== txn.id) });
+        notify(`${txn.docNo} deleted and stock balances reversed.`, 'info');
+      } catch (err) {
+        const msg = formatCloudError(err, `Failed to reverse & delete ${txn.docNo}.`);
+        notify(msg, 'error');
       }
-      if (Object.keys(stockDeltas).length > 0) {
-        await applyItemStockDeltas(stockDeltas);
-      }
-      if (txn.txnType === 'GRN' && txn.poNo) {
-        await applyGrnToPurchaseOrder(
-          txn.poNo,
-          lines.map((l) => ({ itemName: l.itemName, qty: -l.qty }))
-        );
-      }
-      await deleteDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), txn.id));
-      await writeAudit(handles.db, user, moduleLabel, 'DELETE', txn.docNo, `Deleted & reversed stock for ${txn.txnType} ${txn.docNo}`);
-      void syncItemOperationalCounters({ storeTxns: rawStoreTxns.filter((t) => t.id !== txn.id) });
-      notify(`${txn.docNo} deleted and stock balances reversed.`, 'info');
-      return true;
-    } catch (err) {
-      const msg = formatCloudError(err, `Failed to reverse & delete ${txn.docNo}.`);
-      notify(msg, 'error');
-      return false;
-    }
+    });
   };
 
   const applyAutoFixBatch = async (issues: DiagnosticIssue[]): Promise<number> => {
@@ -2097,13 +2313,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteTeamMessage = async (id: string) => {
     if (!handles || !user || !id) return;
-    try {
-      await deleteDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.TEAM_MESSAGES), id));
-      notify('Message deleted.', 'info');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to delete message.';
-      notify(msg, 'error');
-    }
+    const db = handles.db;
+    scheduleDeferredDelete(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, id, 'Team message', async () => {
+      try {
+        await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.TEAM_MESSAGES), id));
+        notify('Message deleted.', 'info');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to delete message.';
+        notify(msg, 'error');
+      }
+    });
   };
 
   const seedConfigDefaults = async (): Promise<number> => {
@@ -3188,6 +3407,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setThemeMode,
     accentPalette,
     setAccentPalette,
+    showSampleAndDefaultLoaders,
+    setShowSampleAndDefaultLoaders,
+    pendingDeletes,
+    undoPendingDelete,
     toasts: EMPTY_TOASTS,
     notify,
     sharedAiConfig,
@@ -3247,27 +3470,27 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     shiftAttendance,
     machineDowntime,
     auditLogs,
-    allPurchaseDocs: rawPurchaseDocs,
-    allStoreTxns: rawStoreTxns,
-    allPrcOrders: rawPrcOrders,
-    allProcessLogs: rawProcessLogs,
-    allOutsourceChallans: rawOutsourceChallans,
-    allQcRecords: rawQcRecords,
-    allSalesDocs: rawSalesDocs,
-    allDispatchRecords: rawDispatchRecords,
-    allShiftAttendance: rawShiftAttendance,
-    allMachineDowntime: rawMachineDowntime,
+    allPurchaseDocs: visibleRawPurchaseDocs,
+    allStoreTxns: visibleRawStoreTxns,
+    allPrcOrders: visibleRawPrcOrders,
+    allProcessLogs: visibleRawProcessLogs,
+    allOutsourceChallans: visibleRawOutsourceChallans,
+    allQcRecords: visibleRawQcRecords,
+    allSalesDocs: visibleRawSalesDocs,
+    allDispatchRecords: visibleRawDispatchRecords,
+    allShiftAttendance: visibleRawShiftAttendance,
+    allMachineDowntime: visibleRawMachineDowntime,
     teamMessages,
     financeVouchers,
-    allFinanceVouchers: rawFinanceVouchers,
+    allFinanceVouchers: visibleRawFinanceVouchers,
     valveSerials,
-    allValveSerials: rawValveSerials,
+    allValveSerials: visibleRawValveSerials,
     bomDefinitions,
     capaRecords,
-    allCapaRecords: rawCapaRecords,
+    allCapaRecords: visibleRawCapaRecords,
     vendorRates,
     factoryExpenses,
-    allFactoryExpenses: rawFactoryExpenses,
+    allFactoryExpenses: visibleRawFactoryExpenses,
     payrollRecords,
     gateAndAuditRecords,
     toolingAssets,

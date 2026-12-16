@@ -857,6 +857,13 @@ fun AppSettingsScreen(
                             testTag = "sw_confirm_del"
                         )
                         SettingsSwitchRow(
+                            title = "Show Sample & Default Data Loaders",
+                            subtitle = "Display Load Sample ERP and GVPL Default Data buttons across Dashboard, Masters, Purchase, Store, Production, and Maintenance",
+                            checked = settings.showSampleAndDefaultLoaders,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(showSampleAndDefaultLoaders = v) } },
+                            testTag = "sw_sample_default_loaders"
+                        )
+                        SettingsSwitchRow(
                             title = "Quick QR Scan Jump to Production",
                             subtitle = "Automatically filter Production PRCs when scanning a barcode/QR",
                             checked = settings.quickQrJumpToProduction,

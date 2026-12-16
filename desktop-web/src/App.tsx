@@ -22,6 +22,7 @@ import {
   Package,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings,
   ShieldCheck,
@@ -29,6 +30,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Trash2,
   TrendingUp,
   Truck,
   Users,
@@ -953,7 +955,65 @@ const ErpWorkspaceShell: React.FC = () => {
 
       <UniversalQrLookupModal open={qrLookupOpen} onClose={() => setQrLookupOpen(false)} />
 
+      <UndoDeleteViewport />
       <ToastViewport />
+    </div>
+  );
+};
+
+const UndoDeleteViewport: React.FC = () => {
+  const { pendingDeletes, undoPendingDelete } = useErp();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (pendingDeletes.length === 0) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 100);
+    return () => window.clearInterval(id);
+  }, [pendingDeletes.length]);
+
+  if (pendingDeletes.length === 0) return null;
+
+  return (
+    <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[75] flex flex-col gap-2 w-[calc(100%-2rem)] max-w-md pointer-events-none">
+      {pendingDeletes.map((item) => {
+        const remainingMs = Math.max(0, item.expiresAt - nowMs);
+        const secondsLeft = Math.max(1, Math.ceil(remainingMs / 1000));
+        const pct = Math.max(0, Math.min(100, (remainingMs / 3000) * 100));
+        return (
+          <div
+            key={item.token}
+            data-testid="undo-delete-bar"
+            className="pointer-events-auto rounded-lg shadow-2xl border border-amber-500/40 bg-slate-900 text-white overflow-hidden"
+          >
+            <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Trash2 className="w-4 h-4 text-amber-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold truncate">Deleting {item.label}…</div>
+                  <div className="text-[11px] text-slate-300">
+                    Finalizing in <span className="font-mono font-bold text-amber-300">{secondsLeft}s</span>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => undoPendingDelete(item.token)}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                UNDO
+              </button>
+            </div>
+            <div className="h-1 bg-slate-800 w-full">
+              <div
+                className="h-full bg-amber-400 transition-[width] duration-100 ease-linear"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 };

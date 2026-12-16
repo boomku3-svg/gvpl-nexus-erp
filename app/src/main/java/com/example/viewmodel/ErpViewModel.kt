@@ -92,6 +92,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -134,6 +136,14 @@ data class AiChatMessage(
     val timestamp: String,
     val actions: List<AgentAction> = emptyList(),
     val modelUsed: String = ""
+)
+
+data class PendingDeleteEntry(
+    val token: String,
+    val collectionName: String,
+    val docId: String,
+    val label: String,
+    val expiresAtMillis: Long
 )
 
 class ErpViewModel(
@@ -195,38 +205,100 @@ class ErpViewModel(
     private var fyUserSelected = false
     private var autoRolledTargetFy: String? = null
 
+    private val _pendingDeletes = MutableStateFlow<List<PendingDeleteEntry>>(emptyList())
+    val pendingDeletes: StateFlow<List<PendingDeleteEntry>> = _pendingDeletes.asStateFlow()
+    private val pendingDeleteJobs = mutableMapOf<String, Job>()
+
+    private fun <T> Flow<List<T>>.filterNotPending(
+        collectionName: String,
+        idOf: (T) -> String
+    ): StateFlow<List<T>> = combine(this, _pendingDeletes) { list, pending ->
+        val hiddenIds = pending.asSequence()
+            .filter { it.collectionName == collectionName }
+            .map { it.docId }
+            .toSet()
+        if (hiddenIds.isEmpty()) list else list.filter { idOf(it) !in hiddenIds }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    fun clearPendingDeletes() {
+        pendingDeleteJobs.values.forEach { it.cancel() }
+        pendingDeleteJobs.clear()
+        _pendingDeletes.value = emptyList()
+    }
+
+    fun undoPendingDelete(token: String) {
+        pendingDeleteJobs.remove(token)?.cancel()
+        val entry = _pendingDeletes.value.firstOrNull { it.token == token }
+        _pendingDeletes.value = _pendingDeletes.value.filterNot { it.token == token }
+        if (entry != null) {
+            showMessage("Restored ${entry.label} (delete cancelled)")
+        }
+    }
+
+    private fun scheduleDeferredDelete(
+        collectionName: String,
+        docId: String,
+        label: String,
+        onCommit: suspend () -> Unit
+    ) {
+        val token = "$collectionName::$docId"
+        if (pendingDeleteJobs.containsKey(token)) return
+        val displayLabel = label.ifBlank { docId }
+        val expiresAt = System.currentTimeMillis() + 3000L
+        val entry = PendingDeleteEntry(
+            token = token,
+            collectionName = collectionName,
+            docId = docId,
+            label = displayLabel,
+            expiresAtMillis = expiresAt
+        )
+        _pendingDeletes.value = _pendingDeletes.value.filterNot { it.token == token } + entry
+        val job = viewModelScope.launch {
+            delay(3000L)
+            pendingDeleteJobs.remove(token)
+            _pendingDeletes.value = _pendingDeletes.value.filterNot { it.token == token }
+            onCommit()
+        }
+        pendingDeleteJobs[token] = job
+    }
+
+    override fun onCleared() {
+        clearPendingDeletes()
+        super.onCleared()
+    }
+
     val companyInfoList: StateFlow<List<CompanyInfo>> = repository.observeCompanyInfo().safeListState()
-    val configMasters: StateFlow<List<ConfigMasterRecord>> = repository.observeConfigMasters().safeListState()
-    val employees: StateFlow<List<EmployeeRecord>> = repository.observeEmployees().safeListState()
+    val configMasters: StateFlow<List<ConfigMasterRecord>> = repository.observeConfigMasters().safeListState().filterNotPending("config_masters") { it.id }
+    val employees: StateFlow<List<EmployeeRecord>> = repository.observeEmployees().safeListState().filterNotPending("employees") { it.id }
     val members: StateFlow<List<WorkspaceMember>> = repository.observeMembers().safeListState()
-    val parties: StateFlow<List<PartyRecord>> = repository.observeParties().safeListState()
-    val items: StateFlow<List<ItemRecord>> = repository.observeItems().safeListState()
+    val parties: StateFlow<List<PartyRecord>> = repository.observeParties().safeListState().filterNotPending("parties") { it.id }
+    val items: StateFlow<List<ItemRecord>> = repository.observeItems().safeListState().filterNotPending("items") { it.id }
 
     // Unfiltered transactional streams (used for FY discovery, numbering, referential integrity & Auto-Fix)
-    val allPurchaseDocs: StateFlow<List<PurchaseDocRecord>> = repository.observePurchaseDocs().safeListState()
-    val allStoreTxns: StateFlow<List<StoreTxnRecord>> = repository.observeStoreTxns().safeListState()
-    val allPrcs: StateFlow<List<PrcRecord>> = repository.observePrcs().safeListState()
-    val allProcessLogs: StateFlow<List<ProcessLogRecord>> = repository.observeProcessLogs().safeListState()
-    val allOutsourceChallans: StateFlow<List<OutsourceChallanRecord>> = repository.observeOutsourceChallans().safeListState()
-    val allQcRecords: StateFlow<List<QcRecord>> = repository.observeQcRecords().safeListState()
-    val allSalesDocs: StateFlow<List<SalesDocRecord>> = repository.observeSalesDocs().safeListState()
-    val allDispatches: StateFlow<List<DispatchRecord>> = repository.observeDispatches().safeListState()
-    val allShiftAttendance: StateFlow<List<ShiftAttendanceRecord>> = repository.observeShiftAttendance().safeListState()
-    val allMachineDowntime: StateFlow<List<MachineDowntimeRecord>> = repository.observeMachineDowntime().safeListState()
+    val allPurchaseDocs: StateFlow<List<PurchaseDocRecord>> = repository.observePurchaseDocs().safeListState().filterNotPending("purchase_orders") { it.id }
+    val allStoreTxns: StateFlow<List<StoreTxnRecord>> = repository.observeStoreTxns().safeListState().filterNotPending("store_transactions") { it.id }
+    val allPrcs: StateFlow<List<PrcRecord>> = repository.observePrcs().safeListState().filterNotPending("prcs") { it.id }
+    val allProcessLogs: StateFlow<List<ProcessLogRecord>> = repository.observeProcessLogs().safeListState().filterNotPending("process_logs") { it.id }
+    val allOutsourceChallans: StateFlow<List<OutsourceChallanRecord>> = repository.observeOutsourceChallans().safeListState().filterNotPending("outsource_challans") { it.id }
+    val allQcRecords: StateFlow<List<QcRecord>> = repository.observeQcRecords().safeListState().filterNotPending("qc_records") { it.id }
+    val allSalesDocs: StateFlow<List<SalesDocRecord>> = repository.observeSalesDocs().safeListState().filterNotPending("sales_docs") { it.id }
+    val allDispatches: StateFlow<List<DispatchRecord>> = repository.observeDispatches().safeListState().filterNotPending("dispatches") { it.id }
+    val allShiftAttendance: StateFlow<List<ShiftAttendanceRecord>> = repository.observeShiftAttendance().safeListState().filterNotPending("shift_attendance") { it.id }
+    val allMachineDowntime: StateFlow<List<MachineDowntimeRecord>> = repository.observeMachineDowntime().safeListState().filterNotPending("machine_downtime") { it.id }
     val auditLogs: StateFlow<List<AuditLogRecord>> = repository.observeAuditLogs().safeListState()
-    val teamMessages: StateFlow<List<TeamMessageRecord>> = repository.observeTeamMessages().safeListState()
-    val allFinanceVouchers: StateFlow<List<FinanceVoucherRecord>> = repository.observeFinanceVouchers().safeListState()
-    val allValveSerials: StateFlow<List<ValveSerialRecord>> = repository.observeValveSerials().safeListState()
-    val bomDefinitions: StateFlow<List<BomDefinitionRecord>> = repository.observeBomDefinitions().safeListState()
-    val allCapaRecords: StateFlow<List<CapaRecord>> = repository.observeCapaRecords().safeListState()
-    val vendorRates: StateFlow<List<VendorRateRecord>> = repository.observeVendorRates().safeListState()
-    val allFactoryExpenses: StateFlow<List<FactoryExpenseRecord>> = repository.observeFactoryExpenses().safeListState()
-    val payrollRecords: StateFlow<List<PayrollRecord>> = repository.observePayrollRecords().safeListState()
-    val gateAndAuditRecords: StateFlow<List<GateAndAuditRecord>> = repository.observeGateAndAuditRecords().safeListState()
-    val toolingAssets: StateFlow<List<ToolingAssetRecord>> = repository.observeToolingAssets().safeListState()
-    val qaComplianceRecords: StateFlow<List<QaComplianceRecord>> = repository.observeQaComplianceRecords().safeListState()
-    val crmServiceRecords: StateFlow<List<CrmServiceRecord>> = repository.observeCrmServiceRecords().safeListState()
-    val bankingComplianceRecords: StateFlow<List<BankingComplianceRecord>> = repository.observeBankingComplianceRecords().safeListState()
+    val teamMessages: StateFlow<List<TeamMessageRecord>> = repository.observeTeamMessages().safeListState().filterNotPending("team_messages") { it.id }
+    val allFinanceVouchers: StateFlow<List<FinanceVoucherRecord>> = repository.observeFinanceVouchers().safeListState().filterNotPending("finance_vouchers") { it.id }
+    val allValveSerials: StateFlow<List<ValveSerialRecord>> = repository.observeValveSerials().safeListState().filterNotPending("valve_serials") { it.id }
+    val bomDefinitions: StateFlow<List<BomDefinitionRecord>> = repository.observeBomDefinitions().safeListState().filterNotPending("bom_definitions") { it.id }
+    val allCapaRecords: StateFlow<List<CapaRecord>> = repository.observeCapaRecords().safeListState().filterNotPending("capa_records") { it.id }
+    val vendorRates: StateFlow<List<VendorRateRecord>> = repository.observeVendorRates().safeListState().filterNotPending("vendor_rates") { it.id }
+    val allFactoryExpenses: StateFlow<List<FactoryExpenseRecord>> = repository.observeFactoryExpenses().safeListState().filterNotPending("factory_expenses") { it.id }
+    val payrollRecords: StateFlow<List<PayrollRecord>> = repository.observePayrollRecords().safeListState().filterNotPending("payroll_records") { it.id }
+    val gateAndAuditRecords: StateFlow<List<GateAndAuditRecord>> = repository.observeGateAndAuditRecords().safeListState().filterNotPending("gate_and_audit_records") { it.id }
+    val toolingAssets: StateFlow<List<ToolingAssetRecord>> = repository.observeToolingAssets().safeListState().filterNotPending("tooling_assets") { it.id }
+    val qaComplianceRecords: StateFlow<List<QaComplianceRecord>> = repository.observeQaComplianceRecords().safeListState().filterNotPending("qa_compliance_records") { it.id }
+    val crmServiceRecords: StateFlow<List<CrmServiceRecord>> = repository.observeCrmServiceRecords().safeListState().filterNotPending("crm_and_service_records") { it.id }
+    val bankingComplianceRecords: StateFlow<List<BankingComplianceRecord>> = repository.observeBankingComplianceRecords().safeListState().filterNotPending("banking_compliance_records") { it.id }
 
     private fun <T> Flow<List<T>>.filterByFy(
         docNoOf: (T) -> String?,
@@ -1435,7 +1507,7 @@ class ErpViewModel(
 
     fun deleteTeamMessage(msg: TeamMessageRecord) {
         if (msg.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("team_messages", msg.id, msg.messageText.take(28).ifBlank { "Team message" }) {
             repository.deleteTeamMessage(msg.id).fold(
                 onSuccess = { showMessage("Message deleted") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
@@ -1975,7 +2047,7 @@ class ErpViewModel(
             deleteRecord("store_transactions", txn.id, txn.docNo)
             return
         }
-        viewModelScope.launch {
+        scheduleDeferredDelete("store_transactions", txn.id, txn.docNo.ifBlank { txn.itemName }) {
             repository.deleteDocument("store_transactions", txn.id).fold(
                 onSuccess = {
                     val lines = StoreCatalog.parseStoreLineItems(txn)
@@ -2935,7 +3007,7 @@ class ErpViewModel(
     fun deleteDispatchWithReversal(dsp: DispatchRecord) {
         if (dsp.id.isBlank()) return
         if (!requireModuleAction("Packing & Dispatch", 'D')) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("dispatches", dsp.id, dsp.dispatchNo.ifBlank { dsp.productName }) {
             repository.deleteDocument("dispatches", dsp.id).fold(
                 onSuccess = {
                     val remainingDispatches = allDispatches.value.filter { it.id != dsp.id }
@@ -3080,7 +3152,7 @@ class ErpViewModel(
     fun deleteSalesDoc(doc: SalesDocRecord) {
         if (!requireModuleAction("Packing & Dispatch", 'D')) return
         if (doc.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("sales_docs", doc.id, doc.docNo.ifBlank { doc.customerName }) {
             repository.deleteDocument("sales_docs", doc.id)
                 .fold(
                     onSuccess = {
@@ -3304,6 +3376,7 @@ class ErpViewModel(
     }
 
     fun deleteRecord(collectionName: String, docId: String, label: String) {
+        if (docId.isBlank()) return
         val moduleKey = GvplUserCatalog.collectionToModuleKey(collectionName)
         if (!requireModuleAction(moduleKey, 'D')) return
         val sess = _session.value
@@ -3324,7 +3397,7 @@ class ErpViewModel(
                 return
             }
         }
-        viewModelScope.launch {
+        scheduleDeferredDelete(collectionName, docId, label) {
             repository.deleteDocument(collectionName, docId).fold(
                 onSuccess = {
                     when (collectionName) {
@@ -3866,7 +3939,7 @@ class ErpViewModel(
     fun deleteMachineDowntime(record: MachineDowntimeRecord) {
         if (!requireModuleAction("Maintenance", 'D')) return
         if (record.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("machine_downtime", record.id, record.logNo.ifBlank { record.machineName }) {
             repository.deleteDocument("machine_downtime", record.id)
                 .fold(
                     onSuccess = {
@@ -4788,7 +4861,7 @@ class ErpViewModel(
 
     fun deleteFinanceVoucher(voucher: FinanceVoucherRecord) {
         if (voucher.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("finance_vouchers", voucher.id, voucher.voucherNo.ifBlank { voucher.partyName }) {
             repository.deleteDocument("finance_vouchers", voucher.id).fold(
                 onSuccess = {
                     showMessage("Deleted voucher ${voucher.voucherNo}")
@@ -4874,7 +4947,7 @@ class ErpViewModel(
 
     fun deleteValveSerial(serial: ValveSerialRecord) {
         if (serial.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("valve_serials", serial.id, serial.serialNo.ifBlank { serial.prcNo }) {
             repository.deleteDocument("valve_serials", serial.id).fold(
                 onSuccess = { showMessage("Deleted serial ${serial.serialNo}") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
@@ -4919,7 +4992,7 @@ class ErpViewModel(
 
     fun deleteBomDefinition(bom: BomDefinitionRecord) {
         if (bom.id.isBlank() || !requireModuleAction("Item Master", 'D')) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("bom_definitions", bom.id, bom.drawingNo.ifBlank { bom.parentItemName }) {
             repository.deleteDocument("bom_definitions", bom.id).fold(
                 onSuccess = { showMessage("Deleted BOM ${bom.drawingNo}") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
@@ -5019,7 +5092,7 @@ class ErpViewModel(
 
     fun deleteCapaRecord(capa: CapaRecord) {
         if (capa.id.isBlank() || !requireModuleAction("Quality & NDT", 'D')) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("capa_records", capa.id, capa.capaNo.ifBlank { capa.customerName }) {
             repository.deleteDocument("capa_records", capa.id).fold(
                 onSuccess = { showMessage("Deleted CAPA ${capa.capaNo}") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
@@ -5055,7 +5128,7 @@ class ErpViewModel(
 
     fun deleteVendorRate(rate: VendorRateRecord) {
         if (rate.id.isBlank() || !requireModuleAction("Purchase", 'D')) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("vendor_rates", rate.id, rate.vendorName.ifBlank { rate.processName }) {
             repository.deleteDocument("vendor_rates", rate.id).fold(
                 onSuccess = { showMessage("Deleted rate contract for ${rate.vendorName}") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
@@ -5168,7 +5241,7 @@ class ErpViewModel(
 
     fun deleteFactoryExpense(expense: FactoryExpenseRecord) {
         if (expense.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("factory_expenses", expense.id, expense.expenseNo.ifBlank { expense.category }) {
             repository.deleteDocument("factory_expenses", expense.id).fold(
                 onSuccess = { showMessage("Deleted expense ${expense.expenseNo}") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
@@ -5349,7 +5422,7 @@ class ErpViewModel(
 
     fun deletePayrollRecord(rec: PayrollRecord) {
         if (rec.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("payroll_records", rec.id, rec.docNo.ifBlank { rec.employeeName }) {
             repository.deleteDocument("payroll_records", rec.id).fold(
                 onSuccess = { showMessage("Deleted ${rec.docNo}") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
@@ -5514,7 +5587,7 @@ class ErpViewModel(
 
     fun deleteGateAuditRecord(rec: GateAndAuditRecord) {
         if (rec.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("gate_and_audit_records", rec.id, rec.docNo.ifBlank { rec.partyName }) {
             repository.deleteDocument("gate_and_audit_records", rec.id).fold(
                 onSuccess = { showMessage("Deleted ${rec.docNo}") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
@@ -5575,7 +5648,7 @@ class ErpViewModel(
 
     fun deleteToolingAsset(asset: ToolingAssetRecord) {
         if (asset.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("tooling_assets", asset.id, asset.assetCode.ifBlank { asset.assetName }) {
             repository.deleteDocument("tooling_assets", asset.id).fold(
                 onSuccess = { showMessage("Deleted ${asset.assetCode}") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
@@ -5631,7 +5704,7 @@ class ErpViewModel(
 
     fun deleteQaComplianceRecord(rec: QaComplianceRecord) {
         if (rec.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("qa_compliance_records", rec.id, rec.docNo.ifBlank { rec.title }) {
             repository.deleteDocument("qa_compliance_records", rec.id).fold(
                 onSuccess = { showMessage("Deleted ${rec.docNo}") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
@@ -5682,7 +5755,7 @@ class ErpViewModel(
 
     fun deleteCrmServiceRecord(rec: CrmServiceRecord) {
         if (rec.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("crm_and_service_records", rec.id, rec.docNo.ifBlank { rec.customerName }) {
             repository.deleteDocument("crm_and_service_records", rec.id).fold(
                 onSuccess = { showMessage("Deleted ${rec.docNo}") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
@@ -5738,7 +5811,7 @@ class ErpViewModel(
 
     fun deleteBankingComplianceRecord(rec: BankingComplianceRecord) {
         if (rec.id.isBlank()) return
-        viewModelScope.launch {
+        scheduleDeferredDelete("banking_compliance_records", rec.id, rec.docNo.ifBlank { rec.partyName }) {
             repository.deleteDocument("banking_compliance_records", rec.id).fold(
                 onSuccess = { showMessage("Deleted ${rec.docNo}") },
                 onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }

@@ -55,6 +55,7 @@ import com.example.ui.components.SalesTrendLineChart
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.ui.theme.TabularNumberStyle
 import com.example.viewmodel.ErpViewModel
 import java.text.SimpleDateFormat
@@ -70,6 +71,7 @@ fun DashboardScreen(
     onCheckUpdatesNow: () -> Unit = {}
 ) {
     val t = LocalGvplTheme.current
+    val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
     val context = LocalContext.current
     val kpis by viewModel.dashboardKpis.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
@@ -231,8 +233,8 @@ fun DashboardScreen(
             }
         }
 
-        // Workspace Banner & One-Tap Sample Seeder if empty
-        if (prcs.isEmpty() && items.isEmpty() && workspace?.seeded != true) {
+        // Workspace Banner & One-Tap Sample Seeder if empty (controlled in App Settings)
+        if (showSampleLoaders && prcs.isEmpty() && items.isEmpty() && workspace?.seeded != true) {
             item {
                 GvplCard(
                     backgroundColor = t.accentContainer,

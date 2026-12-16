@@ -68,6 +68,7 @@ export const ConfigurationView: React.FC = () => {
     saveRecord,
     deleteRecord,
     seedConfigDefaults,
+    showSampleAndDefaultLoaders,
     notify,
   } = useErp();
 
@@ -331,7 +332,7 @@ export const ConfigurationView: React.FC = () => {
           </button>
         </div>
 
-        {isAdmin && (
+        {isAdmin && showSampleAndDefaultLoaders && (
           <button
             type="button"
             onClick={() => void seedConfigDefaults()}
@@ -670,9 +671,7 @@ export const ConfigurationView: React.FC = () => {
                   type="button"
                   title="Delete"
                   onClick={() => {
-                    if (window.confirm(`Delete "${row.name}"?`)) {
-                      void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Configuration', row.name);
-                    }
+                    void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Configuration', row.name);
                   }}
                   className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 hover:bg-rose-500/25"
                 >

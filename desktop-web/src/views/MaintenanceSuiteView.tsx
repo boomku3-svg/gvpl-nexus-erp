@@ -85,6 +85,7 @@ export const MaintenanceSuiteView: React.FC = () => {
     canWriteModule,
     canModifyModule,
     canDeleteModule,
+    showSampleAndDefaultLoaders,
     notify,
   } = useErp();
 
@@ -860,7 +861,7 @@ export const MaintenanceSuiteView: React.FC = () => {
               </p>
             </div>
             <div className="flex items-center gap-2">
-              {canWrite && activities.length === 0 && (
+              {canWrite && showSampleAndDefaultLoaders && activities.length === 0 && (
                 <button
                   type="button"
                   onClick={seedStandardActivities}

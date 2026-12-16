@@ -60,6 +60,7 @@ export const AccountMasterView: React.FC = () => {
     saveRecord,
     deleteRecord,
     seedAccountDefaults,
+    showSampleAndDefaultLoaders,
     navigateToMasterCreator,
     notify,
   } = useErp();
@@ -416,7 +417,7 @@ export const AccountMasterView: React.FC = () => {
           ))}
         </div>
 
-        {isAdmin && parties.length < 26 && (
+        {isAdmin && showSampleAndDefaultLoaders && parties.length < 26 && (
           <button
             type="button"
             onClick={() => void seedAccountDefaults()}
@@ -539,9 +540,7 @@ export const AccountMasterView: React.FC = () => {
                 type="button"
                 title="Delete Account"
                 onClick={() => {
-                  if (window.confirm(`Delete "${row.companyName}" from Account Master?`)) {
-                    void deleteRecord(FIRESTORE_COLLECTIONS.PARTIES, row.id, 'Account Master', row.companyName);
-                  }
+                  void deleteRecord(FIRESTORE_COLLECTIONS.PARTIES, row.id, 'Account Master', row.companyName);
                 }}
                 className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 hover:bg-rose-500/25"
               >

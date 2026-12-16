@@ -40,6 +40,7 @@ export const UserMasterView: React.FC = () => {
     deleteRecord,
     approveOrUpdateMember,
     seedUserMasterDefaults,
+    showSampleAndDefaultLoaders,
     resyncAll,
   } = useErp();
 
@@ -263,7 +264,7 @@ export const UserMasterView: React.FC = () => {
           })}
         </div>
 
-        {isAdmin && isHrConfigSection && (
+        {isAdmin && showSampleAndDefaultLoaders && isHrConfigSection && (
           <button
             type="button"
             disabled={seedingDefaults}
@@ -528,9 +529,7 @@ export const UserMasterView: React.FC = () => {
                       type="button"
                       title="Delete Employee"
                       onClick={() => {
-                        if (window.confirm(`Delete employee "${row.name}"?`)) {
-                          void deleteRecord(FIRESTORE_COLLECTIONS.EMPLOYEES, row.id, 'User Master', row.name);
-                        }
+                        void deleteRecord(FIRESTORE_COLLECTIONS.EMPLOYEES, row.id, 'User Master', row.name);
                       }}
                       className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
                     >
@@ -570,7 +569,11 @@ export const UserMasterView: React.FC = () => {
             )
           }
           emptyTitle={`No ${USER_MASTER_SECTIONS.find((s) => s.id === userSubSection)?.label || 'records'} found`}
-          emptyHint="Use Add button or Load GVPL Defaults to populate authentic GVPL HR masters."
+          emptyHint={
+            showSampleAndDefaultLoaders
+              ? 'Use Add button or Load GVPL Defaults to populate authentic GVPL HR masters.'
+              : 'Use the Add button to create HR master records.'
+          }
           renderActions={
             isAdmin
               ? (row) => (
@@ -590,14 +593,12 @@ export const UserMasterView: React.FC = () => {
                       type="button"
                       title="Delete"
                       onClick={() => {
-                        if (window.confirm(`Delete "${row.name}"?`)) {
-                          void deleteRecord(
-                            FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
-                            row.id,
-                            userSubSection,
-                            row.name
-                          );
-                        }
+                        void deleteRecord(
+                          FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+                          row.id,
+                          userSubSection,
+                          row.name
+                        );
                       }}
                       className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
                     >

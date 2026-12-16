@@ -71,6 +71,7 @@ import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
 
@@ -78,6 +79,7 @@ import com.example.viewmodel.ErpViewModel
 fun ItemMasterScreen(viewModel: ErpViewModel) {
     val context = LocalContext.current
     val t = LocalGvplTheme.current
+    val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
@@ -222,11 +224,11 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                     onSearchChange = { searchQuery = it },
                     addButtonLabel = if (canWriteItem) activeSection.addLabel else null,
                     onAddClick = if (canWriteItem) ({ showAddDialog = true }) else null,
-                    extraActionLabel = if (supportsDefaults && canWriteItem) {
+                    extraActionLabel = if (showSampleLoaders && supportsDefaults && canWriteItem) {
                         if (isSeeding) "Loading..." else "Load GVPL Defaults"
                     } else null,
-                    extraActionIcon = if (supportsDefaults && canWriteItem) GvplIcons.DownloadCloud else null,
-                    onExtraAction = if (supportsDefaults && canWriteItem && !isSeeding) {
+                    extraActionIcon = if (showSampleLoaders && supportsDefaults && canWriteItem) GvplIcons.DownloadCloud else null,
+                    onExtraAction = if (showSampleLoaders && supportsDefaults && canWriteItem && !isSeeding) {
                         { viewModel.seedItemMasterDefaults() }
                     } else null,
                     onExportCsv = {
@@ -259,7 +261,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                         title = "No ${activeSection.label} records",
                         subtitle = if (!canWriteItem) {
                             "No records available in this category yet (Read-Only access)."
-                        } else if (supportsDefaults) {
+                        } else if (showSampleLoaders && supportsDefaults) {
                             "Tap '${activeSection.addLabel}' or use 'Load GVPL Defaults' to populate authentic GVPL masters."
                         } else {
                             "Tap '${activeSection.addLabel}' to add your first ${activeSection.label.lowercase()} record."

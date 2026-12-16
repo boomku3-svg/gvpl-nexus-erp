@@ -230,7 +230,7 @@ export const ValveBomTab: React.FC = () => {
                   {isAdmin && (
                     <button
                       type="button"
-                      onClick={() => window.confirm(`Delete BOM ${bom.drawingNo}?`) && void deleteRecord(FIRESTORE_COLLECTIONS.BOM_DEFINITIONS, bom.id, 'Item Master (Valve BOM)', bom.drawingNo)}
+                      onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.BOM_DEFINITIONS, bom.id, 'Item Master (Valve BOM)', bom.drawingNo)}
                       className="p-1.5 rounded bg-rose-500/15 text-rose-600"
                     ><Trash2 className="w-3.5 h-3.5" /></button>
                   )}

@@ -61,6 +61,7 @@ import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.GvplRoyalBlue
 import com.example.ui.theme.LocalGvplTheme
+import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.MutedCrimson
 import com.example.ui.theme.WarmAmber
@@ -72,6 +73,7 @@ fun StoreModuleScreen(
     onOpenQrScanner: () -> Unit
 ) {
     val t = LocalGvplTheme.current
+    val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
     val context = LocalContext.current
     val txns by viewModel.storeTxns.collectAsStateWithLifecycle()
     val allTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
@@ -252,23 +254,31 @@ fun StoreModuleScreen(
                 testTagPrefix = "store_main"
             )
         }
-        item {
-            OutlinedButton(
-                onClick = { viewModel.seedStoreDefaults() },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("store_load_defaults_btn"),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, t.accentPrimary)
-            ) {
-                Icon(GvplIcons.RefreshSync, contentDescription = "Load GVPL Store Defaults", tint = t.accentPrimary, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.size(8.dp))
-                Text("Load GVPL Store Defaults (Locations, Opening Stock & Sample GRNs)", color = t.accentPrimary, style = MaterialTheme.typography.labelLarge)
+        if (showSampleLoaders) {
+            item {
+                OutlinedButton(
+                    onClick = { viewModel.seedStoreDefaults() },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("store_load_defaults_btn"),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, t.accentPrimary)
+                ) {
+                    Icon(GvplIcons.RefreshSync, contentDescription = "Load GVPL Store Defaults", tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text("Load GVPL Store Defaults (Locations, Opening Stock & Sample GRNs)", color = t.accentPrimary, style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
 
         when (section) {
             "STORE_LOCATION" -> {
                 if (locations.isEmpty()) {
-                    item { EmptyStateCard("No Store Locations", "Add racks/bins or tap Load GVPL Store Defaults.", "Add Location") { showLocDialog = true } }
+                    item {
+                        EmptyStateCard(
+                            "No Store Locations",
+                            if (showSampleLoaders) "Add racks/bins or tap Load GVPL Store Defaults." else "Add racks/bins to organize store locations.",
+                            "Add Location"
+                        ) { showLocDialog = true }
+                    }
                 } else {
                     items(locations.filter { search.isBlank() || it.itemName.contains(search, true) || it.rack.contains(search, true) }, key = { it.id }) { loc ->
                         GvplCard(contentPadding = PaddingValues(14.dp)) {
