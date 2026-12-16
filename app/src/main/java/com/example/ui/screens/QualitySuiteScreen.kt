@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -397,14 +398,14 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 }) {
                                                     Icon(GvplIcons.PrintDoc, contentDescription = "Print Gate Receipt Note", tint = t.textPrimary, modifier = Modifier.size(18.dp))
                                                 }
-                                                if (viewModel.canCurrentUserAccessIbrWrite()) {
+                                                if (viewModel.canCurrentUserAccessIbrWrite() && IbrEngine.isStoreOrQcIbr(grn.itemName, grn.remark, itemsList, grn.poNo)) {
                                                     OutlinedButton(
                                                         onClick = {
                                                             val qtyVal = grn.acceptedQty.takeIf { it > 0.0 } ?: grn.qty
                                                             viewModel.navigateToIbr(
                                                                 IbrPrefillDraft(
                                                                     subTab = IbrSubTab.INTAKE,
-                                                                    sourceModule = "STORE_GRN",
+                                                                    sourceModule = "INWARD_QC",
                                                                     heatNo = grn.heatBatchNo,
                                                                     invoiceNo = grn.challanInvNo.ifBlank { grn.docNo },
                                                                     qty = IbrEngine.fmtQty(qtyVal),
@@ -412,7 +413,8 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                                 )
                                                             )
                                                         },
-                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                        modifier = Modifier.heightIn(min = 48.dp)
                                                     ) {
                                                         Text("Log IBR", style = MaterialTheme.typography.labelSmall)
                                                     }

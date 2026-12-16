@@ -29,6 +29,7 @@ import { exportToCsv } from '../lib/csv';
 import { safeLower } from '../lib/cloudSanitizer';
 import { openOfficialGvplGrnPrint, openOfficialGvplIirTagPrint, openOfficialOutChallanPrint } from '../lib/storePrint';
 import { computeClientForgingLedger } from '../lib/enterpriseEngines';
+import { isStoreOrQcIbr } from '../lib/ibrEngine';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import {
@@ -867,25 +868,27 @@ export const StoreView: React.FC = () => {
                               >
                                 <ClipboardCheck className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  navigateToIbr({
-                                    targetTab: 'INTAKE',
-                                    certDate: g.challanInvDate || g.txnDate,
-                                    heatNo: g.heatBatchNo || '',
-                                    invoiceNo: g.challanInvNo || g.docNo,
-                                    qty: Number(g.qty || 0),
-                                    description: g.itemName,
-                                    sourceModule: 'STORE_GRN',
-                                    docUrl: '',
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
-                                title="Log GRN Forging/Raw Material into Quality -> IBR MTC Vault"
-                              >
-                                <Flame className="w-3 h-3" /> Log IBR
-                              </button>
+                              {isStoreOrQcIbr(g.itemName, g.remark, items, g.poNo) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    navigateToIbr({
+                                      targetTab: 'INTAKE',
+                                      certDate: g.challanInvDate || g.txnDate,
+                                      heatNo: g.heatBatchNo || '',
+                                      invoiceNo: g.challanInvNo || g.docNo,
+                                      qty: Number(g.qty || 0),
+                                      description: g.itemName,
+                                      sourceModule: 'STORE_GRN',
+                                      docUrl: '',
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
+                                  title="Log GRN Forging/Raw Material into Quality -> IBR MTC Vault"
+                                >
+                                  <Flame className="w-3 h-3" /> Log IBR
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {

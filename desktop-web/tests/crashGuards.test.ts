@@ -21,13 +21,27 @@ import {
   parseSalesLines,
 } from '../src/lib/salesHelpers';
 import {
+  buildUnifiedIbrOrders,
   canDeleteIbrMtc,
   canEditIbrMtc,
+  evaluateSalesOrderLineIbr,
+  isDispatchChallanIbr,
+  isItemRecordIbr,
+  isPrcIbr,
+  isStoreOrQcIbr,
   matchIbrForOrderLine,
   parseIbrOrderSpec,
   validateIbrRelease,
 } from '../src/lib/ibrEngine';
-import { FIRESTORE_COLLECTIONS, type DispatchRecord, type IbrLogRecord, type IbrMtcRecord, type SalesDocRecord } from '../src/types/erp';
+import {
+  FIRESTORE_COLLECTIONS,
+  type DispatchRecord,
+  type IbrLogRecord,
+  type IbrMtcRecord,
+  type ItemRecord,
+  type PrcRecord,
+  type SalesDocRecord,
+} from '../src/types/erp';
 
 test('Delivery Challan IBR match never throws on missing/null orderNo or clientName', () => {
   const partialChallan = {
@@ -322,3 +336,136 @@ test('Low-level coercion primitives never throw on NaN, objects, or malformed JS
   assert.equal(safeBool('YES'), true);
   assert.deepEqual(safeJsonArray('{invalid'), []);
 });
+
+test('Strict IBR order filter excludes commercial valves, negations, and substring traps while isolating mixed IBR lines', () => {
+  const ibrItemMaster: ItemRecord = {
+    id: 'item-ibr-1',
+    itemCode: 'GV-25-IBR',
+    itemName: '25mm Globe Valve 800#',
+    category: 'IBR Valves',
+    materialGrade: 'ASTM A105',
+    stockQty: 0,
+  };
+  const commItemMaster: ItemRecord = {
+    id: 'item-comm-1',
+    itemCode: 'GV-15-STD',
+    itemName: '15mm Gate Valve 800# A105 FB',
+    category: 'Forged Valves',
+    materialGrade: 'ASTM A105',
+    stockQty: 10,
+  };
+  const items = [ibrItemMaster, commItemMaster];
+
+  const makeSo = (overrides: Partial<SalesDocRecord>): SalesDocRecord => ({
+    id: 'so-x',
+    docType: 'SALES_ORDER',
+    docNo: 'SO/26-27/001',
+    docDate: '2026-04-10',
+    revNo: '00',
+    customerName: 'Thermax Ltd',
+    customerGstin: '',
+    currency: 'INR',
+    gstType: 'INTERSTATE',
+    refNo: 'PO-1',
+    refDate: '2026-04-09',
+    deliveryDate: '2026-05-01',
+    sourceDocId: '',
+    sourceDocNo: '',
+    feasibleStatus: 'FEASIBLE',
+    status: 'APPROVED',
+    itemsJson: '[]',
+    subTotal: 0,
+    freightAmount: 0,
+    packingAmount: 0,
+    cgstAmount: 0,
+    sgstAmount: 0,
+    igstAmount: 0,
+    roundOffAmount: 0,
+    netAmount: 0,
+    termsAndConditions: '',
+    approvedBy: '',
+    approvedDate: '',
+    createdByName: '',
+    updatedByName: '',
+    remark: '',
+    ...overrides,
+  });
+
+  // 1. Standard commercial forged valve & substring/negation traps must NOT appear in IBR Orders
+  const commercialSo = makeSo({
+    id: 'so-comm',
+    docNo: 'SO/26-27/100',
+    itemsJson: JSON.stringify([
+      { itemName: '15mm Gate Valve 800# A105 FB', qty: 10, price: 1000 },
+      { itemName: '25mm Calibration Block', qty: 2, price: 500 },
+      { itemName: 'Fibre Reinforced Gasket', qty: 5, price: 200 },
+      { itemName: '15mm Non-IBR Gate Valve A105', qty: 4, price: 900 },
+    ]),
+  });
+
+  // 2. Mixed SO with SO-level IBR tag + one IBR item + one normal A105 item -> ONLY the IBR item included
+  const mixedSo = makeSo({
+    id: 'so-mixed',
+    docNo: 'SO/26-27/101',
+    termsAndConditions: '/*GVPL_META*/{"specialRequirements":["IBR Certificate (Form III-C)"]}',
+    itemsJson: JSON.stringify([
+      { itemName: '20mm IBR Gate Valve 800# A105', qty: 6, price: 1500 },
+      { itemName: '15mm Gate Valve 800# A105 FB', qty: 12, price: 1000 },
+      { itemName: '25mm Non-IBR Check Valve A105', qty: 3, price: 1200 },
+    ]),
+  });
+
+  // 3. Item Master IBR category SO (line text has no "IBR" word, Item Master has category: "IBR Valves")
+  const itemMasterSo = makeSo({
+    id: 'so-im',
+    docNo: 'SO/26-27/102',
+    itemsJson: JSON.stringify([{ itemId: 'item-ibr-1', itemName: '25mm Globe Valve 800#', qty: 4, price: 1800 }]),
+  });
+
+  // 4. Header-only IBR SO (no line has explicit IBR or Non-IBR marker, SO header requests Form III-C)
+  const headerTaggedSo = makeSo({
+    id: 'so-hdr',
+    docNo: 'SO/26-27/103',
+    termsAndConditions: '/*GVPL_META*/{"specialRequirements":["IBR Certificate (Form III-C)"]}',
+    itemsJson: JSON.stringify([{ itemName: '40mm Forged Piston Valve A105', qty: 5, price: 2200 }]),
+  });
+
+  const unified = buildUnifiedIbrOrders([], [commercialSo, mixedSo, itemMasterSo, headerTaggedSo], [], items);
+  assert.deepEqual(
+    unified.map((u) => `${u.orderNo}:${u.description}`),
+    [
+      'SO/26-27/101:20mm IBR Gate Valve 800# A105',
+      'SO/26-27/102:25mm Globe Valve 800#',
+      'SO/26-27/103:40mm Forged Piston Valve A105',
+    ]
+  );
+
+  // Verify line-level evaluation helper directly as well
+  const mixedLines = parseSalesLines(mixedSo.itemsJson);
+  assert.equal(evaluateSalesOrderLineIbr(mixedSo, mixedLines[0], mixedLines, items), true);
+  assert.equal(evaluateSalesOrderLineIbr(mixedSo, mixedLines[1], mixedLines, items), false);
+  assert.equal(evaluateSalesOrderLineIbr(mixedSo, mixedLines[2], mixedLines, items), false);
+
+  // Verify Item Master, Store/QC, PRC, and Dispatch Challan helpers
+  assert.equal(isItemRecordIbr(ibrItemMaster), true);
+  assert.equal(isItemRecordIbr(commItemMaster), false);
+
+  assert.equal(isStoreOrQcIbr('15mm Gate Valve 800# A105 FB', 'Regular batch', items), false);
+  assert.equal(isStoreOrQcIbr('15mm Non-IBR Forging A105', '', items), false);
+  assert.equal(isStoreOrQcIbr('25mm Globe Valve 800#', '', items), true);
+  assert.equal(isStoreOrQcIbr('20mm Body Forging A105', 'IBR Form III-C', items), true);
+
+  const commPrc = { id: 'p1', prcNo: 'PRC-1', soNo: 'SO/26-27/100', productName: '15mm Gate Valve 800# A105 FB', qty: 5 } as PrcRecord;
+  const ibrPrc = { id: 'p2', prcNo: 'PRC-2', soNo: 'SO/26-27/101', productName: '20mm IBR Gate Valve 800# A105', qty: 6 } as PrcRecord;
+  assert.equal(isPrcIbr(commPrc, items, [commercialSo, mixedSo], []), false);
+  assert.equal(isPrcIbr(ibrPrc, items, [commercialSo, mixedSo], []), true);
+
+  const commDc = { id: 'dc-c', dispatchNo: 'DC-1', soNo: 'SO/26-27/100', customerName: 'Thermax Ltd', itemsJson: JSON.stringify([{ itemName: '15mm Gate Valve 800# A105 FB', qty: 2 }]) } as DispatchRecord;
+  const ibrDc = { id: 'dc-i', dispatchNo: 'DC-2', soNo: 'SO/26-27/101', customerName: 'Thermax Ltd', itemsJson: JSON.stringify([{ itemName: '20mm IBR Gate Valve 800# A105', qty: 2 }]) } as DispatchRecord;
+  const unrelatedCustomerIbrLog = [{ id: 'lg-1', mtcId: 'm1', mtcNo: 'MTC-1', orderNo: 'SO/26-27/101', clientName: 'Thermax Ltd', qty: 2, status: 'MTC SENT', logDate: '2026-04-11', srNo: '1', sentDate: '', insDate: '', insNo: '', sourceModule: 'QUALITY_IBR' }] as IbrLogRecord[];
+  // Same customer has an IBR log on another SO, but DC-1 is for commercial SO -> must NOT falsely match!
+  assert.equal(isDispatchChallanIbr(commDc, items, [commercialSo, mixedSo], unrelatedCustomerIbrLog), false);
+  assert.equal(isDispatchChallanIbr(ibrDc, items, [commercialSo, mixedSo], unrelatedCustomerIbrLog), true);
+  assert.equal(matchDispatchIbrStatus(commDc, unrelatedCustomerIbrLog, []).linkedLog, undefined);
+});
+

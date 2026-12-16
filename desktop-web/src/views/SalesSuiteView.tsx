@@ -44,7 +44,12 @@ import {
   todayIsoDate,
   type OrderMonitorLine,
 } from '../lib/salesHelpers';
-import { matchIbrForOrderLine, parseIbrOrderSpec } from '../lib/ibrEngine';
+import {
+  evaluateSalesOrderLineIbr,
+  isDispatchChallanIbr,
+  matchIbrForOrderLine,
+  parseIbrOrderSpec,
+} from '../lib/ibrEngine';
 import { evaluateSalesOrderCompletionUpdates } from '../lib/itemCountersSync';
 import { nextPrcNumber } from '../data/productionCatalog';
 import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
@@ -1094,6 +1099,7 @@ export const SalesSuiteView: React.FC = () => {
                 filteredOrders.map((o) => {
                   const lines = parseSalesLines(o.itemsJson);
                   const customer = parties.find((p) => safeLower(p.companyName) === safeLower(o.customerName)) || null;
+                  const ibrLine = lines.find((ln) => evaluateSalesOrderLineIbr(o, ln, lines, items));
                   return (
                     <tr key={o.id} className="hover:bg-[var(--gvpl-header)]/50">
                       <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{o.docNo}</td>
@@ -1107,10 +1113,6 @@ export const SalesSuiteView: React.FC = () => {
                       <td className="px-3 py-2.5">
                         <div>{lines[0]?.itemName || '-'} {lines.length > 1 ? `(+${lines.length - 1})` : ''}</div>
                         {(() => {
-                          const ibrLine = lines.find((ln) => {
-                            const sp = parseIbrOrderSpec(ln.itemName || '');
-                            return sp.nominalSizeMm > 0 && (sp.materialKey.length > 0 || (ln.itemName || '').toUpperCase().includes('IBR'));
-                          });
                           if (!ibrLine) return null;
                           const match = matchIbrForOrderLine(ibrLine.itemName, o.customerName, Number(ibrLine.qty || 0), ibrMtcs);
                           const toneCls =
@@ -1123,7 +1125,7 @@ export const SalesSuiteView: React.FC = () => {
                             <div className="mt-1 flex flex-wrap items-center gap-1">
                               <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${toneCls}`}>
                                 <Flame className="w-2.5 h-2.5" />
-                                Forging {match.spec.calculatedForgingMm}mm • Avail: {match.totalAvailable} ({match.primaryMtcNo})
+                                IBR Forging {match.spec.calculatedForgingMm}mm • Avail: {match.totalAvailable} ({match.primaryMtcNo})
                               </span>
                               <span className="text-[10px] text-[var(--gvpl-text-meta)]">
                                 {match.primaryOwnerLabel} • {match.primaryCustodyLabel}
@@ -1139,25 +1141,27 @@ export const SalesSuiteView: React.FC = () => {
                       <td className="px-3 py-2.5 text-center"><StatusBadge label={o.status} /></td>
                       <td className="px-3 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              navigateToIbr({
-                                targetTab: 'ORDERS',
-                                clientName: o.customerName,
-                                orderNo: o.docNo,
-                                poNo: o.refNo || '',
-                                poDate: o.refDate || o.docDate,
-                                description: lines[0]?.itemName || '',
-                                qty: Number(lines[0]?.qty || 0),
-                                sourceModule: 'SALES_ORDER',
-                              })
-                            }
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
-                            title="Check IBR Forging Stock & Allocate MTC"
-                          >
-                            <Flame className="w-3 h-3" /> IBR
-                          </button>
+                          {ibrLine && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigateToIbr({
+                                  targetTab: 'ORDERS',
+                                  clientName: o.customerName,
+                                  orderNo: o.docNo,
+                                  poNo: o.refNo || '',
+                                  poDate: o.refDate || o.docDate,
+                                  description: ibrLine.itemName || '',
+                                  qty: Number(ibrLine.qty || 0),
+                                  sourceModule: 'SALES_ORDER',
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                              title="Check IBR Forging Stock & Allocate MTC"
+                            >
+                              <Flame className="w-3 h-3" /> IBR
+                            </button>
+                          )}
                           {canModify && o.status === 'PENDING' && (
                             <button
                               type="button"
@@ -1364,6 +1368,7 @@ export const SalesSuiteView: React.FC = () => {
                 filteredChallans.map((c) => {
                   const customer = parties.find((p) => safeLower(p.companyName) === safeLower(c.customerName)) || null;
                   const { linkedLog, custodyMtc } = matchDispatchIbrStatus(c, ibrLogs, ibrMtcs);
+                  const isIbrDc = Boolean(linkedLog) || isDispatchChallanIbr(c, items, allSalesDocs, ibrLogs);
                   return (
                     <tr key={c.id} className="hover:bg-[var(--gvpl-header)]/50">
                       <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{c.dispatchNo}</td>
@@ -1385,7 +1390,7 @@ export const SalesSuiteView: React.FC = () => {
                             IBR: {linkedLog.status || 'MTC LINKED'}
                           </div>
                         )}
-                        {custodyMtc && (
+                        {isIbrDc && custodyMtc && (
                           <div className="mt-0.5 text-[10px] font-mono text-sky-700 dark:text-sky-300">
                             Custody: {custodyMtc.no}
                           </div>
@@ -1393,24 +1398,26 @@ export const SalesSuiteView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              navigateToIbr({
-                                targetTab: 'DISPATCH',
-                                clientName: c.customerName,
-                                orderNo: c.soNo || '',
-                                invoiceNo: c.invoiceNo || c.dispatchNo,
-                                poNo: c.poNo || '',
-                                poDate: c.poDate || c.dispatchDate,
-                                sourceModule: 'DELIVERY_CHALLAN',
-                              })
-                            }
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
-                            title="Dispatch Physical IBR MTC Custody with Challan"
-                          >
-                            <Flame className="w-3 h-3" /> MTC Dispatch
-                          </button>
+                          {isIbrDc && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigateToIbr({
+                                  targetTab: 'DISPATCH',
+                                  clientName: c.customerName,
+                                  orderNo: c.soNo || '',
+                                  invoiceNo: c.invoiceNo || c.dispatchNo,
+                                  poNo: c.poNo || '',
+                                  poDate: c.poDate || c.dispatchDate,
+                                  sourceModule: 'DELIVERY_CHALLAN',
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                              title="Dispatch Physical IBR MTC Custody with Challan"
+                            >
+                              <Flame className="w-3 h-3" /> MTC Dispatch
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -1531,6 +1538,16 @@ export const SalesSuiteView: React.FC = () => {
                 filteredMonitor.map((m) => {
                   const isShort = m.pendingQty > m.stockQty + m.wipQty;
                   const isOverdue = m.dueDays !== null && m.dueDays < 0 && m.pendingQty > 0;
+                  const isMonLineIbr = evaluateSalesOrderLineIbr(
+                    m.order,
+                    m.line,
+                    parseSalesLines(m.order.itemsJson),
+                    items
+                  );
+                  const sp = isMonLineIbr ? parseIbrOrderSpec(m.line.itemName || '') : null;
+                  const ibrMatch = isMonLineIbr
+                    ? matchIbrForOrderLine(m.line.itemName, m.order.customerName, m.pendingQty, ibrMtcs)
+                    : null;
                   return (
                     <tr key={`${m.order.id}-${m.lineIndex}`} className="hover:bg-[var(--gvpl-header)]/50">
                       <td className="px-2.5 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{m.order.docNo}</td>
@@ -1540,18 +1557,11 @@ export const SalesSuiteView: React.FC = () => {
                       </td>
                       <td className="px-2.5 py-2.5 font-medium">
                         <div>{m.line.itemName}</div>
-                        {(() => {
-                          const sp = parseIbrOrderSpec(m.line.itemName || '');
-                          if (sp.nominalSizeMm <= 0 || (!sp.materialKey && !(m.line.itemName || '').toUpperCase().includes('IBR'))) {
-                            return null;
-                          }
-                          const match = matchIbrForOrderLine(m.line.itemName, m.order.customerName, m.pendingQty, ibrMtcs);
-                          return (
-                            <div className="text-[10px] font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
-                              IBR {sp.calculatedForgingMm}mm • {match.totalAvailable} Avail • {match.primaryOwnerLabel} • {match.primaryCustodyLabel}
-                            </div>
-                          );
-                        })()}
+                        {isMonLineIbr && ibrMatch && sp && (
+                          <div className="text-[10px] font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
+                            {sp.nominalSizeMm > 0 ? `IBR ${sp.calculatedForgingMm}mm` : 'IBR'} • {ibrMatch.totalAvailable} Avail • {ibrMatch.primaryOwnerLabel} • {ibrMatch.primaryCustodyLabel}
+                          </div>
+                        )}
                       </td>
                       <td className="px-2.5 py-2.5 text-right font-mono">{m.stockQty.toFixed(1)}</td>
                       <td className="px-2.5 py-2.5 text-right font-mono font-bold">{m.orderQty.toFixed(1)}</td>
@@ -1574,25 +1584,27 @@ export const SalesSuiteView: React.FC = () => {
                       <td className="px-2.5 py-2.5 text-right">
                         {m.pendingQty > 0 && canWrite && (
                           <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                navigateToIbr({
-                                  targetTab: 'ORDERS',
-                                  clientName: m.order.customerName,
-                                  orderNo: m.order.docNo,
-                                  poNo: m.order.refNo || '',
-                                  poDate: m.order.refDate || m.order.docDate,
-                                  description: m.line.itemName,
-                                  qty: m.pendingQty,
-                                  sourceModule: 'ORDER_MONITORING',
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
-                              title="Open in Quality -> IBR Stock & Auto-Match"
-                            >
-                              <Flame className="w-3 h-3" /> IBR
-                            </button>
+                            {isMonLineIbr && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  navigateToIbr({
+                                    targetTab: 'ORDERS',
+                                    clientName: m.order.customerName,
+                                    orderNo: m.order.docNo,
+                                    poNo: m.order.refNo || '',
+                                    poDate: m.order.refDate || m.order.docDate,
+                                    description: m.line.itemName,
+                                    qty: m.pendingQty,
+                                    sourceModule: 'ORDER_MONITORING',
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                                title="Open in Quality -> IBR Stock & Auto-Match"
+                              >
+                                <Flame className="w-3 h-3" /> IBR
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handlePlanPrcFromMonitor(m)}

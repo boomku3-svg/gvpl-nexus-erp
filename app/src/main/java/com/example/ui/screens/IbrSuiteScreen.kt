@@ -96,6 +96,7 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
     val moves by viewModel.ibrMoves.collectAsStateWithLifecycle()
     val manualOrders by viewModel.ibrOrders.collectAsStateWithLifecycle()
     val salesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
+    val items by viewModel.items.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
@@ -267,8 +268,8 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
         IbrEngine.computeDashboardAnalytics(mtcs, logs, moves, lowStockThreshold)
     }
 
-    val unifiedOrders = remember(manualOrders, salesDocs, logs) {
-        IbrEngine.buildUnifiedOrders(manualOrders, salesDocs, logs)
+    val unifiedOrders = remember(manualOrders, salesDocs, logs, items) {
+        IbrEngine.buildUnifiedOrders(manualOrders, salesDocs, logs, items)
     }
 
     val resolvedTraceMtc = remember(mtcs, selectedTraceMtcId) {
@@ -1106,7 +1107,7 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                         item {
                             EmptyStateCard(
                                 title = "No Matching IBR Orders",
-                                subtitle = "Orders from Sales -> Sales Orders with valve specs appear automatically, or add a manual IBR order.",
+                                subtitle = "Only Sales Orders with IBR-marked items, Item Master IBR tags, or IBR requirements appear automatically, or add a manual IBR order.",
                                 actionLabel = if (canWrite) "Add Manual IBR Order" else null,
                                 onAction = if (canWrite) ({ showAddOrderDialog = true }) else null
                             )

@@ -135,6 +135,7 @@ fun ProductionScreen(
     val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
     val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
     val ibrLogs by viewModel.ibrLogs.collectAsStateWithLifecycle()
+    val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
 
     val canWrite = remember(session) { viewModel.canCurrentUserWrite("Production") }
     val isAdmin = remember(session) { viewModel.canCurrentUserDelete("Production") }
@@ -570,15 +571,24 @@ fun ProductionScreen(
                                 KeyValueLine("Note", prc.remark.ifBlank { prc.instruction })
                             }
                             val linkedIbrLog = remember(prc.prcNo, prc.soNo, prc.customerName, ibrLogs) {
+                                val prcNoClean = prc.prcNo.trim()
+                                val soNoClean = prc.soNo.trim()
                                 ibrLogs.firstOrNull {
-                                    it.prcNo.equals(prc.prcNo, true) ||
-                                        (prc.soNo.isNotBlank() && it.orderNo.equals(prc.soNo, true) && it.clientName.equals(prc.customerName, true))
+                                    (prcNoClean.isNotBlank() && it.prcNo.trim().equals(prcNoClean, true)) ||
+                                        (soNoClean.isNotBlank() && it.orderNo.trim().equals(soNoClean, true) && it.clientName.equals(prc.customerName, true))
                                 }
                             }
-                            val prcIbrMatch = remember(prc.productName, prc.customerName, prc.qty, ibrMtcs) {
-                                IbrEngine.matchForOrderLine(prc.productName, prc.customerName, prc.qty, ibrMtcs)
+                            val prcIsIbr = remember(prc, itemsList, allSalesDocs, ibrLogs) {
+                                IbrEngine.isPrcIbr(prc, itemsList, allSalesDocs, ibrLogs)
                             }
-                            if (linkedIbrLog != null || prcIbrMatch.spec.nominalSizeMm > 0) {
+                            val prcIbrMatch = remember(prcIsIbr, linkedIbrLog, prc.productName, prc.customerName, prc.qty, ibrMtcs) {
+                                if (prcIsIbr || linkedIbrLog != null) {
+                                    IbrEngine.matchForOrderLine(prc.productName, prc.customerName, prc.qty, ibrMtcs)
+                                } else {
+                                    null
+                                }
+                            }
+                            if (linkedIbrLog != null || (prcIsIbr && prcIbrMatch != null)) {
                                 Spacer(Modifier.height(6.dp))
                                 Surface(
                                     color = t.headerSurface,
@@ -603,9 +613,9 @@ fun ProductionScreen(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = t.textSecondary
                                                 )
-                                            } else {
+                                            } else if (prcIbrMatch != null) {
                                                 Text(
-                                                    "IBR ${prcIbrMatch.spec.calculatedForgingMm}mm: ${prcIbrMatch.statusLabel} (${prcIbrMatch.primaryMtcNo})",
+                                                    "${if (prcIbrMatch.spec.nominalSizeMm > 0) "IBR ${prcIbrMatch.spec.calculatedForgingMm}mm" else "IBR"}: ${prcIbrMatch.statusLabel} (${prcIbrMatch.primaryMtcNo})",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = t.accentPrimary

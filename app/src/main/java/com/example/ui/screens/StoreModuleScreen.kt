@@ -437,7 +437,7 @@ fun StoreModuleScreen(
                                     Spacer(Modifier.size(4.dp))
                                     Text("QC QR Tag", style = MaterialTheme.typography.labelMedium)
                                 }
-                                if (viewModel.canCurrentUserAccessIbrWrite()) {
+                                if (viewModel.canCurrentUserAccessIbrWrite() && IbrEngine.isStoreOrQcIbr(g.itemName, g.remark, itemsList, g.poNo)) {
                                     OutlinedButton(
                                         onClick = {
                                             val qtyVal = g.acceptedQty.takeIf { it > 0.0 } ?: g.qty

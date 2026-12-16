@@ -1,16 +1,209 @@
 import type {
   CompanyInfo,
+  DispatchRecord,
   IbrLogRecord,
   IbrLogStatus,
   IbrMoveRecord,
   IbrMtcRecord,
   IbrOrderRecord,
   IbrRemarkItem,
+  ItemRecord,
+  PrcRecord,
   SalesDocRecord,
 } from '../types/erp';
 import { gvplLetterheadHtml, gvplWatermarkHtml, GVPL_BRAND_PRINT_CSS } from './gvplPrintBrand';
-import { parseSalesLines } from './salesHelpers';
+import { parseSalesLines, type SalesLineItem } from './salesHelpers';
+import { parseSalesOrderMeta, stripSalesOrderMeta } from './salesFeasibilityEngine';
 import { generateQrSvg } from './qrSvg';
+
+const NON_IBR_PHRASE_RE = /(?:\bNON[\s-]*IBR\b|\bNO[\s-]*IBR\b|\bWITHOUT[\s-]*IBR\b)/gi;
+const POSITIVE_IBR_TOKEN_RE = /(?:\bIBR\b|\bFORM[\s-]*(?:III[\s-]*C|3[\s-]*C|3C)\b)/i;
+
+export function hasNonIbrExclusion(raw?: string | null): boolean {
+  const s = String(raw ?? '').trim();
+  if (!s) return false;
+  return /(?:\bNON[\s-]*IBR\b|\bNO[\s-]*IBR\b|\bWITHOUT[\s-]*IBR\b)/i.test(s);
+}
+
+export function hasPositiveIbrMarker(raw?: string | null): boolean {
+  const s = String(raw ?? '').trim();
+  if (!s) return false;
+  const cleaned = s.replace(NON_IBR_PHRASE_RE, ' ');
+  return POSITIVE_IBR_TOKEN_RE.test(cleaned);
+}
+
+export function findLinkedItemForIbr(
+  itemId: string | undefined,
+  itemName: string | undefined,
+  items: ItemRecord[]
+): ItemRecord | undefined {
+  const cleanId = String(itemId ?? '').trim();
+  const cleanName = String(itemName ?? '').trim().toLowerCase();
+  if (cleanId) {
+    const byId = items.find((i) => i.id === cleanId);
+    if (byId) return byId;
+  }
+  if (cleanName) {
+    return items.find((i) => String(i.itemName ?? '').trim().toLowerCase() === cleanName);
+  }
+  return undefined;
+}
+
+export function isItemRecordIbr(item: ItemRecord | null | undefined): boolean {
+  if (!item) return false;
+  if (hasNonIbrExclusion(item.itemName) && !hasPositiveIbrMarker(item.itemName)) {
+    return false;
+  }
+  const combined = [
+    item.itemName,
+    item.itemCode,
+    item.category,
+    item.groupName,
+    item.materialGrade,
+    item.remark,
+    item.bomSummary,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return hasPositiveIbrMarker(combined);
+}
+
+export function isSalesOrderHeaderIbr(so: SalesDocRecord | null | undefined): boolean {
+  if (!so) return false;
+  const meta = parseSalesOrderMeta(so.termsAndConditions);
+  if (meta.specialRequirements.some((req) => hasPositiveIbrMarker(req))) return true;
+  if (hasPositiveIbrMarker(meta.customSpecNote)) return true;
+  if (hasPositiveIbrMarker(so.remark)) return true;
+  const cleanTerms = stripSalesOrderMeta(so.termsAndConditions);
+  return hasPositiveIbrMarker(cleanTerms);
+}
+
+function isLineExplicitlyNonIbr(line: Pick<SalesLineItem, 'itemName' | 'remark'>): boolean {
+  const itemNeg = hasNonIbrExclusion(line.itemName) && !hasPositiveIbrMarker(line.itemName);
+  const remNeg = hasNonIbrExclusion(line.remark) && !hasPositiveIbrMarker(line.remark);
+  return itemNeg || remNeg;
+}
+
+function hasLineOrItemMasterIbr(line: SalesLineItem, items: ItemRecord[]): boolean {
+  if (isLineExplicitlyNonIbr(line)) return false;
+  const lineText = [line.itemName, line.remark, line.materialGrade, line.partDrgNo].filter(Boolean).join(' ');
+  if (hasPositiveIbrMarker(lineText)) return true;
+  const linked = findLinkedItemForIbr(line.itemId, line.itemName, items);
+  return isItemRecordIbr(linked);
+}
+
+export function evaluateSalesOrderLineIbr(
+  so: SalesDocRecord | null | undefined,
+  line: SalesLineItem,
+  allLines: SalesLineItem[],
+  items: ItemRecord[] = []
+): boolean {
+  if (isLineExplicitlyNonIbr(line)) return false;
+  if (hasLineOrItemMasterIbr(line, items)) return true;
+  const anyLineExplicitlyTagged = allLines.some(
+    (ln) => hasLineOrItemMasterIbr(ln, items) || isLineExplicitlyNonIbr(ln)
+  );
+  if (anyLineExplicitlyTagged) return false;
+  return isSalesOrderHeaderIbr(so);
+}
+
+export function isPrcIbr(
+  prc: PrcRecord,
+  items: ItemRecord[] = [],
+  salesDocs: SalesDocRecord[] = [],
+  ibrLogs: IbrLogRecord[] = []
+): boolean {
+  const prcNoLower = String(prc.prcNo ?? '').trim().toLowerCase();
+  const soNoLower = String(prc.soNo ?? '').trim().toLowerCase();
+  if (
+    ibrLogs.some(
+      (l) =>
+        (prcNoLower && String(l.prcNo ?? '').trim().toLowerCase() === prcNoLower) ||
+        (soNoLower && String(l.orderNo ?? '').trim().toLowerCase() === soNoLower)
+    )
+  ) {
+    return true;
+  }
+  if (hasNonIbrExclusion(prc.productName) && !hasPositiveIbrMarker(prc.productName)) {
+    return false;
+  }
+  if (hasPositiveIbrMarker([prc.productName, prc.remark, prc.instruction].filter(Boolean).join(' '))) {
+    return true;
+  }
+  const linkedItem = findLinkedItemForIbr(undefined, prc.productName, items);
+  if (isItemRecordIbr(linkedItem)) return true;
+  if (soNoLower) {
+    const so = salesDocs.find(
+      (s) => s.docType === 'SALES_ORDER' && String(s.docNo ?? '').trim().toLowerCase() === soNoLower
+    );
+    if (so) {
+      const lines = parseSalesLines(so.itemsJson);
+      const prodLower = String(prc.productName ?? '').trim().toLowerCase();
+      const matchedLine = lines.find((ln) => String(ln.itemName ?? '').trim().toLowerCase() === prodLower);
+      if (matchedLine) {
+        return evaluateSalesOrderLineIbr(so, matchedLine, lines, items);
+      }
+      return lines.some((ln) => evaluateSalesOrderLineIbr(so, ln, lines, items));
+    }
+  }
+  return false;
+}
+
+export function isStoreOrQcIbr(
+  itemName?: string | null,
+  remark?: string | null,
+  items: ItemRecord[] = [],
+  refText?: string | null
+): boolean {
+  if (hasNonIbrExclusion(itemName) && !hasPositiveIbrMarker(itemName)) return false;
+  if (hasNonIbrExclusion(remark) && !hasPositiveIbrMarker(remark)) return false;
+  if (hasPositiveIbrMarker([itemName, remark, refText].filter(Boolean).join(' '))) return true;
+  const linkedItem = findLinkedItemForIbr(undefined, itemName || undefined, items);
+  return isItemRecordIbr(linkedItem);
+}
+
+export function isDispatchChallanIbr(
+  challan: Partial<DispatchRecord> | null | undefined,
+  items: ItemRecord[] = [],
+  salesDocs: SalesDocRecord[] = [],
+  ibrLogs: IbrLogRecord[] = []
+): boolean {
+  if (!challan) return false;
+  const soNoLower = String(challan.soNo ?? '').trim().toLowerCase();
+  const custLower = String(challan.customerName ?? '').trim().toLowerCase();
+  const hasLinkedLog = ibrLogs.some((l) => {
+    const logOrder = String(l.orderNo ?? '').trim().toLowerCase();
+    const logClient = String(l.clientName ?? '').trim().toLowerCase();
+    if (soNoLower) return Boolean(logOrder && logOrder === soNoLower);
+    return Boolean(custLower && logClient && logClient === custLower);
+  });
+  if (hasLinkedLog) return true;
+
+  if (hasPositiveIbrMarker([challan.productName, challan.remark].filter(Boolean).join(' '))) {
+    return true;
+  }
+  const dcLines = parseSalesLines(challan.itemsJson);
+  if (dcLines.some((ln) => hasLineOrItemMasterIbr(ln, items))) {
+    return true;
+  }
+  if (soNoLower) {
+    const so = salesDocs.find(
+      (s) => s.docType === 'SALES_ORDER' && String(s.docNo ?? '').trim().toLowerCase() === soNoLower
+    );
+    if (so) {
+      const soLines = parseSalesLines(so.itemsJson);
+      if (dcLines.length > 0) {
+        return dcLines.some((dcl) => {
+          const dclName = String(dcl.itemName ?? '').trim().toLowerCase();
+          const matched = soLines.find((sl) => String(sl.itemName ?? '').trim().toLowerCase() === dclName);
+          return matched ? evaluateSalesOrderLineIbr(so, matched, soLines, items) : false;
+        });
+      }
+      return soLines.some((sl) => evaluateSalesOrderLineIbr(so, sl, soLines, items));
+    }
+  }
+  return false;
+}
 
 export const IBR_SIZE_LADDER = [15, 20, 25, 40, 50, 65, 80, 100, 150, 200, 250, 300, 350, 400] as const;
 
@@ -331,7 +524,8 @@ export interface UnifiedIbrOrderRow {
 export function buildUnifiedIbrOrders(
   manualOrders: IbrOrderRecord[],
   salesDocs: SalesDocRecord[],
-  logs: IbrLogRecord[]
+  logs: IbrLogRecord[],
+  items: ItemRecord[] = []
 ): UnifiedIbrOrderRow[] {
   const rows: UnifiedIbrOrderRow[] = [];
 
@@ -360,11 +554,7 @@ export function buildUnifiedIbrOrders(
     .forEach((so) => {
       const lines = parseSalesLines(so.itemsJson);
       lines.forEach((line, idx) => {
-        const spec = parseIbrOrderSpec(line.itemName || '');
-        const looksIbrOrForged =
-          spec.nominalSizeMm > 0 &&
-          (spec.materialKey.length > 0 || (line.itemName || '').toUpperCase().includes('IBR'));
-        if (!looksIbrOrForged) return;
+        if (!evaluateSalesOrderLineIbr(so, line, lines, items)) return;
 
         const consumedForLine = logs
           .filter(

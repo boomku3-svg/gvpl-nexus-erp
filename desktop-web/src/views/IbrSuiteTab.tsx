@@ -75,6 +75,7 @@ export const IbrSuiteTab: React.FC = () => {
     ibrMoves,
     ibrOrders,
     salesDocs,
+    items,
     parties,
     companyInfo,
     user,
@@ -251,8 +252,8 @@ export const IbrSuiteTab: React.FC = () => {
   );
 
   const unifiedOrders = useMemo(
-    () => buildUnifiedIbrOrders(ibrOrders, salesDocs, ibrLogs),
-    [ibrOrders, salesDocs, ibrLogs]
+    () => buildUnifiedIbrOrders(ibrOrders, salesDocs, ibrLogs, items),
+    [ibrOrders, salesDocs, ibrLogs, items]
   );
 
   const uniqueMaterials = useMemo(() => {

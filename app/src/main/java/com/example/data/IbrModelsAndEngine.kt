@@ -401,6 +401,173 @@ data class IbrGuardResult(
 )
 
 object IbrEngine {
+    private val NON_IBR_PHRASE_REGEX = Regex("(?:\\bNON[\\s-]*IBR\\b|\\bNO[\\s-]*IBR\\b|\\bWITHOUT[\\s-]*IBR\\b)", RegexOption.IGNORE_CASE)
+    private val POSITIVE_IBR_TOKEN_REGEX = Regex("(?:\\bIBR\\b|\\bFORM[\\s-]*(?:III[\\s-]*C|3[\\s-]*C|3C)\\b)", RegexOption.IGNORE_CASE)
+
+    fun hasNonIbrExclusion(raw: String?): Boolean {
+        val s = raw?.trim().orEmpty()
+        if (s.isBlank()) return false
+        return NON_IBR_PHRASE_REGEX.containsMatchIn(s)
+    }
+
+    fun hasPositiveIbrMarker(raw: String?): Boolean {
+        val s = raw?.trim().orEmpty()
+        if (s.isBlank()) return false
+        val cleaned = s.replace(NON_IBR_PHRASE_REGEX, " ")
+        return POSITIVE_IBR_TOKEN_REGEX.containsMatchIn(cleaned)
+    }
+
+    fun findLinkedItemForIbr(itemId: String?, itemName: String?, items: List<ItemRecord>): ItemRecord? {
+        val cleanId = itemId?.trim().orEmpty()
+        val cleanName = itemName?.trim().orEmpty()
+        if (cleanId.isNotBlank()) {
+            items.firstOrNull { it.id == cleanId }?.let { return it }
+        }
+        if (cleanName.isNotBlank()) {
+            return items.firstOrNull { it.itemName.trim().equals(cleanName, ignoreCase = true) }
+        }
+        return null
+    }
+
+    fun isItemRecordIbr(item: ItemRecord?): Boolean {
+        if (item == null) return false
+        if (hasNonIbrExclusion(item.itemName) && !hasPositiveIbrMarker(item.itemName)) return false
+        val combined = listOf(
+            item.itemName,
+            item.itemCode,
+            item.category,
+            item.groupName,
+            item.materialGrade,
+            item.remark,
+            item.bomSummary
+        ).filter { it.isNotBlank() }.joinToString(" ")
+        return hasPositiveIbrMarker(combined)
+    }
+
+    fun isSalesOrderHeaderIbr(so: SalesDocRecord?): Boolean {
+        if (so == null) return false
+        val meta = SalesFeasibilityEngine.parseOrderMeta(so.termsAndConditions)
+        if (meta.specialRequirements.any { hasPositiveIbrMarker(it) }) return true
+        if (hasPositiveIbrMarker(meta.customSpecNote)) return true
+        if (hasPositiveIbrMarker(so.remark)) return true
+        val cleanTerms = SalesFeasibilityEngine.stripOrderMeta(so.termsAndConditions)
+        return hasPositiveIbrMarker(cleanTerms)
+    }
+
+    private fun isLineExplicitlyNonIbr(line: SalesLineItem): Boolean {
+        val itemNeg = hasNonIbrExclusion(line.itemName) && !hasPositiveIbrMarker(line.itemName)
+        val remNeg = hasNonIbrExclusion(line.remark) && !hasPositiveIbrMarker(line.remark)
+        return itemNeg || remNeg
+    }
+
+    private fun hasLineOrItemMasterIbr(line: SalesLineItem, items: List<ItemRecord>): Boolean {
+        if (isLineExplicitlyNonIbr(line)) return false
+        val lineText = listOf(line.itemName, line.remark, line.materialGrade, line.partDrgNo)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (hasPositiveIbrMarker(lineText)) return true
+        return isItemRecordIbr(findLinkedItemForIbr(line.itemId, line.itemName, items))
+    }
+
+    fun evaluateSalesOrderLineIbr(
+        so: SalesDocRecord?,
+        line: SalesLineItem,
+        allLines: List<SalesLineItem>,
+        items: List<ItemRecord> = emptyList()
+    ): Boolean {
+        if (isLineExplicitlyNonIbr(line)) return false
+        if (hasLineOrItemMasterIbr(line, items)) return true
+        val anyLineExplicitlyTagged = allLines.any {
+            hasLineOrItemMasterIbr(it, items) || isLineExplicitlyNonIbr(it)
+        }
+        if (anyLineExplicitlyTagged) return false
+        return isSalesOrderHeaderIbr(so)
+    }
+
+    fun isPrcIbr(
+        prc: PrcRecord,
+        items: List<ItemRecord> = emptyList(),
+        salesDocs: List<SalesDocRecord> = emptyList(),
+        ibrLogs: List<IbrLogRecord> = emptyList()
+    ): Boolean {
+        val prcNoClean = prc.prcNo.trim()
+        val soNoClean = prc.soNo.trim()
+        if (ibrLogs.any {
+                (prcNoClean.isNotBlank() && it.prcNo.trim().equals(prcNoClean, true)) ||
+                    (soNoClean.isNotBlank() && it.orderNo.trim().equals(soNoClean, true))
+            }
+        ) {
+            return true
+        }
+        if (hasNonIbrExclusion(prc.productName) && !hasPositiveIbrMarker(prc.productName)) return false
+        val prcText = listOf(prc.productName, prc.remark, prc.instruction).filter { it.isNotBlank() }.joinToString(" ")
+        if (hasPositiveIbrMarker(prcText)) return true
+        if (isItemRecordIbr(findLinkedItemForIbr(null, prc.productName, items))) return true
+        if (soNoClean.isNotBlank()) {
+            val so = salesDocs.firstOrNull {
+                it.docType == "SALES_ORDER" && it.docNo.trim().equals(soNoClean, true)
+            }
+            if (so != null) {
+                val lines = GvplSalesCatalog.parseSalesLines(so.itemsJson)
+                val matchedLine = lines.firstOrNull { it.itemName.trim().equals(prc.productName.trim(), true) }
+                return if (matchedLine != null) {
+                    evaluateSalesOrderLineIbr(so, matchedLine, lines, items)
+                } else {
+                    lines.any { evaluateSalesOrderLineIbr(so, it, lines, items) }
+                }
+            }
+        }
+        return false
+    }
+
+    fun isStoreOrQcIbr(
+        itemName: String?,
+        remark: String?,
+        items: List<ItemRecord> = emptyList(),
+        refText: String? = null
+    ): Boolean {
+        if (hasNonIbrExclusion(itemName) && !hasPositiveIbrMarker(itemName)) return false
+        if (hasNonIbrExclusion(remark) && !hasPositiveIbrMarker(remark)) return false
+        val combined = listOfNotNull(itemName, remark, refText).filter { it.isNotBlank() }.joinToString(" ")
+        if (hasPositiveIbrMarker(combined)) return true
+        return isItemRecordIbr(findLinkedItemForIbr(null, itemName, items))
+    }
+
+    fun isDispatchChallanIbr(
+        challan: DispatchRecord,
+        items: List<ItemRecord> = emptyList(),
+        salesDocs: List<SalesDocRecord> = emptyList(),
+        ibrLogs: List<IbrLogRecord> = emptyList()
+    ): Boolean {
+        val soNoClean = challan.soNo.trim()
+        val custClean = challan.customerName.trim()
+        val hasLinkedLog = ibrLogs.any { l ->
+            if (soNoClean.isNotBlank()) l.orderNo.trim().equals(soNoClean, true)
+            else custClean.isNotBlank() && l.clientName.trim().equals(custClean, true)
+        }
+        if (hasLinkedLog) return true
+        if (hasPositiveIbrMarker(listOf(challan.productName, challan.remark).filter { it.isNotBlank() }.joinToString(" "))) {
+            return true
+        }
+        val dcLines = GvplSalesCatalog.parseSalesLines(challan.itemsJson)
+        if (dcLines.any { hasLineOrItemMasterIbr(it, items) }) return true
+        if (soNoClean.isNotBlank()) {
+            val so = salesDocs.firstOrNull { it.docType == "SALES_ORDER" && it.docNo.trim().equals(soNoClean, true) }
+            if (so != null) {
+                val soLines = GvplSalesCatalog.parseSalesLines(so.itemsJson)
+                return if (dcLines.isNotEmpty()) {
+                    dcLines.any { dcl ->
+                        val matched = soLines.firstOrNull { it.itemName.trim().equals(dcl.itemName.trim(), true) }
+                        matched != null && evaluateSalesOrderLineIbr(so, matched, soLines, items)
+                    }
+                } else {
+                    soLines.any { evaluateSalesOrderLineIbr(so, it, soLines, items) }
+                }
+            }
+        }
+        return false
+    }
+
     val SIZE_LADDER = listOf(15, 20, 25, 40, 50, 65, 80, 100, 150, 200, 250, 300, 350, 400)
 
     val MATERIAL_SPECS = listOf(
@@ -696,7 +863,8 @@ object IbrEngine {
     fun buildUnifiedOrders(
         manualOrders: List<IbrOrderRecord>,
         salesDocs: List<SalesDocRecord>,
-        logs: List<IbrLogRecord>
+        logs: List<IbrLogRecord>,
+        items: List<ItemRecord> = emptyList()
     ): List<UnifiedIbrOrderRow> {
         val rows = mutableListOf<UnifiedIbrOrderRow>()
 
@@ -726,10 +894,7 @@ object IbrEngine {
         }.forEach { so ->
             val lines = GvplSalesCatalog.parseSalesLines(so.itemsJson)
             lines.forEachIndexed { idx, line ->
-                val spec = parseOrderSpec(line.itemName)
-                val looksIbrOrForged = spec.nominalSizeMm > 0 &&
-                    (spec.materialKey.isNotBlank() || line.itemName.uppercase(Locale.US).contains("IBR"))
-                if (!looksIbrOrForged) return@forEachIndexed
+                if (!evaluateSalesOrderLineIbr(so, line, lines, items)) return@forEachIndexed
 
                 val srKey = "LINE-${idx + 1}"
                 val consumedForLine = logs.filter { l ->

@@ -35,7 +35,7 @@ import { safeLower } from '../lib/cloudSanitizer';
 import { nextFyScopedDocNo } from '../lib/financialYear';
 import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
 import { openOfficialOutsourceChallanPrint, openOfficialPrcPrint } from '../lib/gvplPrintBrand';
-import { matchIbrForOrderLine } from '../lib/ibrEngine';
+import { isPrcIbr, matchIbrForOrderLine } from '../lib/ibrEngine';
 import {
   computeMrpRows,
   computeOrderDemandRows,
@@ -107,6 +107,7 @@ export const ProductionView: React.FC = () => {
     showSampleAndDefaultLoaders,
     ibrMtcs,
     ibrLogs,
+    allSalesDocs,
     navigateToIbr,
     notify,
   } = useErp();
@@ -643,7 +644,8 @@ export const ProductionView: React.FC = () => {
             (l.prcNo && safeLower(l.prcNo) === safeLower(r.prcNo)) ||
             (r.soNo && safeLower(l.orderNo) === safeLower(r.soNo))
         );
-        const match = !linkedLog
+        const prcIsIbr = !linkedLog && isPrcIbr(r, items, allSalesDocs, ibrLogs);
+        const match = prcIsIbr
           ? matchIbrForOrderLine(r.productName, r.customerName || '', r.qty, ibrMtcs)
           : null;
         return (
@@ -984,25 +986,27 @@ export const ProductionView: React.FC = () => {
                 >
                   <QrCode className="w-3.5 h-3.5" />
                 </button>
-                <button
-                  type="button"
-                  title={`Consume IBR Forging Stock for ${row.prcNo}`}
-                  onClick={() =>
-                    navigateToIbr({
-                      targetTab: 'STOCK_LEDGER',
-                      clientName: row.customerName || 'GHANSHYAM VALVES',
-                      orderNo: row.soNo || row.prcNo,
-                      poNo: row.custPoNo || '',
-                      prcNo: row.prcNo,
-                      description: row.productName,
-                      qty: Math.max(1, Number(row.qty || 0) - Number(row.completedQty || 0)),
-                      sourceModule: 'PRODUCTION_PRC',
-                    })
-                  }
-                  className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
-                >
-                  <Flame className="w-3.5 h-3.5" />
-                </button>
+                {isPrcIbr(row, items, allSalesDocs, ibrLogs) && (
+                  <button
+                    type="button"
+                    title={`Consume IBR Forging Stock for ${row.prcNo}`}
+                    onClick={() =>
+                      navigateToIbr({
+                        targetTab: 'STOCK_LEDGER',
+                        clientName: row.customerName || 'GHANSHYAM VALVES',
+                        orderNo: row.soNo || row.prcNo,
+                        poNo: row.custPoNo || '',
+                        prcNo: row.prcNo,
+                        description: row.productName,
+                        qty: Math.max(1, Number(row.qty || 0) - Number(row.completedQty || 0)),
+                        sourceModule: 'PRODUCTION_PRC',
+                      })
+                    }
+                    className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
+                  >
+                    <Flame className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   title={`Print Branded PRC Sheet (${row.prcNo})`}

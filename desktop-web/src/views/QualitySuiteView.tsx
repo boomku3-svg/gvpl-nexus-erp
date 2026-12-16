@@ -19,6 +19,7 @@ import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { nextFyScopedDocNo } from '../lib/financialYear';
 import { openOfficialQualitySuitePrint } from '../lib/gvplPrintBrand';
 import { openOfficialGvplGrnPrint } from '../lib/storePrint';
+import { isStoreOrQcIbr } from '../lib/ibrEngine';
 import {
   effectiveQcModule,
   formatQty3,
@@ -914,25 +915,27 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                       >
                         <ClipboardCheck className="w-3.5 h-3.5" /> Inspect
                       </button>
-                      <button
-                        type="button"
-                        title="Log this GRN into Quality -> IBR Forging & MTC Vault"
-                        onClick={() =>
-                          navigateToIbr({
-                            targetTab: 'INTAKE',
-                            certDate: row.challanInvDate || row.txnDate,
-                            heatNo: row.heatBatchNo || '',
-                            invoiceNo: row.challanInvNo || row.docNo,
-                            qty: Number(row.qty || 0),
-                            description: row.itemName,
-                            sourceModule: 'INWARD_QC',
-                            docUrl: '',
-                          })
-                        }
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
-                      >
-                        <Flame className="w-3.5 h-3.5" /> Log IBR
-                      </button>
+                      {isStoreOrQcIbr(row.itemName, row.remark, items, row.poNo) && (
+                        <button
+                          type="button"
+                          title="Log this GRN into Quality -> IBR Forging & MTC Vault"
+                          onClick={() =>
+                            navigateToIbr({
+                              targetTab: 'INTAKE',
+                              certDate: row.challanInvDate || row.txnDate,
+                              heatNo: row.heatBatchNo || '',
+                              invoiceNo: row.challanInvNo || row.docNo,
+                              qty: Number(row.qty || 0),
+                              description: row.itemName,
+                              sourceModule: 'INWARD_QC',
+                              docUrl: '',
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
+                        >
+                          <Flame className="w-3.5 h-3.5" /> Log IBR
+                        </button>
+                      )}
                     </>
                   )}
                 </div>
@@ -948,7 +951,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               renderActions={(row) =>
                 qcRowActions(
                   row,
-                  canWrite ? (
+                  canWrite && isStoreOrQcIbr(row.productName, row.remarks, items, row.refDocNo) ? (
                     <button
                       type="button"
                       title="Log inspected material into Quality -> IBR MTC Vault"

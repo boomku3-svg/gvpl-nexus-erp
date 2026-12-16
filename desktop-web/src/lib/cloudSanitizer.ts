@@ -869,7 +869,9 @@ export function matchDispatchIbrStatus(
     if (!l) return false;
     const logOrder = safeLower(l.orderNo);
     const logClient = safeLower(l.clientName);
-    if (soLower && logOrder && logOrder === soLower) return true;
+    if (soLower) {
+      return Boolean(logOrder && logOrder === soLower);
+    }
     if (custLower && logClient && logClient === custLower) return true;
     return false;
   });
