@@ -310,46 +310,31 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
-    function isValidCompanyInfo(data) {
-      return reqString(data, 'companyName', 2, 160) &&
-        optString(data, 'slogan', 40) &&
-        reqString(data, 'contactPerson', 1, 120) &&
-        reqString(data, 'email', 3, 160) &&
-        optString(data, 'phone', 32) &&
-        optString(data, 'country', 60) &&
-        optString(data, 'state', 60) &&
-        reqString(data, 'city', 1, 80) &&
-        reqString(data, 'pincode', 4, 16) &&
-        reqString(data, 'address', 4, 400) &&
-        optString(data, 'deliveryCountry', 60) &&
-        optString(data, 'deliveryState', 60) &&
-        optString(data, 'deliveryCity', 80) &&
-        optString(data, 'deliveryPincode', 16) &&
-        optString(data, 'deliveryAddress', 400) &&
-        optString(data, 'udyamRegNo', 60) &&
-        optString(data, 'cinNo', 60) &&
-        optString(data, 'msmeRegNo', 60) &&
-        optString(data, 'iecNo', 60) &&
-        optString(data, 'gstin', 32) &&
-        optString(data, 'panNo', 24) &&
-        optString(data, 'bankName', 120) &&
-        optString(data, 'bankBranch', 120) &&
-        optString(data, 'accountName', 120) &&
-        optString(data, 'accountNo', 48) &&
-        optString(data, 'ifscCode', 24) &&
-        optString(data, 'swiftCode', 24) &&
-        optString(data, 'financialYear', 16) &&
-        optString(data, 'authorizedSignatoryName', 120) &&
-        optString(data, 'authorizedSignatoryTitle', 120) &&
-        optString(data, 'signatureImageDataUrl', 150000) &&
-        optString(data, 'stampImageDataUrl', 150000) &&
-        optBool(data, 'useBuiltInDigitalSeal') &&
-        optString(data, 'exportLutNo', 80) &&
-        optString(data, 'defaultPortOfLoading', 100) &&
-        isValidMemberUids(data.memberUids) &&
-        reqString(data, 'createdBy', 2, 128) &&
-        isValidTimestamp(data.createdAt) &&
-        isValidTimestamp(data.updatedAt);
+    function isValidCompanyInfo(d) {
+      return reqString(d, 'companyName', 2, 160) &&
+        reqString(d, 'contactPerson', 1, 120) &&
+        reqString(d, 'email', 3, 160) &&
+        reqString(d, 'city', 1, 80) &&
+        reqString(d, 'pincode', 4, 16) &&
+        reqString(d, 'address', 4, 400) &&
+        optString(d, 'phone', 32) &&
+        optString(d, 'deliveryAddress', 400) &&
+        optString(d, 'gstin', 32) &&
+        optString(d, 'panNo', 24) &&
+        optString(d, 'financialYear', 16) &&
+        optString(d, 'signatureImageDataUrl', 150000) &&
+        optString(d, 'stampImageDataUrl', 150000) &&
+        optBool(d, 'useBuiltInDigitalSeal') &&
+        optString(d, 'exportLutNo', 80) &&
+        optString(d, 'defaultPortOfLoading', 100) &&
+        optString(d, 'driveRelayUrl', 500) &&
+        (!('driveRelayUrl' in d) || d.driveRelayUrl == '' || d.driveRelayUrl.matches('^https://script\\.(google|googleusercontent)\\.com/.*')) &&
+        optString(d, 'driveRelaySecret', 160) &&
+        optString(d, 'driveRelayOwnerEmail', 160) &&
+        isValidMemberUids(d.memberUids) &&
+        reqString(d, 'createdBy', 2, 128) &&
+        isValidTimestamp(d.createdAt) &&
+        isValidTimestamp(d.updatedAt);
     }
 
     function isValidConfigMaster(data) {
@@ -1228,17 +1213,17 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
         allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
         allow create: if isSignedIn() && isValidId(docId) &&
-          incoming().createdBy == request.auth.uid &&
-          incoming().keys().hasAll(['companyName', 'contactPerson', 'email', 'city', 'pincode', 'address', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'authorizedSignatoryName', 'authorizedSignatoryTitle', 'signatureImageDataUrl', 'stampImageDataUrl', 'useBuiltInDigitalSeal', 'exportLutNo', 'defaultPortOfLoading', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          isValidCompanyInfo(incoming()) &&
-          isWorkspaceAdmin(workspaceId);
-        allow update: if isSignedIn() && isValidId(docId) &&
-          isValidCompanyInfo(incoming()) &&
           isWorkspaceAdmin(workspaceId) &&
-          incoming().createdBy == existing().createdBy &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'authorizedSignatoryName', 'authorizedSignatoryTitle', 'signatureImageDataUrl', 'stampImageDataUrl', 'useBuiltInDigitalSeal', 'exportLutNo', 'defaultPortOfLoading', 'memberUids', 'updatedAt']);
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.keys().hasAll(['companyName', 'contactPerson', 'email', 'city', 'pincode', 'address', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'authorizedSignatoryName', 'authorizedSignatoryTitle', 'signatureImageDataUrl', 'stampImageDataUrl', 'useBuiltInDigitalSeal', 'exportLutNo', 'defaultPortOfLoading', 'driveRelayUrl', 'driveRelaySecret', 'driveRelayOwnerEmail', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidCompanyInfo(request.resource.data);
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          request.resource.data.createdBy == existing().createdBy &&
+          request.resource.data.createdAt == existing().createdAt &&
+          request.resource.data.diff(existing()).affectedKeys().hasOnly(['companyName', 'slogan', 'contactPerson', 'email', 'phone', 'country', 'state', 'city', 'pincode', 'address', 'deliveryCountry', 'deliveryState', 'deliveryCity', 'deliveryPincode', 'deliveryAddress', 'udyamRegNo', 'cinNo', 'msmeRegNo', 'iecNo', 'gstin', 'panNo', 'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear', 'authorizedSignatoryName', 'authorizedSignatoryTitle', 'signatureImageDataUrl', 'stampImageDataUrl', 'useBuiltInDigitalSeal', 'exportLutNo', 'defaultPortOfLoading', 'driveRelayUrl', 'driveRelaySecret', 'driveRelayOwnerEmail', 'memberUids', 'updatedAt']) &&
+          isValidCompanyInfo(request.resource.data);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 

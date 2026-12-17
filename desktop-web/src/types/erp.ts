@@ -357,6 +357,9 @@ export interface CompanyInfo {
   useBuiltInDigitalSeal?: boolean;
   exportLutNo?: string;
   defaultPortOfLoading?: string;
+  driveRelayUrl?: string;
+  driveRelaySecret?: string;
+  driveRelayOwnerEmail?: string;
   memberUids: string[];
   createdBy: string;
 }

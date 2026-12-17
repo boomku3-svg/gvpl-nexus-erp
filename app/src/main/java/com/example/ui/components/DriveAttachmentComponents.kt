@@ -53,8 +53,10 @@ fun DriveAttachmentPickerField(
 ) {
     val t = LocalGvplTheme.current
     val context = LocalContext.current
+    val companyInfo by viewModel.companyInfo.collectAsStateWithLifecycle()
     val driveState by viewModel.driveVaultState.collectAsStateWithLifecycle()
 
+    val relayActive = GoogleDriveService.hasActiveRelay(companyInfo)
     val parsedDrive = GoogleDriveService.parseDriveAttachment(value)
     val hasInlineImage = value.startsWith("data:image/")
 
@@ -108,13 +110,25 @@ fun DriveAttachmentPickerField(
                 color = t.textSecondary
             )
 
+            if (relayActive) {
+                StatusBadge(
+                    label = buildString {
+                        append("Company 5 TB Vault")
+                        if (companyInfo.driveRelayOwnerEmail.isNotBlank()) {
+                            append(" • ${companyInfo.driveRelayOwnerEmail}")
+                        }
+                    },
+                    tone = BadgeTone.SUCCESS
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = {
-                        if (GoogleDriveService.getValidAccessToken() != null) {
+                        if (relayActive || GoogleDriveService.getValidAccessToken() != null) {
                             driveDocLauncher.launch(arrayOf("application/pdf", "image/*"))
                         } else {
                             viewModel.connectGoogleDrive(
@@ -132,13 +146,14 @@ fun DriveAttachmentPickerField(
                     shape = RoundedCornerShape(6.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
                 ) {
-                    Icon(GvplIcons.DownloadCloud, contentDescription = "Upload PDF to Google Drive", modifier = Modifier.size(16.dp))
+                    Icon(GvplIcons.DownloadCloud, contentDescription = "Upload PDF or Photo to Google Drive", modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
                         when {
                             driveState.uploading -> "Uploading..."
                             driveState.connecting -> "Connecting..."
                             parsedDrive != null -> "Replace Drive PDF"
+                            relayActive -> "Upload PDF / Photo"
                             else -> "Upload PDF (Drive)"
                         }
                     )

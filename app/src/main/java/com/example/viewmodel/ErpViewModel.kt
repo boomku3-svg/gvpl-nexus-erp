@@ -1259,7 +1259,10 @@ class ErpViewModel(
                 "stampImageDataUrl" to info.stampImageDataUrl.take(150000),
                 "useBuiltInDigitalSeal" to info.useBuiltInDigitalSeal,
                 "exportLutNo" to info.exportLutNo.trim().take(80),
-                "defaultPortOfLoading" to info.defaultPortOfLoading.trim().take(100)
+                "defaultPortOfLoading" to info.defaultPortOfLoading.trim().take(100),
+                "driveRelayUrl" to info.driveRelayUrl.trim().take(500),
+                "driveRelaySecret" to info.driveRelaySecret.trim().take(160),
+                "driveRelayOwnerEmail" to info.driveRelayOwnerEmail.trim().take(160)
             )
             repository.saveDocument("company_info", "main", { u, m -> info.toCreateMap(u, m) }, updateFields)
                 .fold(
@@ -4614,6 +4617,42 @@ class ErpViewModel(
     }
 
     fun refreshGoogleDriveVault(context: Context? = null) {
+        val comp = companyInfo.value
+        if (GoogleDriveService.hasActiveRelay(comp)) {
+            _driveVaultState.value = _driveVaultState.value.copy(
+                connected = true,
+                relayMode = true,
+                loadingFiles = true,
+                relayOwnerEmail = comp.driveRelayOwnerEmail,
+                lastStatus = "Syncing Company 5 TB Drive Vault..."
+            )
+            viewModelScope.launch {
+                GoogleDriveService.listViaRelay(comp.driveRelayUrl, comp.driveRelaySecret).fold(
+                    onSuccess = { res ->
+                        val resolvedOwner = comp.driveRelayOwnerEmail.ifBlank { res.ownerEmail }
+                        _driveVaultState.value = _driveVaultState.value.copy(
+                            connected = true,
+                            relayMode = true,
+                            loadingFiles = false,
+                            relayOwnerEmail = resolvedOwner,
+                            folderUrl = res.folderUrl.ifBlank { _driveVaultState.value.folderUrl },
+                            files = res.files,
+                            needsReconnectPrompt = false,
+                            lastStatus = "Company 5 TB Drive Relay Active (${resolvedOwner.ifBlank { GoogleDriveService.GVPL_FOLDER_NAME }})"
+                        )
+                    },
+                    onFailure = { err ->
+                        _driveVaultState.value = _driveVaultState.value.copy(
+                            connected = true,
+                            relayMode = true,
+                            loadingFiles = false,
+                            lastStatus = "Relay sync warning: ${err.localizedMessage}"
+                        )
+                    }
+                )
+            }
+            return
+        }
         val token = GoogleDriveService.getValidAccessToken()
         if (token == null) {
             if (context != null) {
@@ -4624,6 +4663,111 @@ class ErpViewModel(
         handleDriveTokenObtained(token, silent = true, context = context)
     }
 
+    fun saveAndTestDriveRelay(
+        relayUrl: String,
+        relaySecret: String,
+        ownerEmail: String,
+        onResult: (Result<String>) -> Unit = {}
+    ) {
+        if (!_session.value.isAdmin) {
+            val msg = "Only Workspace Administrators can configure the Company 5 TB Drive Relay."
+            showMessage(msg)
+            onResult(Result.failure(IllegalStateException(msg)))
+            return
+        }
+        val cleanUrl = relayUrl.trim().take(500)
+        val cleanSecret = relaySecret.trim().take(160)
+        if (!GoogleDriveService.isValidRelayUrl(cleanUrl)) {
+            val msg = "Relay URL must start with https://script.google.com/ or https://script.googleusercontent.com/."
+            showMessage(msg)
+            onResult(Result.failure(IllegalArgumentException(msg)))
+            return
+        }
+        if (cleanSecret.isBlank()) {
+            val msg = "Enter or generate a Secret Key first."
+            showMessage(msg)
+            onResult(Result.failure(IllegalArgumentException(msg)))
+            return
+        }
+        viewModelScope.launch {
+            _driveVaultState.value = _driveVaultState.value.copy(
+                connecting = true,
+                lastStatus = "Testing Company 5 TB Drive Relay..."
+            )
+            GoogleDriveService.pingRelay(cleanUrl, cleanSecret).fold(
+                onSuccess = { ping ->
+                    val resolvedOwner = ownerEmail.trim().ifBlank { ping.ownerEmail }.take(160)
+                    val cur = companyInfo.value
+                    val updatedInfo = cur.copy(
+                        driveRelayUrl = cleanUrl,
+                        driveRelaySecret = cleanSecret,
+                        driveRelayOwnerEmail = resolvedOwner
+                    )
+                    val updateFields = mapOf(
+                        "driveRelayUrl" to cleanUrl,
+                        "driveRelaySecret" to cleanSecret,
+                        "driveRelayOwnerEmail" to resolvedOwner
+                    )
+                    repository.saveDocument("company_info", "main", { u, m -> updatedInfo.toCreateMap(u, m) }, updateFields)
+                        .fold(
+                            onSuccess = {
+                                val okMsg = "Verified Company 5 TB Drive Relay (${resolvedOwner.ifBlank { ping.rootName }}). All staff can now upload without Google OAuth."
+                                _driveVaultState.value = _driveVaultState.value.copy(
+                                    connected = true,
+                                    connecting = false,
+                                    relayMode = true,
+                                    relayOwnerEmail = resolvedOwner,
+                                    folderUrl = ping.folderUrl,
+                                    lastStatus = okMsg
+                                )
+                                showMessage(okMsg)
+                                repository.recordAuditLog("Configuration", "UPDATE", "Company 5TB Drive Relay", "Configured central 5 TB Drive Relay")
+                                refreshGoogleDriveVault(null)
+                                onResult(Result.success(okMsg))
+                            },
+                            onFailure = { err ->
+                                val msg = "Relay reachable, but saving config failed: ${err.localizedMessage}"
+                                _driveVaultState.value = _driveVaultState.value.copy(connecting = false, lastStatus = msg)
+                                showMessage(msg)
+                                onResult(Result.failure(err))
+                            }
+                        )
+                },
+                onFailure = { err ->
+                    val msg = "Relay test failed: ${err.localizedMessage}"
+                    _driveVaultState.value = _driveVaultState.value.copy(connecting = false, lastStatus = msg)
+                    showMessage(msg)
+                    onResult(Result.failure(err))
+                }
+            )
+        }
+    }
+
+    fun clearDriveRelayConfig() {
+        if (!_session.value.isAdmin) {
+            showMessage("Only Workspace Administrators can modify the Company 5 TB Drive Relay.")
+            return
+        }
+        viewModelScope.launch {
+            val cur = companyInfo.value
+            val cleared = cur.copy(driveRelayUrl = "", driveRelaySecret = "", driveRelayOwnerEmail = "")
+            val updateFields = mapOf(
+                "driveRelayUrl" to "",
+                "driveRelaySecret" to "",
+                "driveRelayOwnerEmail" to ""
+            )
+            repository.saveDocument("company_info", "main", { u, m -> cleared.toCreateMap(u, m) }, updateFields)
+                .fold(
+                    onSuccess = {
+                        _driveVaultState.value = DriveVaultState(lastStatus = "Company 5 TB Drive Relay disabled.")
+                        showMessage("Company 5 TB Drive Relay disabled.")
+                        repository.recordAuditLog("Configuration", "UPDATE", "Company 5TB Drive Relay", "Cleared central 5 TB Drive Relay")
+                    },
+                    onFailure = { showMessage("Failed to clear Drive Relay: ${it.localizedMessage}") }
+                )
+        }
+    }
+
     fun uploadUriToGoogleDrive(
         context: Context,
         uri: Uri,
@@ -4632,6 +4776,45 @@ class ErpViewModel(
         onUploaded: (attachmentUrl: String, file: DriveFileItem) -> Unit = { _, _ -> }
     ) {
         viewModelScope.launch {
+            val comp = companyInfo.value
+            if (GoogleDriveService.hasActiveRelay(comp)) {
+                _driveVaultState.value = _driveVaultState.value.copy(
+                    uploading = true,
+                    relayMode = true,
+                    lastStatus = "Uploading to Company 5 TB Google Drive..."
+                )
+                GoogleDriveService.uploadUriViaRelay(
+                    context = context,
+                    relayUrl = comp.driveRelayUrl,
+                    secret = comp.driveRelaySecret,
+                    uri = uri,
+                    categoryPrefix = categoryPrefix,
+                    refNo = refNo
+                ).fold(
+                    onSuccess = { (file, folderUrl) ->
+                        val attachmentUrl = GoogleDriveService.buildDriveAttachmentUrl(file)
+                        _driveVaultState.value = _driveVaultState.value.copy(
+                            connected = true,
+                            uploading = false,
+                            relayMode = true,
+                            folderUrl = folderUrl.ifBlank { _driveVaultState.value.folderUrl },
+                            files = listOf(file) + _driveVaultState.value.files.filterNot { it.id == file.id },
+                            lastStatus = "Uploaded ${file.name} (${GoogleDriveService.formatStorageBytes(file.sizeBytes)}) to Company 5 TB Drive"
+                        )
+                        showMessage("Saved to Company 5 TB Drive: ${file.name}")
+                        onUploaded(attachmentUrl, file)
+                    },
+                    onFailure = { err ->
+                        _driveVaultState.value = _driveVaultState.value.copy(
+                            uploading = false,
+                            lastStatus = "Company Drive upload failed: ${err.localizedMessage}"
+                        )
+                        showMessage("Company Drive upload failed: ${err.localizedMessage}")
+                    }
+                )
+                return@launch
+            }
+
             var token = GoogleDriveService.getValidAccessToken()
             if (token == null) {
                 val silentAttempt = com.example.auth.requestGoogleDriveSilentToken(context)
@@ -4677,6 +4860,28 @@ class ErpViewModel(
     }
 
     fun deleteDriveFile(file: DriveFileItem) {
+        val comp = companyInfo.value
+        if (GoogleDriveService.hasActiveRelay(comp)) {
+            if (!_session.value.isAdmin) {
+                showMessage("Only Workspace Admin can delete files from the Company 5 TB Drive.")
+                return
+            }
+            viewModelScope.launch {
+                GoogleDriveService.deleteViaRelay(comp.driveRelayUrl, comp.driveRelaySecret, file.id).fold(
+                    onSuccess = {
+                        _driveVaultState.value = _driveVaultState.value.copy(
+                            files = _driveVaultState.value.files.filterNot { it.id == file.id },
+                            lastStatus = "Deleted ${file.name} from Company 5 TB Drive"
+                        )
+                        showMessage("Removed ${file.name} from Company 5 TB Drive")
+                    },
+                    onFailure = { err ->
+                        showMessage("Delete failed: ${err.localizedMessage}")
+                    }
+                )
+            }
+            return
+        }
         val token = GoogleDriveService.getValidAccessToken()
         if (token == null) {
             showMessage("Connect Google Drive first.")

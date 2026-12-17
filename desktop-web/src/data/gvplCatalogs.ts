@@ -190,6 +190,9 @@ export const DEFAULT_COMPANY_INFO: Omit<CompanyInfo, 'id' | 'memberUids' | 'crea
   signatureImageDataUrl: '',
   stampImageDataUrl: '',
   useBuiltInDigitalSeal: true,
+  driveRelayUrl: '',
+  driveRelaySecret: '',
+  driveRelayOwnerEmail: '',
 };
 
 export type NewConfigRecord = Omit<ConfigMasterRecord, 'id' | 'memberUids' | 'createdBy'>;

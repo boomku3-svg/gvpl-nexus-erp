@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -70,6 +72,7 @@ fun StorageAndPlansHubSection(
     val t = LocalGvplTheme.current
     val context = LocalContext.current
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val companyInfo by viewModel.companyInfo.collectAsStateWithLifecycle()
     val activeProfile by viewModel.activeStorageProfile.collectAsStateWithLifecycle()
     val usageReport by viewModel.storageUsageReport.collectAsStateWithLifecycle()
     val usageLoading by viewModel.storageUsageLoading.collectAsStateWithLifecycle()
@@ -80,6 +83,20 @@ fun StorageAndPlansHubSection(
 
     var showPlansDialog by remember { mutableStateOf(false) }
     var driveCategory by remember { mutableStateOf("PDF_VAULT") }
+
+    val relayActive = GoogleDriveService.hasActiveRelay(companyInfo)
+    var relayOwnerEmail by remember(companyInfo.driveRelayOwnerEmail) {
+        mutableStateOf(companyInfo.driveRelayOwnerEmail)
+    }
+    var relayUrl by remember(companyInfo.driveRelayUrl) {
+        mutableStateOf(companyInfo.driveRelayUrl)
+    }
+    var relaySecret by remember(companyInfo.driveRelaySecret) {
+        mutableStateOf(companyInfo.driveRelaySecret.ifBlank { GoogleDriveService.generateRelaySecret() })
+    }
+    var showRelaySecret by remember { mutableStateOf(false) }
+    var showRelayGuide by remember { mutableStateOf(false) }
+    var relayStatusMsg by remember { mutableStateOf("") }
 
     var customProjectId by remember(settings.customFirebaseProjectId) { mutableStateOf(settings.customFirebaseProjectId) }
     var customApiKey by remember(settings.customFirebaseApiKey) { mutableStateOf(settings.customFirebaseApiKey) }
@@ -127,6 +144,9 @@ fun StorageAndPlansHubSection(
         if (usageReport.measuredAt.isBlank()) {
             viewModel.refreshStorageUsage()
         }
+    }
+
+    LaunchedEffect(relayActive, companyInfo.driveRelayUrl, companyInfo.driveRelaySecret) {
         viewModel.refreshGoogleDriveVault(context)
     }
 
@@ -246,19 +266,20 @@ fun StorageAndPlansHubSection(
                         color = t.textPrimary
                     )
                     Text(
-                        text = "Save heavy PDFs (GA Drawings, MTCs, Purchase Bills, Invoices, TPI) directly in your GVPL_ERP_PDFs Drive folder so Firestore 1 GB stays empty.",
+                        text = "Save heavy PDFs and photos (GA Drawings, MTCs, Purchase Bills, Invoices, TPI) directly in your GVPL_ERP_PDFs Drive folder.",
                         style = MaterialTheme.typography.bodySmall,
                         color = t.textSecondary
                     )
                 }
                 StatusBadge(
                     label = when {
+                        relayActive -> "COMPANY 5TB RELAY"
                         driveState.connected -> "CONNECTED"
                         driveState.linkedEmail.isNotBlank() || driveState.folderUrl.isNotBlank() -> "LINK REMEMBERED"
                         else -> "NOT LINKED"
                     },
                     tone = when {
-                        driveState.connected -> BadgeTone.SUCCESS
+                        relayActive || driveState.connected -> BadgeTone.SUCCESS
                         driveState.linkedEmail.isNotBlank() || driveState.folderUrl.isNotBlank() -> BadgeTone.WARNING
                         else -> BadgeTone.INFO
                     }
@@ -269,67 +290,82 @@ fun StorageAndPlansHubSection(
             HorizontalDivider(color = t.border)
             Spacer(Modifier.height(10.dp))
 
-            val quota = driveState.quota
-            if (quota != null) {
-                KeyValueLine("Drive Account", quota.email.ifBlank { quota.displayName })
-                val limitStr = if (quota.limitBytes > 0L) GoogleDriveService.formatStorageBytes(quota.limitBytes) else "Unlimited"
-                KeyValueLine(
-                    "Drive Storage Plan",
-                    "${GoogleDriveService.formatStorageBytes(quota.usageBytes)} / $limitStr",
-                    isMono = true
-                )
-                KeyValueLine("Saved ERP PDFs", "${driveState.files.size} files in ${GoogleDriveService.GVPL_FOLDER_NAME}", isMono = true)
-                if (quota.limitBytes > 0L) {
-                    Spacer(Modifier.height(6.dp))
-                    val pct = (quota.usageBytes.toFloat() / quota.limitBytes.toFloat()).coerceIn(0.01f, 1f)
-                    LinearProgressIndicator(
-                        progress = { pct },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = t.successInk,
-                        trackColor = t.headerSurface
-                    )
-                }
+            if (relayActive) {
+                val resolvedOwner = companyInfo.driveRelayOwnerEmail.ifBlank { driveState.relayOwnerEmail }.ifBlank { "Company 5 TB Drive" }
+                KeyValueLine("Central Drive Owner", resolvedOwner)
+                KeyValueLine("Folder Organization", "${GoogleDriveService.GVPL_FOLDER_NAME} (Auto Subfolders)")
+                KeyValueLine("Saved ERP Files", "${driveState.files.size} files (0 MB Firestore)", isMono = true)
             } else {
-                if (driveState.linkedEmail.isNotBlank()) {
-                    KeyValueLine("Remembered Account", driveState.linkedEmail)
-                }
-                if (driveState.lastStatus.isNotBlank()) {
-                    Text(
-                        text = driveState.lastStatus,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = t.textSecondary
+                val quota = driveState.quota
+                if (quota != null) {
+                    KeyValueLine("Drive Account", quota.email.ifBlank { quota.displayName })
+                    val limitStr = if (quota.limitBytes > 0L) GoogleDriveService.formatStorageBytes(quota.limitBytes) else "Unlimited"
+                    KeyValueLine(
+                        "Drive Storage Plan",
+                        "${GoogleDriveService.formatStorageBytes(quota.usageBytes)} / $limitStr",
+                        isMono = true
                     )
+                    KeyValueLine("Saved ERP PDFs", "${driveState.files.size} files in ${GoogleDriveService.GVPL_FOLDER_NAME}", isMono = true)
+                    if (quota.limitBytes > 0L) {
+                        Spacer(Modifier.height(6.dp))
+                        val pct = (quota.usageBytes.toFloat() / quota.limitBytes.toFloat()).coerceIn(0.01f, 1f)
+                        LinearProgressIndicator(
+                            progress = { pct },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = t.successInk,
+                            trackColor = t.headerSurface
+                        )
+                    }
+                } else {
+                    if (driveState.linkedEmail.isNotBlank()) {
+                        KeyValueLine("Remembered Account", driveState.linkedEmail)
+                    }
+                    if (driveState.lastStatus.isNotBlank()) {
+                        Text(
+                            text = driveState.lastStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = t.textSecondary
+                        )
+                    }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
-            if (!driveState.connected) {
-                Button(
-                    onClick = {
-                        viewModel.connectGoogleDrive(
-                            context = context,
-                            launchResolution = { req -> driveResolutionLauncher.launch(req) }
+            if (!relayActive && !driveState.connected) {
+                if (session.isAdmin) {
+                    Button(
+                        onClick = {
+                            viewModel.connectGoogleDrive(
+                                context = context,
+                                launchResolution = { req -> driveResolutionLauncher.launch(req) }
+                            )
+                        },
+                        enabled = !driveState.connecting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("storage_connect_drive_btn"),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
+                    ) {
+                        Icon(GvplIcons.DownloadCloud, contentDescription = "Connect Google Drive", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            when {
+                                driveState.connecting -> "Connecting Google Drive..."
+                                driveState.linkedEmail.isNotBlank() -> "Reconnect Personal Drive (${driveState.linkedEmail})"
+                                else -> "Connect Personal Drive (Admin)"
+                            }
                         )
-                    },
-                    enabled = !driveState.connecting,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("storage_connect_drive_btn"),
-                    shape = RoundedCornerShape(6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
-                ) {
-                    Icon(GvplIcons.DownloadCloud, contentDescription = "Connect Google Drive", modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
+                    }
+                } else {
                     Text(
-                        when {
-                            driveState.connecting -> "Connecting Google Drive..."
-                            driveState.linkedEmail.isNotBlank() -> "Reconnect Drive (${driveState.linkedEmail})"
-                            else -> "Connect Google Drive (5 TB)"
-                        }
+                        text = "Company 5 TB Drive Relay is not configured yet. Ask your Workspace Admin to set up the Central Relay so all staff can upload without Google OAuth errors.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.warningInk
                     )
                 }
                 if (driveState.folderUrl.isNotBlank() || driveState.linkedEmail.isNotBlank()) {
@@ -353,12 +389,14 @@ fun StorageAndPlansHubSection(
                                 Text("Open Linked Folder")
                             }
                         }
-                        OutlinedButton(
-                            onClick = { viewModel.disconnectGoogleDrive(context) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text("Unlink")
+                        if (session.isAdmin && driveState.linkedEmail.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = { viewModel.disconnectGoogleDrive(context) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text("Unlink")
+                            }
                         }
                     }
                 }
@@ -366,7 +404,7 @@ fun StorageAndPlansHubSection(
                 com.example.ui.components.ErpDropdownField(
                     label = "Upload PDF Category",
                     selectedValue = driveCategory,
-                    options = listOf("PDF_VAULT", "GA_DRAWING", "VENDOR_MTC", "PURCHASE_BILL", "SALES_INVOICE", "CALIBRATION_TPI"),
+                    options = listOf("PDF_VAULT", "GA_DRAWING", "VENDOR_MTC", "PURCHASE_BILL", "SALES_INVOICE", "PRODUCTION_PRC", "CALIBRATION_TPI"),
                     onSelect = { driveCategory = it }
                 )
                 Spacer(Modifier.height(8.dp))
@@ -384,9 +422,17 @@ fun StorageAndPlansHubSection(
                         shape = RoundedCornerShape(6.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
                     ) {
-                        Icon(GvplIcons.AuditHistory, contentDescription = "Upload PDF to Drive", modifier = Modifier.size(16.dp))
+                        Icon(GvplIcons.AuditHistory, contentDescription = "Upload PDF or Photo to Drive", modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (driveState.uploading) "Uploading..." else "Upload PDF to Drive")
+                        Text(
+                            if (driveState.uploading) {
+                                "Uploading..."
+                            } else if (relayActive) {
+                                "Upload PDF / Photo to 5 TB"
+                            } else {
+                                "Upload PDF to Drive"
+                            }
+                        )
                     }
                     OutlinedButton(
                         onClick = { viewModel.refreshGoogleDriveVault(context) },
@@ -414,21 +460,23 @@ fun StorageAndPlansHubSection(
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 44.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("storage_drive_open_folder_btn"),
                             shape = RoundedCornerShape(6.dp)
                         ) {
-                            Text("Open Drive Folder")
+                            Text("Open GVPL Folder")
                         }
                     }
-                    OutlinedButton(
-                        onClick = { viewModel.disconnectGoogleDrive(context) },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("storage_drive_disconnect_btn"),
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
-                        Text("Disconnect")
+                    if (!relayActive) {
+                        OutlinedButton(
+                            onClick = { viewModel.disconnectGoogleDrive(context) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("storage_drive_disconnect_btn"),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text("Disconnect")
+                        }
                     }
                 }
 
@@ -465,24 +513,235 @@ fun StorageAndPlansHubSection(
                                             color = t.textSecondary
                                         )
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                         OutlinedButton(
                                             onClick = {
                                                 GoogleDriveService.openDriveUrl(context, file.webViewLink).onFailure {
                                                     viewModel.showMessage(it.localizedMessage ?: "Cannot open file")
                                                 }
                                             },
-                                            modifier = Modifier.heightIn(min = 40.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp)
                                         ) {
                                             Text("Open", style = MaterialTheme.typography.labelSmall)
                                         }
-                                        androidx.compose.material3.IconButton(
-                                            onClick = { viewModel.deleteDriveFile(file) }
-                                        ) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete Drive file", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                                        if (!relayActive || session.isAdmin) {
+                                            androidx.compose.material3.IconButton(
+                                                onClick = { viewModel.deleteDriveFile(file) }
+                                            ) {
+                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete Drive file", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                                            }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (session.isAdmin) {
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = t.border)
+                Spacer(Modifier.height(12.dp))
+
+                Surface(
+                    color = t.headerSurface,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, t.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Admin Setup: Company 5 TB Shared Drive Relay",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = t.textPrimary
+                                )
+                                Text(
+                                    text = "Deploy once from your 5 TB account so all staff upload into your GVPL_ERP_PDFs folder without Google OAuth 403 errors.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = t.textSecondary
+                                )
+                            }
+                            StatusBadge(
+                                label = if (relayActive) "ACTIVE" else "SETUP NEEDED",
+                                tone = if (relayActive) BadgeTone.SUCCESS else BadgeTone.WARNING
+                            )
+                        }
+
+                        ErpTextField(
+                            value = relayOwnerEmail,
+                            onValueChange = { relayOwnerEmail = it },
+                            label = "5 TB Drive Owner Email (Display Label)",
+                            placeholder = "boomku3@gmail.com"
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            ErpTextField(
+                                value = if (showRelaySecret) relaySecret else "*".repeat(relaySecret.length.coerceIn(0, 24)),
+                                onValueChange = { if (showRelaySecret) relaySecret = it },
+                                label = "Relay Secret Key (Admin Only)",
+                                placeholder = "gvpl_relay_...",
+                                enabled = showRelaySecret,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = { showRelaySecret = !showRelaySecret },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(if (showRelaySecret) "Hide" else "Show")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    relaySecret = GoogleDriveService.generateRelaySecret()
+                                    showRelaySecret = true
+                                    viewModel.showMessage("Generated new Relay Secret Key. Copy updated Apps Script.")
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Generate")
+                            }
+                        }
+
+                        ErpTextField(
+                            value = relayUrl,
+                            onValueChange = { relayUrl = it },
+                            label = "Google Apps Script Web App URL (/exec)",
+                            placeholder = "https://script.google.com/macros/s/AKfycb.../exec"
+                        )
+
+                        if (relayStatusMsg.isNotBlank()) {
+                            Text(
+                                text = relayStatusMsg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.textPrimary
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val cleanSec = relaySecret.trim().ifBlank {
+                                        GoogleDriveService.generateRelaySecret().also { relaySecret = it }
+                                    }
+                                    val scriptCode = GoogleDriveService.buildAppsScriptTemplate(cleanSec)
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("GVPL Drive Relay Script", scriptCode))
+                                    viewModel.showMessage("Google Apps Script copied to clipboard.")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("storage_copy_apps_script_btn"),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Icon(GvplIcons.CopyDoc, contentDescription = "Copy Apps Script", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy Apps Script")
+                            }
+                            OutlinedButton(
+                                onClick = { showRelayGuide = !showRelayGuide },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(if (showRelayGuide) "Hide Guide" else "Setup Guide")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    relayStatusMsg = "Testing Company 5 TB Drive Relay..."
+                                    viewModel.saveAndTestDriveRelay(relayUrl, relaySecret, relayOwnerEmail) { res ->
+                                        relayStatusMsg = res.fold(
+                                            onSuccess = { it },
+                                            onFailure = { it.localizedMessage ?: "Relay test failed" }
+                                        )
+                                    }
+                                },
+                                enabled = !driveState.connecting,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("storage_save_test_relay_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
+                            ) {
+                                Icon(GvplIcons.ShieldLock, contentDescription = "Save and Test 5TB Drive Relay", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (driveState.connecting) "Testing..." else "Save & Test 5 TB Relay")
+                            }
+                            if (relayActive) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.clearDriveRelayConfig()
+                                        relayUrl = ""
+                                        relayOwnerEmail = ""
+                                        relayStatusMsg = "Relay disabled."
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text("Clear", color = t.dangerInk)
+                                }
+                            }
+                        }
+
+                        if (showRelayGuide) {
+                            Surface(
+                                color = t.cardSurface,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "One-Time 2-Minute Setup (Admin Only):",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = t.textPrimary
+                                    )
+                                    Text(
+                                        text = "1. Open https://script.google.com signed in as your 5 TB Google account (e.g. boomku3@gmail.com) and create a New Project.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = t.textSecondary
+                                    )
+                                    Text(
+                                        text = "2. Tap Copy Apps Script above, paste into Code.gs (replacing existing code), and Save.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = t.textSecondary
+                                    )
+                                    Text(
+                                        text = "3. Click Deploy -> New deployment -> Web app. Choose Execute as: Me and Who has access: Anyone, then authorize Drive access.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = t.textSecondary
+                                    )
+                                    Text(
+                                        text = "4. Copy the /exec Web App URL, paste above, and tap Save & Test 5 TB Relay.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = t.textSecondary
+                                    )
                                 }
                             }
                         }

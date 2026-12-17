@@ -4,29 +4,41 @@ import {
   Bot,
   CheckCircle2,
   Cloud,
+  Copy,
   Database,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   FolderOpen,
-  HardDrive,
+  KeyRound,
   RefreshCw,
   ShieldCheck,
   Trash2,
   Unplug,
   Upload,
   X,
+  HardDrive,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { StatusBadge } from '../components/UiPrimitives';
 import { ERP_CONSTANTS } from '../types/erp';
 import type { FirebaseWebConfig } from '../lib/firebase';
 import {
+  buildGvplAppsScriptTemplate,
+  deleteCompanyDriveRelayFile,
   deleteGvplDriveFile,
   fetchDriveQuotaAndUser,
   formatStorageBytes,
+  generateDriveRelaySecret,
+  hasActiveDriveRelay,
+  isValidDriveRelayUrl,
+  listCompanyDriveRelayFiles,
   listGvplDriveFiles,
+  pingCompanyDriveRelay,
   uploadFileToGoogleDrive,
+  uploadFileViaCompanyDriveRelay,
   type DriveFileItem,
   type DriveQuotaInfo,
 } from '../lib/googleDrive';
@@ -54,6 +66,8 @@ import {
 export const StorageHubSection: React.FC = () => {
   const {
     activeDb,
+    companyInfo,
+    saveDriveRelayConfig,
     driveSession,
     driveLink,
     connectGoogleDrive,
@@ -78,6 +92,28 @@ export const StorageHubSection: React.FC = () => {
   const [driveUploading, setDriveUploading] = useState(false);
   const [driveCategory, setDriveCategory] = useState('PDF_VAULT');
   const driveUploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  const relayActive = hasActiveDriveRelay(companyInfo);
+  const [relayOwnerEmailInput, setRelayOwnerEmailInput] = useState(companyInfo?.driveRelayOwnerEmail || '');
+  const [relayUrlInput, setRelayUrlInput] = useState(companyInfo?.driveRelayUrl || '');
+  const [relaySecretInput, setRelaySecretInput] = useState(
+    () => companyInfo?.driveRelaySecret || generateDriveRelaySecret()
+  );
+  const [showRelaySecret, setShowRelaySecret] = useState(false);
+  const [showRelayGuide, setShowRelayGuide] = useState(false);
+  const [relayTesting, setRelayTesting] = useState(false);
+  const [relayStatusMsg, setRelayStatusMsg] = useState('');
+  const [relayOwnerResolved, setRelayOwnerResolved] = useState('');
+
+  useEffect(() => {
+    if (companyInfo) {
+      setRelayOwnerEmailInput(companyInfo.driveRelayOwnerEmail || '');
+      setRelayUrlInput(companyInfo.driveRelayUrl || '');
+      if (companyInfo.driveRelaySecret) {
+        setRelaySecretInput(companyInfo.driveRelaySecret);
+      }
+    }
+  }, [companyInfo?.driveRelayUrl, companyInfo?.driveRelaySecret, companyInfo?.driveRelayOwnerEmail]);
 
   const [backupCfg, setBackupCfg] = useState<FirebaseWebConfig>(() => getSavedBackupFirebaseConfig());
   const [testStatus, setTestStatus] = useState<string>('');
@@ -119,6 +155,22 @@ export const StorageHubSection: React.FC = () => {
     }
   }, [activeDb]);
 
+  const loadRelayVault = async () => {
+    if (!relayActive || !companyInfo?.driveRelayUrl || !companyInfo?.driveRelaySecret) return;
+    setDriveLoading(true);
+    try {
+      const listInfo = await listCompanyDriveRelayFiles(companyInfo.driveRelayUrl, companyInfo.driveRelaySecret);
+      setDriveFolderUrl(listInfo.folderUrl || '');
+      setDriveFiles(listInfo.files);
+      if (listInfo.ownerEmail) setRelayOwnerResolved(listInfo.ownerEmail);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reach Company 5 TB Drive Relay.';
+      setRelayStatusMsg(msg);
+    } finally {
+      setDriveLoading(false);
+    }
+  };
+
   const loadDriveVault = async (token: string) => {
     setDriveLoading(true);
     try {
@@ -140,14 +192,16 @@ export const StorageHubSection: React.FC = () => {
   };
 
   useEffect(() => {
-    if (driveSession?.accessToken) {
+    if (relayActive) {
+      void loadRelayVault();
+    } else if (driveSession?.accessToken) {
       void loadDriveVault(driveSession.accessToken);
     } else {
       setDriveQuota(null);
       setDriveFiles([]);
       setDriveFolderUrl(driveLink?.folderUrl || '');
     }
-  }, [driveSession?.accessToken, driveLink?.folderUrl]);
+  }, [relayActive, companyInfo?.driveRelayUrl, companyInfo?.driveRelaySecret, driveSession?.accessToken, driveLink?.folderUrl]);
 
   const handleConnectDrive = async (forceConsent = false) => {
     setDriveLoading(true);
@@ -167,13 +221,26 @@ export const StorageHubSection: React.FC = () => {
     if (!file) return;
     setDriveUploading(true);
     try {
-      const session = driveSession?.accessToken ? driveSession : await connectGoogleDrive();
-      const uploaded = await uploadFileToGoogleDrive(session.accessToken, file, {
-        categoryPrefix: driveCategory,
-      });
-      setDriveFiles((prev) => [uploaded, ...prev.filter((f) => f.id !== uploaded.id)]);
-      notify(`Uploaded ${uploaded.name} (${formatStorageBytes(uploaded.sizeBytes)}) to Google Drive.`, 'success');
-      await loadDriveVault(session.accessToken);
+      if (relayActive && companyInfo?.driveRelayUrl && companyInfo?.driveRelaySecret) {
+        const uploaded = await uploadFileViaCompanyDriveRelay(
+          companyInfo.driveRelayUrl,
+          companyInfo.driveRelaySecret,
+          file,
+          { categoryPrefix: driveCategory }
+        );
+        setDriveFiles((prev) => [uploaded, ...prev.filter((f) => f.id !== uploaded.id)]);
+        if (uploaded.folderUrl) setDriveFolderUrl(uploaded.folderUrl);
+        notify(`Uploaded ${uploaded.name} (${formatStorageBytes(uploaded.sizeBytes)}) to Company 5 TB Drive.`, 'success');
+        await loadRelayVault();
+      } else {
+        const session = driveSession?.accessToken ? driveSession : await connectGoogleDrive();
+        const uploaded = await uploadFileToGoogleDrive(session.accessToken, file, {
+          categoryPrefix: driveCategory,
+        });
+        setDriveFiles((prev) => [uploaded, ...prev.filter((f) => f.id !== uploaded.id)]);
+        notify(`Uploaded ${uploaded.name} (${formatStorageBytes(uploaded.sizeBytes)}) to Google Drive.`, 'success');
+        await loadDriveVault(session.accessToken);
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Google Drive upload failed.', 'error');
     } finally {
@@ -182,14 +249,94 @@ export const StorageHubSection: React.FC = () => {
   };
 
   const handleDeleteDriveFile = async (file: DriveFileItem) => {
-    if (!driveSession?.accessToken) return;
     if (!window.confirm(`Delete "${file.name}" from Google Drive GVPL_ERP_PDFs?`)) return;
     try {
+      if (relayActive && isAdmin && companyInfo?.driveRelayUrl && companyInfo?.driveRelaySecret) {
+        await deleteCompanyDriveRelayFile(companyInfo.driveRelayUrl, companyInfo.driveRelaySecret, file.id);
+        setDriveFiles((prev) => prev.filter((f) => f.id !== file.id));
+        notify(`Removed ${file.name} from Company 5 TB Drive.`, 'info');
+        return;
+      }
+      if (!driveSession?.accessToken) return;
       await deleteGvplDriveFile(driveSession.accessToken, file.id);
       setDriveFiles((prev) => prev.filter((f) => f.id !== file.id));
       notify(`Deleted ${file.name} from Google Drive.`, 'info');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Delete failed.', 'error');
+    }
+  };
+
+  const handleCopyAppsScript = async () => {
+    const cleanSecret = relaySecretInput.trim() || generateDriveRelaySecret();
+    if (!relaySecretInput.trim()) setRelaySecretInput(cleanSecret);
+    const scriptText = buildGvplAppsScriptTemplate(cleanSecret);
+    try {
+      await navigator.clipboard.writeText(scriptText);
+      notify('Google Apps Script copied to clipboard with your Secret Key embedded.', 'success');
+    } catch {
+      setShowRelayGuide(true);
+      notify('Expand the script preview below to copy manually.', 'info');
+    }
+  };
+
+  const handleSaveAndTestRelay = async () => {
+    if (!isAdmin) {
+      notify('Only Workspace Admin can update Company 5 TB Drive Relay.', 'error');
+      return;
+    }
+    const cleanUrl = relayUrlInput.trim();
+    const cleanSecret = relaySecretInput.trim();
+    if (!isValidDriveRelayUrl(cleanUrl)) {
+      const msg = 'Relay URL must start with https://script.google.com/ or https://script.googleusercontent.com/.';
+      setRelayStatusMsg(msg);
+      notify(msg, 'error');
+      return;
+    }
+    if (!cleanSecret) {
+      const msg = 'Enter or generate a Secret Key before saving.';
+      setRelayStatusMsg(msg);
+      notify(msg, 'error');
+      return;
+    }
+    setRelayTesting(true);
+    setRelayStatusMsg('Testing connection to Company 5 TB Drive Relay...');
+    try {
+      const ping = await pingCompanyDriveRelay(cleanUrl, cleanSecret);
+      const resolvedOwner = relayOwnerEmailInput.trim() || ping.ownerEmail || '';
+      await saveDriveRelayConfig({
+        driveRelayUrl: cleanUrl,
+        driveRelaySecret: cleanSecret,
+        driveRelayOwnerEmail: resolvedOwner,
+      });
+      setRelayOwnerEmailInput(resolvedOwner);
+      setRelayOwnerResolved(ping.ownerEmail || resolvedOwner);
+      setDriveFolderUrl(ping.folderUrl || '');
+      const okMsg = `Verified and saved Company 5 TB Drive Relay (${ping.ownerEmail || resolvedOwner || 'GVPL_ERP_PDFs'}). All staff uploads now route here automatically.`;
+      setRelayStatusMsg(okMsg);
+      notify(okMsg, 'success');
+      await loadRelayVault();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Drive Relay verification failed.';
+      setRelayStatusMsg(msg);
+      notify(msg, 'error');
+    } finally {
+      setRelayTesting(false);
+    }
+  };
+
+  const handleClearRelay = async () => {
+    if (!isAdmin) return;
+    if (!window.confirm('Disable Company 5 TB Drive Relay for staff?')) return;
+    setRelayTesting(true);
+    try {
+      await saveDriveRelayConfig({ driveRelayUrl: '', driveRelaySecret: '', driveRelayOwnerEmail: '' });
+      setRelayUrlInput('');
+      setRelayOwnerEmailInput('');
+      setRelayOwnerResolved('');
+      setRelayStatusMsg('Company 5 TB Drive Relay cleared.');
+      notify('Company 5 TB Drive Relay cleared.', 'info');
+    } finally {
+      setRelayTesting(false);
     }
   };
 
@@ -440,21 +587,45 @@ export const StorageHubSection: React.FC = () => {
               Google Drive (5 TB) PDF &amp; Engineering Vault
             </h3>
             <p className="text-xs text-[var(--gvpl-text-sec)] mt-0.5">
-              All heavy PDFs (GA Drawings, Vendor MTCs, Purchase Bills, Tax Invoices, NABL Certs, TPI Reports) save directly to your{' '}
-              <span className="font-mono font-semibold">GVPL_ERP_PDFs</span> folder on Google Drive. Firestore stores only lightweight links so 1 GB stays free.
+              All heavy PDFs and photos (GA Drawings, Vendor MTCs, Purchase Bills, Tax Invoices, NABL Certs, TPI Reports) save directly inside{' '}
+              <span className="font-mono font-semibold">GVPL_ERP_PDFs</span> on Google Drive. Firestore stores only lightweight links.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge
               label={
-                driveSession
-                  ? 'DRIVE CONNECTED'
-                  : driveLink?.linked
-                    ? 'LINK REMEMBERED'
-                    : 'NOT CONNECTED'
+                relayActive
+                  ? 'COMPANY 5TB RELAY ACTIVE'
+                  : driveSession
+                    ? 'DRIVE CONNECTED'
+                    : driveLink?.linked
+                      ? 'LINK REMEMBERED'
+                      : 'NOT CONNECTED'
               }
             />
-            {driveSession ? (
+            {relayActive ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void loadRelayVault()}
+                  disabled={driveLoading}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text)] hover:border-emerald-500"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${driveLoading ? 'animate-spin' : ''}`} />
+                  Refresh 5TB Vault
+                </button>
+                {driveFolderUrl && (
+                  <button
+                    type="button"
+                    onClick={() => openValidatedHttpsUrl(driveFolderUrl)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-emerald-500/50 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Open GVPL Folder
+                  </button>
+                )}
+              </>
+            ) : driveSession ? (
               <>
                 <button
                   type="button"
@@ -496,20 +667,22 @@ export const StorageHubSection: React.FC = () => {
                     Open Linked Folder
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => void handleConnectDrive(false)}
-                  disabled={driveLoading}
-                  data-testid="storage_connect_drive_btn"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-60"
-                >
-                  <Cloud className="w-3.5 h-3.5" />
-                  {driveLoading
-                    ? 'Connecting...'
-                    : driveLink?.linked
-                      ? `Reconnect Drive${driveLink.email ? ` (${driveLink.email})` : ''}`
-                      : 'Connect Google Drive (5 TB)'}
-                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectDrive(false)}
+                    disabled={driveLoading}
+                    data-testid="storage_connect_drive_btn"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    {driveLoading
+                      ? 'Connecting...'
+                      : driveLink?.linked
+                        ? `Reconnect Personal Drive${driveLink.email ? ` (${driveLink.email})` : ''}`
+                        : 'Connect Personal Drive (Admin)'}
+                  </button>
+                )}
                 {driveLink?.linked && (
                   <button
                     type="button"
@@ -525,7 +698,35 @@ export const StorageHubSection: React.FC = () => {
           </div>
         </div>
 
-        {driveQuota && (
+        {relayActive && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="p-3 rounded-md bg-emerald-500/10 border border-emerald-500/30">
+              <div className="text-[10px] uppercase tracking-wider text-emerald-700 dark:text-emerald-300">Central Drive Owner</div>
+              <div className="font-semibold text-[var(--gvpl-text)] mt-1 truncate">
+                {companyInfo?.driveRelayOwnerEmail || relayOwnerResolved || 'Company 5 TB Drive'}
+              </div>
+              <div className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5 font-semibold">
+                Zero OAuth login required for staff
+              </div>
+            </div>
+            <div className="p-3 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--gvpl-text-meta)]">Folder Organization</div>
+              <div className="font-mono font-bold text-[var(--gvpl-text)] mt-1">GVPL_ERP_PDFs</div>
+              <div className="text-[11px] text-[var(--gvpl-text-sec)] mt-0.5">
+                Auto-sorted subfolders + Link-viewable sharing
+              </div>
+            </div>
+            <div className="p-3 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--gvpl-text-meta)]">Company Vault Files</div>
+              <div className="font-mono font-bold text-[var(--gvpl-text)] mt-1">{driveFiles.length} files</div>
+              <div className="text-[11px] text-[var(--gvpl-text-sec)] mt-0.5">
+                0 MB used in 1 GB Firestore for PDFs &amp; photos
+              </div>
+            </div>
+          </div>
+        )}
+
+        {!relayActive && driveQuota && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             <div className="p-3 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
               <div className="text-[10px] uppercase tracking-wider text-[var(--gvpl-text-meta)]">Drive Account</div>
@@ -553,40 +754,55 @@ export const StorageHubSection: React.FC = () => {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2 p-3 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] text-xs">
-          <select
-            value={driveCategory}
-            onChange={(e) => setDriveCategory(e.target.value)}
-            className="px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] font-semibold"
-          >
-            <option value="PDF_VAULT">General ERP PDF</option>
-            <option value="GA_DRAWING">GA Drawing / WPS</option>
-            <option value="VENDOR_MTC">Vendor MTC / Lab Report</option>
-            <option value="PURCHASE_BILL">Purchase Bill / PO PDF</option>
-            <option value="SALES_INVOICE">Sales Invoice / Challan</option>
-            <option value="CALIBRATION_TPI">NABL Cal / TPI Certificate</option>
-          </select>
-          <button
-            type="button"
-            disabled={driveUploading}
-            onClick={() => driveUploadInputRef.current?.click()}
-            data-testid="storage_drive_upload_pdf_btn"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white font-semibold hover:opacity-95 disabled:opacity-50"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            {driveUploading ? 'Uploading to 5 TB Drive...' : 'Upload PDF / Image to Google Drive'}
-          </button>
-          <input
-            ref={driveUploadInputRef}
-            type="file"
-            accept="application/pdf,image/*,.pdf"
-            className="hidden"
-            onChange={(e) => void handleDriveVaultUpload(e)}
-          />
-          <span className="text-[11px] text-[var(--gvpl-text-sec)]">
-            Supports large PDFs (10 MB - 500 MB+) directly to your 5 TB Drive.
-          </span>
-        </div>
+        {(relayActive || isAdmin || Boolean(driveSession)) && (
+          <div className="flex flex-wrap items-center gap-2 p-3 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] text-xs">
+            <select
+              value={driveCategory}
+              onChange={(e) => setDriveCategory(e.target.value)}
+              className="px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] font-semibold"
+            >
+              <option value="PDF_VAULT">General ERP PDF</option>
+              <option value="GA_DRAWING">GA Drawing / WPS (Item_Master)</option>
+              <option value="VENDOR_MTC">Vendor MTC / Lab Report (Quality_MTC)</option>
+              <option value="PURCHASE_BILL">Purchase Bill / PO PDF (Purchase)</option>
+              <option value="SALES_INVOICE">Sales Invoice / Challan (Sales)</option>
+              <option value="PRODUCTION_PRC">PRC / Outsource (Production)</option>
+              <option value="CALIBRATION_TPI">NABL Cal / TPI Certificate (Quality_MTC)</option>
+            </select>
+            <button
+              type="button"
+              disabled={driveUploading}
+              onClick={() => driveUploadInputRef.current?.click()}
+              data-testid="storage_drive_upload_pdf_btn"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white font-semibold hover:opacity-95 disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {driveUploading
+                ? 'Uploading to 5 TB Drive...'
+                : relayActive
+                  ? 'Upload PDF / Photo to Company 5 TB Drive'
+                  : 'Upload PDF / Image to Google Drive'}
+            </button>
+            <input
+              ref={driveUploadInputRef}
+              type="file"
+              accept="application/pdf,image/*,.pdf"
+              className="hidden"
+              onChange={(e) => void handleDriveVaultUpload(e)}
+            />
+            <span className="text-[11px] text-[var(--gvpl-text-sec)]">
+              {relayActive
+                ? 'Uploads directly to Company 5 TB Drive (max 20 MB per file via Relay).'
+                : 'Supports large PDFs directly to Google Drive.'}
+            </span>
+          </div>
+        )}
+
+        {!relayActive && !isAdmin && (
+          <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
+            Company 5 TB Drive Relay is not configured yet. Ask your Workspace Administrator to set up the Central 5 TB Drive Relay here so all staff can upload without Google OAuth errors.
+          </div>
+        )}
 
         {driveFiles.length > 0 && (
           <div className="rounded-md border border-[var(--gvpl-border)] divide-y divide-[var(--gvpl-border)] max-h-60 overflow-y-auto">
@@ -609,17 +825,164 @@ export const StorageHubSection: React.FC = () => {
                   >
                     <ExternalLink className="w-3 h-3" /> Open
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteDriveFile(file)}
-                    className="p-1.5 rounded text-rose-600 hover:bg-rose-500/10"
-                    title="Delete from Google Drive"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {(!relayActive || isAdmin) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteDriveFile(file)}
+                      className="p-1.5 rounded text-rose-600 hover:bg-rose-500/10"
+                      title="Delete from Google Drive"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* Admin-ONLY Central Company 5TB Drive Relay Configuration */}
+        {isAdmin && (
+          <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-[var(--gvpl-text)] flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                  Admin Setup: Company 5 TB Shared Drive Relay (For All Staff)
+                </h4>
+                <p className="text-[11px] text-[var(--gvpl-text-sec)] mt-0.5">
+                  Deploy this Google Apps Script once from your 5 TB Drive account so every employee uploads into your <span className="font-mono">GVPL_ERP_PDFs</span> folder with zero Error 403 or OAuth prompts.
+                </p>
+              </div>
+              <StatusBadge label={relayActive ? 'CONFIGURED' : 'SETUP NEEDED'} />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <label className="space-y-1">
+                <span className="font-medium text-[var(--gvpl-text-sec)]">5 TB Drive Owner Email (Display Label)</span>
+                <input
+                  type="email"
+                  value={relayOwnerEmailInput}
+                  onChange={(e) => setRelayOwnerEmailInput(e.target.value)}
+                  placeholder="boomku3@gmail.com"
+                  data-testid="storage_relay_owner_input"
+                  className="w-full px-2.5 py-2 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] text-xs"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="font-medium text-[var(--gvpl-text-sec)]">Relay Secret Key (Admin Only)</span>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type={showRelaySecret ? 'text' : 'password'}
+                    value={relaySecretInput}
+                    onChange={(e) => setRelaySecretInput(e.target.value)}
+                    placeholder="gvpl_relay_..."
+                    data-testid="storage_relay_secret_input"
+                    className="flex-1 px-2.5 py-2 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowRelaySecret((v) => !v)}
+                    aria-label={showRelaySecret ? 'Hide relay secret' : 'Show relay secret'}
+                    className="p-2 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)]"
+                  >
+                    {showRelaySecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = generateDriveRelaySecret();
+                      setRelaySecretInput(next);
+                      notify('Generated a new Relay Secret Key. Copy the updated Apps Script and deploy.', 'info');
+                    }}
+                    className="px-2.5 py-2 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+                  >
+                    Generate
+                  </button>
+                </div>
+              </label>
+
+              <label className="space-y-1 md:col-span-2">
+                <span className="font-medium text-[var(--gvpl-text-sec)]">Google Apps Script Web App URL (/exec)</span>
+                <input
+                  type="url"
+                  value={relayUrlInput}
+                  onChange={(e) => setRelayUrlInput(e.target.value)}
+                  placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+                  data-testid="storage_relay_url_input"
+                  className="w-full px-2.5 py-2 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] font-mono text-xs"
+                />
+              </label>
+            </div>
+
+            {relayStatusMsg && (
+              <div className="p-2.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs text-[var(--gvpl-text)]">
+                {relayStatusMsg}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyAppsScript()}
+                data-testid="storage_copy_apps_script_btn"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-emerald-500/50 bg-[var(--gvpl-card)] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copy Google Apps Script
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRelayGuide((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] font-semibold text-[var(--gvpl-text)]"
+              >
+                {showRelayGuide ? 'Hide Setup Guide & Script' : 'View 4-Step Setup Guide & Script'}
+              </button>
+              <button
+                type="button"
+                disabled={relayTesting}
+                onClick={() => void handleSaveAndTestRelay()}
+                data-testid="storage_save_test_relay_btn"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-60"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                {relayTesting ? 'Testing & Saving...' : 'Save & Test 5 TB Relay'}
+              </button>
+              {relayActive && (
+                <button
+                  type="button"
+                  disabled={relayTesting}
+                  onClick={() => void handleClearRelay()}
+                  className="px-3 py-1.5 rounded-md border border-rose-500/40 text-rose-600 font-semibold hover:bg-rose-500/10"
+                >
+                  Clear Relay
+                </button>
+              )}
+            </div>
+
+            {showRelayGuide && (
+              <div className="p-3 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] space-y-2.5">
+                <div className="font-bold text-[var(--gvpl-text)]">One-Time 2-Minute Setup (Admin Account Only):</div>
+                <ol className="list-decimal list-inside space-y-1 text-[11px] text-[var(--gvpl-text-sec)]">
+                  <li>
+                    Sign in to <span className="font-mono font-semibold text-[var(--gvpl-text)]">https://script.google.com</span> using your 5 TB Google account (e.g. boomku3@gmail.com) and click <span className="font-semibold">New Project</span>.
+                  </li>
+                  <li>
+                    Delete the starter code, click <span className="font-semibold">Copy Google Apps Script</span> above, paste it into <span className="font-mono">Code.gs</span>, and Save.
+                  </li>
+                  <li>
+                    Click <span className="font-semibold">Deploy &rarr; New deployment &rarr; Web app</span>. Set <span className="font-semibold">Execute as: Me</span> and <span className="font-semibold">Who has access: Anyone</span>, then Authorize Drive access once.
+                  </li>
+                  <li>
+                    Copy the generated Web App <span className="font-mono">/exec</span> URL, paste it in the field above, and click <span className="font-semibold">Save &amp; Test 5 TB Relay</span>.
+                  </li>
+                </ol>
+                <pre className="p-2.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono text-[10px] text-[var(--gvpl-text)] max-h-48 overflow-auto whitespace-pre-wrap">
+                  {buildGvplAppsScriptTemplate(relaySecretInput)}
+                </pre>
+              </div>
+            )}
           </div>
         )}
       </div>

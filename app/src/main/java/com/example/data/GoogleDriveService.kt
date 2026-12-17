@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -12,8 +13,10 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -47,6 +50,8 @@ data class DriveVaultState(
     val connecting: Boolean = false,
     val uploading: Boolean = false,
     val loadingFiles: Boolean = false,
+    val relayMode: Boolean = false,
+    val relayOwnerEmail: String = "",
     val linkedEmail: String = "",
     val folderUrl: String = "",
     val needsReconnectPrompt: Boolean = false,
@@ -55,10 +60,25 @@ data class DriveVaultState(
     val lastStatus: String = ""
 )
 
+data class RelayPingResult(
+    val ownerEmail: String,
+    val folderId: String,
+    val folderUrl: String,
+    val rootName: String
+)
+
+data class RelayListResult(
+    val ownerEmail: String,
+    val folderUrl: String,
+    val files: List<DriveFileItem>
+)
+
 object GoogleDriveService {
     const val GVPL_FOLDER_NAME = "GVPL_ERP_PDFs"
+    const val MAX_RELAY_FILE_BYTES = 20L * 1024L * 1024L
     private const val DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
     private const val DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
+    private val RELAY_URL_REGEX = Regex("^https://script\\.(google|googleusercontent)\\.com/.+", RegexOption.IGNORE_CASE)
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -445,11 +465,392 @@ object GoogleDriveService {
                     clearSession()
                     error("Google Drive session expired. Please reconnect Google Drive.")
                 }
-                if (!resp.isSuccessful && resp.code != 204) {
+                    if (!resp.isSuccessful && resp.code != 204) {
                     val body = resp.body?.string().orEmpty()
                     error("Failed deleting Drive file (${resp.code}): ${body.take(200)}")
                 }
             }
+        }
+    }
+
+    // --- CENTRAL COMPANY 5 TB GOOGLE DRIVE RELAY (GOOGLE APPS SCRIPT) ---
+
+    fun isValidRelayUrl(url: String?): Boolean {
+        val trimmed = url?.trim().orEmpty()
+        return trimmed.isNotEmpty() && RELAY_URL_REGEX.matches(trimmed)
+    }
+
+    fun hasActiveRelay(companyInfo: CompanyInfo?): Boolean {
+        return companyInfo != null &&
+            isValidRelayUrl(companyInfo.driveRelayUrl) &&
+            companyInfo.driveRelaySecret.isNotBlank()
+    }
+
+    fun generateRelaySecret(): String {
+        val bytes = ByteArray(18)
+        SecureRandom().nextBytes(bytes)
+        val hex = bytes.joinToString("") { "%02x".format(Locale.US, it) }
+        return "gvpl_relay_$hex"
+    }
+
+    fun buildAppsScriptTemplate(secret: String): String {
+        val safeSecret = secret.ifBlank { "CHANGE_ME_GVPL_SECRET" }
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+        return """
+            /**
+             * GVPL Nexus ERP - Central 5 TB Google Drive Relay
+             * Deploy as: Web App | Execute as: Me (Owner) | Who has access: Anyone
+             */
+            const ROOT_FOLDER_NAME = '$GVPL_FOLDER_NAME';
+            const RELAY_SECRET = '$safeSecret';
+
+            function jsonOut_(obj) {
+              return ContentService
+                .createTextOutput(JSON.stringify(obj))
+                .setMimeType(ContentService.MimeType.JSON);
+            }
+
+            function getOrCreateFolder_(name, parentFolder) {
+              const cleanName = String(name || 'General').trim() || 'General';
+              const queryParent = parentFolder || DriveApp;
+              const it = queryParent.getFoldersByName(cleanName);
+              if (it.hasNext()) {
+                return it.next();
+              }
+              return parentFolder
+                ? parentFolder.createFolder(cleanName)
+                : DriveApp.createFolder(cleanName);
+            }
+
+            function resolveSubfolderName_(categoryPrefix) {
+              const p = String(categoryPrefix || '').toUpperCase();
+              if (/(IBR|MTC|QC|NABL|TPI|CALIBRATION|PDI|FIR)/.test(p)) return 'Quality_MTC';
+              if (/(ITEM|BOM|GA_DRAWING|DRAWING|CAD|NPD)/.test(p)) return 'Item_Master';
+              if (/(PURCHASE|PO|BILL)/.test(p)) return 'Purchase';
+              if (/(SALES|INVOICE|CHALLAN|DISPATCH|ENQUIRY|QUOTATION)/.test(p)) return 'Sales';
+              if (/(PRODUCTION|PRC|OUTSOURCE)/.test(p)) return 'Production';
+              if (/(CAPA|COMPLAINT|8D)/.test(p)) return 'CAPA';
+              if (/(STORE|GRN|ISSUE)/.test(p)) return 'Store';
+              return 'General';
+            }
+
+            function isDescendantOfRoot_(file, rootId) {
+              const visited = {};
+              const queue = [];
+              const parents = file.getParents();
+              while (parents.hasNext()) {
+                queue.push(parents.next());
+              }
+              while (queue.length > 0) {
+                const folder = queue.shift();
+                const fid = folder.getId();
+                if (fid === rootId) return true;
+                if (visited[fid]) continue;
+                visited[fid] = true;
+                const up = folder.getParents();
+                while (up.hasNext()) {
+                  queue.push(up.next());
+                }
+              }
+              return false;
+            }
+
+            function collectFilesRecursive_(folder, folderLabel, out, maxItems) {
+              const files = folder.getFiles();
+              while (files.hasNext() && out.length < maxItems) {
+                const f = files.next();
+                if (f.isTrashed()) continue;
+                out.push({
+                  id: f.getId(),
+                  name: folderLabel ? '[' + folderLabel + '] ' + f.getName() : f.getName(),
+                  mimeType: f.getMimeType() || 'application/pdf',
+                  sizeBytes: f.getSize() || 0,
+                  webViewLink: f.getUrl(),
+                  modifiedTime: f.getLastUpdated() ? f.getLastUpdated().toISOString() : '',
+                });
+              }
+              const subs = folder.getFolders();
+              while (subs.hasNext() && out.length < maxItems) {
+                const sub = subs.next();
+                if (!sub.isTrashed()) {
+                  collectFilesRecursive_(sub, sub.getName(), out, maxItems);
+                }
+              }
+            }
+
+            function doGet() {
+              const root = getOrCreateFolder_(ROOT_FOLDER_NAME, null);
+              return jsonOut_({
+                ok: true,
+                service: 'GVPL_5TB_DRIVE_RELAY',
+                rootName: ROOT_FOLDER_NAME,
+                folderId: root.getId(),
+                folderUrl: root.getUrl(),
+                ownerEmail: Session.getEffectiveUser().getEmail() || '',
+              });
+            }
+
+            function doPost(e) {
+              try {
+                const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+                const req = JSON.parse(raw);
+                if (!RELAY_SECRET || String(req.secret || '') !== RELAY_SECRET) {
+                  return jsonOut_({ ok: false, error: 'Invalid Drive Relay secret key.' });
+                }
+
+                const root = getOrCreateFolder_(ROOT_FOLDER_NAME, null);
+                const ownerEmail = Session.getEffectiveUser().getEmail() || '';
+                const action = String(req.action || 'ping');
+
+                if (action === 'ping') {
+                  return jsonOut_({
+                    ok: true,
+                    rootName: ROOT_FOLDER_NAME,
+                    folderId: root.getId(),
+                    folderUrl: root.getUrl(),
+                    ownerEmail: ownerEmail,
+                  });
+                }
+
+                if (action === 'upload') {
+                  const subName = resolveSubfolderName_(req.categoryPrefix);
+                  const targetFolder = getOrCreateFolder_(subName, root);
+                  const fileName = String(req.fileName || 'ERP_Document.pdf').slice(0, 180);
+                  const mimeType = String(req.mimeType || 'application/pdf');
+                  const bytes = Utilities.base64Decode(String(req.base64Data || ''));
+                  const blob = Utilities.newBlob(bytes, mimeType, fileName);
+                  const created = targetFolder.createFile(blob);
+                  try {
+                    created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+                  } catch (shareErr) {
+                    // Workspace policy fallback
+                  }
+                  return jsonOut_({
+                    ok: true,
+                    ownerEmail: ownerEmail,
+                    folderUrl: root.getUrl(),
+                    subfolder: subName,
+                    file: {
+                      id: created.getId(),
+                      name: created.getName(),
+                      mimeType: created.getMimeType() || mimeType,
+                      sizeBytes: created.getSize() || bytes.length,
+                      webViewLink: created.getUrl(),
+                      modifiedTime: created.getLastUpdated() ? created.getLastUpdated().toISOString() : new Date().toISOString(),
+                    },
+                  });
+                }
+
+                if (action === 'list') {
+                  const items = [];
+                  collectFilesRecursive_(root, '', items, 120);
+                  items.sort(function(a, b) {
+                    return String(b.modifiedTime || '').localeCompare(String(a.modifiedTime || ''));
+                  });
+                  return jsonOut_({
+                    ok: true,
+                    ownerEmail: ownerEmail,
+                    folderUrl: root.getUrl(),
+                    files: items,
+                  });
+                }
+
+                if (action === 'delete') {
+                  const fileId = String(req.fileId || '').trim();
+                  if (!fileId) {
+                    return jsonOut_({ ok: false, error: 'Missing fileId.' });
+                  }
+                  const target = DriveApp.getFileById(fileId);
+                  if (!isDescendantOfRoot_(target, root.getId())) {
+                    return jsonOut_({ ok: false, error: 'File does not belong to ' + ROOT_FOLDER_NAME + '.' });
+                  }
+                  target.setTrashed(true);
+                  return jsonOut_({ ok: true });
+                }
+
+                return jsonOut_({ ok: false, error: 'Unsupported relay action: ' + action });
+              } catch (err) {
+                return jsonOut_({ ok: false, error: err && err.message ? err.message : String(err) });
+              }
+            }
+        """.trimIndent()
+    }
+
+    private fun postRelayJson(relayUrl: String, payload: JSONObject): JSONObject {
+        val cleanUrl = relayUrl.trim()
+        require(isValidRelayUrl(cleanUrl)) {
+            "Company 5 TB Drive Relay URL must start with https://script.google.com/ or https://script.googleusercontent.com/."
+        }
+        val body = okhttp3.RequestBody.create(
+            "text/plain; charset=utf-8".toMediaTypeOrNull(),
+            payload.toString()
+        )
+        val req = Request.Builder()
+            .url(cleanUrl)
+            .post(body)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val rawText = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                error("Company Drive Relay HTTP ${resp.code}: ${rawText.take(200)}")
+            }
+            val parsed = runCatching { JSONObject(rawText) }.getOrNull()
+                ?: error("Invalid response from Company Drive Relay. Ensure Apps Script deployment has access set to 'Anyone'.")
+            if (!parsed.optBoolean("ok", false)) {
+                error(parsed.optString("error").ifBlank { "Company 5 TB Drive Relay rejected the request." })
+            }
+            return parsed
+        }
+    }
+
+    suspend fun pingRelay(relayUrl: String, secret: String): Result<RelayPingResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanSecret = secret.trim()
+            require(cleanSecret.isNotEmpty()) { "Drive Relay secret key is required." }
+            val payload = JSONObject().apply {
+                put("action", "ping")
+                put("secret", cleanSecret)
+            }
+            val json = postRelayJson(relayUrl, payload)
+            RelayPingResult(
+                ownerEmail = json.optString("ownerEmail"),
+                folderId = json.optString("folderId"),
+                folderUrl = json.optString("folderUrl"),
+                rootName = json.optString("rootName", GVPL_FOLDER_NAME)
+            )
+        }
+    }
+
+    suspend fun uploadUriViaRelay(
+        context: Context,
+        relayUrl: String,
+        secret: String,
+        uri: Uri,
+        categoryPrefix: String = "",
+        refNo: String = ""
+    ): Result<Pair<DriveFileItem, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanSecret = secret.trim()
+            require(cleanSecret.isNotEmpty()) { "Drive Relay secret key is missing." }
+            var origName = "ERP_Document.pdf"
+            var queriedSize = 0L
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        origName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: origName
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0) {
+                        queriedSize = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+            if (queriedSize > MAX_RELAY_FILE_BYTES) {
+                error("File (${formatStorageBytes(queriedSize)}) exceeds the 20 MB Company Relay limit.")
+            }
+            val mimeType = context.contentResolver.getType(uri)
+                ?: if (origName.endsWith(".pdf", ignoreCase = true)) "application/pdf" else "application/octet-stream"
+
+            val prefix = listOf(categoryPrefix, refNo)
+                .map { it.trim().replace(Regex("[^a-zA-Z0-9._-]+"), "_") }
+                .filter { it.isNotBlank() }
+                .joinToString("_")
+            val finalName = if (prefix.isNotBlank() && !origName.startsWith(prefix)) {
+                "${prefix}_$origName"
+            } else {
+                origName
+            }
+
+            val baos = ByteArrayOutputStream()
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: error("Unable to open selected file from device.")
+            stream.use { input ->
+                val buffer = ByteArray(16 * 1024)
+                var totalRead = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    totalRead += read
+                    if (totalRead > MAX_RELAY_FILE_BYTES) {
+                        error("File exceeds the 20 MB Company Relay limit.")
+                    }
+                    baos.write(buffer, 0, read)
+                }
+            }
+            val base64Data = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+            val payload = JSONObject().apply {
+                put("action", "upload")
+                put("secret", cleanSecret)
+                put("fileName", finalName)
+                put("mimeType", mimeType)
+                put("base64Data", base64Data)
+                put("categoryPrefix", categoryPrefix)
+                put("refNo", refNo)
+            }
+            val json = postRelayJson(relayUrl, payload)
+            val f = json.getJSONObject("file")
+            val id = f.getString("id")
+            val item = DriveFileItem(
+                id = id,
+                name = f.optString("name").ifBlank { finalName },
+                mimeType = f.optString("mimeType").ifBlank { mimeType },
+                sizeBytes = f.optLong("sizeBytes", queriedSize),
+                webViewLink = f.optString("webViewLink").ifBlank { "https://drive.google.com/file/d/$id/view" },
+                modifiedTime = f.optString("modifiedTime")
+            )
+            item to json.optString("folderUrl")
+        }
+    }
+
+    suspend fun listViaRelay(relayUrl: String, secret: String): Result<RelayListResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanSecret = secret.trim()
+            require(cleanSecret.isNotEmpty()) { "Drive Relay secret key is missing." }
+            val payload = JSONObject().apply {
+                put("action", "list")
+                put("secret", cleanSecret)
+            }
+            val json = postRelayJson(relayUrl, payload)
+            val arr = json.optJSONArray("files")
+            val list = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val id = o.getString("id")
+                        add(
+                            DriveFileItem(
+                                id = id,
+                                name = o.optString("name"),
+                                mimeType = o.optString("mimeType").ifBlank { "application/pdf" },
+                                sizeBytes = o.optLong("sizeBytes", 0L),
+                                webViewLink = o.optString("webViewLink").ifBlank { "https://drive.google.com/file/d/$id/view" },
+                                modifiedTime = o.optString("modifiedTime")
+                            )
+                        )
+                    }
+                }
+            }
+            RelayListResult(
+                ownerEmail = json.optString("ownerEmail"),
+                folderUrl = json.optString("folderUrl"),
+                files = list
+            )
+        }
+    }
+
+    suspend fun deleteViaRelay(relayUrl: String, secret: String, fileId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanSecret = secret.trim()
+            require(cleanSecret.isNotEmpty()) { "Drive Relay secret key is missing." }
+            val payload = JSONObject().apply {
+                put("action", "delete")
+                put("secret", cleanSecret)
+                put("fileId", fileId)
+            }
+            postRelayJson(relayUrl, payload)
+            Unit
         }
     }
 }

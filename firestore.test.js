@@ -477,10 +477,29 @@ test("Configuration module: Admin saves extended CompanyInfo delivery fields; St
       gstin: "",
       panNo: "",
       financialYear: "26-27",
+      driveRelayUrl: "https://script.google.com/macros/s/AKfycbTestRelay123/exec",
+      driveRelaySecret: "gvpl-secret-token-01",
+      driveRelayOwnerEmail: "boomku3@gmail.com",
       memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
       createdBy: ADMIN_UID,
       createdAt: now,
       updatedAt: now,
+    })
+  );
+
+  // Admin cannot save an arbitrary untrusted HTTP/non-Apps-Script Drive Relay URL
+  await assertFails(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("company_info").doc("main").update({
+      driveRelayUrl: "https://evil.example.com/relay",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Staff cannot overwrite CompanyInfo or its Drive Relay secret
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("company_info").doc("main").update({
+      driveRelaySecret: "tampered",
+      updatedAt: new Date(Date.now() - 900),
     })
   );
 

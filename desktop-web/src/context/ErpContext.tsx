@@ -324,6 +324,7 @@ interface ErpContextValue {
 
   // Mutations
   saveCompanyInfo: (info: Omit<CompanyInfo, 'id' | 'memberUids' | 'createdBy'>) => Promise<void>;
+  saveDriveRelayConfig: (patch: { driveRelayUrl: string; driveRelaySecret: string; driveRelayOwnerEmail: string }) => Promise<void>;
   saveRecord: <T extends Record<string, unknown>>(
     collectionName: string,
     id: string | null,
@@ -385,6 +386,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'bankName', 'bankBranch', 'accountName', 'accountNo', 'ifscCode', 'swiftCode', 'financialYear',
     'authorizedSignatoryName', 'authorizedSignatoryTitle', 'signatureImageDataUrl', 'stampImageDataUrl',
     'useBuiltInDigitalSeal', 'exportLutNo', 'defaultPortOfLoading',
+    'driveRelayUrl', 'driveRelaySecret', 'driveRelayOwnerEmail',
   ]),
   [FIRESTORE_COLLECTIONS.CONFIG_MASTERS]: new Set([
     'masterType', 'code', 'name', 'subtitle', 'category', 'status', 'numericA', 'numericB', 'numericC',
@@ -1484,6 +1486,67 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify('Company Info saved to GVPL Cloud.', 'success');
     } catch (err) {
       const msg = formatCloudError(err, 'Failed to save Company Info.');
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+  };
+
+  const saveDriveRelayConfig = async (patch: {
+    driveRelayUrl: string;
+    driveRelaySecret: string;
+    driveRelayOwnerEmail: string;
+  }) => {
+    if (!handles || !user) {
+      const msg = 'Not connected to GVPL Cloud. Please sign in and retry.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    if (!isAdmin) {
+      const msg = 'Only GVPL Workspace Administrators can update Company 5 TB Drive Relay settings.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    try {
+      const targetId = companyInfo?.id || FIRESTORE_COLLECTIONS.COMPANY_PRIMARY_DOC_ID;
+      const ref = doc(
+        handles.db,
+        'workspaces',
+        ERP_CONSTANTS.WORKSPACE_ID,
+        FIRESTORE_COLLECTIONS.COMPANY_INFO,
+        targetId
+      );
+      const cleanPatch = sanitizePayloadForCollection(FIRESTORE_COLLECTIONS.COMPANY_INFO, {
+        driveRelayUrl: patch.driveRelayUrl.trim().slice(0, 500),
+        driveRelaySecret: patch.driveRelaySecret.trim().slice(0, 160),
+        driveRelayOwnerEmail: patch.driveRelayOwnerEmail.trim().slice(0, 160),
+      });
+      const existingSnap = await getDoc(ref);
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      if (existingSnap.exists()) {
+        await updateDoc(ref, { ...cleanPatch, updatedAt: serverTimestamp() });
+      } else {
+        const mergedBase = sanitizePayloadForCollection(FIRESTORE_COLLECTIONS.COMPANY_INFO, {
+          ...DEFAULT_COMPANY_INFO,
+          ...cleanPatch,
+        } as unknown as Record<string, unknown>);
+        await setDoc(ref, {
+          ...mergedBase,
+          memberUids: membersList,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await writeAudit(
+        handles.db,
+        user,
+        'Configuration',
+        'UPDATE',
+        'Company 5TB Drive Relay',
+        cleanPatch.driveRelayUrl ? 'Configured central 5 TB Drive Relay' : 'Cleared central 5 TB Drive Relay'
+      );
+    } catch (err) {
+      const msg = formatCloudError(err, 'Failed to save Company 5 TB Drive Relay settings.');
       notify(msg, 'error');
       throw new Error(msg);
     }
@@ -3754,6 +3817,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clearWorkspaceForGoLive,
     executeFyCarryForward,
     saveCompanyInfo,
+    saveDriveRelayConfig,
     saveRecord,
     deleteRecord,
     deleteStoreTxnWithReversal,

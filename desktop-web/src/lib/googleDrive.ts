@@ -324,3 +324,370 @@ export async function deleteGvplDriveFile(accessToken: string, fileId: string): 
     method: 'DELETE',
   });
 }
+
+// --- CENTRAL COMPANY 5 TB GOOGLE DRIVE RELAY (GOOGLE APPS SCRIPT) ---
+
+export const MAX_RELAY_FILE_BYTES = 20 * 1024 * 1024; // 20 MB per file over Apps Script Web App relay
+
+export function isValidDriveRelayUrl(url?: string | null): boolean {
+  const trimmed = (url || '').trim();
+  return /^https:\/\/script\.(google|googleusercontent)\.com\/.+/i.test(trimmed);
+}
+
+export function hasActiveDriveRelay(
+  companyInfo?: { driveRelayUrl?: string; driveRelaySecret?: string } | null
+): boolean {
+  return Boolean(
+    companyInfo &&
+      isValidDriveRelayUrl(companyInfo.driveRelayUrl) &&
+      (companyInfo.driveRelaySecret || '').trim().length > 0
+  );
+}
+
+export function generateDriveRelaySecret(): string {
+  const bytes = new Uint8Array(18);
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `gvpl_relay_${hex}`;
+}
+
+export function buildGvplAppsScriptTemplate(secret: string): string {
+  const safeSecret = (secret || 'CHANGE_ME_GVPL_SECRET').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  return `/**
+ * GVPL Nexus ERP - Central 5 TB Google Drive Relay
+ * Deploy as: Web App | Execute as: Me (Owner) | Who has access: Anyone
+ */
+const ROOT_FOLDER_NAME = '${GVPL_DRIVE_FOLDER_NAME}';
+const RELAY_SECRET = '${safeSecret}';
+
+function jsonOut_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function getOrCreateFolder_(name, parentFolder) {
+  const cleanName = String(name || 'General').trim() || 'General';
+  const queryParent = parentFolder || DriveApp;
+  const it = queryParent.getFoldersByName(cleanName);
+  if (it.hasNext()) {
+    return it.next();
+  }
+  return parentFolder
+    ? parentFolder.createFolder(cleanName)
+    : DriveApp.createFolder(cleanName);
+}
+
+function resolveSubfolderName_(categoryPrefix) {
+  const p = String(categoryPrefix || '').toUpperCase();
+  if (/(IBR|MTC|QC|NABL|TPI|CALIBRATION|PDI|FIR)/.test(p)) return 'Quality_MTC';
+  if (/(ITEM|BOM|GA_DRAWING|DRAWING|CAD|NPD)/.test(p)) return 'Item_Master';
+  if (/(PURCHASE|PO|BILL)/.test(p)) return 'Purchase';
+  if (/(SALES|INVOICE|CHALLAN|DISPATCH|ENQUIRY|QUOTATION)/.test(p)) return 'Sales';
+  if (/(PRODUCTION|PRC|OUTSOURCE)/.test(p)) return 'Production';
+  if (/(CAPA|COMPLAINT|8D)/.test(p)) return 'CAPA';
+  if (/(STORE|GRN|ISSUE)/.test(p)) return 'Store';
+  return 'General';
+}
+
+function isDescendantOfRoot_(file, rootId) {
+  const visited = {};
+  const queue = [];
+  const parents = file.getParents();
+  while (parents.hasNext()) {
+    queue.push(parents.next());
+  }
+  while (queue.length > 0) {
+    const folder = queue.shift();
+    const fid = folder.getId();
+    if (fid === rootId) return true;
+    if (visited[fid]) continue;
+    visited[fid] = true;
+    const up = folder.getParents();
+    while (up.hasNext()) {
+      queue.push(up.next());
+    }
+  }
+  return false;
+}
+
+function collectFilesRecursive_(folder, folderLabel, out, maxItems) {
+  const files = folder.getFiles();
+  while (files.hasNext() && out.length < maxItems) {
+    const f = files.next();
+    if (f.isTrashed()) continue;
+    out.push({
+      id: f.getId(),
+      name: folderLabel ? '[' + folderLabel + '] ' + f.getName() : f.getName(),
+      mimeType: f.getMimeType() || 'application/pdf',
+      sizeBytes: f.getSize() || 0,
+      webViewLink: f.getUrl(),
+      modifiedTime: f.getLastUpdated() ? f.getLastUpdated().toISOString() : '',
+    });
+  }
+  const subs = folder.getFolders();
+  while (subs.hasNext() && out.length < maxItems) {
+    const sub = subs.next();
+    if (!sub.isTrashed()) {
+      collectFilesRecursive_(sub, sub.getName(), out, maxItems);
+    }
+  }
+}
+
+function doGet() {
+  const root = getOrCreateFolder_(ROOT_FOLDER_NAME, null);
+  return jsonOut_({
+    ok: true,
+    service: 'GVPL_5TB_DRIVE_RELAY',
+    rootName: ROOT_FOLDER_NAME,
+    folderId: root.getId(),
+    folderUrl: root.getUrl(),
+    ownerEmail: Session.getEffectiveUser().getEmail() || '',
+  });
+}
+
+function doPost(e) {
+  try {
+    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    const req = JSON.parse(raw);
+    if (!RELAY_SECRET || String(req.secret || '') !== RELAY_SECRET) {
+      return jsonOut_({ ok: false, error: 'Invalid Drive Relay secret key.' });
+    }
+
+    const root = getOrCreateFolder_(ROOT_FOLDER_NAME, null);
+    const ownerEmail = Session.getEffectiveUser().getEmail() || '';
+    const action = String(req.action || 'ping');
+
+    if (action === 'ping') {
+      return jsonOut_({
+        ok: true,
+        rootName: ROOT_FOLDER_NAME,
+        folderId: root.getId(),
+        folderUrl: root.getUrl(),
+        ownerEmail: ownerEmail,
+      });
+    }
+
+    if (action === 'upload') {
+      const subName = resolveSubfolderName_(req.categoryPrefix);
+      const targetFolder = getOrCreateFolder_(subName, root);
+      const fileName = String(req.fileName || 'ERP_Document.pdf').slice(0, 180);
+      const mimeType = String(req.mimeType || 'application/pdf');
+      const bytes = Utilities.base64Decode(String(req.base64Data || ''));
+      const blob = Utilities.newBlob(bytes, mimeType, fileName);
+      const created = targetFolder.createFile(blob);
+      try {
+        created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      } catch (shareErr) {
+        // Workspace policies may restrict public sharing; keep file saved in folder
+      }
+      return jsonOut_({
+        ok: true,
+        ownerEmail: ownerEmail,
+        folderUrl: root.getUrl(),
+        subfolder: subName,
+        file: {
+          id: created.getId(),
+          name: created.getName(),
+          mimeType: created.getMimeType() || mimeType,
+          sizeBytes: created.getSize() || bytes.length,
+          webViewLink: created.getUrl(),
+          modifiedTime: created.getLastUpdated() ? created.getLastUpdated().toISOString() : new Date().toISOString(),
+        },
+      });
+    }
+
+    if (action === 'list') {
+      const items = [];
+      collectFilesRecursive_(root, '', items, 120);
+      items.sort(function(a, b) {
+        return String(b.modifiedTime || '').localeCompare(String(a.modifiedTime || ''));
+      });
+      return jsonOut_({
+        ok: true,
+        ownerEmail: ownerEmail,
+        folderUrl: root.getUrl(),
+        files: items,
+      });
+    }
+
+    if (action === 'delete') {
+      const fileId = String(req.fileId || '').trim();
+      if (!fileId) {
+        return jsonOut_({ ok: false, error: 'Missing fileId.' });
+      }
+      const target = DriveApp.getFileById(fileId);
+      if (!isDescendantOfRoot_(target, root.getId())) {
+        return jsonOut_({ ok: false, error: 'File does not belong to ' + ROOT_FOLDER_NAME + '.' });
+      }
+      target.setTrashed(true);
+      return jsonOut_({ ok: true });
+    }
+
+    return jsonOut_({ ok: false, error: 'Unsupported relay action: ' + action });
+  } catch (err) {
+    return jsonOut_({ ok: false, error: err && err.message ? err.message : String(err) });
+  }
+}`;
+}
+
+interface RelayResponseBase {
+  ok: boolean;
+  error?: string;
+}
+
+async function postDriveRelay<T extends RelayResponseBase>(
+  relayUrl: string,
+  payload: Record<string, unknown>
+): Promise<T> {
+  const cleanUrl = relayUrl.trim();
+  if (!isValidDriveRelayUrl(cleanUrl)) {
+    throw new Error('Company 5 TB Drive Relay URL must start with https://script.google.com/ or https://script.googleusercontent.com/.');
+  }
+  const res = await fetch(cleanUrl, {
+    method: 'POST',
+    // Keep CORS simple request so Google Apps Script accepts cross-origin POST without OPTIONS preflight
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text().catch(() => '');
+  if (!res.ok) {
+    throw new Error(`Company Drive Relay HTTP ${res.status}: ${text.slice(0, 180) || res.statusText}`);
+  }
+  let parsed: T;
+  try {
+    parsed = JSON.parse(text) as T;
+  } catch {
+    throw new Error('Company Drive Relay returned an invalid response. Ensure Web App "Who has access" is set to "Anyone".');
+  }
+  if (!parsed.ok) {
+    throw new Error(parsed.error || 'Company 5 TB Drive Relay rejected the request.');
+  }
+  return parsed;
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      if (commaIdx < 0) {
+        reject(new Error('Failed to encode file for Drive Relay upload.'));
+        return;
+      }
+      resolve(result.slice(commaIdx + 1));
+    };
+    reader.onerror = () => reject(reader.error || new Error('Unable to read selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function pingCompanyDriveRelay(
+  relayUrl: string,
+  secret: string
+): Promise<{ ownerEmail: string; folderId: string; folderUrl: string; rootName: string }> {
+  const cleanSecret = secret.trim();
+  if (!cleanSecret) {
+    throw new Error('Drive Relay secret key is required.');
+  }
+  return postDriveRelay<{
+    ok: boolean;
+    error?: string;
+    ownerEmail: string;
+    folderId: string;
+    folderUrl: string;
+    rootName: string;
+  }>(relayUrl, { action: 'ping', secret: cleanSecret });
+}
+
+export async function uploadFileViaCompanyDriveRelay(
+  relayUrl: string,
+  secret: string,
+  file: File,
+  opts?: { categoryPrefix?: string; refNo?: string }
+): Promise<DriveFileItem & { folderUrl?: string; ownerEmail?: string }> {
+  const cleanSecret = secret.trim();
+  if (!cleanSecret) {
+    throw new Error('Drive Relay secret key is missing in Company Settings.');
+  }
+  if (file.size > MAX_RELAY_FILE_BYTES) {
+    throw new Error(
+      `File (${formatStorageBytes(file.size)}) exceeds the 20 MB Company Relay limit. Compress the file or ask Admin to upload via direct Drive.`
+    );
+  }
+  const safePrefix = [opts?.categoryPrefix, opts?.refNo]
+    .map((s) => (s || '').trim().replace(/[^a-zA-Z0-9._-]+/g, '_'))
+    .filter(Boolean)
+    .join('_');
+  const finalName =
+    safePrefix && !file.name.startsWith(safePrefix) ? `${safePrefix}_${file.name}` : file.name;
+  const mimeType =
+    file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream');
+  const base64Data = await readFileAsBase64(file);
+
+  const res = await postDriveRelay<{
+    ok: boolean;
+    error?: string;
+    ownerEmail?: string;
+    folderUrl?: string;
+    file: DriveFileItem;
+  }>(relayUrl, {
+    action: 'upload',
+    secret: cleanSecret,
+    fileName: finalName,
+    mimeType,
+    base64Data,
+    categoryPrefix: opts?.categoryPrefix || '',
+    refNo: opts?.refNo || '',
+  });
+  return {
+    ...res.file,
+    folderUrl: res.folderUrl,
+    ownerEmail: res.ownerEmail,
+  };
+}
+
+export async function listCompanyDriveRelayFiles(
+  relayUrl: string,
+  secret: string
+): Promise<{ ownerEmail: string; folderUrl: string; files: DriveFileItem[] }> {
+  const cleanSecret = secret.trim();
+  if (!cleanSecret) {
+    throw new Error('Drive Relay secret key is missing.');
+  }
+  const res = await postDriveRelay<{
+    ok: boolean;
+    error?: string;
+    ownerEmail?: string;
+    folderUrl?: string;
+    files?: DriveFileItem[];
+  }>(relayUrl, { action: 'list', secret: cleanSecret });
+  return {
+    ownerEmail: res.ownerEmail || '',
+    folderUrl: res.folderUrl || '',
+    files: Array.isArray(res.files) ? res.files : [],
+  };
+}
+
+export async function deleteCompanyDriveRelayFile(
+  relayUrl: string,
+  secret: string,
+  fileId: string
+): Promise<void> {
+  const cleanSecret = secret.trim();
+  if (!cleanSecret) {
+    throw new Error('Drive Relay secret key is missing.');
+  }
+  await postDriveRelay<RelayResponseBase>(relayUrl, {
+    action: 'delete',
+    secret: cleanSecret,
+    fileId,
+  });
+}
