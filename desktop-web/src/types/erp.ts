@@ -558,6 +558,9 @@ export interface StoreTxnRecord {
   returnQty?: number;
   acceptedQty?: number;
   rejectedQty?: number;
+  missedQty?: number;
+  scrapQty?: number;
+  returnedDate?: string;
   stockBefore: number;
   price: number;
   returnable: boolean;
@@ -1221,6 +1224,7 @@ export interface BomDefinitionRecord {
   drawingRev: string;
   revisionDate: string;
   bomLinesJson: string;
+  workbenchJson?: string;
   totalEstCost: number;
   status: 'ACTIVE' | 'OBSOLETE' | 'DRAFT';
   remark: string;

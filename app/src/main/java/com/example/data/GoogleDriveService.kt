@@ -47,7 +47,9 @@ data class DriveVaultState(
     val connecting: Boolean = false,
     val uploading: Boolean = false,
     val loadingFiles: Boolean = false,
+    val linkedEmail: String = "",
     val folderUrl: String = "",
+    val needsReconnectPrompt: Boolean = false,
     val quota: DriveQuotaInfo? = null,
     val files: List<DriveFileItem> = emptyList(),
     val lastStatus: String = ""
@@ -88,6 +90,19 @@ object GoogleDriveService {
             return null
         }
         return tok
+    }
+
+    fun restorePersistedFolder(folderId: String) {
+        if (folderId.isNotBlank() && cachedFolderId.isNullOrBlank()) {
+            cachedFolderId = folderId.trim()
+        }
+    }
+
+    fun getCachedFolderId(): String = cachedFolderId.orEmpty()
+
+    fun clearTokenOnly() {
+        cachedAccessToken = null
+        cachedExpiresAtMs = 0L
     }
 
     fun clearSession() {
@@ -186,8 +201,8 @@ object GoogleDriveService {
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (resp.code == 401) {
-                    clearSession()
-                    error("Google Drive session expired. Please tap Connect Google Drive again.")
+                    clearTokenOnly()
+                    error("Google Drive session expired. Tap Reconnect Google Drive.")
                 }
                 val bodyStr = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
@@ -242,8 +257,8 @@ object GoogleDriveService {
                 .build()
             client.newCall(searchReq).execute().use { resp ->
                 if (resp.code == 401) {
-                    clearSession()
-                    error("Google Drive session expired. Please reconnect Google Drive.")
+                    clearTokenOnly()
+                    error("Google Drive session expired. Tap Reconnect Google Drive.")
                 }
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("Drive folder lookup failed (${resp.code}): ${body.take(200)}")
@@ -389,8 +404,8 @@ object GoogleDriveService {
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (resp.code == 401) {
-                    clearSession()
-                    error("Google Drive session expired. Please reconnect Google Drive.")
+                    clearTokenOnly()
+                    error("Google Drive session expired. Tap Reconnect Google Drive.")
                 }
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("Failed listing Drive files (${resp.code}): ${body.take(200)}")

@@ -2,13 +2,16 @@ import type { Auth } from 'firebase/auth';
 import {
   clearGoogleDriveToken,
   connectGoogleDrivePopup,
+  DRIVE_FOLDER_STORAGE_KEY,
+  getSavedGoogleDriveLink,
   getStoredGoogleDriveToken,
+  saveGoogleDriveLink,
   type GoogleDriveTokenSession,
 } from './firebase';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
-const FOLDER_STORAGE_KEY = 'gvpl_gdrive_folder_id_v1';
+const FOLDER_STORAGE_KEY = DRIVE_FOLDER_STORAGE_KEY;
 export const GVPL_DRIVE_FOLDER_NAME = 'GVPL_ERP_PDFs';
 
 export interface DriveQuotaInfo {
@@ -117,8 +120,8 @@ async function driveJsonFetch<T>(url: string, accessToken: string, init?: Reques
     },
   });
   if (res.status === 401) {
-    clearGoogleDriveToken();
-    throw new Error('Google Drive session expired. Please reconnect Google Drive (5 TB).');
+    clearGoogleDriveToken(true);
+    throw new Error('Google Drive session expired. Click Reconnect Drive to refresh access.');
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '');
@@ -147,22 +150,25 @@ export async function fetchDriveQuotaAndUser(accessToken: string): Promise<Drive
 
 export async function ensureGvplDriveFolder(accessToken: string): Promise<{ id: string; webViewLink: string }> {
   try {
-    const cachedId = sessionStorage.getItem(FOLDER_STORAGE_KEY);
+    const savedLink = getSavedGoogleDriveLink();
+    const cachedId = localStorage.getItem(FOLDER_STORAGE_KEY) || savedLink?.folderId || '';
     if (cachedId) {
       const check = await driveJsonFetch<{ id: string; trashed?: boolean; webViewLink?: string }>(
         `${DRIVE_API_BASE}/files/${encodeURIComponent(cachedId)}?fields=id,trashed,webViewLink`,
         accessToken
       );
       if (check.id && !check.trashed) {
+        const folderUrl = check.webViewLink || `https://drive.google.com/drive/folders/${check.id}`;
+        saveGoogleDriveLink({ linked: true, folderId: check.id, folderUrl });
         return {
           id: check.id,
-          webViewLink: check.webViewLink || `https://drive.google.com/drive/folders/${check.id}`,
+          webViewLink: folderUrl,
         };
       }
     }
   } catch {
     try {
-      sessionStorage.removeItem(FOLDER_STORAGE_KEY);
+      localStorage.removeItem(FOLDER_STORAGE_KEY);
     } catch {
       // ignore
     }
@@ -177,14 +183,16 @@ export async function ensureGvplDriveFolder(accessToken: string): Promise<{ id: 
 
   const existing = listRes.files?.[0];
   if (existing?.id) {
+    const folderUrl = existing.webViewLink || `https://drive.google.com/drive/folders/${existing.id}`;
     try {
-      sessionStorage.setItem(FOLDER_STORAGE_KEY, existing.id);
+      localStorage.setItem(FOLDER_STORAGE_KEY, existing.id);
+      saveGoogleDriveLink({ linked: true, folderId: existing.id, folderUrl });
     } catch {
       // ignore
     }
     return {
       id: existing.id,
-      webViewLink: existing.webViewLink || `https://drive.google.com/drive/folders/${existing.id}`,
+      webViewLink: folderUrl,
     };
   }
 
@@ -200,14 +208,16 @@ export async function ensureGvplDriveFolder(accessToken: string): Promise<{ id: 
       }),
     }
   );
+  const createdUrl = created.webViewLink || `https://drive.google.com/drive/folders/${created.id}`;
   try {
-    sessionStorage.setItem(FOLDER_STORAGE_KEY, created.id);
+    localStorage.setItem(FOLDER_STORAGE_KEY, created.id);
+    saveGoogleDriveLink({ linked: true, folderId: created.id, folderUrl: createdUrl });
   } catch {
     // ignore
   }
   return {
     id: created.id,
-    webViewLink: created.webViewLink || `https://drive.google.com/drive/folders/${created.id}`,
+    webViewLink: createdUrl,
   };
 }
 
@@ -251,8 +261,8 @@ export async function uploadFileToGoogleDrive(
   );
 
   if (res.status === 401) {
-    clearGoogleDriveToken();
-    throw new Error('Google Drive session expired. Please reconnect Google Drive (5 TB).');
+    clearGoogleDriveToken(true);
+    throw new Error('Google Drive session expired. Click Reconnect Drive to refresh access.');
   }
   if (!res.ok) {
     const errText = await res.text().catch(() => '');

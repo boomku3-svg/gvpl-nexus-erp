@@ -554,6 +554,10 @@ private fun AuthenticatedErpHost(
             )
         }
         AccessStatus.AUTHORIZED -> {
+            val hostContext = LocalContext.current
+            LaunchedEffect(Unit) {
+                viewModel.tryAutoReconnectGoogleDrive(hostContext)
+            }
             AdaptiveErpShell(
                 viewModel = viewModel,
                 appSettings = appSettings,

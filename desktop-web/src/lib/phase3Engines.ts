@@ -961,7 +961,35 @@ export function resolveUniversalQr(
 ): UniversalQrResult | null {
   const code = (rawCode || '').trim();
   if (!code) return null;
-  const q = code.toUpperCase();
+  let candidateCode = code;
+  let candidateBatch = '';
+  let candidateItem = '';
+  let candidateRack = '';
+  if (code.startsWith('{') && code.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(code) as Record<string, unknown>;
+      candidateCode = String(parsed.docNo || parsed.prcNo || parsed.serialNo || parsed.challanNo || code).trim();
+      candidateBatch = String(parsed.heatBatchNo || parsed.heatNo || parsed.batchNo || '').trim();
+      candidateItem = String(parsed.itemName || parsed.productName || '').trim();
+      candidateRack = String(parsed.rack || parsed.location || '').trim();
+    } catch {
+      // fall through
+    }
+  } else if (code.toUpperCase().startsWith('GVPL|') || code.toUpperCase().startsWith('GVPL-GRN|')) {
+    const parts = code.split('|');
+    candidateCode = (parts[1] || code).trim();
+    const rawHeat = (parts[2] || '').trim();
+    candidateBatch = rawHeat === '-' || rawHeat.toUpperCase() === 'NA' ? '' : rawHeat;
+    candidateItem = (parts[3] || '').trim();
+    candidateRack = (parts[5] || '').trim();
+  } else if (code.toUpperCase().startsWith('BIN:') || code.toUpperCase().startsWith('RACK:')) {
+    candidateRack = code.slice(code.indexOf(':') + 1).trim();
+    candidateCode = candidateRack;
+  }
+  const q = candidateCode.toUpperCase();
+  const qBatch = candidateBatch.toUpperCase();
+  const qItem = candidateItem.toUpperCase();
+  const qRack = candidateRack.toUpperCase();
 
   const serial = valveSerials.find((s) => s.serialNo.toUpperCase() === q || (s.mtcNo && s.mtcNo.toUpperCase() === q));
   if (serial) {
@@ -1005,8 +1033,8 @@ export function resolveUniversalQr(
   const txn = storeTxns.find(
     (t) =>
       t.docNo.toUpperCase() === q ||
-      (t.heatBatchNo && t.heatBatchNo.toUpperCase() === q) ||
-      (t.rack && (t.rack.toUpperCase() === q || `BIN:${t.rack.toUpperCase()}` === q))
+      (t.heatBatchNo && (t.heatBatchNo.toUpperCase() === q || (qBatch && t.heatBatchNo.toUpperCase() === qBatch))) ||
+      (t.rack && (t.rack.toUpperCase() === q || `BIN:${t.rack.toUpperCase()}` === q || (qRack && t.rack.toUpperCase() === qRack)))
   );
   if (txn) {
     return {
@@ -1063,7 +1091,12 @@ export function resolveUniversalQr(
     };
   }
 
-  const itm = items.find((i) => i.itemCode.toUpperCase() === q || i.itemName.toUpperCase() === q);
+  const itm = items.find(
+    (i) =>
+      i.itemCode.toUpperCase() === q ||
+      i.itemName.toUpperCase() === q ||
+      (qItem && i.itemName.toUpperCase() === qItem)
+  );
   if (itm) {
     return {
       rawCode: code,

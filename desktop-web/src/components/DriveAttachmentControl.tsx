@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Camera, ExternalLink, FileText, Loader2, Trash2, Upload } from 'lucide-react';
+import { Camera, Check, ExternalLink, FileText, Loader2, Trash2, Upload } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { compressImageFileToDataUrl } from '../lib/phase3Engines';
 import { openValidatedHttpsUrl } from '../lib/storageTransfer';
@@ -42,11 +42,25 @@ export const DriveAttachmentControl: React.FC<DriveAttachmentControlProps> = ({
     if (!file) return;
     setUploading(true);
     try {
-      const session = driveSession?.accessToken ? driveSession : await connectGoogleDrive();
-      const uploaded = await uploadFileToGoogleDrive(session.accessToken, file, {
-        categoryPrefix,
-        refNo,
-      });
+      let session = driveSession?.accessToken ? driveSession : await connectGoogleDrive();
+      let uploaded;
+      try {
+        uploaded = await uploadFileToGoogleDrive(session.accessToken, file, {
+          categoryPrefix,
+          refNo,
+        });
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+        if (msg.includes('expired') || msg.includes('401')) {
+          session = await connectGoogleDrive();
+          uploaded = await uploadFileToGoogleDrive(session.accessToken, file, {
+            categoryPrefix,
+            refNo,
+          });
+        } else {
+          throw firstErr;
+        }
+      }
       const attachmentUrl = buildDriveAttachmentUrl(uploaded);
       onChange(attachmentUrl);
       notify(`Saved to 5 TB Google Drive: ${uploaded.name} (${formatStorageBytes(uploaded.sizeBytes)})`, 'success');
@@ -149,7 +163,10 @@ export const DriveAttachmentControl: React.FC<DriveAttachmentControlProps> = ({
         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
           <div className="flex items-center gap-2">
             <img src={value} alt="Attached scan" className="h-10 w-10 rounded object-cover border border-[var(--gvpl-border)]" />
-            <span className="text-[11px] font-semibold text-emerald-600">Image Scan Attached ✓</span>
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
+              <Check className="w-3.5 h-3.5" />
+              Image Scan Attached
+            </span>
           </div>
           <button
             type="button"

@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { ClipboardCheck, Database, Edit2, Layers, ShoppingCart, Trash2 } from 'lucide-react';
+import { ClipboardCheck, Database, Edit2, Layers, ShoppingCart, Trash2, Wrench } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
 import { formatAuditStamp, parseBomLines, parseGroupNames } from '../lib/imageThumb';
 import { ItemConfigMasterModal, ItemInventoryModal } from './ItemMasterModals';
+import { ItemDetailWorkbenchModal } from './ItemDetailWorkbenchModal';
 import { ValveBomTab } from './ValveBomTab';
 import {
   FIRESTORE_COLLECTIONS,
@@ -56,6 +57,7 @@ export const ItemMasterView: React.FC = () => {
   const [cfgModalOpen, setCfgModalOpen] = useState(false);
   const [editingCfg, setEditingCfg] = useState<ConfigMasterRecord | null>(null);
   const [previewItem, setPreviewItem] = useState<ItemRecord | null>(null);
+  const [workbenchItem, setWorkbenchItem] = useState<ItemRecord | null>(null);
 
   const countForSection = (sec: ItemMasterSection): number => {
     if (sec === 'VALVE_BOM') return bomDefinitions.length;
@@ -451,6 +453,16 @@ export const ItemMasterView: React.FC = () => {
               >
                 <Layers className="w-3.5 h-3.5" />
               </button>
+              {(itemSubSection === 'FINISH_GOODS' || itemSubSection === 'SEMI_FINISH') && (
+                <button
+                  type="button"
+                  title="6-Tab Engineering Workbench (Process, BOM, Packing, Rev, Inspection PDF)"
+                  onClick={() => setWorkbenchItem(row)}
+                  className="p-1.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                </button>
+              )}
               {itemSubSection !== 'PRODUCT_GROUP' && canWrite && (
                 <button
                   type="button"
@@ -709,6 +721,12 @@ export const ItemMasterView: React.FC = () => {
           </div>
         )}
       </Modal>
+
+      <ItemDetailWorkbenchModal
+        open={Boolean(workbenchItem)}
+        item={workbenchItem}
+        onClose={() => setWorkbenchItem(null)}
+      />
     </div>
   );
 };

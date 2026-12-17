@@ -14,6 +14,7 @@ import com.example.data.AiSettingsRepository
 import com.example.data.AiSettingsState
 import com.example.data.AiTestResult
 import com.example.data.AlertSeverity
+import com.example.data.AppSettingsRepository
 import com.example.data.AuditLogRecord
 import com.example.data.AutoFixUndoEntry
 import com.example.data.BomDefinitionRecord
@@ -1986,6 +1987,9 @@ class ErpViewModel(
                 "returnQty" to txn.returnQty,
                 "acceptedQty" to txn.acceptedQty,
                 "rejectedQty" to txn.rejectedQty,
+                "missedQty" to txn.missedQty,
+                "scrapQty" to txn.scrapQty,
+                "returnedDate" to txn.returnedDate.trim().take(32),
                 "stockBefore" to txn.stockBefore,
                 "price" to txn.price,
                 "returnable" to txn.returnable,
@@ -2120,7 +2124,14 @@ class ErpViewModel(
                         val key = ln.itemName.trim().lowercase()
                         if (key.isBlank()) return@forEach
                         when (txn.txnType) {
-                            "GRN", "OPENING_STOCK" -> deltas[key] = (deltas[key] ?: 0.0) - ln.qty
+                            "GRN" -> {
+                                val wasQuarantined = txn.status.equals("PENDING", true) && txn.acceptedQty <= 0.0
+                                if (!wasQuarantined) {
+                                    val credited = if (txn.acceptedQty > 0.0 && lines.size <= 1) txn.acceptedQty else ln.qty
+                                    deltas[key] = (deltas[key] ?: 0.0) - credited
+                                }
+                            }
+                            "OPENING_STOCK" -> deltas[key] = (deltas[key] ?: 0.0) - ln.qty
                             "RM_ISSUE", "TOOL_ISSUE", "MANUAL_REJECTION", "OUT_CHALLAN" -> {
                                 val netOut = (ln.qty - txn.returnQty).coerceAtLeast(0.0)
                                 deltas[key] = (deltas[key] ?: 0.0) + netOut
@@ -2162,27 +2173,80 @@ class ErpViewModel(
         }
     }
 
-    fun returnStoreIssue(txn: StoreTxnRecord, returnQtyNow: Double, remark: String) {
+    fun returnStoreIssue(
+        txn: StoreTxnRecord,
+        returnQtyNow: Double,
+        remark: String,
+        returnedDate: String = com.example.data.IbrEngine.todayIso()
+    ) {
         if (returnQtyNow <= 0.0) return
         if (!requireModuleAction("Store", 'M')) return
         val nextReturned = StoreCatalog.round3(txn.returnQty + returnQtyNow)
         val nextStatus = if (nextReturned >= txn.qty - 0.001) "COMPLETED" else "PENDING_RETURN"
-        saveStoreTxn(txn.copy(returnQty = nextReturned, status = nextStatus, remark = remark.trim()))
+        saveStoreTxn(
+            txn.copy(
+                returnQty = nextReturned,
+                returnedDate = returnedDate.trim().ifBlank { com.example.data.IbrEngine.todayIso() },
+                status = nextStatus,
+                remark = remark.trim()
+            )
+        )
         viewModelScope.launch {
-            applyItemStockDeltas(mapOf(txn.itemName to returnQtyNow))
+            val lines = StoreCatalog.parseStoreLineItems(txn)
+            val deltas = mutableMapOf<String, Double>()
+            if (lines.size > 1) {
+                var remaining = returnQtyNow
+                lines.forEach { ln ->
+                    val k = ln.itemName.trim().lowercase()
+                    if (k.isNotBlank() && remaining > 0.0001) {
+                        val credit = minOf(ln.qty, remaining)
+                        deltas[k] = (deltas[k] ?: 0.0) + credit
+                        remaining = (remaining - credit).coerceAtLeast(0.0)
+                    }
+                }
+            } else {
+                val key = (lines.firstOrNull()?.itemName ?: txn.itemName).trim().lowercase()
+                if (key.isNotBlank()) deltas[key] = returnQtyNow
+            }
+            if (deltas.isNotEmpty()) applyItemStockDeltas(deltas)
         }
     }
 
-    fun completeStoreInspection(txn: StoreTxnRecord, acceptedQty: Double, rejectedQty: Double, rack: String, remark: String) {
+    fun completeStoreInspection(
+        txn: StoreTxnRecord,
+        acceptedQty: Double,
+        rejectedQty: Double,
+        rack: String,
+        remark: String,
+        missedQty: Double = 0.0,
+        scrapQty: Double = 0.0,
+        transDate: String = "",
+        location: String = ""
+    ) {
         if (!requireModuleAction("Store", 'M')) return
-        val wasQuarantined = txn.txnType == "GRN" &&
-            txn.status.equals("PENDING", ignoreCase = true) &&
-            txn.acceptedQty <= 0.0
+        val currentTxns = allStoreTxns.value
+        val linkedGrn = when {
+            txn.txnType == "GRN" -> txn
+            txn.challanInvNo.isNotBlank() -> currentTxns.firstOrNull {
+                it.txnType == "GRN" && it.docNo.equals(txn.challanInvNo, ignoreCase = true)
+            }
+            else -> null
+        }
+        val wasQuarantined = linkedGrn != null &&
+            linkedGrn.status.equals("PENDING", ignoreCase = true) &&
+            linkedGrn.acceptedQty <= 0.0
+        val resolvedLocation = location.trim().ifBlank { txn.location.ifBlank { linkedGrn?.location ?: "" } }
+        val resolvedRack = rack.trim().ifBlank { txn.rack.ifBlank { linkedGrn?.rack ?: "" } }
+        val resolvedDate = transDate.trim().ifBlank { txn.txnDate }
         val updatedTxn = txn.copy(
+            txnDate = resolvedDate,
             acceptedQty = acceptedQty,
             rejectedQty = rejectedQty,
-            rack = rack.trim().ifBlank { txn.rack },
-            status = "VERIFIED",
+            missedQty = missedQty.coerceAtLeast(0.0),
+            scrapQty = scrapQty.coerceAtLeast(0.0),
+            location = resolvedLocation,
+            rack = resolvedRack,
+            status = "COMPLETED",
             remark = remark.trim()
         )
         viewModelScope.launch {
@@ -2191,35 +2255,67 @@ class ErpViewModel(
                 updatedTxn.id.ifBlank { null },
                 { u, m -> updatedTxn.toCreateMap(u, m) },
                 mapOf(
+                    "txnDate" to updatedTxn.txnDate,
                     "acceptedQty" to updatedTxn.acceptedQty,
                     "rejectedQty" to updatedTxn.rejectedQty,
+                    "missedQty" to updatedTxn.missedQty,
+                    "scrapQty" to updatedTxn.scrapQty,
+                    "location" to updatedTxn.location,
                     "rack" to updatedTxn.rack,
                     "status" to updatedTxn.status,
                     "remark" to updatedTxn.remark
                 )
             ).onSuccess { savedId ->
+                var nextTxns = upsertOptimistic(allStoreTxns.value, savedId, updatedTxn.copy(id = savedId)) { it.id }
+                if (linkedGrn != null && linkedGrn.id != txn.id && linkedGrn.id.isNotBlank()) {
+                    val updatedGrn = linkedGrn.copy(
+                        acceptedQty = acceptedQty,
+                        rejectedQty = rejectedQty,
+                        missedQty = missedQty.coerceAtLeast(0.0),
+                        scrapQty = scrapQty.coerceAtLeast(0.0),
+                        location = resolvedLocation.ifBlank { linkedGrn.location },
+                        rack = resolvedRack.ifBlank { linkedGrn.rack },
+                        status = "COMPLETED",
+                        remark = remark.trim()
+                    )
+                    repository.saveDocument(
+                        "store_transactions",
+                        updatedGrn.id,
+                        { u, m -> updatedGrn.toCreateMap(u, m) },
+                        mapOf(
+                            "acceptedQty" to updatedGrn.acceptedQty,
+                            "rejectedQty" to updatedGrn.rejectedQty,
+                            "missedQty" to updatedGrn.missedQty,
+                            "scrapQty" to updatedGrn.scrapQty,
+                            "location" to updatedGrn.location,
+                            "rack" to updatedGrn.rack,
+                            "status" to updatedGrn.status,
+                            "remark" to updatedGrn.remark
+                        )
+                    )
+                    nextTxns = upsertOptimistic(nextTxns, updatedGrn.id, updatedGrn) { it.id }
+                }
+                val nonStoreDeduct = (rejectedQty + missedQty + scrapQty).coerceAtLeast(0.0)
+                val qtySource = linkedGrn ?: txn
                 if (wasQuarantined) {
-                    // Release approved OK quantity from Strict QC Quarantine into usable Store stock
-                    val lines = StoreCatalog.parseStoreLineItems(txn)
+                    val lines = StoreCatalog.parseStoreLineItems(qtySource)
                     val deltas = mutableMapOf<String, Double>()
-                    if (lines.size > 1 && kotlin.math.abs(acceptedQty - txn.qty) <= 0.001) {
+                    if (lines.size > 1 && kotlin.math.abs(acceptedQty - qtySource.qty) <= 0.001) {
                         lines.forEach { ln ->
                             val k = ln.itemName.trim().lowercase()
                             if (k.isNotBlank() && ln.qty > 0.0) deltas[k] = (deltas[k] ?: 0.0) + ln.qty
                         }
-                    } else if (acceptedQty > 0.0 && txn.itemName.isNotBlank()) {
-                        deltas[txn.itemName.trim().lowercase()] = acceptedQty
+                    } else if (acceptedQty > 0.0 && qtySource.itemName.isNotBlank()) {
+                        deltas[qtySource.itemName.trim().lowercase()] = acceptedQty
                     }
                     if (deltas.isNotEmpty()) applyItemStockDeltas(deltas)
-                } else if (rejectedQty > 0.0 && txn.itemName.isNotBlank()) {
-                    // Legacy pre-quarantine GRN already credited full qty on receipt
-                    applyItemStockDeltas(mapOf(txn.itemName.trim().lowercase() to -rejectedQty))
+                } else if (nonStoreDeduct > 0.0 && qtySource.itemName.isNotBlank() && linkedGrn != null && linkedGrn.acceptedQty <= 0.0) {
+                    applyItemStockDeltas(mapOf(qtySource.itemName.trim().lowercase() to -nonStoreDeduct))
                 }
-                val nextTxns = upsertOptimistic(allStoreTxns.value, savedId, updatedTxn.copy(id = savedId)) { it.id }
                 syncItemOperationalCounters(storeTxnsOverride = nextTxns)
                 showMessage(
                     if (wasQuarantined) {
-                        "Inward QC passed: Released +${StoreCatalog.round3(acceptedQty)} ${txn.uom} from QC Quarantine to usable Store stock"
+                        "Inward QC passed: Released +${StoreCatalog.round3(acceptedQty)} ${qtySource.uom} from QC Quarantine to ${updatedTxn.location.ifBlank { "Store" }} / ${updatedTxn.rack}"
                     } else {
                         "Verified ${updatedTxn.txnType.replace('_', ' ')} ${updatedTxn.docNo}"
                     }
@@ -4368,24 +4464,29 @@ class ErpViewModel(
     private val _driveVaultState = MutableStateFlow(DriveVaultState())
     val driveVaultState: StateFlow<DriveVaultState> = _driveVaultState.asStateFlow()
 
-    fun handleDriveTokenObtained(token: String, silent: Boolean = false) {
+    fun handleDriveTokenObtained(token: String, silent: Boolean = false, context: Context? = null) {
         GoogleDriveService.setAccessToken(token)
         _driveVaultState.value = _driveVaultState.value.copy(
             connected = true,
             connecting = false,
             loadingFiles = true,
+            needsReconnectPrompt = false,
             lastStatus = "Connected to Google Drive"
         )
         viewModelScope.launch {
             val quotaRes = GoogleDriveService.fetchQuotaAndUser(token)
             val listRes = GoogleDriveService.listGvplFiles(token)
             val quota = quotaRes.getOrNull()
-            val (folderUrl, files) = listRes.getOrElse { "" to emptyList() }
+            val (folderUrl, files) = listRes.getOrElse { _driveVaultState.value.folderUrl to emptyList() }
+            val resolvedEmail = quota?.email?.takeIf { it.isNotBlank() } ?: _driveVaultState.value.linkedEmail
+            val folderId = GoogleDriveService.getCachedFolderId()
             _driveVaultState.value = _driveVaultState.value.copy(
                 connected = quotaRes.isSuccess || listRes.isSuccess,
                 connecting = false,
                 loadingFiles = false,
-                folderUrl = folderUrl,
+                linkedEmail = resolvedEmail,
+                folderUrl = folderUrl.ifBlank { _driveVaultState.value.folderUrl },
+                needsReconnectPrompt = false,
                 quota = quota ?: _driveVaultState.value.quota,
                 files = files,
                 lastStatus = when {
@@ -4396,11 +4497,58 @@ class ErpViewModel(
                     else -> "Connected to Google Drive (${GoogleDriveService.GVPL_FOLDER_NAME})"
                 }
             )
+            if (context != null && (quotaRes.isSuccess || listRes.isSuccess)) {
+                runCatching {
+                    AppSettingsRepository(context.applicationContext).update { cur ->
+                        cur.copy(
+                            driveLinked = true,
+                            driveAccountEmail = resolvedEmail.ifBlank { cur.driveAccountEmail },
+                            driveFolderId = folderId.ifBlank { cur.driveFolderId },
+                            driveFolderUrl = folderUrl.ifBlank { cur.driveFolderUrl }
+                        )
+                    }
+                }
+            }
             if (!silent) {
                 quota?.let {
                     showMessage("Google Drive connected: ${it.email.ifBlank { it.displayName }} (${GoogleDriveService.formatStorageBytes(it.limitBytes)})")
                 } ?: listRes.exceptionOrNull()?.let { err ->
                     showMessage("Google Drive connected with warning: ${err.localizedMessage}")
+                }
+            }
+        }
+    }
+
+    fun tryAutoReconnectGoogleDrive(context: Context) {
+        viewModelScope.launch {
+            val prefs = runCatching { AppSettingsRepository(context.applicationContext).getCurrentSettings() }.getOrNull()
+            if (prefs != null) {
+                GoogleDriveService.restorePersistedFolder(prefs.driveFolderId)
+                if (prefs.driveLinked) {
+                    _driveVaultState.value = _driveVaultState.value.copy(
+                        linkedEmail = prefs.driveAccountEmail,
+                        folderUrl = prefs.driveFolderUrl.ifBlank { _driveVaultState.value.folderUrl }
+                    )
+                }
+            }
+            val existing = GoogleDriveService.getValidAccessToken()
+            if (existing != null) {
+                handleDriveTokenObtained(existing, silent = true, context = context)
+                return@launch
+            }
+            if (prefs?.driveLinked == true) {
+                when (val attempt = com.example.auth.requestGoogleDriveSilentToken(context)) {
+                    is DriveAuthAttempt.Token -> handleDriveTokenObtained(attempt.accessToken, silent = true, context = context)
+                    is DriveAuthAttempt.NeedsResolution -> {
+                        _driveVaultState.value = _driveVaultState.value.copy(
+                            connected = false,
+                            needsReconnectPrompt = true,
+                            linkedEmail = prefs.driveAccountEmail,
+                            folderUrl = prefs.driveFolderUrl,
+                            lastStatus = "Linked to ${prefs.driveAccountEmail.ifBlank { "Google Drive" }} • Tap Reconnect to sync files"
+                        )
+                    }
+                    null -> Unit
                 }
             }
         }
@@ -4414,7 +4562,7 @@ class ErpViewModel(
         viewModelScope.launch {
             val existing = GoogleDriveService.getValidAccessToken()
             if (existing != null) {
-                handleDriveTokenObtained(existing, silent = true)
+                handleDriveTokenObtained(existing, silent = true, context = context)
                 onConnected(existing)
                 return@launch
             }
@@ -4426,7 +4574,7 @@ class ErpViewModel(
                 onSuccess = { attempt ->
                     when (attempt) {
                         is DriveAuthAttempt.Token -> {
-                            handleDriveTokenObtained(attempt.accessToken)
+                            handleDriveTokenObtained(attempt.accessToken, context = context)
                             onConnected(attempt.accessToken)
                         }
                         is DriveAuthAttempt.NeedsResolution -> {
@@ -4452,7 +4600,7 @@ class ErpViewModel(
     fun onDriveResolutionResult(context: Context, data: Intent?, onConnected: (String) -> Unit = {}) {
         extractDriveTokenFromIntent(context, data).fold(
             onSuccess = { token ->
-                handleDriveTokenObtained(token)
+                handleDriveTokenObtained(token, context = context)
                 onConnected(token)
             },
             onFailure = { err ->
@@ -4469,17 +4617,11 @@ class ErpViewModel(
         val token = GoogleDriveService.getValidAccessToken()
         if (token == null) {
             if (context != null) {
-                viewModelScope.launch {
-                    requestGoogleDriveAuthorization(context).getOrNull()?.let { attempt ->
-                        if (attempt is DriveAuthAttempt.Token) {
-                            handleDriveTokenObtained(attempt.accessToken, silent = true)
-                        }
-                    }
-                }
+                tryAutoReconnectGoogleDrive(context)
             }
             return
         }
-        handleDriveTokenObtained(token, silent = true)
+        handleDriveTokenObtained(token, silent = true, context = context)
     }
 
     fun uploadUriToGoogleDrive(
@@ -4489,12 +4631,19 @@ class ErpViewModel(
         refNo: String = "",
         onUploaded: (attachmentUrl: String, file: DriveFileItem) -> Unit = { _, _ -> }
     ) {
-        val token = GoogleDriveService.getValidAccessToken()
-        if (token == null) {
-            showMessage("Connect Google Drive (5 TB) first to upload PDFs.")
-            return
-        }
         viewModelScope.launch {
+            var token = GoogleDriveService.getValidAccessToken()
+            if (token == null) {
+                val silentAttempt = com.example.auth.requestGoogleDriveSilentToken(context)
+                if (silentAttempt is DriveAuthAttempt.Token) {
+                    GoogleDriveService.setAccessToken(silentAttempt.accessToken)
+                    token = silentAttempt.accessToken
+                }
+            }
+            if (token == null) {
+                showMessage("Connect Google Drive (5 TB) first to upload PDFs.")
+                return@launch
+            }
             _driveVaultState.value = _driveVaultState.value.copy(
                 uploading = true,
                 lastStatus = "Uploading file to Google Drive..."
@@ -4549,10 +4698,24 @@ class ErpViewModel(
         }
     }
 
-    fun disconnectGoogleDrive() {
+    fun disconnectGoogleDrive(context: Context? = null) {
         GoogleDriveService.clearSession()
+        if (context != null) {
+            viewModelScope.launch {
+                runCatching {
+                    AppSettingsRepository(context.applicationContext).update { cur ->
+                        cur.copy(
+                            driveLinked = false,
+                            driveAccountEmail = "",
+                            driveFolderId = "",
+                            driveFolderUrl = ""
+                        )
+                    }
+                }
+            }
+        }
         _driveVaultState.value = DriveVaultState(lastStatus = "Disconnected from Google Drive")
-        showMessage("Google Drive disconnected for this session.")
+        showMessage("Google Drive disconnected.")
     }
 
     fun refreshStorageUsage() {
@@ -5039,6 +5202,7 @@ class ErpViewModel(
                 "drawingRev" to normalized.drawingRev,
                 "revisionDate" to normalized.revisionDate,
                 "bomLinesJson" to normalized.bomLinesJson,
+                "workbenchJson" to normalized.workbenchJson,
                 "totalEstCost" to normalized.totalEstCost,
                 "status" to normalized.status,
                 "remark" to normalized.remark

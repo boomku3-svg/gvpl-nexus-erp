@@ -103,6 +103,8 @@ export async function initFirebaseHandles(config: FirebaseWebConfig): Promise<Fi
 }
 
 const DRIVE_TOKEN_KEY = 'gvpl_gdrive_token_v1';
+const DRIVE_LINK_KEY = 'gvpl_gdrive_link_v1';
+export const DRIVE_FOLDER_STORAGE_KEY = 'gvpl_gdrive_folder_id_v1';
 export const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 
 export interface GoogleDriveTokenSession {
@@ -111,14 +113,60 @@ export interface GoogleDriveTokenSession {
   email: string;
 }
 
+export interface GoogleDriveLinkState {
+  linked: boolean;
+  email: string;
+  folderId: string;
+  folderUrl: string;
+  linkedAt: number;
+}
+
+export function getSavedGoogleDriveLink(): GoogleDriveLinkState | null {
+  try {
+    const raw = localStorage.getItem(DRIVE_LINK_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GoogleDriveLinkState>;
+    if (!parsed.linked) return null;
+    return {
+      linked: true,
+      email: parsed.email || '',
+      folderId: parsed.folderId || '',
+      folderUrl: parsed.folderUrl || (parsed.folderId ? `https://drive.google.com/drive/folders/${parsed.folderId}` : ''),
+      linkedAt: typeof parsed.linkedAt === 'number' ? parsed.linkedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveGoogleDriveLink(patch: Partial<GoogleDriveLinkState>): GoogleDriveLinkState {
+  const prev = getSavedGoogleDriveLink();
+  const next: GoogleDriveLinkState = {
+    linked: patch.linked ?? true,
+    email: patch.email ?? prev?.email ?? '',
+    folderId: patch.folderId ?? prev?.folderId ?? '',
+    folderUrl: patch.folderUrl ?? prev?.folderUrl ?? '',
+    linkedAt: patch.linkedAt ?? prev?.linkedAt ?? Date.now(),
+  };
+  try {
+    localStorage.setItem(DRIVE_LINK_KEY, JSON.stringify(next));
+    if (next.folderId) {
+      localStorage.setItem(DRIVE_FOLDER_STORAGE_KEY, next.folderId);
+    }
+  } catch {
+    // ignore storage quota issues
+  }
+  return next;
+}
+
 export function getStoredGoogleDriveToken(): GoogleDriveTokenSession | null {
   try {
-    const raw = sessionStorage.getItem(DRIVE_TOKEN_KEY);
+    const raw = localStorage.getItem(DRIVE_TOKEN_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<GoogleDriveTokenSession>;
     if (!parsed.accessToken || typeof parsed.expiresAt !== 'number') return null;
     if (Date.now() >= parsed.expiresAt - 30_000) {
-      sessionStorage.removeItem(DRIVE_TOKEN_KEY);
+      localStorage.removeItem(DRIVE_TOKEN_KEY);
       return null;
     }
     return {
@@ -138,17 +186,23 @@ export function saveGoogleDriveToken(accessToken: string, email: string, expires
     email,
   };
   try {
-    sessionStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify(session));
+    localStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify(session));
+    saveGoogleDriveLink({ linked: true, email: email || getSavedGoogleDriveLink()?.email || '', linkedAt: Date.now() });
   } catch {
     // ignore storage quota issues
   }
   return session;
 }
 
-export function clearGoogleDriveToken(): void {
+export function clearGoogleDriveToken(keepLinkMetadata = false): void {
   try {
+    localStorage.removeItem(DRIVE_TOKEN_KEY);
     sessionStorage.removeItem(DRIVE_TOKEN_KEY);
-    sessionStorage.removeItem('gvpl_gdrive_folder_id_v1');
+    if (!keepLinkMetadata) {
+      localStorage.removeItem(DRIVE_LINK_KEY);
+      localStorage.removeItem(DRIVE_FOLDER_STORAGE_KEY);
+      sessionStorage.removeItem(DRIVE_FOLDER_STORAGE_KEY);
+    }
   } catch {
     // ignore
   }
@@ -156,7 +210,11 @@ export function clearGoogleDriveToken(): void {
 
 export async function signInWithGooglePopup(auth: Auth): Promise<User> {
   const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
+  provider.addScope(GOOGLE_DRIVE_FILE_SCOPE);
+  provider.setCustomParameters({
+    prompt: 'select_account',
+    include_granted_scopes: 'true',
+  });
   const result = await signInWithPopup(auth, provider);
   const cred = GoogleAuthProvider.credentialFromResult(result);
   if (cred?.accessToken) {
@@ -165,24 +223,35 @@ export async function signInWithGooglePopup(auth: Auth): Promise<User> {
   return result.user;
 }
 
-export async function connectGoogleDrivePopup(auth: Auth): Promise<GoogleDriveTokenSession> {
+export async function connectGoogleDrivePopup(
+  auth: Auth,
+  opts?: { loginHint?: string; forceConsent?: boolean }
+): Promise<GoogleDriveTokenSession> {
   const provider = new GoogleAuthProvider();
   provider.addScope(GOOGLE_DRIVE_FILE_SCOPE);
-  provider.setCustomParameters({
-    prompt: 'consent select_account',
+  const savedLink = getSavedGoogleDriveLink();
+  const hint = (opts?.loginHint || savedLink?.email || auth.currentUser?.email || '').trim();
+  const params: Record<string, string> = {
     include_granted_scopes: 'true',
-  });
+  };
+  if (hint) {
+    params.login_hint = hint;
+  }
+  if (opts?.forceConsent || !savedLink?.linked) {
+    params.prompt = hint ? 'consent' : 'consent select_account';
+  }
+  provider.setCustomParameters(params);
   const result = await signInWithPopup(auth, provider);
   const cred = GoogleAuthProvider.credentialFromResult(result);
   const accessToken = cred?.accessToken;
   if (!accessToken) {
     throw new Error('Google Drive access token was not returned. Please allow Drive access in the Google popup.');
   }
-  return saveGoogleDriveToken(accessToken, result.user.email || '');
+  return saveGoogleDriveToken(accessToken, result.user.email || hint);
 }
 
 export async function signOutFirebase(auth: Auth): Promise<void> {
-  clearGoogleDriveToken();
+  clearGoogleDriveToken(false);
   await signOut(auth);
 }
 

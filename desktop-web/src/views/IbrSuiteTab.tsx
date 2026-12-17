@@ -32,6 +32,8 @@ import {
   type IbrSubTabKey,
 } from '../types/erp';
 import { KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
+import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import { safeLower } from '../lib/cloudSanitizer';
 import { DriveAttachmentControl, DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
 import {
@@ -162,9 +164,11 @@ export const IbrSuiteTab: React.FC = () => {
   const [ordPo, setOrdPo] = useState('');
   const [ordPoDate, setOrdPoDate] = useState('');
   const [ordClient, setOrdClient] = useState('');
+  const [ordItemPick, setOrdItemPick] = useState('');
   const [ordDesc, setOrdDesc] = useState('');
   const [ordQty, setOrdQty] = useState('10');
   const [ordSpecific, setOrdSpecific] = useState('');
+  const [quickAddOrderTarget, setQuickAddOrderTarget] = useState<QuickAddTarget | null>(null);
 
   // Allocate from Order modal
   const [allocatingOrder, setAllocatingOrder] = useState<UnifiedIbrOrderRow | null>(null);
@@ -604,6 +608,7 @@ export const IbrSuiteTab: React.FC = () => {
     setOrdPo('');
     setOrdPoDate('');
     setOrdClient('');
+    setOrdItemPick('');
     setOrdDesc('');
     setOrdQty('10');
     setOrdSpecific('');
@@ -2248,53 +2253,151 @@ export const IbrSuiteTab: React.FC = () => {
 
       {/* Manual IBR Order Modal */}
       {showOrderModal && (
-        <Modal open={showOrderModal} title="Add Manual IBR Order" onClose={() => setShowOrderModal(false)}>
-          <form onSubmit={(e) => void handleCreateManualOrder(e)} className="space-y-3 text-xs">
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1">
-                <span className="font-semibold">Order No. *</span>
-                <input value={ordNo} onChange={(e) => setOrdNo(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono" required />
+        <>
+          <Modal open={showOrderModal} title="Add Manual IBR Order" maxWidthClass="max-w-2xl" onClose={() => setShowOrderModal(false)}>
+            <form onSubmit={(e) => void handleCreateManualOrder(e)} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <label className="space-y-1">
+                  <span className="font-semibold">Order No. *</span>
+                  <input value={ordNo} onChange={(e) => setOrdNo(e.target.value)} placeholder="e.g. SO/26-27/014" className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono" required />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold">SR No.</span>
+                  <input value={ordSr} onChange={(e) => setOrdSr(e.target.value)} placeholder="e.g. 1" className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono" />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold">Order Date *</span>
+                  <input type="date" value={ordDate} onChange={(e) => setOrdDate(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono" required />
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="space-y-1">
+                  <span className="font-semibold">Customer PO No.</span>
+                  <input value={ordPo} onChange={(e) => setOrdPo(e.target.value)} placeholder="e.g. PO-9981" className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono" />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold">PO Date</span>
+                  <input type="date" value={ordPoDate} onChange={(e) => setOrdPoDate(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono" />
+                </label>
+              </div>
+              <SearchableSelect
+                label="Client Name *"
+                value={ordClient}
+                options={parties
+                  .filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'BOTH' || p.partyType === 'LEAD')
+                  .sort((a, b) => a.companyName.localeCompare(b.companyName))
+                  .map((p) => ({
+                    value: p.companyName,
+                    label: p.companyName,
+                    sublabel: [p.city, p.gstin].filter(Boolean).join(' • '),
+                    badge: p.partyType,
+                  }))}
+                onChange={setOrdClient}
+                placeholder="Search customer..."
+                searchPlaceholder="Type client name, city, or GSTIN..."
+                allowCustom
+                addNewLabel="+ Add Customer"
+                onAddNew={(query) =>
+                  setQuickAddOrderTarget({ type: 'CUSTOMER', initialQuery: query, defaultPartyType: 'CUSTOMER' })
+                }
+              />
+              <SearchableSelect
+                label="Select Valve Item / Product Group *"
+                value={ordItemPick}
+                options={items
+                  .filter((it) => it.itemType === 'FINISH_GOODS' || it.itemType === 'PRODUCT_GROUP')
+                  .sort((a, b) => a.itemName.localeCompare(b.itemName))
+                  .map((it) => ({
+                    value: it.itemName,
+                    label: it.itemName,
+                    sublabel: [it.itemCode, it.category, it.materialGrade].filter(Boolean).join(' • '),
+                    badge: it.itemType === 'PRODUCT_GROUP' ? 'GROUP' : `${it.stockQty || 0} ${it.uom || 'NOS'}`,
+                    keywords: `${it.itemCode} ${it.materialGrade} ${it.category}`,
+                  }))}
+                onChange={(val) => {
+                  setOrdItemPick(val);
+                  if (val.trim()) setOrdDesc(val);
+                }}
+                placeholder="Search Finish Goods or Product Group..."
+                searchPlaceholder="Type valve size, rating, grade, or code..."
+                allowCustom
+                addNewLabel="+ Add Finish Good Item"
+                onAddNew={(query) =>
+                  setQuickAddOrderTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'FINISH_GOODS' })
+                }
+              />
+              <label className="block space-y-1">
+                <span className="font-semibold">Valve Description (Editable for Auto-Forging Match) *</span>
+                <input
+                  value={ordDesc}
+                  onChange={(e) => setOrdDesc(e.target.value)}
+                  placeholder="e.g. 15mm Gate Valve 800# A105 FB IBR"
+                  className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+                  required
+                />
               </label>
-              <label className="space-y-1">
-                <span className="font-semibold">SR No.</span>
-                <input value={ordSr} onChange={(e) => setOrdSr(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono" />
-              </label>
-              <label className="space-y-1">
-                <span className="font-semibold">Order Date *</span>
-                <input type="date" value={ordDate} onChange={(e) => setOrdDate(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono" required />
-              </label>
-              <label className="space-y-1">
-                <span className="font-semibold">PO No.</span>
-                <input value={ordPo} onChange={(e) => setOrdPo(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono" />
-              </label>
-            </div>
-            <label className="block space-y-1">
-              <span className="font-semibold">Client Name *</span>
-              <input list="ibr_ord_clients" value={ordClient} onChange={(e) => setOrdClient(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]" required />
-              <datalist id="ibr_ord_clients">
-                {customerNames.map((c) => <option key={c} value={c} />)}
-              </datalist>
-            </label>
-            <label className="block space-y-1">
-              <span className="font-semibold">Valve Description (e.g. 15mm Gate Valve 800# A105 FB) *</span>
-              <input value={ordDesc} onChange={(e) => setOrdDesc(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]" required />
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1">
-                <span className="font-semibold">Total Qty (Sets) *</span>
-                <input type="number" min={1} value={ordQty} onChange={(e) => setOrdQty(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono" required />
-              </label>
-              <label className="space-y-1">
-                <span className="font-semibold">Specific MTC Filter (Optional)</span>
-                <input value={ordSpecific} onChange={(e) => setOrdSpecific(e.target.value)} placeholder="Filter lock by client" className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]" />
-              </label>
-            </div>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowOrderModal(false)} className="px-3 py-1.5 rounded border border-[var(--gvpl-border)]">Cancel</button>
-              <button type="submit" className="px-3 py-1.5 rounded bg-[var(--gvpl-accent)] text-white font-semibold">Save Order</button>
-            </div>
-          </form>
-        </Modal>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="space-y-1">
+                  <span className="font-semibold">Total Qty (Sets) *</span>
+                  <input type="number" min={1} value={ordQty} onChange={(e) => setOrdQty(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] font-mono" required />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold">Specific MTC Lock Filter</span>
+                  <select
+                    value={ordSpecific}
+                    onChange={(e) => setOrdSpecific(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+                  >
+                    <option value="">Open / Any Customer Lock</option>
+                    {customerNames.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              {ordDesc.trim() && (() => {
+                const preview = matchIbrForOrderLine(ordDesc, ordClient, Number(ordQty) || 0, ibrMtcs, ordSpecific);
+                const top = preview.candidates[0];
+                return (
+                  <div className={`p-2.5 rounded-md border text-[11px] space-y-1 ${preview.candidates.length > 0 ? 'border-emerald-500/40 bg-emerald-500/10' : 'border-amber-500/40 bg-amber-500/10'}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                      <span>
+                        Live Auto-Match Preview: {preview.spec.calculatedForgingMm > 0 ? `Forging ${preview.spec.calculatedForgingMm}mm` : 'Spec Scan'} {preview.spec.materialKey || ''}
+                      </span>
+                      <span className="font-mono">
+                        {preview.candidates.length} MTC(s) • Avail {preview.totalAvailable} sets
+                      </span>
+                    </div>
+                    {top ? (
+                      <div className="font-mono text-[10.5px]">
+                        Top Match: {top.mtc.no} ({top.mtc.material} • Avail {top.available} sets • {top.mtc.custodyLocation || 'OFFICE'})
+                      </div>
+                    ) : (
+                      <div>No free IBR MTC currently matches this forging size/material. Order will wait as deficit until intake.</div>
+                    )}
+                  </div>
+                );
+              })()}
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" onClick={() => setShowOrderModal(false)} className="px-3 py-1.5 rounded border border-[var(--gvpl-border)]">Cancel</button>
+                <button type="submit" className="px-3 py-1.5 rounded bg-[var(--gvpl-accent)] text-white font-semibold">Save Order</button>
+              </div>
+            </form>
+          </Modal>
+          <ItemQuickAddModal
+            target={quickAddOrderTarget}
+            onClose={() => setQuickAddOrderTarget(null)}
+            onCreated={(createdValue, meta) => {
+              if (meta?.targetType === 'CUSTOMER') {
+                setOrdClient(createdValue);
+              } else if (meta?.targetType === 'SUB_ITEM') {
+                setOrdItemPick(createdValue);
+                setOrdDesc(createdValue);
+              }
+              setQuickAddOrderTarget(null);
+            }}
+          />
+        </>
       )}
 
       {/* Allocate & Consume from Order Modal */}

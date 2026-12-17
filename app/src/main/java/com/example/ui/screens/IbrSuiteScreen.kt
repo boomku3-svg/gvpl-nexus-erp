@@ -98,6 +98,7 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
     val salesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
     val items by viewModel.items.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
+    val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val pendingIbrPrefill by viewModel.pendingIbrPrefill.collectAsStateWithLifecycle()
@@ -160,6 +161,18 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
         parties.filter { it.partyType in listOf("CUSTOMER", "BOTH", "LEAD") }
             .sortedBy { it.companyName.lowercase(Locale.US) }
             .map { SearchableOption(value = it.companyName, label = it.companyName, sublabel = it.city, badge = it.partyType) }
+    }
+    val fgItemOptions = remember(items) {
+        items.filter { it.itemType == "FINISH_GOODS" || it.itemType == "PRODUCT_GROUP" }
+            .sortedBy { it.itemName.lowercase(Locale.US) }
+            .map {
+                SearchableOption(
+                    value = it.itemName,
+                    label = it.itemName,
+                    sublabel = listOf(it.itemCode, it.category, it.materialGrade).filter { s -> s.isNotBlank() }.joinToString(" • "),
+                    badge = if (it.itemType == "PRODUCT_GROUP") "GROUP" else "${IbrEngine.fmtQty(it.stockQty)} ${it.uom}"
+                )
+            }
     }
 
     val loadMtcIntoIntake: (IbrMtcRecord?, Boolean) -> Unit = { mtc, isDuplicate ->
@@ -1741,9 +1754,16 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
         var poNo by remember { mutableStateOf("") }
         var poDate by remember { mutableStateOf("") }
         var client by remember { mutableStateOf("") }
+        var itemPick by remember { mutableStateOf("") }
         var desc by remember { mutableStateOf("") }
         var qtyStr by remember { mutableStateOf("1") }
         var specClient by remember { mutableStateOf("") }
+        var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+
+        val matchPreview = remember(desc, client, qtyStr, mtcs, specClient) {
+            if (desc.isBlank()) null
+            else IbrEngine.matchForOrderLine(desc, client, qtyStr.toDoubleOrNull() ?: 0.0, mtcs, specClient)
+        }
 
         ErpFormDialog(
             title = "Add Manual IBR Order",
@@ -1780,7 +1800,22 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                 options = customerOptions,
                 onSelect = { client = it },
                 allowCustom = true,
+                addNewLabel = "+ Add Customer Inline",
+                onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.Customer("CUSTOMER", q) },
                 testTag = "ibr_order_client"
+            )
+            ErpSearchableDropdownField(
+                label = "Select Valve Item / Product Group *",
+                selectedValue = itemPick,
+                options = fgItemOptions,
+                onSelect = { chosen ->
+                    itemPick = chosen
+                    if (chosen.isNotBlank()) desc = chosen
+                },
+                allowCustom = true,
+                addNewLabel = "+ Add Finish Good Inline",
+                onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.SubItem("FINISH_GOODS", q) },
+                testTag = "ibr_order_item_picker"
             )
             ErpTextField(
                 value = desc,
@@ -1797,7 +1832,60 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                 ErpTextField(value = poNo, onValueChange = { poNo = it }, label = "Customer PO", modifier = Modifier.weight(1f))
                 ErpTextField(value = poDate, onValueChange = { poDate = it }, label = "PO Date", modifier = Modifier.weight(1f))
             }
-            ErpTextField(value = specClient, onValueChange = { specClient = it }, label = "Specific MTC Lock Filter (Optional)")
+            ErpSearchableDropdownField(
+                label = "Specific MTC Lock Filter (Optional)",
+                selectedValue = specClient,
+                options = listOf(SearchableOption(value = "", label = "Open / Any Customer Lock")) + customerOptions,
+                onSelect = { specClient = it },
+                allowCustom = true,
+                testTag = "ibr_order_specific_lock"
+            )
+            if (matchPreview != null) {
+                val top = matchPreview.candidates.firstOrNull()
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (top != null) t.accentContainer else t.headerSurface,
+                    border = BorderStroke(1.dp, if (top != null) t.accentPrimary else t.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Auto-Match: ${if (matchPreview.spec.calculatedForgingMm > 0) "Forging ${matchPreview.spec.calculatedForgingMm}mm" else "Spec Scan"} | ${matchPreview.candidates.size} MTC(s) | Avail ${IbrEngine.fmtQty(matchPreview.totalAvailable)} sets",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = t.textPrimary
+                        )
+                        Text(
+                            text = if (top != null) "Top Match: ${top.mtc.no} (${top.mtc.material} • Avail ${IbrEngine.fmtQty(top.available)} sets)"
+                            else "No matching free MTC yet — order will wait in deficit until forging intake.",
+                            style = MonoCodeStyle,
+                            color = t.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        quickTarget?.let { target ->
+            QuickAddMasterDialog(
+                target = target,
+                allConfigs = configMasters,
+                allItems = items,
+                allParties = parties,
+                onSaveConfig = { viewModel.saveConfigMaster(it) },
+                onSaveItem = { viewModel.saveItem(it) },
+                onSaveParty = { viewModel.saveParty(it) },
+                onCreated = { created, _ ->
+                    when (target) {
+                        is QuickAddTarget.Customer -> client = created
+                        is QuickAddTarget.SubItem -> {
+                            itemPick = created
+                            desc = created
+                        }
+                        else -> Unit
+                    }
+                },
+                onDismiss = { quickTarget = null }
+            )
         }
     }
 

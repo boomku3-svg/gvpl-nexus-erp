@@ -1,6 +1,7 @@
 import type { CapaRecord, CompanyInfo, FinanceVoucherRecord, PartyRecord, PrcRecord, ValveSerialRecord } from '../types/erp';
 import { parseVoucherLines } from './enterpriseEngines';
 import { buildSignatureAndSealHtml, parseExportCrates } from './phase3Engines';
+import { generateCode128Svg, generateQrSvg } from './qrSvg';
 
 export type ThermalLabelSize = '100x50' | '50x25';
 
@@ -22,62 +23,11 @@ const esc = (s?: string) =>
     .replace(/"/g, '&quot;');
 
 export function buildBarcodeSvg(code: string, widthPx: number, heightPx: number): string {
-  const clean = (code || 'GVPL').toUpperCase();
-  const bars: number[] = [2, 1, 1, 2, 1, 1];
-  for (let i = 0; i < clean.length; i++) {
-    const v = clean.charCodeAt(i);
-    for (let bit = 0; bit < 6; bit++) {
-      bars.push(((v >> bit) & 1) === 1 ? 2 : 1);
-    }
-    bars.push(1);
-  }
-  bars.push(2, 1, 2, 1, 2);
-  const total = Math.max(1, bars.reduce((a, b) => a + b, 0));
-  let x = 0;
-  let rects = '';
-  bars.forEach((w, idx) => {
-    if (idx % 2 === 0) rects += `<rect x="${x}" y="0" width="${w}" height="${heightPx}" fill="#000"/>`;
-    x += w;
-  });
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${heightPx}" width="${widthPx}" height="${heightPx}" preserveAspectRatio="none">${rects}</svg>`;
+  return generateCode128Svg(code || 'GVPL', widthPx, heightPx);
 }
 
 export function buildQrMatrixSvg(payload: string, sizePx: number): string {
-  const n = 21;
-  const grid: boolean[][] = Array.from({ length: n }, () => Array(n).fill(false));
-  const finder = (r0: number, c0: number) => {
-    for (let r = 0; r <= 6; r++) {
-      for (let c = 0; c <= 6; c++) {
-        const border = r === 0 || r === 6 || c === 0 || c === 6;
-        const center = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        grid[r0 + r][c0 + c] = border || center;
-      }
-    }
-  };
-  finder(0, 0);
-  finder(0, n - 7);
-  finder(n - 7, 0);
-  let hash = 2166136261 >>> 0;
-  for (let i = 0; i < payload.length; i++) {
-    hash ^= payload.charCodeAt(i);
-    hash = Math.imul(hash, 16777619) >>> 0;
-  }
-  for (let r = 0; r < n; r++) {
-    for (let c = 0; c < n; c++) {
-      const inFinder = (r < 8 && c < 8) || (r < 8 && c >= n - 8) || (r >= n - 8 && c < 8);
-      if (!inFinder) {
-        const mix = (hash ^ Math.imul(r * 31 + c * 17, 2654435761)) >>> 0;
-        grid[r][c] = ((mix >>> ((r + c) % 24)) & 1) === 1;
-      }
-    }
-  }
-  let rects = `<rect width="${n}" height="${n}" fill="#fff"/>`;
-  for (let r = 0; r < n; r++) {
-    for (let c = 0; c < n; c++) {
-      if (grid[r][c]) rects += `<rect x="${c}" y="${r}" width="1" height="1" fill="#000"/>`;
-    }
-  }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}" width="${sizePx}" height="${sizePx}">${rects}</svg>`;
+  return generateQrSvg(payload || 'GVPL', sizePx);
 }
 
 function openPrintPopup(title: string, html: string) {

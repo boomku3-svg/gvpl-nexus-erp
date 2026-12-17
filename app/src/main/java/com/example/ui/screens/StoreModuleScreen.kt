@@ -437,6 +437,13 @@ fun StoreModuleScreen(
                                     Spacer(Modifier.size(4.dp))
                                     Text("QC QR Tag", style = MaterialTheme.typography.labelMedium)
                                 }
+                                if (g.status == "PENDING" && canModifyStore) {
+                                    Button(
+                                        onClick = { inspectTarget = g },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("inspect_grn_${g.docNo}"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = WarmAmber)
+                                    ) { Text("Inspect", style = MaterialTheme.typography.labelMedium) }
+                                }
                                 if (viewModel.canCurrentUserAccessIbrWrite() && IbrEngine.isStoreOrQcIbr(g.itemName, g.remark, itemsList, g.poNo)) {
                                     OutlinedButton(
                                         onClick = {
@@ -589,12 +596,15 @@ fun StoreModuleScreen(
             }
             "OUT_CHALLAN" -> {
                 items(outChallans, key = { it.id }) { ch ->
+                    val canRet = ch.returnable && ch.qty > ch.returnQty && canModifyStore
                     StoreTxnSummaryCard(
                         txn = ch,
                         actionLabel = "Print",
                         onAction = {
                             PrintAndExportService.printHtmlDocument(context, "OUT_CHALLAN_${ch.docNo}", PrintAndExportService.buildStoreOutChallanHtml(company, ch))
                         },
+                        secondaryActionLabel = if (canRet) "Return" else null,
+                        onSecondaryAction = { returnTarget = ch },
                         onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(ch) }) else null
                     )
                 }
@@ -742,14 +752,50 @@ fun StoreModuleScreen(
         StoreReturnDialog(
             target = target,
             onDismiss = { returnTarget = null },
-            onConfirmReturn = { q, r -> viewModel.returnStoreIssue(target, q, r); returnTarget = null }
+            onConfirmReturn = { q, r, retDate ->
+                viewModel.returnStoreIssue(target, q, r, retDate)
+                returnTarget = null
+            }
         )
     }
     inspectTarget?.let { target ->
         StoreInspectionDialog(
             target = target,
+            txns = allTxns,
+            company = company,
             onDismiss = { inspectTarget = null },
-            onComplete = { ok, rej, rk, rem -> viewModel.completeStoreInspection(target, ok, rej, rk, rem); inspectTarget = null }
+            onComplete = { ok, rej, rk, rem, miss, scr, dt, loc, andPrintTag ->
+                viewModel.completeStoreInspection(
+                    txn = target,
+                    acceptedQty = ok,
+                    rejectedQty = rej,
+                    rack = rk,
+                    remark = rem,
+                    missedQty = miss,
+                    scrapQty = scr,
+                    transDate = dt,
+                    location = loc
+                )
+                if (andPrintTag) {
+                    val printRec = target.copy(
+                        txnDate = dt.ifBlank { target.txnDate },
+                        acceptedQty = ok,
+                        rejectedQty = rej,
+                        missedQty = miss,
+                        scrapQty = scr,
+                        location = loc.ifBlank { target.location },
+                        rack = rk.ifBlank { target.rack },
+                        status = "COMPLETED",
+                        remark = rem
+                    )
+                    PrintAndExportService.printHtmlDocument(
+                        context,
+                        "IIR_TAG_${printRec.docNo}",
+                        PrintAndExportService.buildOfficialIirQrTagHtml(company, printRec)
+                    )
+                }
+                inspectTarget = null
+            }
         )
     }
     if (showPrDialog) {
@@ -786,6 +832,7 @@ fun StoreModuleScreen(
             today = viewModel.todayStr(),
             itemsList = itemsList,
             parties = parties,
+            txns = allTxns,
             configMasters = configMasters,
             onQuickAddItem = { viewModel.saveItem(it) },
             onQuickAddParty = { viewModel.saveParty(it) },
@@ -812,6 +859,8 @@ private fun StoreTxnSummaryCard(
     txn: StoreTxnRecord,
     actionLabel: String?,
     onAction: () -> Unit,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: () -> Unit = {},
     onDelete: (() -> Unit)? = null
 ) {
     val t = LocalGvplTheme.current
@@ -820,11 +869,23 @@ private fun StoreTxnSummaryCard(
             Column(modifier = Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${txn.docNo} • ${txn.txnDate}", style = MonoCodeStyle, color = GvplRoyalBlue)
-                    StatusBadge(txn.status)
+                    StatusBadge(
+                        txn.status,
+                        when (txn.status.uppercase()) {
+                            "PENDING_RETURN", "PENDING" -> BadgeTone.WARNING
+                            "COMPLETED", "VERIFIED" -> BadgeTone.SUCCESS
+                            else -> BadgeTone.INFO
+                        }
+                    )
                 }
                 Text(txn.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (secondaryActionLabel != null) {
+                    OutlinedButton(onClick = onSecondaryAction, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(secondaryActionLabel)
+                    }
+                }
                 if (actionLabel != null) {
                     Button(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) { Text(actionLabel) }
                 }
@@ -844,6 +905,23 @@ private fun StoreTxnSummaryCard(
         HorizontalDivider(color = t.border.copy(alpha = 0.5f))
         Spacer(Modifier.height(4.dp))
         KeyValueLine("Qty / Batch", "${ErpFormatters.qty(txn.qty)} ${txn.uom} | Batch: ${txn.heatBatchNo.ifBlank { "-" }}", isMono = true)
+        if (txn.rack.isNotBlank() || txn.location.isNotBlank()) {
+            KeyValueLine("Location / Rack", listOf(txn.location, txn.rack).filter { it.isNotBlank() }.joinToString(" • "))
+        }
+        if (txn.txnType == "INSPECTION" && (txn.acceptedQty > 0.0 || txn.missedQty > 0.0 || txn.rejectedQty > 0.0 || txn.scrapQty > 0.0)) {
+            KeyValueLine(
+                "QC Split",
+                "OK: ${ErpFormatters.qty(txn.acceptedQty)} | Miss: ${ErpFormatters.qty(txn.missedQty)} | Rej: ${ErpFormatters.qty(txn.rejectedQty)} | Scrap: ${ErpFormatters.qty(txn.scrapQty)}",
+                isMono = true
+            )
+        }
+        if (txn.returnQty > 0.0 || txn.returnedDate.isNotBlank()) {
+            KeyValueLine(
+                "Returned",
+                "${ErpFormatters.qty(txn.returnQty)} ${txn.uom}${if (txn.returnedDate.isNotBlank()) " on ${txn.returnedDate}" else ""}",
+                isMono = true
+            )
+        }
         if (txn.partyName.isNotBlank() || txn.issuedTo.isNotBlank()) {
             KeyValueLine("Party / Issued To", txn.partyName.ifBlank { txn.issuedTo })
         }

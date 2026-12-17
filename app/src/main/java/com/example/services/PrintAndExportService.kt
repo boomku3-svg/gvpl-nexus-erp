@@ -1363,4 +1363,153 @@ object PrintAndExportService {
             rows = tableRows
         )
     }
+
+    fun buildItemInspectionParameterHtml(
+        company: CompanyInfo,
+        item: com.example.data.ItemRecord,
+        drawingNo: String,
+        drawingRev: String,
+        workbench: com.example.data.ItemWorkbenchCatalog.WorkbenchData
+    ): String = buildString {
+        val docNo = "CP-${item.itemCode.ifBlank { item.itemName.take(10) }}"
+        append(baseHeader(company, "ITEM INSPECTION CONTROL PLAN", docNo, com.example.data.IbrEngine.todayIso()))
+        append(
+            """
+            <table>
+              <tr><th>Item Code</th><td><b>${escapeHtml(item.itemCode.ifBlank { "-" })}</b></td><th>Drawing No. / Rev</th><td><b>${escapeHtml(drawingNo.ifBlank { "-" })}</b> (${escapeHtml(drawingRev.ifBlank { "Rev 00" })})</td></tr>
+              <tr><th>Item Description</th><td colspan="3"><b>${escapeHtml(item.itemName)}</b></td></tr>
+              <tr><th>Category / Grade</th><td>${escapeHtml(item.category.ifBlank { "-" })} / ${escapeHtml(item.materialGrade.ifBlank { "-" })}</td><th>UOM / Weight</th><td>${escapeHtml(item.uom)} / ${String.format(java.util.Locale.US, "%.3f kg", item.weightKg)}</td></tr>
+            </table>
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:28px;">Sr.</th>
+                  <th>Inspection Parameter</th>
+                  <th>Nominal Spec</th>
+                  <th>Tolerance</th>
+                  <th>Check Method</th>
+                  <th>Sample Freq.</th>
+                  <th>Process Stage</th>
+                  <th>Remark</th>
+                </tr>
+              </thead>
+              <tbody>
+            """.trimIndent()
+        )
+        if (workbench.inspectionParams.isEmpty()) {
+            append("""<tr><td colspan="8" style="text-align:center;">No inspection parameters configured yet.</td></tr>""")
+        } else {
+            workbench.inspectionParams.forEachIndexed { idx, p ->
+                append(
+                    """
+                    <tr>
+                      <td style="text-align:center;">${idx + 1}</td>
+                      <td><b>${escapeHtml(p.paramName)}</b></td>
+                      <td>${escapeHtml(p.specification)}</td>
+                      <td>${escapeHtml(p.tolerance.ifBlank { "-" })}</td>
+                      <td>${escapeHtml(p.checkMethod.ifBlank { "-" })}</td>
+                      <td style="text-align:center;">${escapeHtml(p.sampleFreq.ifBlank { "100%" })}</td>
+                      <td>${escapeHtml(p.stageName.ifBlank { "-" })}</td>
+                      <td>${escapeHtml(p.remark.ifBlank { "-" })}</td>
+                    </tr>
+                    """.trimIndent()
+                )
+            }
+        }
+        append("</tbody></table>")
+        append(baseFooter())
+    }
+
+    fun buildItemBomDetailsHtml(
+        company: CompanyInfo,
+        item: com.example.data.ItemRecord,
+        drawingNo: String,
+        drawingRev: String,
+        workbench: com.example.data.ItemWorkbenchCatalog.WorkbenchData
+    ): String = buildString {
+        val docNo = "BOM-${item.itemCode.ifBlank { item.itemName.take(10) }}"
+        val totalMatCost = workbench.bomMaterials.sumOf { it.requiredQty * it.unitCost }
+        val totalProcCost = workbench.processDetails.sumOf { it.processCost }
+        append(baseHeader(company, "BILL OF MATERIALS & PROCESS SHEET", docNo, com.example.data.IbrEngine.todayIso()))
+        append(
+            """
+            <table>
+              <tr><th>Item Code</th><td><b>${escapeHtml(item.itemCode.ifBlank { "-" })}</b></td><th>Drawing No. / Rev</th><td><b>${escapeHtml(drawingNo.ifBlank { "-" })}</b> (${escapeHtml(drawingRev.ifBlank { "Rev 00" })})</td></tr>
+              <tr><th>Product / Assembly</th><td colspan="3"><b>${escapeHtml(item.itemName)}</b></td></tr>
+              <tr><th>Material Cost</th><td class="num">INR ${numFmt.format(totalMatCost)}</td><th>Process + Total Est. Cost</th><td class="num"><b>INR ${numFmt.format(totalProcCost)} / Total INR ${numFmt.format(totalMatCost + totalProcCost)}</b></td></tr>
+            </table>
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:28px;">Sr.</th>
+                  <th>Part Code</th>
+                  <th>Component / Raw Material</th>
+                  <th class="num">Req. Qty</th>
+                  <th class="num">Rate</th>
+                  <th class="num">Line Cost</th>
+                  <th>Required In</th>
+                  <th>Alternative Of</th>
+                </tr>
+              </thead>
+              <tbody>
+            """.trimIndent()
+        )
+        if (workbench.bomMaterials.isEmpty()) {
+            append("""<tr><td colspan="8" style="text-align:center;">No material BOM rows configured yet.</td></tr>""")
+        } else {
+            workbench.bomMaterials.forEachIndexed { idx, m ->
+                append(
+                    """
+                    <tr>
+                      <td style="text-align:center;">${idx + 1}</td>
+                      <td>${escapeHtml(m.partCode.ifBlank { "-" })}</td>
+                      <td><b>${escapeHtml(m.componentName)}</b></td>
+                      <td class="num">${String.format(java.util.Locale.US, "%.3f", m.requiredQty)} ${escapeHtml(m.uom)}</td>
+                      <td class="num">${numFmt.format(m.unitCost)}</td>
+                      <td class="num"><b>${numFmt.format(m.requiredQty * m.unitCost)}</b></td>
+                      <td>${escapeHtml(m.requiredInProcess.ifBlank { "-" })}</td>
+                      <td>${escapeHtml(m.alternativeOf.ifBlank { "-" })}</td>
+                    </tr>
+                    """.trimIndent()
+                )
+            }
+        }
+        append("</tbody></table>")
+        if (workbench.processDetails.isNotEmpty()) {
+            append(
+                """
+                <table>
+                  <thead>
+                    <tr>
+                      <th style="width:28px;">#</th>
+                      <th>Proc No</th>
+                      <th>Process Routing Stage</th>
+                      <th class="num">Cycle Time</th>
+                      <th class="num">Finish Wt</th>
+                      <th class="num">Proc Cost</th>
+                      <th>WPS No.</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                """.trimIndent()
+            )
+            workbench.processDetails.forEachIndexed { idx, p ->
+                append(
+                    """
+                    <tr>
+                      <td style="text-align:center;">${idx + 1}</td>
+                      <td>${escapeHtml(p.processNo)}</td>
+                      <td><b>${escapeHtml(p.processName)}</b></td>
+                      <td class="num">${p.cycleTimeSec.toInt()} s</td>
+                      <td class="num">${String.format(java.util.Locale.US, "%.3f kg", p.finishWeightKg)}</td>
+                      <td class="num">${numFmt.format(p.processCost)}</td>
+                      <td>${escapeHtml(p.wpsNo.ifBlank { "-" })}</td>
+                    </tr>
+                    """.trimIndent()
+                )
+            }
+            append("</tbody></table>")
+        }
+        append(baseFooter())
+    }
 }

@@ -55,6 +55,7 @@ export const StorageHubSection: React.FC = () => {
   const {
     activeDb,
     driveSession,
+    driveLink,
     connectGoogleDrive,
     disconnectGoogleDrive,
     firebaseConfig,
@@ -129,7 +130,10 @@ export const StorageHubSection: React.FC = () => {
       setDriveFolderUrl(listInfo.folderUrl);
       setDriveFiles(listInfo.files);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Unable to fetch Google Drive quota/files.', 'error');
+      const msg = err instanceof Error ? err.message : 'Unable to fetch Google Drive quota/files.';
+      if (!msg.toLowerCase().includes('expired')) {
+        notify(msg, 'error');
+      }
     } finally {
       setDriveLoading(false);
     }
@@ -141,14 +145,14 @@ export const StorageHubSection: React.FC = () => {
     } else {
       setDriveQuota(null);
       setDriveFiles([]);
-      setDriveFolderUrl('');
+      setDriveFolderUrl(driveLink?.folderUrl || '');
     }
-  }, [driveSession?.accessToken]);
+  }, [driveSession?.accessToken, driveLink?.folderUrl]);
 
-  const handleConnectDrive = async () => {
+  const handleConnectDrive = async (forceConsent = false) => {
     setDriveLoading(true);
     try {
-      const session = await connectGoogleDrive();
+      const session = await connectGoogleDrive(forceConsent);
       await loadDriveVault(session.accessToken);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Google Drive connection failed.', 'error');
@@ -441,7 +445,15 @@ export const StorageHubSection: React.FC = () => {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge label={driveSession ? 'DRIVE CONNECTED' : 'NOT CONNECTED'} />
+            <StatusBadge
+              label={
+                driveSession
+                  ? 'DRIVE CONNECTED'
+                  : driveLink?.linked
+                    ? 'LINK REMEMBERED'
+                    : 'NOT CONNECTED'
+              }
+            />
             {driveSession ? (
               <>
                 <button
@@ -473,16 +485,42 @@ export const StorageHubSection: React.FC = () => {
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                onClick={() => void handleConnectDrive()}
-                disabled={driveLoading}
-                data-testid="storage_connect_drive_btn"
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-60"
-              >
-                <Cloud className="w-3.5 h-3.5" />
-                {driveLoading ? 'Connecting...' : 'Connect Google Drive (5 TB)'}
-              </button>
+              <>
+                {driveLink?.folderUrl && (
+                  <button
+                    type="button"
+                    onClick={() => openValidatedHttpsUrl(driveLink.folderUrl)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-emerald-500/50 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Open Linked Folder
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleConnectDrive(false)}
+                  disabled={driveLoading}
+                  data-testid="storage_connect_drive_btn"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  {driveLoading
+                    ? 'Connecting...'
+                    : driveLink?.linked
+                      ? `Reconnect Drive${driveLink.email ? ` (${driveLink.email})` : ''}`
+                      : 'Connect Google Drive (5 TB)'}
+                </button>
+                {driveLink?.linked && (
+                  <button
+                    type="button"
+                    onClick={disconnectGoogleDrive}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text-sec)] hover:text-rose-600"
+                  >
+                    <Unplug className="w-3.5 h-3.5" />
+                    Unlink
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

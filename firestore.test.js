@@ -1149,7 +1149,7 @@ test("Store 11-module workflow: GRN with chInvDate/UOM, RM/Tool Issue returnQty,
     })
   );
 
-  // 4. Store Inspection (Pending -> Completed with OK/Rejected qty)
+  // 4. Store Inspection (Pending -> Completed with OK/Rejected/Missed/Scrap qty)
   await assertSucceeds(
     staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("insp_72").set({
       txnType: "INSPECTION",
@@ -1161,9 +1161,11 @@ test("Store 11-module workflow: GRN with chInvDate/UOM, RM/Tool Issue returnQty,
       rack: "RM A-1",
       qty: 1560,
       acceptedQty: 1540,
-      rejectedQty: 20,
+      rejectedQty: 10,
+      missedQty: 5,
+      scrapQty: 5,
       status: "COMPLETED",
-      remark: "20 pcs surface porosity",
+      remark: "20 pcs surface porosity / scrap / missed",
       memberUids: members,
       createdBy: STAFF_UID,
       createdAt: now,
@@ -1171,7 +1173,7 @@ test("Store 11-module workflow: GRN with chInvDate/UOM, RM/Tool Issue returnQty,
     })
   );
 
-  // 5. Multi-item Out Challan
+  // 5. Multi-item Out Challan + Return settlement date
   await assertSucceeds(
     staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("och_1").set({
       txnType: "OUT_CHALLAN",
@@ -1183,11 +1185,25 @@ test("Store 11-module workflow: GRN with chInvDate/UOM, RM/Tool Issue returnQty,
       qty: 200,
       returnable: true,
       lineItemsText: JSON.stringify([{ itemName: "15/20/25MM GLOBE YOKE BUSH 800# EN1A (25 X 18MM)", qty: 200, returnable: true, remark: "Jobwork turning" }]),
-      status: "ISSUED",
+      status: "PENDING_RETURN",
       remark: "Returnable jobwork challan",
       memberUids: members,
       createdBy: STAFF_UID,
       createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("och_1").update({
+      returnQty: 200,
+      returnedDate: "15-12-2026",
+      status: "COMPLETED",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("och_1").update({
+      missedQty: -2,
       updatedAt: now,
     })
   );
@@ -2462,7 +2478,7 @@ test("Phase 3: BOM definitions, CAPA 8D, Vendor Rates, Factory Expenses, Export 
   const now = new Date(Date.now() - 1000);
   const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
 
-  // 1. BOM definition
+  // 1. BOM definition + 6-tab Item Workbench payload
   await assertSucceeds(
     staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("bom_definitions").doc("bom_1").set({
       parentItemId: "item_1",
@@ -2472,12 +2488,19 @@ test("Phase 3: BOM definitions, CAPA 8D, Vendor Rates, Factory Expenses, Export 
       drawingRev: "Rev B",
       revisionDate: "15-12-2026",
       bomLinesJson: "[]",
+      workbenchJson: JSON.stringify({ processes: [{ seq: 1, processName: "Forging" }], inspectionParams: [{ paramName: "Hydro Shell", nominalSpec: "207 Bar" }] }),
       totalEstCost: 1450,
       status: "ACTIVE",
       remark: "API 602 standard",
       memberUids: members,
       createdBy: STAFF_UID,
       createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("bom_definitions").doc("bom_1").update({
+      workbenchJson: JSON.stringify({ processes: [{ seq: 1, processName: "Forging" }, { seq: 2, processName: "CNC" }] }),
       updatedAt: now,
     })
   );

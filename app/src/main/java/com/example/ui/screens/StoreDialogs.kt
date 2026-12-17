@@ -7,10 +7,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -21,12 +26,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
 import com.example.data.ErpDestination
 import com.example.data.GvplPurchaseCatalog
+import com.example.data.IbrEngine
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
 import com.example.data.PrcRecord
@@ -44,6 +52,7 @@ import com.example.ui.components.ErpTextField
 import com.example.ui.components.MetricPill
 import com.example.ui.components.SearchableOption
 import com.example.ui.components.StatusBadge
+import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.GvplRoyalBlue
 import com.example.ui.theme.LocalGvplTheme
@@ -352,10 +361,13 @@ fun StoreIssueDialog(
     var itemName by remember { mutableStateOf(forPrc?.productName ?: "") }
     var issuedTo by remember { mutableStateOf("") }
     var heatBatchNo by remember { mutableStateOf("") }
+    var location by remember { mutableStateOf("Raw Material Area") }
     var rack by remember { mutableStateOf("RM A-1") }
     var qty by remember { mutableStateOf(forPrc?.qty?.takeIf { it > 0 }?.toString() ?: "") }
     var returnable by remember { mutableStateOf(mode == "TOOL_ISSUE") }
     var remark by remember { mutableStateOf("") }
+    var qrBanner by remember { mutableStateOf<String?>(null) }
+    var showQrScanner by remember { mutableStateOf(false) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val itemOptions = remember(itemsList) {
@@ -402,7 +414,7 @@ fun StoreIssueDialog(
                     itemName = itemName.trim(),
                     itemCategory = matched?.itemType ?: "RAW_MATERIAL",
                     uom = matched?.uom?.ifBlank { "NOS" } ?: "NOS",
-                    location = "Raw Material Area",
+                    location = location.trim().ifBlank { "Raw Material Area" },
                     rack = rack.trim(),
                     heatBatchNo = heatBatchNo.trim(),
                     qty = q,
@@ -417,6 +429,26 @@ fun StoreIssueDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(docNo, { docNo = it }, "Issue No. *", modifier = Modifier.weight(1f))
             ErpTextField(txnDate, { txnDate = it }, "Date *", modifier = Modifier.weight(1f))
+        }
+        OutlinedButton(
+            onClick = { showQrScanner = true },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("issue_scan_qr_btn"),
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, t.accentPrimary)
+        ) {
+            Icon(GvplIcons.QrScan, contentDescription = "Scan Material QR Label", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("Scan Material / GRN / Rack QR", color = t.accentPrimary, style = MaterialTheme.typography.labelLarge)
+        }
+        if (qrBanner != null) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.accentContainer,
+                border = BorderStroke(1.dp, t.accentPrimary.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(qrBanner!!, style = MaterialTheme.typography.labelSmall, color = t.accentPrimary, modifier = Modifier.padding(8.dp))
+            }
         }
         if (mode == "RM_ISSUE") {
             ErpSearchableDropdownField(
@@ -456,22 +488,26 @@ fun StoreIssueDialog(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Available Batch Stock (tap batch to auto-fill):", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
-                    batchRows.take(4).forEach { b ->
+                    Text("Location & Batch Stock Table (tap row to allocate):", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
+                    batchRows.take(6).forEach { b ->
+                        val isSelected = heatBatchNo.equals(b.heatBatchNo, true) && rack.equals(b.rack, true)
                         Surface(
                             onClick = {
                                 heatBatchNo = b.heatBatchNo
                                 rack = b.rack
+                                location = b.location
+                                if (qty.isBlank()) qty = b.availableQty.toString()
                             },
                             shape = RoundedCornerShape(4.dp),
-                            color = t.cardSurface,
-                            border = BorderStroke(1.dp, t.border)
+                            color = if (isSelected) t.accentContainer else t.cardSurface,
+                            border = BorderStroke(1.dp, if (isSelected) t.accentPrimary else t.border)
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("${b.rack} • Batch ${b.heatBatchNo}", style = MonoCodeStyle, color = t.textPrimary)
+                                Text("${b.location} • ${b.rack} • ${b.heatBatchNo}", style = MonoCodeStyle, color = t.textPrimary, modifier = Modifier.weight(1f))
                                 Text("Avail: ${ErpFormatters.qty(b.availableQty)}", style = MaterialTheme.typography.labelSmall, color = ForestGreen)
                             }
                         }
@@ -482,6 +518,10 @@ fun StoreIssueDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(qty, { qty = it }, "Issue Qty *", modifier = Modifier.weight(1f))
             ErpTextField(heatBatchNo, { heatBatchNo = it }, "Batch / Heat No.", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(location, { location = it }, "Store Area", modifier = Modifier.weight(1f))
+            ErpTextField(rack, { rack = it }, "Rack / Bin", modifier = Modifier.weight(1f))
         }
         ErpSearchableDropdownField(
             label = "Issued To (Employee / Operator)",
@@ -504,6 +544,43 @@ fun StoreIssueDialog(
         ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
     }
 
+    if (showQrScanner) {
+        QrScannerDialog(
+            onCodeResolved = { raw ->
+                showQrScanner = false
+                val parsed = StoreCatalog.parseStoreQrPayload(raw)
+                val matchedTxn = txns.firstOrNull {
+                    (it.txnType == "GRN" || it.txnType == "OPENING_STOCK") && (
+                        (parsed?.docNo?.isNotBlank() == true && it.docNo.equals(parsed.docNo, true)) ||
+                            (parsed?.heatBatchNo?.isNotBlank() == true && it.heatBatchNo.equals(parsed.heatBatchNo, true))
+                        )
+                }
+                val resolvedItem = matchedTxn?.itemName?.takeIf(String::isNotBlank)
+                    ?: itemsList.firstOrNull {
+                        (parsed?.itemName?.isNotBlank() == true && it.itemName.equals(parsed.itemName, true)) ||
+                            it.itemCode.equals(raw.trim(), true) ||
+                            it.itemName.equals(raw.trim(), true)
+                    }?.itemName
+                    ?: parsed?.itemName?.takeIf(String::isNotBlank)
+                    ?: ""
+                val resolvedBatch = matchedTxn?.heatBatchNo?.takeIf(String::isNotBlank) ?: parsed?.heatBatchNo.orEmpty()
+                val resolvedRack = matchedTxn?.rack?.takeIf(String::isNotBlank) ?: parsed?.rack.orEmpty()
+                val resolvedLoc = matchedTxn?.location?.takeIf(String::isNotBlank) ?: location
+                if (resolvedItem.isNotBlank()) itemName = resolvedItem
+                if (resolvedBatch.isNotBlank()) heatBatchNo = resolvedBatch
+                if (resolvedRack.isNotBlank()) rack = resolvedRack
+                if (resolvedLoc.isNotBlank()) location = resolvedLoc
+                if (qty.isBlank() && (parsed?.qty ?: 0.0) > 0.0) qty = parsed!!.qty.toString()
+                qrBanner = if (resolvedItem.isNotBlank()) {
+                    "QR matched: $resolvedItem${if (resolvedBatch.isNotBlank()) " | Batch $resolvedBatch" else ""}${if (resolvedRack.isNotBlank()) " | Rack $resolvedRack" else ""}"
+                } else {
+                    "Scanned QR '$raw' — pick or confirm item below."
+                }
+            },
+            onDismiss = { showQrScanner = false }
+        )
+    }
+
     quickTarget?.let { target ->
         QuickAddMasterDialog(
             target = target,
@@ -523,21 +600,25 @@ fun StoreIssueDialog(
 fun StoreReturnDialog(
     target: StoreTxnRecord,
     onDismiss: () -> Unit,
-    onConfirmReturn: (Double, String) -> Unit
+    onConfirmReturn: (Double, String, String) -> Unit
 ) {
     val pending = (target.qty - target.returnQty).coerceAtLeast(0.0)
     var returnQty by remember { mutableStateOf(pending.toString()) }
+    var returnedDate by remember { mutableStateOf(IbrEngine.todayIso()) }
     var remark by remember { mutableStateOf(target.remark) }
 
     ErpFormDialog(
-        title = "Return Material — ${target.docNo}",
+        title = "${if (target.txnType == "OUT_CHALLAN") "Return Out Challan" else "Return Material"} — ${target.docNo}",
         confirmLabel = "Record Return",
         onDismiss = onDismiss,
-        confirmEnabled = (returnQty.toDoubleOrNull() ?: 0.0) in 0.001..(pending + 0.001),
-        onConfirm = { onConfirmReturn(returnQty.toDoubleOrNull() ?: 0.0, remark) }
+        confirmEnabled = (returnQty.toDoubleOrNull() ?: 0.0) in 0.001..(pending + 0.001) && returnedDate.isNotBlank(),
+        onConfirm = { onConfirmReturn(returnQty.toDoubleOrNull() ?: 0.0, remark, returnedDate) }
     ) {
         Text("${target.itemName} • Pending Return: ${ErpFormatters.qty(pending)}", style = MaterialTheme.typography.bodySmall)
-        ErpTextField(returnQty, { returnQty = it }, "Return Qty (Max ${ErpFormatters.qty(pending)}) *")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(returnQty, { returnQty = it }, "Return Qty (Max ${ErpFormatters.qty(pending)}) *", modifier = Modifier.weight(1f))
+            ErpTextField(returnedDate, { returnedDate = it }, "Return Date *", modifier = Modifier.weight(1f))
+        }
         ErpTextField(remark, { remark = it }, "Return Remark", singleLine = false, minLines = 2)
     }
 }
@@ -545,30 +626,113 @@ fun StoreReturnDialog(
 @Composable
 fun StoreInspectionDialog(
     target: StoreTxnRecord,
+    txns: List<StoreTxnRecord> = emptyList(),
+    @Suppress("UNUSED_PARAMETER") company: CompanyInfo = CompanyInfo(),
     onDismiss: () -> Unit,
-    onComplete: (Double, Double, String, String) -> Unit
+    onComplete: (accepted: Double, rejected: Double, rack: String, remark: String, missed: Double, scrap: Double, transDate: String, location: String, andPrintTag: Boolean) -> Unit
 ) {
-    var okQty by remember { mutableStateOf(target.qty.toString()) }
-    var rejQty by remember { mutableStateOf("0") }
+    val t = LocalGvplTheme.current
+    var transDate by remember { mutableStateOf(IbrEngine.todayIso()) }
+    var okQty by remember { mutableStateOf(target.acceptedQty.takeIf { it > 0.0 }?.toString() ?: target.qty.toString()) }
+    var missedQty by remember { mutableStateOf(target.missedQty.takeIf { it > 0.0 }?.toString() ?: "0") }
+    var rejQty by remember { mutableStateOf(target.rejectedQty.takeIf { it > 0.0 }?.toString() ?: "0") }
+    var scrapQty by remember { mutableStateOf(target.scrapQty.takeIf { it > 0.0 }?.toString() ?: "0") }
+    var location by remember { mutableStateOf(target.location.ifBlank { "Raw Material Area" }) }
     var rack by remember { mutableStateOf(target.rack.ifBlank { "RM A-1" }) }
     var remark by remember { mutableStateOf(target.remark) }
 
+    val locOptions = remember(txns) {
+        val locs = txns.filter { it.txnType == "STORE_LOCATION" }
+        if (locs.isEmpty()) {
+            listOf(SearchableOption("RM A-1", "RM A-1 • Raw Material Area", "Main Store", "STORE"))
+        } else {
+            locs.map { loc ->
+                val r = loc.rack.ifBlank { loc.docNo }
+                SearchableOption(
+                    value = r,
+                    label = "$r • ${loc.location.ifBlank { loc.itemName }}",
+                    sublabel = loc.itemName,
+                    badge = if (loc.finalStore) "FINAL" else "STORE"
+                )
+            }
+        }
+    }
+
+    val okVal = okQty.toDoubleOrNull() ?: 0.0
+    val missVal = missedQty.toDoubleOrNull() ?: 0.0
+    val rejVal = rejQty.toDoubleOrNull() ?: 0.0
+    val scrapVal = scrapQty.toDoubleOrNull() ?: 0.0
+    val totalChecked = StoreCatalog.round3(okVal + missVal + rejVal + scrapVal)
+    val isValid = totalChecked > 0.0 && (target.qty <= 0.0 || totalChecked <= target.qty + 0.001)
+
     ErpFormDialog(
         title = "Store Inspection — ${target.docNo}",
-        confirmLabel = "Complete Inspection",
+        confirmLabel = "Save Inspection",
         onDismiss = onDismiss,
-        confirmEnabled = ((okQty.toDoubleOrNull() ?: 0.0) + (rejQty.toDoubleOrNull() ?: 0.0)) > 0.0,
+        confirmEnabled = isValid,
         onConfirm = {
-            onComplete(okQty.toDoubleOrNull() ?: 0.0, rejQty.toDoubleOrNull() ?: 0.0, rack, remark)
+            onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, false)
         }
     ) {
-        Text("${target.itemName} • Batch: ${target.heatBatchNo.ifBlank { "-" }} • Received: ${ErpFormatters.qty(target.qty)}", style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(okQty, { okQty = it }, "Accepted (OK) Qty *", modifier = Modifier.weight(1f))
-            ErpTextField(rejQty, { rejQty = it }, "Rejected Qty", modifier = Modifier.weight(1f))
+        if (target.status.equals("PENDING", true) && target.acceptedQty <= 0.0) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.warningBg,
+                border = BorderStroke(1.dp, t.warningInk.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "QC Quarantine Release: Accepted qty moves into usable Store balance and selected Location/Rack.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.warningInk,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
         }
-        ErpTextField(rack, { rack = it }, "Put-away Rack / Location")
+        Text("${target.itemName} • Batch: ${target.heatBatchNo.ifBlank { "-" }} • Received: ${ErpFormatters.qty(target.qty)} ${target.uom}", style = MaterialTheme.typography.bodySmall)
+        ErpTextField(transDate, { transDate = it }, "Trans. Date *")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(okQty, { okQty = it }, "Accepted (For Store) *", modifier = Modifier.weight(1f))
+            ErpTextField(missedQty, { missedQty = it }, "Missed Qty", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(rejQty, { rejQty = it }, "Return / Rej Qty", modifier = Modifier.weight(1f))
+            ErpTextField(scrapQty, { scrapQty = it }, "Scrap Qty", modifier = Modifier.weight(1f))
+        }
+        ErpSearchableDropdownField(
+            label = "Destination Rack / Location",
+            selectedValue = rack,
+            options = locOptions,
+            onSelect = { chosenRack ->
+                rack = chosenRack
+                txns.firstOrNull { it.txnType == "STORE_LOCATION" && (it.rack.equals(chosenRack, true) || it.docNo.equals(chosenRack, true)) }?.let { loc ->
+                    location = loc.location.ifBlank { loc.itemName }
+                }
+            },
+            allowCustom = true,
+            testTag = "insp_location_picker"
+        )
+        ErpTextField(location, { location = it }, "Store Area / Location Name")
         ErpTextField(remark, { remark = it }, "QC Inspection Notes", singleLine = false, minLines = 2)
+        if (!isValid && target.qty > 0.0) {
+            Text(
+                "Total (${ErpFormatters.qty(totalChecked)}) cannot exceed received ${ErpFormatters.qty(target.qty)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MutedCrimson
+            )
+        }
+        OutlinedButton(
+            onClick = { onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, true) },
+            enabled = isValid,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("insp_save_and_print_tag_btn"),
+            shape = RoundedCornerShape(8.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = ForestGreen),
+            border = BorderStroke(1.dp, ForestGreen)
+        ) {
+            Icon(GvplIcons.QrScan, contentDescription = "Save and print QC Ok Tag", modifier = Modifier.size(16.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("Save & Print QC Ok Tag")
+        }
     }
 }
 
@@ -733,6 +897,7 @@ fun StoreSimpleEntryDialog(
     today: String,
     itemsList: List<ItemRecord>,
     parties: List<PartyRecord>,
+    txns: List<StoreTxnRecord> = emptyList(),
     configMasters: List<ConfigMasterRecord> = emptyList(),
     onQuickAddItem: (ItemRecord) -> Unit = {},
     onQuickAddParty: (PartyRecord) -> Unit = {},
@@ -741,15 +906,19 @@ fun StoreSimpleEntryDialog(
     onDismiss: () -> Unit,
     onSave: (StoreTxnRecord) -> Unit
 ) {
+    val t = LocalGvplTheme.current
     var docNo by remember { mutableStateOf(nextDocNo) }
     var txnDate by remember { mutableStateOf(today) }
     var itemName by remember { mutableStateOf("") }
     var partyName by remember { mutableStateOf("") }
+    var location by remember { mutableStateOf("Main Store") }
     var rack by remember { mutableStateOf("RM A-1") }
     var heatBatchNo by remember { mutableStateOf("") }
     var qty by remember { mutableStateOf("") }
     var returnable by remember { mutableStateOf(txnType == "OUT_CHALLAN") }
     var remark by remember { mutableStateOf("") }
+    var qrBanner by remember { mutableStateOf<String?>(null) }
+    var showQrScanner by remember { mutableStateOf(false) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
     val itemOptions = remember(itemsList) {
@@ -765,6 +934,11 @@ fun StoreSimpleEntryDialog(
     val partyOptions = remember(parties) {
         parties.sortedBy { it.companyName }.map { SearchableOption(it.companyName, it.companyName, it.partyType) }
     }
+    val batchRows = remember(itemName, txns, txnType) {
+        if (txnType == "OUT_CHALLAN" || txnType == "MANUAL_REJECTION") {
+            StoreCatalog.computeBatchStockForItem(itemName, txns)
+        } else emptyList()
+    }
 
     ErpFormDialog(
         title = when (txnType) {
@@ -778,6 +952,11 @@ fun StoreSimpleEntryDialog(
         onConfirm = {
             val q = qty.toDoubleOrNull() ?: 0.0
             val matched = itemsList.firstOrNull { it.itemName.equals(itemName.trim(), true) }
+            val resolvedStatus = when {
+                txnType == "OUT_CHALLAN" && returnable -> "PENDING_RETURN"
+                txnType == "OUT_CHALLAN" -> "ISSUED"
+                else -> "COMPLETED"
+            }
             onSave(
                 StoreTxnRecord(
                     txnType = txnType,
@@ -787,13 +966,13 @@ fun StoreSimpleEntryDialog(
                     itemName = itemName.trim(),
                     itemCategory = matched?.itemType ?: "RAW_MATERIAL",
                     uom = matched?.uom?.ifBlank { "NOS" } ?: "NOS",
-                    location = "Main Store",
+                    location = location.trim().ifBlank { "Main Store" },
                     rack = rack.trim(),
                     heatBatchNo = heatBatchNo.trim(),
                     qty = q,
                     rejectedQty = if (txnType == "MANUAL_REJECTION") q else 0.0,
                     returnable = returnable,
-                    status = "COMPLETED",
+                    status = resolvedStatus,
                     remark = remark.trim()
                 )
             )
@@ -802,6 +981,28 @@ fun StoreSimpleEntryDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(docNo, { docNo = it }, "Doc No. *", modifier = Modifier.weight(1f))
             ErpTextField(txnDate, { txnDate = it }, "Date *", modifier = Modifier.weight(1f))
+        }
+        if (txnType == "OUT_CHALLAN" || txnType == "MANUAL_REJECTION") {
+            OutlinedButton(
+                onClick = { showQrScanner = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("simple_scan_qr_btn"),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, t.accentPrimary)
+            ) {
+                Icon(GvplIcons.QrScan, contentDescription = "Scan Material QR Label", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("Scan Material / GRN QR", color = t.accentPrimary, style = MaterialTheme.typography.labelLarge)
+            }
+            if (qrBanner != null) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = t.accentContainer,
+                    border = BorderStroke(1.dp, t.accentPrimary.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(qrBanner!!, style = MaterialTheme.typography.labelSmall, color = t.accentPrimary, modifier = Modifier.padding(8.dp))
+                }
+            }
         }
         if (txnType == "OUT_CHALLAN") {
             ErpSearchableDropdownField(
@@ -825,11 +1026,49 @@ fun StoreSimpleEntryDialog(
             onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.SubItem("RAW_MATERIAL", q) },
             testTag = "simple_item_picker"
         )
+        if (batchRows.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.headerSurface,
+                border = BorderStroke(1.dp, t.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Location & Batch Stock Table (tap row to pick batch):", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
+                    batchRows.take(6).forEach { b ->
+                        val isSelected = heatBatchNo.equals(b.heatBatchNo, true) && rack.equals(b.rack, true)
+                        Surface(
+                            onClick = {
+                                heatBatchNo = b.heatBatchNo
+                                rack = b.rack
+                                location = b.location
+                                if (qty.isBlank()) qty = b.availableQty.toString()
+                            },
+                            shape = RoundedCornerShape(4.dp),
+                            color = if (isSelected) t.accentContainer else t.cardSurface,
+                            border = BorderStroke(1.dp, if (isSelected) t.accentPrimary else t.border)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${b.location} • ${b.rack} • ${b.heatBatchNo}", style = MonoCodeStyle, color = t.textPrimary, modifier = Modifier.weight(1f))
+                                Text("Avail: ${ErpFormatters.qty(b.availableQty)}", style = MaterialTheme.typography.labelSmall, color = ForestGreen)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(qty, { qty = it }, "Quantity *", modifier = Modifier.weight(1f))
             ErpTextField(heatBatchNo, { heatBatchNo = it }, "Batch / Heat No.", modifier = Modifier.weight(1f))
         }
-        ErpTextField(rack, { rack = it }, "Store Rack / Location")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(location, { location = it }, "Store Area", modifier = Modifier.weight(1f))
+            ErpTextField(rack, { rack = it }, "Store Rack", modifier = Modifier.weight(1f))
+        }
         if (txnType == "OUT_CHALLAN") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -841,6 +1080,43 @@ fun StoreSimpleEntryDialog(
             }
         }
         ErpTextField(remark, { remark = it }, "Reason / Remark", singleLine = false, minLines = 2)
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onCodeResolved = { raw ->
+                showQrScanner = false
+                val parsed = StoreCatalog.parseStoreQrPayload(raw)
+                val matchedTxn = txns.firstOrNull {
+                    (it.txnType == "GRN" || it.txnType == "OPENING_STOCK") && (
+                        (parsed?.docNo?.isNotBlank() == true && it.docNo.equals(parsed.docNo, true)) ||
+                            (parsed?.heatBatchNo?.isNotBlank() == true && it.heatBatchNo.equals(parsed.heatBatchNo, true))
+                        )
+                }
+                val resolvedItem = matchedTxn?.itemName?.takeIf(String::isNotBlank)
+                    ?: itemsList.firstOrNull {
+                        (parsed?.itemName?.isNotBlank() == true && it.itemName.equals(parsed.itemName, true)) ||
+                            it.itemCode.equals(raw.trim(), true) ||
+                            it.itemName.equals(raw.trim(), true)
+                    }?.itemName
+                    ?: parsed?.itemName?.takeIf(String::isNotBlank)
+                    ?: ""
+                val resolvedBatch = matchedTxn?.heatBatchNo?.takeIf(String::isNotBlank) ?: parsed?.heatBatchNo.orEmpty()
+                val resolvedRack = matchedTxn?.rack?.takeIf(String::isNotBlank) ?: parsed?.rack.orEmpty()
+                val resolvedLoc = matchedTxn?.location?.takeIf(String::isNotBlank) ?: location
+                if (resolvedItem.isNotBlank()) itemName = resolvedItem
+                if (resolvedBatch.isNotBlank()) heatBatchNo = resolvedBatch
+                if (resolvedRack.isNotBlank()) rack = resolvedRack
+                if (resolvedLoc.isNotBlank()) location = resolvedLoc
+                if (qty.isBlank() && (parsed?.qty ?: 0.0) > 0.0) qty = parsed!!.qty.toString()
+                qrBanner = if (resolvedItem.isNotBlank()) {
+                    "QR matched: $resolvedItem${if (resolvedBatch.isNotBlank()) " | Batch $resolvedBatch" else ""}${if (resolvedRack.isNotBlank()) " | Rack $resolvedRack" else ""}"
+                } else {
+                    "Scanned QR '$raw' — pick or confirm item below."
+                }
+            },
+            onDismiss = { showQrScanner = false }
+        )
     }
 
     quickTarget?.let { target ->

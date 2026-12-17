@@ -128,6 +128,8 @@ export const StoreView: React.FC = () => {
     deleteRecord,
     deleteStoreTxnWithReversal,
     saveRecord,
+    applyItemStockDeltas,
+    syncItemOperationalCounters,
     seedStoreDefaults,
     showSampleAndDefaultLoaders,
     notify,
@@ -276,14 +278,37 @@ export const StoreView: React.FC = () => {
 
   const handleMarkGrnCompleted = async (grn: StoreTxnRecord) => {
     try {
+      const wasQuarantined =
+        String(grn.status || '').toUpperCase() === 'PENDING' && (Number(grn.acceptedQty) || 0) <= 0;
+      const lines = parseStoreLineItems(grn);
+      const totalAccepted = Number(grn.qty || 0);
+      const updatedGrn: StoreTxnRecord = {
+        ...grn,
+        acceptedQty: (grn.acceptedQty || 0) > 0 ? grn.acceptedQty : totalAccepted,
+        status: 'COMPLETED',
+      };
       await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         grn.id,
-        { ...grn, status: 'COMPLETED' },
+        updatedGrn as unknown as Record<string, unknown>,
         'GRN Complete',
         grn.docNo
       );
-      notify(`GRN ${grn.docNo} marked Completed.`, 'success');
+      if (wasQuarantined) {
+        const deltas: Record<string, number> = {};
+        lines.forEach((ln) => {
+          if (ln.itemName && ln.qty > 0) {
+            deltas[ln.itemName] = (deltas[ln.itemName] || 0) + ln.qty;
+          }
+        });
+        if (Object.keys(deltas).length > 0) {
+          await applyItemStockDeltas(deltas);
+        }
+        await syncItemOperationalCounters({
+          storeTxns: storeTxns.map((t) => (t.id === grn.id ? updatedGrn : t)),
+        });
+      }
+      notify(`GRN ${grn.docNo} marked Completed${wasQuarantined ? ' and released to Store stock' : ''}.`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to update GRN status.', 'error');
     }
@@ -339,7 +364,8 @@ export const StoreView: React.FC = () => {
   const pendingInspCount = inspections.filter((i) => i.status !== 'COMPLETED').length;
   const pendingReturnCount =
     rmIssues.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length +
-    toolIssues.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length;
+    toolIssues.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length +
+    outChallans.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length;
 
   const activeSecMeta = STORE_SECTIONS.find((s) => s.id === storeSubSection) || STORE_SECTIONS[1];
 
@@ -1259,7 +1285,7 @@ export const StoreView: React.FC = () => {
                   <th className="px-3 py-2.5 text-left">Item &amp; Batch</th>
                   <th className="px-3 py-2.5 text-right">Received</th>
                   <th className="px-3 py-2.5 text-right">OK Qty</th>
-                  <th className="px-3 py-2.5 text-right">Rej Qty</th>
+                  <th className="px-3 py-2.5 text-right">Missed / Rej / Scrap</th>
                   <th className="px-3 py-2.5 text-right">Action</th>
                 </tr>
               </thead>
@@ -1277,11 +1303,20 @@ export const StoreView: React.FC = () => {
                       <td className="px-3 py-2 font-medium">{ins.partyName || '-'}</td>
                       <td className="px-3 py-2">
                         <div className="font-semibold">{ins.itemName}</div>
-                        <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">Batch: {ins.heatBatchNo || '-'}</div>
+                        <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">
+                          Batch: {ins.heatBatchNo || '-'} • {ins.rack || ins.location || '-'}
+                        </div>
                       </td>
                       <td className="px-3 py-2 text-right font-mono font-bold">{ins.qty}</td>
                       <td className="px-3 py-2 text-right font-mono text-emerald-600">{ins.acceptedQty || 0}</td>
-                      <td className="px-3 py-2 text-right font-mono text-rose-600">{ins.rejectedQty || 0}</td>
+                      <td className="px-3 py-2 text-right font-mono text-rose-600">
+                        {ins.rejectedQty || 0}
+                        {((ins.missedQty || 0) > 0 || (ins.scrapQty || 0) > 0) && (
+                          <div className="text-[10px] text-[var(--gvpl-text-meta)]">
+                            M:{ins.missedQty || 0} S:{ins.scrapQty || 0}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1">
                           {ins.status !== 'COMPLETED' ? (
@@ -1727,12 +1762,34 @@ export const StoreView: React.FC = () => {
                             <div className="text-[10px] text-[var(--gvpl-text-meta)]">+{lines.length - 1} more items</div>
                           )}
                         </td>
-                        <td className="px-3 py-2 text-right font-mono font-bold">{Number(c.qty || 0).toFixed(3)}</td>
+                        <td className="px-3 py-2 text-right font-mono font-bold">
+                          <div>{Number(c.qty || 0).toFixed(3)}</div>
+                          {Number(c.returnQty || 0) > 0 && (
+                            <div className="text-[10px] font-normal text-emerald-600">
+                              Ret: {Number(c.returnQty || 0).toFixed(3)} {c.returnedDate ? `(${c.returnedDate})` : ''}
+                            </div>
+                          )}
+                        </td>
                         <td className="px-3 py-2 text-center">
-                          <Badge tone={c.returnable ? 'amber' : 'slate'}>{c.returnable ? 'Returnable' : 'Non-Ret'}</Badge>
+                          {c.returnable ? (
+                            <Badge tone={Number(c.qty || 0) > Number(c.returnQty || 0) ? 'amber' : 'emerald'}>
+                              {Number(c.qty || 0) > Number(c.returnQty || 0) ? 'Pending Return' : 'Returned'}
+                            </Badge>
+                          ) : (
+                            <Badge tone="slate">Non-Ret</Badge>
+                          )}
                         </td>
                         <td className="px-3 py-2 text-right">
                           <div className="inline-flex items-center gap-1">
+                            {c.returnable && Number(c.qty || 0) > Number(c.returnQty || 0) && (
+                              <button
+                                type="button"
+                                onClick={() => setReturnTarget(c)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white"
+                              >
+                                <RotateCcw className="w-3 h-3" /> Return
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openOfficialOutChallanPrint(c, companyInfo, parties)}

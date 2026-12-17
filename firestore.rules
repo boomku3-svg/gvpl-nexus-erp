@@ -530,6 +530,9 @@ service cloud.firestore {
         data.get('returnQty', 0) is number &&
         data.get('acceptedQty', 0) is number &&
         data.get('rejectedQty', 0) is number &&
+        data.get('missedQty', 0) is number && data.get('missedQty', 0) >= 0 &&
+        data.get('scrapQty', 0) is number && data.get('scrapQty', 0) >= 0 &&
+        data.get('returnedDate', '') is string && data.get('returnedDate', '').size() <= 32 &&
         data.get('stockBefore', 0) is number &&
         data.get('price', 0) is number &&
         data.get('returnable', false) is bool &&
@@ -880,7 +883,8 @@ service cloud.firestore {
         reqString(data, 'drawingNo', 1, 80) &&
         reqString(data, 'drawingRev', 1, 24) &&
         optString(data, 'revisionDate', 32) &&
-        optString(data, 'bomLinesJson', 32000) &&
+        optString(data, 'bomLinesJson', 64000) &&
+        optString(data, 'workbenchJson', 64000) &&
         optNumber(data, 'totalEstCost') &&
         data.status in ['ACTIVE', 'OBSOLETE', 'DRAFT'] &&
         optString(data, 'remark', 500) &&
@@ -1342,7 +1346,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['txnType', 'docNo', 'txnDate', 'itemName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'missedQty', 'scrapQty', 'returnedDate', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidStoreTxn(incoming()) &&
           canModuleAction(workspaceId, 'Store', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1350,7 +1354,7 @@ service cloud.firestore {
           canModuleAction(workspaceId, 'Store', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'missedQty', 'scrapQty', 'returnedDate', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Store', 'D');
       }
 
@@ -1601,7 +1605,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['parentItemName', 'drawingNo', 'drawingRev', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['parentItemId', 'parentItemCode', 'parentItemName', 'drawingNo', 'drawingRev', 'revisionDate', 'bomLinesJson', 'totalEstCost', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['parentItemId', 'parentItemCode', 'parentItemName', 'drawingNo', 'drawingRev', 'revisionDate', 'bomLinesJson', 'workbenchJson', 'totalEstCost', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidBomDefinition(incoming()) &&
           canAnyModuleAction3(workspaceId, 'Item Master', 'Production', 'NPD', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1609,7 +1613,7 @@ service cloud.firestore {
           canAnyModuleAction3(workspaceId, 'Item Master', 'Production', 'NPD', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['parentItemId', 'parentItemCode', 'parentItemName', 'drawingNo', 'drawingRev', 'revisionDate', 'bomLinesJson', 'totalEstCost', 'status', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['parentItemId', 'parentItemCode', 'parentItemName', 'drawingNo', 'drawingRev', 'revisionDate', 'bomLinesJson', 'workbenchJson', 'totalEstCost', 'status', 'remark', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Item Master', 'Production', 'NPD', 'D');
       }
 

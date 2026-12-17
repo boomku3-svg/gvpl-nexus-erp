@@ -230,14 +230,40 @@ export interface ParsedQrPayload {
 export function parseStoreQrPayload(raw: string): ParsedQrPayload | null {
   const clean = raw.trim();
   if (!clean) return null;
-  if (clean.startsWith('GVPL|')) {
+  if (clean.startsWith('{') && clean.endsWith('}')) {
+    try {
+      const obj = JSON.parse(clean) as Record<string, unknown>;
+      return {
+        docNo: String(obj.docNo || obj.prcNo || obj.challanNo || ''),
+        heatBatchNo: String(obj.heatBatchNo || obj.heatNo || obj.batchNo || ''),
+        itemName: String(obj.itemName || obj.productName || ''),
+        qty: Number(obj.qty) || 0,
+        rack: String(obj.rack || obj.location || ''),
+      };
+    } catch {
+      // fall through
+    }
+  }
+  const upper = clean.toUpperCase();
+  if (upper.startsWith('GVPL|') || upper.startsWith('GVPL-GRN|')) {
     const parts = clean.split('|');
+    const heatRaw = (parts[2] || '').trim();
     return {
-      docNo: parts[1] || '',
-      heatBatchNo: parts[2] === '-' ? '' : parts[2] || '',
-      itemName: parts[3] || '',
+      docNo: (parts[1] || '').trim(),
+      heatBatchNo: heatRaw === '-' || heatRaw.toUpperCase() === 'NA' ? '' : heatRaw,
+      itemName: (parts[3] || '').trim(),
       qty: Number(parts[4]) || 0,
-      rack: parts[5] || '',
+      rack: (parts[5] || '').trim(),
+    };
+  }
+  if (upper.startsWith('BIN:') || upper.startsWith('RACK:')) {
+    const rackVal = clean.slice(clean.indexOf(':') + 1).trim();
+    return {
+      docNo: rackVal,
+      heatBatchNo: '',
+      itemName: '',
+      qty: 0,
+      rack: rackVal,
     };
   }
   return {
@@ -297,12 +323,29 @@ export function computeBatchStockForItem(
 
   storeTxns.forEach((t) => {
     if (t.txnType === 'STORE_LOCATION') return;
-    if (t.txnType === 'OUT_CHALLAN' || t.txnType === 'GRN') {
+    const statusUpper = String(t.status || '').toUpperCase();
+    if (t.txnType === 'GRN') {
+      // Strict QC Quarantine: PENDING GRNs cannot be issued until Inward QC releases accepted qty
+      if (statusUpper === 'PENDING' && (t.acceptedQty || 0) <= 0) return;
       const lines = parseStoreLineItems(t);
+      const matchingLines = lines.filter((ln) => ln.itemName.trim().toLowerCase() === target);
+      if (matchingLines.length === 0) return;
       lines.forEach((ln) => {
         if (ln.itemName.trim().toLowerCase() !== target) return;
-        const delta = t.txnType === 'GRN' ? ln.qty : -ln.qty;
-        addDelta(ln.location || t.location, ln.rack || t.rack, ln.heatBatchNo || t.heatBatchNo, delta);
+        const okQty = (t.acceptedQty || 0) > 0 && lines.length <= 1 ? (t.acceptedQty ?? ln.qty) : ln.qty;
+        addDelta(t.location || ln.location, t.rack || ln.rack, ln.heatBatchNo || t.heatBatchNo, okQty);
+      });
+      return;
+    }
+    if (t.txnType === 'OUT_CHALLAN') {
+      const lines = parseStoreLineItems(t);
+      let remainingReturn = Number(t.returnQty || 0);
+      lines.forEach((ln) => {
+        if (ln.itemName.trim().toLowerCase() !== target) return;
+        const retHere = Math.min(ln.qty, remainingReturn);
+        remainingReturn = Math.max(0, remainingReturn - retHere);
+        const netOut = Math.max(0, ln.qty - retHere);
+        addDelta(ln.location || t.location, ln.rack || t.rack, ln.heatBatchNo || t.heatBatchNo, -netOut);
       });
       return;
     }
@@ -316,8 +359,17 @@ export function computeBatchStockForItem(
       addDelta(t.location, t.rack, t.heatBatchNo, -(t.qty || 0));
     } else if (t.txnType === 'STOCK_VERIFICATION') {
       addDelta(t.location, t.rack, t.heatBatchNo, (t.qty || 0) - (t.stockBefore || 0));
-    } else if (t.txnType === 'INSPECTION' && t.status === 'COMPLETED' && (t.rejectedQty || 0) > 0) {
-      addDelta(t.location, t.rack, t.heatBatchNo, -(t.rejectedQty || 0));
+    } else if (t.txnType === 'INSPECTION' && statusUpper === 'COMPLETED') {
+      const hasLinkedGrnWithAccepted = storeTxns.some(
+        (g) =>
+          g.txnType === 'GRN' &&
+          (g.docNo === t.challanInvNo || g.id === t.id) &&
+          (g.acceptedQty || 0) > 0
+      );
+      if (!hasLinkedGrnWithAccepted) {
+        const nonOk = (t.rejectedQty || 0) + (t.missedQty || 0) + (t.scrapQty || 0);
+        if (nonOk > 0) addDelta(t.location, t.rack, t.heatBatchNo, -nonOk);
+      }
     }
   });
 
@@ -368,20 +420,46 @@ export function computeItemHistoryLedger(
 
   storeTxns.forEach((t) => {
     if (t.txnType === 'STORE_LOCATION') return;
+    const statusUpper = String(t.status || '').toUpperCase();
     const ms = parseAnyDateToMillis(t.txnDate);
-    if (t.txnType === 'GRN' || t.txnType === 'OUT_CHALLAN') {
+    if (t.txnType === 'GRN') {
+      if (statusUpper === 'PENDING' && (t.acceptedQty || 0) <= 0) return;
       const lines = parseStoreLineItems(t);
       lines.forEach((ln, idx) => {
         if (ln.itemName.trim().toLowerCase() !== target) return;
+        const okQty = (t.acceptedQty || 0) > 0 && lines.length <= 1 ? (t.acceptedQty ?? ln.qty) : ln.qty;
         rawEvents.push({
           id: `${t.id}_${idx}`,
           txnType: t.txnType,
-          transTypeLabel: t.txnType === 'GRN' ? `GRN (${t.grnType || 'Purchase'})` : 'Out Challan',
+          transTypeLabel: `GRN (${t.grnType || 'Purchase'})`,
           docNo: t.docNo,
           txnDate: t.txnDate,
           sortKey: ms,
-          inward: t.txnType === 'GRN' ? ln.qty : 0,
-          outward: t.txnType === 'OUT_CHALLAN' ? ln.qty : 0,
+          inward: okQty,
+          outward: 0,
+          location: t.rack || ln.rack || t.location || ln.location || '-',
+          heatBatchNo: ln.heatBatchNo || t.heatBatchNo || '-',
+          remark: ln.remark || t.remark || t.partyName || '',
+        });
+      });
+      return;
+    }
+    if (t.txnType === 'OUT_CHALLAN') {
+      const lines = parseStoreLineItems(t);
+      let remainingReturn = Number(t.returnQty || 0);
+      lines.forEach((ln, idx) => {
+        if (ln.itemName.trim().toLowerCase() !== target) return;
+        const retHere = Math.min(ln.qty, remainingReturn);
+        remainingReturn = Math.max(0, remainingReturn - retHere);
+        rawEvents.push({
+          id: `${t.id}_${idx}`,
+          txnType: t.txnType,
+          transTypeLabel: 'Out Challan',
+          docNo: t.docNo,
+          txnDate: t.txnDate,
+          sortKey: ms,
+          inward: retHere,
+          outward: ln.qty,
           location: ln.rack || ln.location || t.rack || t.location || '-',
           heatBatchNo: ln.heatBatchNo || t.heatBatchNo || '-',
           remark: ln.remark || t.remark || t.partyName || '',

@@ -992,48 +992,12 @@ object IbrEngine {
         )
     }
 
-    /** Deterministic 21x21 QR boolean matrix matching GVPL Thermal/Print QR standard */
-    fun buildQrGrid(payload: String): Array<BooleanArray> {
-        val n = 21
-        val grid = Array(n) { BooleanArray(n) }
-        fun finder(r0: Int, c0: Int) {
-            for (r in 0..6) for (c in 0..6) {
-                val border = r == 0 || r == 6 || c == 0 || c == 6
-                val center = r in 2..4 && c in 2..4
-                grid[r0 + r][c0 + c] = border || center
-            }
-        }
-        finder(0, 0)
-        finder(0, n - 7)
-        finder(n - 7, 0)
-        var hash = 2166136261L
-        payload.forEach { ch -> hash = (hash xor ch.code.toLong()) * 16777619L }
-        for (r in 0 until n) {
-            for (c in 0 until n) {
-                val inFinder = (r < 8 && c < 8) || (r < 8 && c >= n - 8) || (r >= n - 8 && c < 8)
-                if (!inFinder) {
-                    val mix = hash xor ((r * 31L + c * 17L) * 2654435761L)
-                    grid[r][c] = ((mix ushr ((r + c) % 24)) and 1L) == 1L
-                }
-            }
-        }
-        return grid
-    }
+    /** Scannable ISO 18004 QR boolean matrix matching GVPL Thermal/Print QR standard */
+    fun buildQrGrid(payload: String): Array<BooleanArray> =
+        StoreCatalog.generateQrMatrix(payload)
 
-    private fun buildQrSvg(payload: String, sizePx: Int = 110): String {
-        val grid = buildQrGrid(payload)
-        val n = grid.size
-        val sb = StringBuilder()
-        sb.append("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 $n $n' width='$sizePx' height='$sizePx'>")
-        sb.append("<rect width='$n' height='$n' fill='#fff'/>")
-        for (r in 0 until n) {
-            for (c in 0 until n) {
-                if (grid[r][c]) sb.append("<rect x='$c' y='$r' width='1' height='1' fill='#000'/>")
-            }
-        }
-        sb.append("</svg>")
-        return sb.toString()
-    }
+    private fun buildQrSvg(payload: String, sizePx: Int = 110): String =
+        StoreCatalog.generateQrSvg(payload, sizePx)
 
     private fun esc(raw: String?): String = (raw ?: "")
         .replace("&", "&amp;")

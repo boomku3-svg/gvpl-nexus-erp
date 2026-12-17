@@ -252,8 +252,16 @@ fun StorageAndPlansHubSection(
                     )
                 }
                 StatusBadge(
-                    label = if (driveState.connected) "CONNECTED" else "NOT LINKED",
-                    tone = if (driveState.connected) BadgeTone.SUCCESS else BadgeTone.INFO
+                    label = when {
+                        driveState.connected -> "CONNECTED"
+                        driveState.linkedEmail.isNotBlank() || driveState.folderUrl.isNotBlank() -> "LINK REMEMBERED"
+                        else -> "NOT LINKED"
+                    },
+                    tone = when {
+                        driveState.connected -> BadgeTone.SUCCESS
+                        driveState.linkedEmail.isNotBlank() || driveState.folderUrl.isNotBlank() -> BadgeTone.WARNING
+                        else -> BadgeTone.INFO
+                    }
                 )
             }
 
@@ -284,12 +292,17 @@ fun StorageAndPlansHubSection(
                         trackColor = t.headerSurface
                     )
                 }
-            } else if (driveState.lastStatus.isNotBlank()) {
-                Text(
-                    text = driveState.lastStatus,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = t.textSecondary
-                )
+            } else {
+                if (driveState.linkedEmail.isNotBlank()) {
+                    KeyValueLine("Remembered Account", driveState.linkedEmail)
+                }
+                if (driveState.lastStatus.isNotBlank()) {
+                    Text(
+                        text = driveState.lastStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textSecondary
+                    )
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -311,7 +324,43 @@ fun StorageAndPlansHubSection(
                 ) {
                     Icon(GvplIcons.DownloadCloud, contentDescription = "Connect Google Drive", modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (driveState.connecting) "Connecting Google Drive..." else "Connect Google Drive (5 TB)")
+                    Text(
+                        when {
+                            driveState.connecting -> "Connecting Google Drive..."
+                            driveState.linkedEmail.isNotBlank() -> "Reconnect Drive (${driveState.linkedEmail})"
+                            else -> "Connect Google Drive (5 TB)"
+                        }
+                    )
+                }
+                if (driveState.folderUrl.isNotBlank() || driveState.linkedEmail.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (driveState.folderUrl.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    GoogleDriveService.openDriveUrl(context, driveState.folderUrl).onFailure {
+                                        viewModel.showMessage(it.localizedMessage ?: "Cannot open Drive folder")
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text("Open Linked Folder")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.disconnectGoogleDrive(context) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text("Unlink")
+                        }
+                    }
                 }
             } else {
                 com.example.ui.components.ErpDropdownField(
@@ -373,9 +422,9 @@ fun StorageAndPlansHubSection(
                         }
                     }
                     OutlinedButton(
-                        onClick = { viewModel.disconnectGoogleDrive() },
+                        onClick = { viewModel.disconnectGoogleDrive(context) },
                         modifier = Modifier
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("storage_drive_disconnect_btn"),
                         shape = RoundedCornerShape(6.dp)
                     ) {

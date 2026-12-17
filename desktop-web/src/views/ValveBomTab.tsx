@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Edit2, GitBranch, Play, Plus, Trash2 } from 'lucide-react';
+import { Edit2, GitBranch, Play, Plus, Trash2, Wrench } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { FIRESTORE_COLLECTIONS, type BomDefinitionRecord, type PrcRecord } from '../types/erp';
 import { explodeBomForPrc, parseBomLines, serializeBomLines, type BomLine } from '../lib/phase3Engines';
 import { formatDmy } from '../lib/enterpriseEngines';
 import { Modal } from '../components/UiPrimitives';
+import { ItemDetailWorkbenchModal } from './ItemDetailWorkbenchModal';
 
 const fmt = (n: number) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -14,6 +15,7 @@ export const ValveBomTab: React.FC = () => {
   const [editBom, setEditBom] = useState<BomDefinitionRecord | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [explodeBom, setExplodeBom] = useState<BomDefinitionRecord | null>(null);
+  const [workbenchBom, setWorkbenchBom] = useState<BomDefinitionRecord | null>(null);
   const [selectedPrcId, setSelectedPrcId] = useState('');
 
   // Form state
@@ -224,6 +226,14 @@ export const ValveBomTab: React.FC = () => {
                   <Play className="w-3.5 h-3.5" /> Explode for PRC & Issue Store RM
                 </button>
                 <div className="flex gap-1">
+                  <button
+                    type="button"
+                    title="Open 6-Tab Item Workbench & PDFs"
+                    onClick={() => setWorkbenchBom(bom)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-teal-500/15 text-teal-700 dark:text-teal-300 text-[11px] font-semibold"
+                  >
+                    <Wrench className="w-3.5 h-3.5" /> Workbench
+                  </button>
                   {canWrite && (
                     <button type="button" onClick={() => openEditor(bom)} className="p-1.5 rounded bg-amber-500/15 text-amber-600"><Edit2 className="w-3.5 h-3.5" /></button>
                   )}
@@ -357,6 +367,49 @@ export const ValveBomTab: React.FC = () => {
           </div>
         </div>
       </Modal>
+      <ItemDetailWorkbenchModal
+        open={workbenchBom !== null}
+        item={
+          workbenchBom
+            ? items.find(
+                (i) =>
+                  i.id === workbenchBom.parentItemId ||
+                  i.itemName.trim().toLowerCase() === workbenchBom.parentItemName.trim().toLowerCase()
+              ) || {
+                id: workbenchBom.parentItemId || '',
+                itemType: 'FINISH_GOODS',
+                itemCode: workbenchBom.parentItemCode,
+                itemName: workbenchBom.parentItemName,
+                category: 'Valves',
+                materialGrade: '',
+                groupName: '',
+                uom: 'NOS',
+                hsnCode: '84818030',
+                gstPercent: 18,
+                price: workbenchBom.totalEstCost || 0,
+                weightKg: 0,
+                minStockQty: 0,
+                stockQty: 0,
+                wipQty: 0,
+                demandQty: 0,
+                poQty: 0,
+                pendingQcQty: 0,
+                mfgStatus: 'Inhouse',
+                enquiryStatus: 'EXISTING',
+                customerName: '',
+                makeBrand: 'GVPL',
+                packingType: '',
+                remark: workbenchBom.remark || '',
+                bomSummary: '',
+                imageThumb: '',
+                memberUids: [],
+                createdBy: '',
+              }
+            : null
+        }
+        existingBom={workbenchBom}
+        onClose={() => setWorkbenchBom(null)}
+      />
     </div>
   );
 };

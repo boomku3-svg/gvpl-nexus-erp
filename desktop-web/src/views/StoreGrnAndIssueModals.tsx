@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, QrCode, RotateCcw, Trash2 } from 'lucide-react';
+import { Camera, Plus, Printer, QrCode, RotateCcw, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { WebQrCameraScannerModal } from '../components/WebQrCameraScannerModal';
 import { todayIsoDate } from '../lib/csv';
+import { openOfficialGvplIirTagPrint } from '../lib/storePrint';
 import { formatDateDmy, parsePurchaseLineItems, toIsoInputDate } from '../data/purchaseCatalog';
 import {
   computeBatchStockForItem,
@@ -633,6 +635,7 @@ export const StoreIssueFormModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
   const [qrInput, setQrInput] = useState('');
+  const [camScanOpen, setCamScanOpen] = useState(false);
   const [docNo, setDocNo] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [itemName, setItemName] = useState('');
@@ -743,22 +746,29 @@ export const StoreIssueFormModal: React.FC<{
     if (!parsed) return;
     const matchedGrn = allStoreTxns.find(
       (t) =>
-        t.txnType === 'GRN' &&
-        (t.docNo.toLowerCase() === parsed.docNo.toLowerCase() ||
+        (t.txnType === 'GRN' || t.txnType === 'OPENING_STOCK') &&
+        ((parsed.docNo && t.docNo.toLowerCase() === parsed.docNo.toLowerCase()) ||
           (parsed.heatBatchNo && t.heatBatchNo.toLowerCase() === parsed.heatBatchNo.toLowerCase()))
     );
-    const resolvedItem = matchedGrn?.itemName || parsed.itemName;
+    const matchedItemObj = items.find(
+      (it) =>
+        (parsed.itemName && it.itemName.toLowerCase() === parsed.itemName.toLowerCase()) ||
+        (parsed.docNo && it.itemCode.toLowerCase() === parsed.docNo.toLowerCase())
+    );
+    const resolvedItem = matchedGrn?.itemName || matchedItemObj?.itemName || parsed.itemName;
     if (resolvedItem) {
       setItemName(resolvedItem);
       const batchCode = matchedGrn?.heatBatchNo || parsed.heatBatchNo;
-      if (batchCode) {
-        const bList = computeBatchStockForItem(resolvedItem, allStoreTxns, items);
-        const matchB = bList.find((b) => b.heatBatchNo.toLowerCase() === batchCode.toLowerCase());
-        if (matchB) {
-          setBatchQtyMap({ [matchB.key]: String(parsed.qty > 0 ? Math.min(parsed.qty, matchB.stockQty) : 1) });
-        }
+      const bList = computeBatchStockForItem(resolvedItem, allStoreTxns, items);
+      const matchB =
+        (batchCode && bList.find((b) => b.heatBatchNo.toLowerCase() === batchCode.toLowerCase())) ||
+        (parsed.rack && bList.find((b) => b.rack.toLowerCase() === parsed.rack.toLowerCase()));
+      if (matchB) {
+        setBatchQtyMap({ [matchB.key]: String(parsed.qty > 0 ? Math.min(parsed.qty, matchB.stockQty) : 1) });
       }
-      notify(`QR matched: ${resolvedItem}${matchedGrn ? ` (${matchedGrn.heatBatchNo})` : ''}`, 'success');
+      notify(`QR matched: ${resolvedItem}${matchedGrn ? ` (${matchedGrn.heatBatchNo || matchedGrn.docNo})` : ''}`, 'success');
+    } else {
+      notify('QR scanned, but no matching Store GRN or Item Master record was found.', 'info');
     }
   };
 
@@ -879,7 +889,7 @@ export const StoreIssueFormModal: React.FC<{
       />
       <InlineFormError message={error} />
 
-      <div className="p-2.5 rounded-lg border border-dashed border-[var(--gvpl-accent)]/50 bg-[var(--gvpl-accent-soft)]/30 flex items-center gap-2">
+      <div className="p-2.5 rounded-lg border border-dashed border-[var(--gvpl-accent)]/50 bg-[var(--gvpl-accent-soft)]/30 flex flex-wrap items-center gap-2">
         <QrCode className="w-4 h-4 text-[var(--gvpl-accent)] shrink-0" />
         <input
           type="text"
@@ -887,7 +897,7 @@ export const StoreIssueFormModal: React.FC<{
           onChange={(e) => setQrInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && handleQrApply(qrInput)}
           placeholder="SCAN QR CODE (or paste GVPL|GI/26-27/8|CL002|... and press Enter)"
-          className="flex-1 bg-transparent text-xs font-mono text-[var(--gvpl-text)] placeholder:text-[var(--gvpl-text-meta)] focus:outline-none"
+          className="flex-1 min-w-[180px] bg-transparent text-xs font-mono text-[var(--gvpl-text)] placeholder:text-[var(--gvpl-text-meta)] focus:outline-none"
         />
         <button
           type="button"
@@ -895,6 +905,13 @@ export const StoreIssueFormModal: React.FC<{
           className="px-2.5 py-1 text-[11px] font-semibold rounded bg-[var(--gvpl-accent)] text-white"
         >
           Lookup QR
+        </button>
+        <button
+          type="button"
+          onClick={() => setCamScanOpen(true)}
+          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-card)]"
+        >
+          <Camera className="w-3.5 h-3.5" /> Scan QR
         </button>
       </div>
 
@@ -1039,17 +1056,24 @@ export const StoreIssueFormModal: React.FC<{
           setQuickAddTarget(null);
         }}
       />
+      <WebQrCameraScannerModal
+        open={camScanOpen}
+        onClose={() => setCamScanOpen(false)}
+        onDecoded={(decoded) => handleQrApply(decoded)}
+        title="Scan GRN / Batch QR Tag"
+      />
     </>
   );
 };
 
-// ---------------- 3. RETURN MATERIAL / TOOL MODAL ----------------
+// ---------------- 3. RETURN MATERIAL / TOOL / OUT CHALLAN MODAL ----------------
 export const StoreReturnModal: React.FC<{
   target: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ target, onClose }) => {
   const { saveRecord, adjustItemStock, notify } = useErp();
   const [returnNow, setReturnNow] = useState('');
+  const [returnedDate, setReturnedDate] = useState(todayIsoDate());
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1065,6 +1089,7 @@ export const StoreReturnModal: React.FC<{
     if (initSessionRef.current === target.id) return;
     initSessionRef.current = target.id;
     setReturnNow(String(pendingQty));
+    setReturnedDate(todayIsoDate());
     setRemark(target.remark || '');
     setError(null);
   }, [target, pendingQty]);
@@ -1088,13 +1113,27 @@ export const StoreReturnModal: React.FC<{
         {
           ...target,
           returnQty: nextReturn,
+          returnedDate: formatDateDmy(returnedDate || todayIsoDate()),
           status: fullyReturned ? 'COMPLETED' : 'PENDING_RETURN',
           remark: remark.trim(),
         },
-        'Store Return',
+        target.txnType === 'OUT_CHALLAN' ? 'Out Challan Return' : 'Store Return',
         target.docNo
       );
-      await adjustItemStock(target.itemName, q);
+      const lines = parseStoreLineItems(target);
+      if (lines.length === 1) {
+        await adjustItemStock(lines[0].itemName, q);
+      } else if (lines.length > 1) {
+        let rem = q;
+        for (const ln of lines) {
+          if (rem <= 0) break;
+          const part = Math.min(ln.qty, rem);
+          rem = Number((rem - part).toFixed(3));
+          if (part > 0) await adjustItemStock(ln.itemName, part);
+        }
+      } else if (target.itemName) {
+        await adjustItemStock(target.itemName, q);
+      }
       notify(`Returned ${q} of ${target.itemName} to store stock.`, 'success');
       onClose();
     } catch (err) {
@@ -1108,7 +1147,7 @@ export const StoreReturnModal: React.FC<{
     <Modal
       open={Boolean(target)}
       onClose={() => !saving && onClose()}
-      title={`Return Material — ${target.docNo}`}
+      title={target.txnType === 'OUT_CHALLAN' ? `Out Challan Return — ${target.docNo}` : `Return Material — ${target.docNo}`}
       subtitle={`${target.itemName} • Issued: ${target.qty} • Pending Return: ${pendingQty}`}
       maxWidthClass="max-w-md"
       footer={
@@ -1125,25 +1164,49 @@ export const StoreReturnModal: React.FC<{
         <RotateCcw className="w-4 h-4 shrink-0" />
         Returning material automatically restores Item Master &amp; batch stock.
       </div>
-      <Field label={`Return Qty (Max ${pendingQty}) *`} value={returnNow} onChange={setReturnNow} type="number" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label={`Return Qty (Max ${pendingQty}) *`} value={returnNow} onChange={setReturnNow} type="number" />
+        <Field label="Return Date *" value={returnedDate} onChange={setReturnedDate} type="date" />
+      </div>
       <TextAreaField label="Return Remark" value={remark} onChange={setRemark} rows={2} />
     </Modal>
   );
 };
 
-// ---------------- 4. STORE INSPECTION MODAL ----------------
+// ---------------- 4. STORE INSPECTION MODAL (QC QUARANTINE RELEASE + TAG PRINT) ----------------
 export const StoreInspectionModal: React.FC<{
   target: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ target, onClose }) => {
-  const { saveRecord, adjustItemStock, notify } = useErp();
+  const { allStoreTxns, companyInfo, saveRecord, applyItemStockDeltas, syncItemOperationalCounters, notify } = useErp();
+  const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [okQty, setOkQty] = useState('0');
+  const [missedQty, setMissedQty] = useState('0');
   const [rejQty, setRejQty] = useState('0');
+  const [scrapQty, setScrapQty] = useState('0');
+  const [location, setLocation] = useState('Raw Material Area');
   const [rack, setRack] = useState('RM A-1');
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const initSessionRef = useRef<string | null>(null);
+
+  const storeLocations = useMemo(() => {
+    const locs = allStoreTxns.filter((t) => t.txnType === 'STORE_LOCATION');
+    const out = locs.map((l) => ({
+      value: l.rack || l.location || l.itemName,
+      label: `${l.itemName} — ${l.rack || l.location}`,
+      sublabel: l.location,
+      badge: l.finalStore ? 'Final' : 'Store',
+    }));
+    if (out.length === 0) {
+      out.push(
+        { value: 'RM A-1', label: 'Raw Material — RM A-1', sublabel: 'Raw Material Area', badge: 'Store' },
+        { value: 'MS-A1', label: 'Main Store — MS-A1', sublabel: 'General Store', badge: 'Final' }
+      );
+    }
+    return out;
+  }, [allStoreTxns]);
 
   useEffect(() => {
     if (!target) {
@@ -1152,8 +1215,12 @@ export const StoreInspectionModal: React.FC<{
     }
     if (initSessionRef.current === target.id) return;
     initSessionRef.current = target.id;
+    setTxnDate(toIsoInputDate(target.txnDate) || todayIsoDate());
     setOkQty(String(target.acceptedQty || target.qty || 0));
+    setMissedQty(String(target.missedQty || 0));
     setRejQty(String(target.rejectedQty || 0));
+    setScrapQty(String(target.scrapQty || 0));
+    setLocation(target.location || 'Raw Material Area');
     setRack(target.rack || 'RM A-1');
     setRemark(target.remark || '');
     setError(null);
@@ -1161,34 +1228,122 @@ export const StoreInspectionModal: React.FC<{
 
   if (!target) return null;
 
-  const handleInspect = async () => {
+  const handleInspect = async (andPrintTag: boolean) => {
     if (saving) return;
-    const ok = Number(okQty) || 0;
-    const rej = Number(rejQty) || 0;
-    if (ok < 0 || rej < 0 || ok + rej <= 0) {
-      setError('Enter valid Accepted / Rejected quantities.');
+    const ok = Math.max(0, Number(okQty) || 0);
+    const missed = Math.max(0, Number(missedQty) || 0);
+    const rej = Math.max(0, Number(rejQty) || 0);
+    const scrap = Math.max(0, Number(scrapQty) || 0);
+    const sum = Number((ok + missed + rej + scrap).toFixed(3));
+    if (sum <= 0) {
+      setError('Enter valid Accepted / Missed / Return / Scrap quantities.');
+      return;
+    }
+    if ((target.qty || 0) > 0 && sum > (target.qty || 0) + 0.001) {
+      setError(`Split total (${sum}) exceeds Received Qty (${target.qty}).`);
       return;
     }
     setSaving(true);
     try {
+      const formattedDate = formatDateDmy(txnDate || todayIsoDate());
+      const cleanLoc = location.trim() || 'Raw Material Area';
+      const cleanRack = rack.trim() || 'RM A-1';
+      const updatedInspection: StoreTxnRecord = {
+        ...target,
+        txnDate: formattedDate,
+        acceptedQty: ok,
+        missedQty: missed,
+        rejectedQty: rej,
+        scrapQty: scrap,
+        location: cleanLoc,
+        rack: cleanRack,
+        status: 'COMPLETED',
+        remark: remark.trim(),
+      };
       await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         target.id,
-        {
-          ...target,
-          acceptedQty: ok,
-          rejectedQty: rej,
-          rack: rack.trim(),
-          status: 'COMPLETED',
-          remark: remark.trim(),
-        },
+        updatedInspection as unknown as Record<string, unknown>,
         'Store Inspection',
         target.docNo
       );
-      if (rej > 0) {
-        await adjustItemStock(target.itemName, -rej);
+
+      // Reconcile matching GRN Quarantine status & Item Master stock atomically
+      const linkedGrn = allStoreTxns.find(
+        (g) =>
+          g.txnType === 'GRN' &&
+          (g.id === target.id || (target.challanInvNo && g.docNo.toLowerCase() === target.challanInvNo.toLowerCase()))
+      );
+      const deltas: Record<string, number> = {};
+      const nonStoreDeduct = Number((rej + missed + scrap).toFixed(3));
+      const releaseLinesToDelta = (rec: StoreTxnRecord, totalAccepted: number) => {
+        const lines = parseStoreLineItems(rec);
+        if (lines.length > 1 && Math.abs(totalAccepted - (rec.qty || 0)) <= 0.001) {
+          lines.forEach((ln) => {
+            if (ln.itemName && ln.qty > 0) deltas[ln.itemName] = (deltas[ln.itemName] || 0) + ln.qty;
+          });
+        } else if (lines.length === 1 && lines[0].itemName) {
+          deltas[lines[0].itemName] = (deltas[lines[0].itemName] || 0) + totalAccepted;
+        } else if (rec.itemName) {
+          deltas[rec.itemName] = (deltas[rec.itemName] || 0) + totalAccepted;
+        }
+      };
+
+      const optimisticList = [...allStoreTxns];
+      if (linkedGrn) {
+        const wasQuarantined =
+          String(linkedGrn.status || '').toUpperCase() === 'PENDING' && (Number(linkedGrn.acceptedQty) || 0) <= 0;
+        const updatedGrn: StoreTxnRecord = {
+          ...linkedGrn,
+          acceptedQty: ok,
+          missedQty: missed,
+          rejectedQty: rej,
+          scrapQty: scrap,
+          location: cleanLoc,
+          rack: cleanRack,
+          status: 'COMPLETED',
+        };
+        if (linkedGrn.id !== target.id) {
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+            linkedGrn.id,
+            updatedGrn as unknown as Record<string, unknown>,
+            'Store GRN QC Release',
+            linkedGrn.docNo
+          );
+        }
+        const idx = optimisticList.findIndex((x) => x.id === linkedGrn.id);
+        if (idx >= 0) optimisticList[idx] = updatedGrn;
+        if (wasQuarantined && ok > 0) {
+          releaseLinesToDelta(linkedGrn, ok);
+        } else if (!wasQuarantined && nonStoreDeduct > 0 && linkedGrn.itemName) {
+          deltas[linkedGrn.itemName] = (deltas[linkedGrn.itemName] || 0) - nonStoreDeduct;
+        }
+      } else if (target.txnType === 'GRN') {
+        const wasQuarantined =
+          String(target.status || '').toUpperCase() === 'PENDING' && (Number(target.acceptedQty) || 0) <= 0;
+        if (wasQuarantined && ok > 0) releaseLinesToDelta(target, ok);
+        else if (!wasQuarantined && nonStoreDeduct > 0 && target.itemName) {
+          deltas[target.itemName] = (deltas[target.itemName] || 0) - nonStoreDeduct;
+        }
+      } else if (nonStoreDeduct > 0 && target.itemName) {
+        deltas[target.itemName] = (deltas[target.itemName] || 0) - nonStoreDeduct;
       }
-      notify(`Inspection completed for ${target.docNo} (OK: ${ok}, Rej: ${rej}).`, 'success');
+
+      if (Object.keys(deltas).length > 0) {
+        await applyItemStockDeltas(deltas);
+      }
+      const inspIdx = optimisticList.findIndex((x) => x.id === target.id);
+      if (inspIdx >= 0) optimisticList[inspIdx] = updatedInspection;
+      await syncItemOperationalCounters({ storeTxns: optimisticList });
+
+      notify(
+        `Inspection completed for ${target.docNo} (Accepted: ${ok}, Missed: ${missed}, Return: ${rej}, Scrap: ${scrap}).`,
+        'success'
+      );
+      if (andPrintTag) {
+        openOfficialGvplIirTagPrint({ ...updatedInspection, qty: ok > 0 ? ok : updatedInspection.qty }, companyInfo);
+      }
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Inspection update failed.');
@@ -1202,22 +1357,45 @@ export const StoreInspectionModal: React.FC<{
       open={Boolean(target)}
       onClose={() => !saving && onClose()}
       title={`Material Inspection — ${target.docNo}`}
-      subtitle={`${target.itemName} • Batch: ${target.heatBatchNo || '-'} • Total Qty: ${target.qty}`}
-      maxWidthClass="max-w-lg"
+      subtitle={`${target.itemName} • Batch: ${target.heatBatchNo || '-'} • Total Received: ${target.qty}`}
+      maxWidthClass="max-w-xl"
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
             Cancel
           </button>
-          <SaveActionButton saving={saving} label="Complete Inspection" onClick={handleInspect} />
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleInspect(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Save &amp; Print QC Ok Tag
+          </button>
+          <SaveActionButton saving={saving} label="Complete Inspection" onClick={() => void handleInspect(false)} />
         </>
       }
     >
       <InlineFormError message={error} />
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <Field label="Accepted (QC OK) Qty *" value={okQty} onChange={setOkQty} type="number" />
-        <Field label="Rejected Qty" value={rejQty} onChange={setRejQty} type="number" />
-        <Field label="Target Rack" value={rack} onChange={setRack} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="Trans. Date *" value={txnDate} onChange={setTxnDate} type="date" />
+        <SearchableSelect
+          label="Destination Location / Rack *"
+          value={rack}
+          options={storeLocations}
+          onChange={(v, opt) => {
+            setRack(v);
+            if (opt?.sublabel) setLocation(opt.sublabel);
+          }}
+          allowCustom
+        />
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <Field label="Accepted (For Store) *" value={okQty} onChange={setOkQty} type="number" />
+        <Field label="Missed Qty" value={missedQty} onChange={setMissedQty} type="number" />
+        <Field label="Return / Rej Qty" value={rejQty} onChange={setRejQty} type="number" />
+        <Field label="Scrap Qty" value={scrapQty} onChange={setScrapQty} type="number" />
       </div>
       <TextAreaField label="Inspection Remark" value={remark} onChange={setRemark} rows={2} />
     </Modal>

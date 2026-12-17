@@ -1806,7 +1806,37 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
                   openQuickAdd({ type: 'SCRAP_GROUP', initialQuery: q }, (created) => setParentGroup(created))
                 }
               />
-              <Field label="Colour Code" value={colorCode} onChange={setColorCode} placeholder="e.g. GREEN, RED, YELLOW" />
+              <div>
+                <Field label="Colour Code" value={colorCode} onChange={setColorCode} placeholder="e.g. GREEN, RED, YELLOW" />
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  {[
+                    { name: 'GREEN', dot: 'bg-emerald-500' },
+                    { name: 'RED', dot: 'bg-rose-500' },
+                    { name: 'BLUE', dot: 'bg-blue-500' },
+                    { name: 'YELLOW', dot: 'bg-amber-400' },
+                    { name: 'ORANGE', dot: 'bg-orange-500' },
+                    { name: 'WHITE', dot: 'bg-slate-200 border border-slate-400' },
+                    { name: 'BLACK', dot: 'bg-slate-900' },
+                  ].map((sw) => {
+                    const active = colorCode.trim().toUpperCase() === sw.name;
+                    return (
+                      <button
+                        key={sw.name}
+                        type="button"
+                        onClick={() => setColorCode(sw.name)}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition ${
+                          active
+                            ? 'bg-[var(--gvpl-accent-soft)] border-[var(--gvpl-accent)] text-[var(--gvpl-accent)]'
+                            : 'bg-[var(--gvpl-card)] border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)] hover:border-[var(--gvpl-accent)]'
+                        }`}
+                      >
+                        <span className={`w-2 h-2 rounded-full ${sw.dot}`} />
+                        {sw.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </div>
         )}

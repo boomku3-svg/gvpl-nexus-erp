@@ -189,17 +189,36 @@ object StoreCatalog {
     fun parseStoreQrPayload(raw: String): ParsedStoreQr? {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return null
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+            try {
+                val obj = org.json.JSONObject(trimmed)
+                return ParsedStoreQr(
+                    docNo = obj.optString("docNo", obj.optString("prcNo", obj.optString("challanNo", ""))),
+                    heatBatchNo = obj.optString("heatBatchNo", obj.optString("heatNo", obj.optString("batchNo", ""))),
+                    itemName = obj.optString("itemName", obj.optString("productName", "")),
+                    qty = obj.optDouble("qty", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                    rack = obj.optString("rack", obj.optString("location", ""))
+                )
+            } catch (_: Exception) {
+                // ignore
+            }
+        }
         val segs = trimmed.split("|")
-        if (segs.size >= 4 && segs[0].equals("GVPL-GRN", ignoreCase = true)) {
+        if (segs.size >= 4 && (segs[0].equals("GVPL-GRN", ignoreCase = true) || segs[0].equals("GVPL", ignoreCase = true))) {
+            val heatRaw = segs.getOrNull(2).orEmpty().trim()
             return ParsedStoreQr(
-                docNo = segs.getOrNull(1).orEmpty(),
-                heatBatchNo = segs.getOrNull(2).orEmpty(),
-                itemName = segs.getOrNull(3).orEmpty(),
+                docNo = segs.getOrNull(1).orEmpty().trim(),
+                heatBatchNo = if (heatRaw == "-" || heatRaw.equals("NA", ignoreCase = true)) "" else heatRaw,
+                itemName = segs.getOrNull(3).orEmpty().trim(),
                 qty = segs.getOrNull(4)?.toDoubleOrNull() ?: 0.0,
-                rack = segs.getOrNull(5).orEmpty()
+                rack = segs.getOrNull(5).orEmpty().trim()
             )
         }
-        return ParsedStoreQr(docNo = trimmed, heatBatchNo = trimmed, itemName = "", qty = 0.0, rack = "")
+        if (trimmed.startsWith("BIN:", ignoreCase = true) || trimmed.startsWith("RACK:", ignoreCase = true)) {
+            val rackVal = trimmed.substringAfter(":").trim()
+            return ParsedStoreQr(docNo = rackVal, heatBatchNo = "", itemName = "", qty = 0.0, rack = rackVal)
+        }
+        return ParsedStoreQr(docNo = trimmed, heatBatchNo = trimmed, itemName = trimmed, qty = 0.0, rack = "")
     }
 
     fun computeBatchStockForItem(itemName: String, txns: List<StoreTxnRecord>): List<BatchStockRow> {
@@ -218,15 +237,29 @@ object StoreCatalog {
         txns.forEach { t ->
             if (t.txnType == "STORE_LOCATION" || t.txnType == "INSPECTION") return@forEach
             val lines = parseStoreLineItems(t)
+            var remainingOutRet = if (t.txnType == "OUT_CHALLAN") t.returnQty else 0.0
             lines.forEach { ln ->
                 if (!ln.itemName.trim().equals(target, ignoreCase = true)) return@forEach
                 when (t.txnType) {
-                    "GRN", "OPENING_STOCK" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, ln.qty)
+                    "GRN" -> {
+                        val isQuarantined = t.status.equals("PENDING", ignoreCase = true) && t.acceptedQty <= 0.0
+                        if (!isQuarantined) {
+                            val okQty = if (t.acceptedQty > 0.0 && lines.size <= 1) t.acceptedQty else ln.qty
+                            addDelta(t.location.ifBlank { ln.location }, t.rack.ifBlank { ln.rack }, ln.heatBatchNo, okQty)
+                        }
+                    }
+                    "OPENING_STOCK" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, ln.qty)
                     "RM_ISSUE", "TOOL_ISSUE" -> {
                         addDelta(ln.location, ln.rack, ln.heatBatchNo, -ln.qty)
                         if (t.returnQty > 0.0) addDelta(ln.location, ln.rack, ln.heatBatchNo, t.returnQty)
                     }
-                    "MANUAL_REJECTION", "OUT_CHALLAN" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, -ln.qty)
+                    "OUT_CHALLAN" -> {
+                        val retHere = minOf(ln.qty, remainingOutRet)
+                        remainingOutRet = (remainingOutRet - retHere).coerceAtLeast(0.0)
+                        val netOut = (ln.qty - retHere).coerceAtLeast(0.0)
+                        addDelta(ln.location, ln.rack, ln.heatBatchNo, -netOut)
+                    }
+                    "MANUAL_REJECTION" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, -ln.qty)
                     "STOCK_VERIFICATION" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, ln.qty - t.stockBefore)
                 }
             }
@@ -248,7 +281,11 @@ object StoreCatalog {
             .sortedBy { it.txnDate }
 
         sorted.forEach { t ->
+            if (t.txnType == "GRN" && t.status.equals("PENDING", ignoreCase = true) && t.acceptedQty <= 0.0) {
+                return@forEach
+            }
             val lines = parseStoreLineItems(t)
+            var remainingOutRet = if (t.txnType == "OUT_CHALLAN") t.returnQty else 0.0
             lines.forEachIndexed { idx, ln ->
                 if (!ln.itemName.trim().equals(target, ignoreCase = true)) return@forEachIndexed
                 var inward = 0.0
@@ -260,7 +297,7 @@ object StoreCatalog {
                         "Opening Stock"
                     }
                     "GRN" -> {
-                        inward = ln.qty
+                        inward = if (t.acceptedQty > 0.0 && lines.size <= 1) t.acceptedQty else ln.qty
                         "Gate Inward (GRN)"
                     }
                     "RM_ISSUE" -> {
@@ -278,7 +315,10 @@ object StoreCatalog {
                         "Manual Rejection"
                     }
                     "OUT_CHALLAN" -> {
+                        val retHere = minOf(ln.qty, remainingOutRet)
+                        remainingOutRet = (remainingOutRet - retHere).coerceAtLeast(0.0)
                         outward = ln.qty
+                        inward = retHere
                         "Out Challan"
                     }
                     "STOCK_VERIFICATION" -> {
@@ -484,20 +524,89 @@ object StoreCatalog {
         QrVersionSpec(8, 242, 24, 2, intArrayOf(6, 24, 42))
     )
 
-    fun generateQrSvg(text: String, sizePx: Int = 210): String {
-        val bytes = text.toByteArray(Charsets.UTF_8).let { if (it.size > 180) it.copyOf(180) else it }
-        val spec = QR_VERSIONS.firstOrNull { (it.totalCw - it.ecPerBlock * it.blocks) >= bytes.size + 3 }
+    private fun computeFormatBits(eccLevelBits: Int, mask: Int): Int {
+        val data = (eccLevelBits shl 3) or (mask and 7)
+        var rem = data shl 10
+        val gen = 0x537
+        for (i in 14 downTo 10) {
+            if (((rem ushr i) and 1) != 0) rem = rem xor (gen shl (i - 10))
+        }
+        return ((data shl 10) or rem) xor 0x5412
+    }
+
+    private fun applyQrMask(mask: Int, r: Int, c: Int): Boolean = when (mask) {
+        0 -> (r + c) % 2 == 0
+        1 -> r % 2 == 0
+        2 -> c % 3 == 0
+        3 -> (r + c) % 3 == 0
+        4 -> ((r / 2) + (c / 3)) % 2 == 0
+        5 -> ((r * c) % 2) + ((r * c) % 3) == 0
+        6 -> (((r * c) % 2) + ((r * c) % 3)) % 2 == 0
+        else -> (((r + c) % 2) + ((r * c) % 3)) % 2 == 0
+    }
+
+    private fun scoreQrMatrix(grid: Array<BooleanArray>): Int {
+        val n = grid.size
+        var penalty = 0
+        for (r in 0 until n) {
+            var runLen = 1
+            var cur = grid[r][0]
+            for (c in 1 until n) {
+                if (grid[r][c] == cur) {
+                    runLen++
+                    if (runLen == 5) penalty += 3 else if (runLen > 5) penalty += 1
+                } else {
+                    runLen = 1
+                    cur = grid[r][c]
+                }
+            }
+        }
+        for (c in 0 until n) {
+            var runLen = 1
+            var cur = grid[0][c]
+            for (r in 1 until n) {
+                if (grid[r][c] == cur) {
+                    runLen++
+                    if (runLen == 5) penalty += 3 else if (runLen > 5) penalty += 1
+                } else {
+                    runLen = 1
+                    cur = grid[r][c]
+                }
+            }
+        }
+        for (r in 0 until n - 1) {
+            for (c in 0 until n - 1) {
+                val v = grid[r][c]
+                if (v == grid[r][c + 1] && v == grid[r + 1][c] && v == grid[r + 1][c + 1]) {
+                    penalty += 3
+                }
+            }
+        }
+        var dark = 0
+        for (r in 0 until n) for (c in 0 until n) if (grid[r][c]) dark++
+        val pct = (dark * 100) / (n * n)
+        penalty += (abs(pct - 50) / 5) * 10
+        return penalty
+    }
+
+    fun generateQrMatrix(text: String): Array<BooleanArray> {
+        val raw = text.ifBlank { "GVPL" }.toByteArray(Charsets.UTF_8)
+        val bytes = if (raw.size > 192) raw.copyOf(192) else raw
+        val spec = QR_VERSIONS.firstOrNull { (it.totalCw - it.ecPerBlock * it.blocks) >= bytes.size + 2 }
             ?: QR_VERSIONS.last()
         val dataCap = spec.totalCw - spec.ecPerBlock * spec.blocks
+        val usable = if (bytes.size > dataCap - 2) bytes.copyOf((dataCap - 2).coerceAtLeast(1)) else bytes
+
         val bits = ArrayList<Int>(dataCap * 8)
         fun pushBits(value: Int, len: Int) {
             for (i in len - 1 downTo 0) bits.add((value ushr i) and 1)
         }
         pushBits(0b0100, 4) // Byte mode
-        pushBits(bytes.size, 8)
-        for (b in bytes) pushBits(b.toInt() and 0xFF, 8)
+        pushBits(usable.size, 8)
+        for (b in usable) pushBits(b.toInt() and 0xFF, 8)
         repeat(minOf(4, dataCap * 8 - bits.size)) { bits.add(0) }
         while (bits.size % 8 != 0) bits.add(0)
+
         val dataCw = IntArray(dataCap)
         var cwIdx = 0
         var i = 0
@@ -533,12 +642,12 @@ object StoreCatalog {
         }
 
         val n = 17 + 4 * spec.v
-        val mod = Array(n) { BooleanArray(n) }
+        val baseMod = Array(n) { BooleanArray(n) }
         val reserved = Array(n) { BooleanArray(n) }
 
         fun setFunc(r: Int, c: Int, dark: Boolean) {
             if (r in 0 until n && c in 0 until n) {
-                mod[r][c] = dark
+                baseMod[r][c] = dark
                 reserved[r][c] = true
             }
         }
@@ -577,17 +686,18 @@ object StoreCatalog {
             }
         }
 
-        // Reserve format info (ECC L = 01, Mask 0 = 000 -> format bits 111011111000100)
-        val formatBits = 0b111011111000100
-        for (k in 0..5) setFunc(8, k, ((formatBits ushr (14 - k)) and 1) == 1)
-        setFunc(8, 7, ((formatBits ushr 8) and 1) == 1)
-        setFunc(8, 8, ((formatBits ushr 7) and 1) == 1)
-        setFunc(7, 8, ((formatBits ushr 6) and 1) == 1)
-        for (k in 0..5) setFunc(5 - k, 8, ((formatBits ushr (5 - k)) and 1) == 1)
-        for (k in 0..6) setFunc(n - 1 - k, 8, ((formatBits ushr (14 - k)) and 1) == 1)
-        for (k in 0..7) setFunc(8, n - 8 + k, ((formatBits ushr (7 - k)) and 1) == 1)
+        for (k in 0..8) {
+            if (k != 6) {
+                setFunc(8, k, false)
+                setFunc(k, 8, false)
+            }
+        }
+        for (k in n - 8 until n) {
+            setFunc(8, k, false)
+            setFunc(k, 8, false)
+        }
+        setFunc(4 * spec.v + 9, 8, true)
 
-        // Reserve version info for v >= 7
         if (spec.v >= 7) {
             val verBits = if (spec.v == 7) 0x07C94 else 0x085BC
             for (k in 0 until 18) {
@@ -599,32 +709,56 @@ object StoreCatalog {
             }
         }
 
-        // Place data bits with Mask 0: (r + c) % 2 == 0
-        var bitStreamIdx = 0
         val totalBits = codewords.size * 8
-        var col = n - 1
-        var upward = true
-        while (col > 0) {
-            if (col == 6) col--
-            for (step in 0 until n) {
-                val r = if (upward) n - 1 - step else step
-                for (dx in 0..1) {
-                    val c = col - dx
-                    if (!reserved[r][c]) {
-                        val bit = if (bitStreamIdx < totalBits) {
-                            val cw = codewords[bitStreamIdx ushr 3]
-                            ((cw ushr (7 - (bitStreamIdx and 7))) and 1) == 1
-                        } else false
-                        bitStreamIdx++
-                        val mask = ((r + c) % 2 == 0)
-                        mod[r][c] = bit xor mask
+        var bestGrid: Array<BooleanArray>? = null
+        var bestScore = Int.MAX_VALUE
+
+        for (mask in 0..7) {
+            val mod = Array(n) { r -> baseMod[r].copyOf() }
+            var bitStreamIdx = 0
+            var col = n - 1
+            var upward = true
+            while (col > 0) {
+                if (col == 6) col--
+                for (step in 0 until n) {
+                    val r = if (upward) n - 1 - step else step
+                    for (dx in 0..1) {
+                        val c = col - dx
+                        if (!reserved[r][c]) {
+                            val bit = if (bitStreamIdx < totalBits) {
+                                val cw = codewords[bitStreamIdx ushr 3]
+                                ((cw ushr (7 - (bitStreamIdx and 7))) and 1) == 1
+                            } else false
+                            bitStreamIdx++
+                            mod[r][c] = bit xor applyQrMask(mask, r, c)
+                        }
                     }
                 }
+                upward = !upward
+                col -= 2
             }
-            upward = !upward
-            col -= 2
-        }
 
+            val formatBits = computeFormatBits(0b01, mask)
+            for (k in 0..5) mod[8][k] = ((formatBits ushr (14 - k)) and 1) == 1
+            mod[8][7] = ((formatBits ushr 8) and 1) == 1
+            mod[8][8] = ((formatBits ushr 7) and 1) == 1
+            mod[7][8] = ((formatBits ushr 6) and 1) == 1
+            for (k in 0..5) mod[5 - k][8] = ((formatBits ushr (5 - k)) and 1) == 1
+            for (k in 0..6) mod[n - 1 - k][8] = ((formatBits ushr (14 - k)) and 1) == 1
+            for (k in 0..7) mod[8][n - 8 + k] = ((formatBits ushr (7 - k)) and 1) == 1
+
+            val score = scoreQrMatrix(mod)
+            if (score < bestScore) {
+                bestScore = score
+                bestGrid = mod
+            }
+        }
+        return bestGrid ?: baseMod
+    }
+
+    fun generateQrSvg(text: String, sizePx: Int = 210): String {
+        val mod = generateQrMatrix(text)
+        val n = mod.size
         val quiet = 4
         val dim = n + quiet * 2
         val sb = StringBuilder()
@@ -640,5 +774,50 @@ object StoreCatalog {
         }
         sb.append(""""/></svg>""")
         return sb.toString()
+    }
+
+    // Genuine ISO/IEC 15417 Code 128B patterns (codes 0..106)
+    private val CODE128_PATTERNS = arrayOf(
+        "212222","222122","222221","121223","121322","131222","122213","122312","132212","221213",
+        "221312","231212","112232","122132","122231","113222","123122","123221","223211","221132",
+        "221231","213212","223112","312131","311222","321122","321221","312212","322112","322211",
+        "212123","212321","232121","111323","131123","131321","112313","132113","132311","211313",
+        "231113","231311","112133","112331","132131","113123","113321","133121","313121","211331",
+        "231131","213113","213311","213131","311123","311321","331121","312113","312311","332111",
+        "314111","221411","431111","111224","111422","121124","121421","141122","141221","112214",
+        "112412","122114","122411","142112","142211","241211","221114","413111","241112","134111",
+        "111242","121142","121241","114212","124112","124211","411212","421112","421211","212141",
+        "214121","412121","111143","111341","131141","114113","114311","411113","411311","113141",
+        "114131","311141","411131","211412","211214","211232","2331112"
+    )
+
+    fun generateCode128Svg(text: String, widthPx: Int = 210, heightPx: Int = 28): String {
+        val clean = text.filter { it.code in 32..126 }.take(32).ifBlank { "GVPL" }
+        val codes = ArrayList<Int>(clean.length + 3)
+        codes.add(104) // Start B
+        var checksum = 104
+        clean.forEachIndexed { idx, ch ->
+            val v = ch.code - 32
+            codes.add(v)
+            checksum += (idx + 1) * v
+        }
+        codes.add(checksum % 103)
+        codes.add(106) // Stop
+
+        val quiet = 10
+        var x = quiet
+        val rects = StringBuilder()
+        for (code in codes) {
+            val pat = CODE128_PATTERNS.getOrElse(code) { CODE128_PATTERNS[0] }
+            for (i in pat.indices) {
+                val w = pat[i].digitToIntOrNull() ?: 1
+                if (i % 2 == 0) {
+                    rects.append("<rect x='$x' y='0' width='$w' height='$heightPx' fill='#000000'/>")
+                }
+                x += w
+            }
+        }
+        val total = x + quiet
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 $total $heightPx' width='$widthPx' height='$heightPx' preserveAspectRatio='none' shape-rendering='crispEdges'><rect width='$total' height='$heightPx' fill='#FFFFFF'/>$rects</svg>"
     }
 }

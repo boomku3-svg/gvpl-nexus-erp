@@ -70,12 +70,17 @@ const VERSION_SPECS: VersionSpec[] = [
   { version: 8, totalDataBytes: 194, eccPerBlock: 24, blocks: 2, align: [6, 24, 42] },
 ];
 
-// Precomputed 15-bit format info for ECC Level L (01) and Mask 0..7 with BCH + XOR 0x5412
-const FORMAT_BITS_L = [
-  0x77c4, 0x72f3, 0x7daa, 0x789d, 0x662f, 0x6318, 0x6c41, 0x6976,
-];
+function computeFormatBits(eccLevelBits: number, mask: number): number {
+  const data = (eccLevelBits << 3) | (mask & 7);
+  let rem = data << 10;
+  const gen = 0x537;
+  for (let i = 14; i >= 10; i--) {
+    if ((rem >> i) & 1) rem ^= gen << (i - 10);
+  }
+  return ((data << 10) | rem) ^ 0x5412;
+}
 
-// Version info bits for V7 and V8
+// Version info bits for V7 and V8 (18-bit BCH)
 const VERSION_BITS: Record<number, number> = {
   7: 0x07c94,
   8: 0x085bc,
@@ -83,7 +88,88 @@ const VERSION_BITS: Record<number, number> = {
 
 function encodeUtf8Bytes(text: string): number[] {
   const bytes = Array.from(new TextEncoder().encode(text));
-  return bytes.slice(0, 190);
+  return bytes.slice(0, 192);
+}
+
+function applyMask(mask: number, r: number, c: number): boolean {
+  switch (mask) {
+    case 0: return (r + c) % 2 === 0;
+    case 1: return r % 2 === 0;
+    case 2: return c % 3 === 0;
+    case 3: return (r + c) % 3 === 0;
+    case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+    case 5: return ((r * c) % 2) + ((r * c) % 3) === 0;
+    case 6: return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+    default: return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+  }
+}
+
+function writeFormatInfo(
+  size: number,
+  fmt: number,
+  setFunc: (r: number, c: number, dark: boolean) => void
+) {
+  for (let i = 0; i <= 5; i++) setFunc(8, i, ((fmt >> (14 - i)) & 1) === 1);
+  setFunc(8, 7, ((fmt >> 8) & 1) === 1);
+  setFunc(8, 8, ((fmt >> 7) & 1) === 1);
+  setFunc(7, 8, ((fmt >> 6) & 1) === 1);
+  for (let i = 0; i <= 5; i++) setFunc(5 - i, 8, ((fmt >> (5 - i)) & 1) === 1);
+  // Copy 2: bottom-left vertical (bits 14..8 at row size-1 down to size-7) & top-right horizontal (bits 7..0)
+  for (let i = 0; i < 7; i++) setFunc(size - 1 - i, 8, ((fmt >> (14 - i)) & 1) === 1);
+  for (let i = 0; i < 8; i++) setFunc(8, size - 8 + i, ((fmt >> (7 - i)) & 1) === 1);
+}
+
+function scoreMatrix(grid: number[][]): number {
+  const n = grid.length;
+  let penalty = 0;
+  // Rule 1: 5+ consecutive same-color modules in row or col
+  for (let r = 0; r < n; r++) {
+    let runLen = 1;
+    let runColor = grid[r][0];
+    for (let c = 1; c < n; c++) {
+      if (grid[r][c] === runColor) {
+        runLen++;
+        if (runLen === 5) penalty += 3;
+        else if (runLen > 5) penalty += 1;
+      } else {
+        runLen = 1;
+        runColor = grid[r][c];
+      }
+    }
+  }
+  for (let c = 0; c < n; c++) {
+    let runLen = 1;
+    let runColor = grid[0][c];
+    for (let r = 1; r < n; r++) {
+      if (grid[r][c] === runColor) {
+        runLen++;
+        if (runLen === 5) penalty += 3;
+        else if (runLen > 5) penalty += 1;
+      } else {
+        runLen = 1;
+        runColor = grid[r][c];
+      }
+    }
+  }
+  // Rule 2: 2x2 blocks of same color
+  for (let r = 0; r < n - 1; r++) {
+    for (let c = 0; c < n - 1; c++) {
+      const v = grid[r][c];
+      if (v === grid[r][c + 1] && v === grid[r + 1][c] && v === grid[r + 1][c + 1]) {
+        penalty += 3;
+      }
+    }
+  }
+  // Rule 4: proportion of dark modules
+  let dark = 0;
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (grid[r][c] === 1) dark++;
+    }
+  }
+  const pct = (dark * 100) / (n * n);
+  penalty += Math.floor(Math.abs(pct - 50) / 5) * 10;
+  return penalty;
 }
 
 export function generateQrMatrix(text: string): boolean[][] {
@@ -135,12 +221,12 @@ export function generateQrMatrix(text: string): boolean[][] {
   }
 
   const size = spec.version * 4 + 17;
-  const grid: number[][] = Array.from({ length: size }, () => new Array(size).fill(-1));
+  const baseGrid: number[][] = Array.from({ length: size }, () => new Array(size).fill(-1));
   const isFunc: boolean[][] = Array.from({ length: size }, () => new Array(size).fill(false));
 
   const setFunc = (r: number, c: number, dark: boolean) => {
     if (r < 0 || r >= size || c < 0 || c >= size) return;
-    grid[r][c] = dark ? 1 : 0;
+    baseGrid[r][c] = dark ? 1 : 0;
     isFunc[r][c] = true;
   };
 
@@ -209,54 +295,102 @@ export function generateQrMatrix(text: string): boolean[][] {
     }
   }
 
-  // Place data bits in upward/downward zigzag columns
   const allBits: number[] = [];
   for (const cw of codewords) {
     for (let i = 7; i >= 0; i--) allBits.push((cw >> i) & 1);
   }
-  let bitIdx = 0;
-  let upward = true;
-  for (let right = size - 1; right >= 1; right -= 2) {
-    if (right === 6) right = 5;
-    for (let step = 0; step < size; step++) {
-      const r = upward ? size - 1 - step : step;
-      for (let dx = 0; dx < 2; dx++) {
-        const c = right - dx;
-        if (!isFunc[r][c]) {
-          const bit = bitIdx < allBits.length ? allBits[bitIdx++] : 0;
-          // Mask 0: (r + c) % 2 === 0
-          const masked = (r + c) % 2 === 0 ? bit ^ 1 : bit;
-          grid[r][c] = masked;
+
+  // Evaluate masks 0..7 and select lowest penalty ISO 18004 matrix
+  let bestGrid: number[][] | null = null;
+  let bestScore = Infinity;
+
+  for (let mask = 0; mask < 8; mask++) {
+    const grid = baseGrid.map((row) => row.slice());
+    let bitIdx = 0;
+    let upward = true;
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let step = 0; step < size; step++) {
+        const r = upward ? size - 1 - step : step;
+        for (let dx = 0; dx < 2; dx++) {
+          const c = right - dx;
+          if (!isFunc[r][c]) {
+            const bit = bitIdx < allBits.length ? allBits[bitIdx++] : 0;
+            grid[r][c] = applyMask(mask, r, c) ? bit ^ 1 : bit;
+          }
         }
       }
+      upward = !upward;
     }
-    upward = !upward;
+    const fmt = computeFormatBits(0b01, mask); // ECC Level L = 01
+    writeFormatInfo(size, fmt, (r, c, dark) => {
+      if (r >= 0 && r < size && c >= 0 && c < size) grid[r][c] = dark ? 1 : 0;
+    });
+    const score = scoreMatrix(grid);
+    if (score < bestScore) {
+      bestScore = score;
+      bestGrid = grid;
+    }
   }
 
-  // Write format info for ECC L + Mask 0
-  const fmt = FORMAT_BITS_L[0];
-  for (let i = 0; i <= 5; i++) setFunc(8, i, ((fmt >> (14 - i)) & 1) === 1);
-  setFunc(8, 7, ((fmt >> 8) & 1) === 1);
-  setFunc(8, 8, ((fmt >> 7) & 1) === 1);
-  setFunc(7, 8, ((fmt >> 6) & 1) === 1);
-  for (let i = 0; i <= 5; i++) setFunc(5 - i, 8, ((fmt >> (5 - i)) & 1) === 1);
-  for (let i = 0; i < 8; i++) setFunc(8, size - 1 - i, ((fmt >> i) & 1) === 1);
-  for (let i = 0; i < 7; i++) setFunc(size - 7 + i, 8, ((fmt >> (14 - i)) & 1) === 1);
-
-  return grid.map((row) => row.map((v) => v === 1));
+  return (bestGrid || baseGrid).map((row) => row.map((v) => v === 1));
 }
 
 export function generateQrSvg(text: string, sizePx = 190): string {
   const matrix = generateQrMatrix(text);
-  const quiet = 3;
+  const quiet = 4;
   const dim = matrix.length + quiet * 2;
-  const rects: string[] = [];
+  const paths: string[] = [];
   for (let r = 0; r < matrix.length; r++) {
     for (let c = 0; c < matrix.length; c++) {
       if (matrix[r][c]) {
-        rects.push(`<rect x="${c + quiet}" y="${r + quiet}" width="1" height="1"/>`);
+        paths.push(`M${c + quiet},${r + quiet}h1v1h-1z`);
       }
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" width="${sizePx}" height="${sizePx}" shape-rendering="crispEdges"><rect width="${dim}" height="${dim}" fill="#ffffff"/><g fill="#000000">${rects.join('')}</g></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" width="${sizePx}" height="${sizePx}" shape-rendering="crispEdges"><rect width="${dim}" height="${dim}" fill="#ffffff"/><path fill="#000000" d="${paths.join('')}"/></svg>`;
+}
+
+// Genuine ISO/IEC 15417 Code 128B patterns (codes 0..106)
+const CODE128_PATTERNS: string[] = [
+  '212222','222122','222221','121223','121322','131222','122213','122312','132212','221213',
+  '221312','231212','112232','122132','122231','113222','123122','123221','223211','221132',
+  '221231','213212','223112','312131','311222','321122','321221','312212','322112','322211',
+  '212123','212321','232121','111323','131123','131321','112313','132113','132311','211313',
+  '231113','231311','112133','112331','132131','113123','113321','133121','313121','211331',
+  '231131','213113','213311','213131','311123','311321','331121','312113','312311','332111',
+  '314111','221411','431111','111224','111422','121124','121421','141122','141221','112214',
+  '112412','122114','122411','142112','142211','241211','221114','413111','241112','134111',
+  '111242','121142','121241','114212','124112','124211','411212','421112','421211','212141',
+  '214121','412121','111143','111341','131141','114113','114311','411113','411311','113141',
+  '114131','311141','411131','211412','211214','211232','2331112',
+];
+
+export function generateCode128Svg(text: string, widthPx = 210, heightPx = 28): string {
+  const clean = (text || 'GVPL').replace(/[^\x20-\x7e]/g, '').slice(0, 32) || 'GVPL';
+  const codes: number[] = [104]; // Start B
+  let checksum = 104;
+  for (let i = 0; i < clean.length; i++) {
+    const val = clean.charCodeAt(i) - 32;
+    codes.push(val);
+    checksum += (i + 1) * val;
+  }
+  codes.push(checksum % 103);
+  codes.push(106); // Stop
+
+  const quiet = 10;
+  let x = quiet;
+  const rects: string[] = [];
+  for (const code of codes) {
+    const pat = CODE128_PATTERNS[code] || CODE128_PATTERNS[0];
+    for (let i = 0; i < pat.length; i++) {
+      const w = Number(pat[i]);
+      if (i % 2 === 0) {
+        rects.push(`<rect x="${x}" y="0" width="${w}" height="${heightPx}" fill="#000000"/>`);
+      }
+      x += w;
+    }
+  }
+  const totalWidth = x + quiet;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} ${heightPx}" width="${widthPx}" height="${heightPx}" preserveAspectRatio="none" shape-rendering="crispEdges"><rect width="${totalWidth}" height="${heightPx}" fill="#ffffff"/>${rects.join('')}</svg>`;
 }

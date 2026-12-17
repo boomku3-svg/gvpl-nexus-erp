@@ -83,6 +83,7 @@ import { computeExpectedItemCounters } from '../lib/itemCountersSync';
 import {
   clearGoogleDriveToken,
   connectGoogleDrivePopup,
+  getSavedGoogleDriveLink,
   getStoredGoogleDriveToken,
   initFirebaseHandles,
   resolveActiveFirebaseConfig,
@@ -91,6 +92,7 @@ import {
   signOutFirebase,
   type FirebaseHandles,
   type FirebaseWebConfig,
+  type GoogleDriveLinkState,
   type GoogleDriveTokenSession,
 } from '../lib/firebase';
 import { authenticConfigDefaults, authenticGvplParties, authenticItemMasterDefaults, DEFAULT_COMPANY_INFO } from '../data/gvplCatalogs';
@@ -140,7 +142,8 @@ interface ErpContextValue {
   activeDb: Firestore | null;
   activeAuth: Auth | null;
   driveSession: GoogleDriveTokenSession | null;
-  connectGoogleDrive: () => Promise<GoogleDriveTokenSession>;
+  driveLink: GoogleDriveLinkState | null;
+  connectGoogleDrive: (forceConsent?: boolean) => Promise<GoogleDriveTokenSession>;
   disconnectGoogleDrive: () => void;
   configureFirebase: (cfg: FirebaseWebConfig) => Promise<void>;
   accessStatus: AccessStatus;
@@ -414,7 +417,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
   [FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS]: new Set([
     'txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate',
     'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty',
-    'rejectedQty', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark',
+    'rejectedQty', 'missedQty', 'scrapQty', 'returnedDate', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.PRCS]: new Set([
     'prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName',
@@ -484,7 +487,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
   ]),
   [FIRESTORE_COLLECTIONS.BOM_DEFINITIONS]: new Set([
     'parentItemId', 'parentItemCode', 'parentItemName', 'drawingNo', 'drawingRev', 'revisionDate',
-    'bomLinesJson', 'totalEstCost', 'status', 'remark',
+    'bomLinesJson', 'workbenchJson', 'totalEstCost', 'status', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.CAPA_RECORDS]: new Set([
     'capaNo', 'recordType', 'complaintDate', 'customerName', 'valveSerialNo', 'prcNo', 'heatNo',
@@ -697,6 +700,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [handles, setHandles] = useState<FirebaseHandles | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [driveSession, setDriveSession] = useState<GoogleDriveTokenSession | null>(() => getStoredGoogleDriveToken());
+  const [driveLink, setDriveLink] = useState<GoogleDriveLinkState | null>(() => getSavedGoogleDriveLink());
   const [accessStatus, setAccessStatus] = useState<AccessStatus>(() =>
     resolveActiveFirebaseConfig() ? 'LOADING' : 'CONFIG_REQUIRED'
   );
@@ -1373,28 +1377,37 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clearListeners();
     await signOutFirebase(handles.auth);
     setDriveSession(null);
+    setDriveLink(null);
     notify('Signed out of GVPL Nexus ERP.', 'info');
   };
 
-  const connectGoogleDrive = async (): Promise<GoogleDriveTokenSession> => {
+  const connectGoogleDrive = async (forceConsent = false): Promise<GoogleDriveTokenSession> => {
     if (!handles?.auth) {
       throw new Error('Firebase authentication is not ready yet.');
     }
-    const existing = getStoredGoogleDriveToken();
-    if (existing) {
-      setDriveSession(existing);
-      return existing;
+    if (!forceConsent) {
+      const existing = getStoredGoogleDriveToken();
+      if (existing) {
+        setDriveSession(existing);
+        setDriveLink(getSavedGoogleDriveLink());
+        return existing;
+      }
     }
-    const session = await connectGoogleDrivePopup(handles.auth);
+    const session = await connectGoogleDrivePopup(handles.auth, {
+      loginHint: driveLink?.email || user?.email || undefined,
+      forceConsent,
+    });
     setDriveSession(session);
+    setDriveLink(getSavedGoogleDriveLink());
     notify(`Google Drive connected (${session.email || '5 TB Vault Ready'}).`, 'success');
     return session;
   };
 
   const disconnectGoogleDrive = () => {
-    clearGoogleDriveToken();
+    clearGoogleDriveToken(false);
     setDriveSession(null);
-    notify('Google Drive disconnected for this browser session.', 'info');
+    setDriveLink(null);
+    notify('Google Drive disconnected from this device.', 'info');
   };
 
   const refreshAccess = async () => {
@@ -2168,7 +2181,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else {
           for (const ln of lines) {
             const netOut = Math.max(0, ln.qty - (Number(txn.returnQty) || 0));
-            if (txn.txnType === 'GRN' || txn.txnType === 'OPENING_STOCK') {
+            if (txn.txnType === 'GRN') {
+              const isQuarantined =
+                String(txn.status || '').toUpperCase() === 'PENDING' && (Number(txn.acceptedQty) || 0) <= 0;
+              if (!isQuarantined) {
+                const credited =
+                  (Number(txn.acceptedQty) || 0) > 0 && lines.length <= 1 ? Number(txn.acceptedQty) : ln.qty;
+                addDelta(ln.itemName, -credited);
+              }
+            } else if (txn.txnType === 'OPENING_STOCK') {
               addDelta(ln.itemName, -ln.qty);
             } else if (
               txn.txnType === 'RM_ISSUE' ||
@@ -3577,6 +3598,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     activeDb: handles?.db ?? null,
     activeAuth: handles?.auth ?? null,
     driveSession,
+    driveLink,
     connectGoogleDrive,
     disconnectGoogleDrive,
     configureFirebase,

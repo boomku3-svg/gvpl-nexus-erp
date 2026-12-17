@@ -114,76 +114,11 @@ object ShareAndLabelService {
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
 
-    /**
-     * Generates a scannable Code-39/128-style vector barcode SVG from any alphanumeric code.
-     */
-    private fun buildBarcodeSvg(code: String, widthPx: Int, heightPx: Int): String {
-        val clean = code.uppercase().ifBlank { "GVPL" }
-        val bars = mutableListOf<Int>()
-        // Quiet start bars
-        bars.addAll(listOf(2, 1, 1, 2, 1, 1))
-        clean.forEach { ch ->
-            val v = ch.code
-            for (bit in 0 until 6) {
-                bars.add(if (((v shr bit) and 1) == 1) 2 else 1)
-            }
-            bars.add(1)
-        }
-        bars.addAll(listOf(2, 1, 2, 1, 2))
-        val totalUnits = bars.sum().coerceAtLeast(1)
-        val sb = StringBuilder()
-        sb.append("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 $totalUnits $heightPx' width='$widthPx' height='$heightPx' preserveAspectRatio='none'>")
-        var x = 0
-        bars.forEachIndexed { idx, w ->
-            if (idx % 2 == 0) {
-                sb.append("<rect x='$x' y='0' width='$w' height='$heightPx' fill='#000'/>")
-            }
-            x += w
-        }
-        sb.append("</svg>")
-        return sb.toString()
-    }
+    private fun buildBarcodeSvg(code: String, widthPx: Int, heightPx: Int): String =
+        com.example.data.StoreCatalog.generateCode128Svg(code.ifBlank { "GVPL" }, widthPx, heightPx)
 
-    /**
-     * Generates a crisp deterministic 21x21 QR-matrix SVG with finder patterns for thermal stickers.
-     */
-    private fun buildQrMatrixSvg(payload: String, sizePx: Int): String {
-        val n = 21
-        val grid = Array(n) { BooleanArray(n) }
-        fun finder(r0: Int, c0: Int) {
-            for (r in 0..6) for (c in 0..6) {
-                val border = r == 0 || r == 6 || c == 0 || c == 6
-                val center = r in 2..4 && c in 2..4
-                grid[r0 + r][c0 + c] = border || center
-            }
-        }
-        finder(0, 0)
-        finder(0, n - 7)
-        finder(n - 7, 0)
-        var hash = 2166136261L
-        payload.forEach { ch ->
-            hash = (hash xor ch.code.toLong()) * 16777619L
-        }
-        for (r in 0 until n) {
-            for (c in 0 until n) {
-                val inFinder = (r < 8 && c < 8) || (r < 8 && c >= n - 8) || (r >= n - 8 && c < 8)
-                if (!inFinder) {
-                    val mix = (hash xor ((r * 31L + c * 17L) * 2654435761L))
-                    grid[r][c] = ((mix ushr ((r + c) % 24)) and 1L) == 1L
-                }
-            }
-        }
-        val sb = StringBuilder()
-        sb.append("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 $n $n' width='$sizePx' height='$sizePx'>")
-        sb.append("<rect width='$n' height='$n' fill='#fff'/>")
-        for (r in 0 until n) {
-            for (c in 0 until n) {
-                if (grid[r][c]) sb.append("<rect x='$c' y='$r' width='1' height='1' fill='#000'/>")
-            }
-        }
-        sb.append("</svg>")
-        return sb.toString()
-    }
+    private fun buildQrMatrixSvg(payload: String, sizePx: Int): String =
+        com.example.data.StoreCatalog.generateQrSvg(payload.ifBlank { "GVPL" }, sizePx)
 
     private fun printHtmlViaWebView(context: Context, jobName: String, html: String, mediaSize: PrintAttributes.MediaSize) {
         val webView = WebView(context)

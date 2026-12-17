@@ -892,13 +892,18 @@ object Phase3Engines {
         items: List<ItemRecord>,
         vouchers: List<FinanceVoucherRecord>
     ): UniversalQrResult? {
-        val code = rawCode.trim()
-        if (code.isBlank()) return null
+        val raw = rawCode.trim()
+        if (raw.isBlank()) return null
+        val parsedStore = StoreCatalog.parseStoreQrPayload(raw)
+        val code = parsedStore?.docNo?.takeIf { it.isNotBlank() } ?: raw
+        val batchCode = parsedStore?.heatBatchNo.orEmpty().trim()
+        val itemCodeHint = parsedStore?.itemName.orEmpty().trim()
+        val rackHint = parsedStore?.rack.orEmpty().trim()
         val q = code.uppercase()
 
         valveSerials.firstOrNull { it.serialNo.equals(code, true) || it.mtcNo.equals(code, true) }?.let { s ->
             return UniversalQrResult(
-                rawCode = code,
+                rawCode = raw,
                 entityType = "VALVE SERIAL / EN 10204 3.1 MTC",
                 title = s.serialNo,
                 subtitle = "${s.productName} (${s.sizeRating.ifBlank { s.valveType }})",
@@ -915,9 +920,9 @@ object Phase3Engines {
             )
         }
 
-        prcs.firstOrNull { it.prcNo.equals(code, true) || q.contains(it.prcNo.uppercase()) && it.prcNo.length >= 4 }?.let { p ->
+        prcs.firstOrNull { it.prcNo.equals(code, true) || (q.contains(it.prcNo.uppercase()) && it.prcNo.length >= 4) }?.let { p ->
             return UniversalQrResult(
-                rawCode = code,
+                rawCode = raw,
                 entityType = "PROCESS ROUTE CARD (PRC)",
                 title = p.prcNo,
                 subtitle = p.productName,
@@ -935,12 +940,11 @@ object Phase3Engines {
 
         storeTxns.firstOrNull {
             it.docNo.equals(code, true) ||
-                (it.heatBatchNo.isNotBlank() && it.heatBatchNo.equals(code, true)) ||
-                (it.rack.isNotBlank() && q == "BIN:${it.rack.uppercase()}") ||
-                (it.rack.isNotBlank() && it.rack.equals(code, true))
+                (it.heatBatchNo.isNotBlank() && (it.heatBatchNo.equals(code, true) || (batchCode.isNotBlank() && it.heatBatchNo.equals(batchCode, true)))) ||
+                (it.rack.isNotBlank() && (q == "BIN:${it.rack.uppercase()}" || it.rack.equals(code, true) || (rackHint.isNotBlank() && it.rack.equals(rackHint, true))))
         }?.let { t ->
             return UniversalQrResult(
-                rawCode = code,
+                rawCode = raw,
                 entityType = if (t.txnType == "STORE_LOCATION") "STORE RACK / BIN" else "GRN / STORE HEAT TAG",
                 title = t.docNo.ifBlank { t.rack },
                 subtitle = t.itemName,
@@ -958,7 +962,7 @@ object Phase3Engines {
 
         dispatches.firstOrNull { it.dispatchNo.equals(code, true) || it.invoiceNo.equals(code, true) }?.let { d ->
             return UniversalQrResult(
-                rawCode = code,
+                rawCode = raw,
                 entityType = "PACKING / DELIVERY CHALLAN",
                 title = d.dispatchNo,
                 subtitle = "${d.customerName} — ${d.productName.ifBlank { d.prcNo }}",
@@ -976,7 +980,7 @@ object Phase3Engines {
 
         vouchers.firstOrNull { it.voucherNo.equals(code, true) || it.ewayBillNo.equals(code, true) }?.let { v ->
             return UniversalQrResult(
-                rawCode = code,
+                rawCode = raw,
                 entityType = v.voucherType.replace("_", " "),
                 title = v.voucherNo,
                 subtitle = v.partyName,
@@ -991,9 +995,13 @@ object Phase3Engines {
             )
         }
 
-        items.firstOrNull { it.itemCode.equals(code, true) || it.itemName.equals(code, true) }?.let { i ->
+        items.firstOrNull {
+            it.itemCode.equals(code, true) ||
+                it.itemName.equals(code, true) ||
+                (itemCodeHint.isNotBlank() && it.itemName.equals(itemCodeHint, true))
+        }?.let { i ->
             return UniversalQrResult(
-                rawCode = code,
+                rawCode = raw,
                 entityType = "ITEM MASTER",
                 title = "${i.itemCode} — ${i.itemName}",
                 subtitle = "${i.itemType} | ${i.materialGrade}",

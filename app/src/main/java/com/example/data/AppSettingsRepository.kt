@@ -131,7 +131,11 @@ data class AppSettingsState(
     val customFirebaseStorageBucket: String = "",
     val autoFailoverEnabled: Boolean = true,
     val lastCloudBackupTime: String = "Never",
-    val lastTransferSummary: String = ""
+    val lastTransferSummary: String = "",
+    val driveLinked: Boolean = false,
+    val driveAccountEmail: String = "",
+    val driveFolderId: String = "",
+    val driveFolderUrl: String = ""
 )
 
 class AppSettingsRepository(private val context: Context) {
@@ -214,6 +218,10 @@ class AppSettingsRepository(private val context: Context) {
         private val K_AUTO_FAILOVER = booleanPreferencesKey("auto_failover_enabled")
         private val K_LAST_BACKUP_TIME = stringPreferencesKey("last_cloud_backup_time")
         private val K_LAST_TRANSFER_SUM = stringPreferencesKey("last_transfer_summary")
+        private val K_DRIVE_LINKED = booleanPreferencesKey("drive_linked")
+        private val K_DRIVE_EMAIL = stringPreferencesKey("drive_account_email")
+        private val K_DRIVE_FOLDER_ID = stringPreferencesKey("drive_folder_id")
+        private val K_DRIVE_FOLDER_URL = stringPreferencesKey("drive_folder_url")
 
         fun hashPin(pin: String): String {
             val bytes = MessageDigest.getInstance("SHA-256")
@@ -300,7 +308,11 @@ class AppSettingsRepository(private val context: Context) {
             customFirebaseStorageBucket = p[K_CUSTOM_BUCKET] ?: "",
             autoFailoverEnabled = p[K_AUTO_FAILOVER] ?: true,
             lastCloudBackupTime = p[K_LAST_BACKUP_TIME] ?: "Never",
-            lastTransferSummary = p[K_LAST_TRANSFER_SUM] ?: ""
+            lastTransferSummary = p[K_LAST_TRANSFER_SUM] ?: "",
+            driveLinked = p[K_DRIVE_LINKED] ?: false,
+            driveAccountEmail = p[K_DRIVE_EMAIL] ?: "",
+            driveFolderId = p[K_DRIVE_FOLDER_ID] ?: "",
+            driveFolderUrl = p[K_DRIVE_FOLDER_URL] ?: ""
         )
     }
 
@@ -386,6 +398,10 @@ class AppSettingsRepository(private val context: Context) {
             p[K_AUTO_FAILOVER] = updated.autoFailoverEnabled
             p[K_LAST_BACKUP_TIME] = updated.lastCloudBackupTime
             p[K_LAST_TRANSFER_SUM] = updated.lastTransferSummary
+            p[K_DRIVE_LINKED] = updated.driveLinked
+            p[K_DRIVE_EMAIL] = updated.driveAccountEmail.trim()
+            p[K_DRIVE_FOLDER_ID] = updated.driveFolderId.trim()
+            p[K_DRIVE_FOLDER_URL] = updated.driveFolderUrl.trim()
         }
     }
 

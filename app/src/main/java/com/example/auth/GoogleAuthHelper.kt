@@ -477,3 +477,22 @@ fun extractDriveTokenFromIntent(context: Context, data: Intent?): Result<String>
     }
 }
 
+suspend fun requestGoogleDriveSilentToken(context: Context): DriveAuthAttempt? {
+    val activity = context.findActivity() ?: return null
+    return try {
+        val authRequest = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
+            .build()
+        val authResult = Identity.getAuthorizationClient(activity).authorize(authRequest).await()
+        if (authResult.hasResolution() && authResult.pendingIntent != null) {
+            DriveAuthAttempt.NeedsResolution(
+                IntentSenderRequest.Builder(authResult.pendingIntent!!.intentSender).build()
+            )
+        } else {
+            authResult.accessToken?.takeIf { it.isNotBlank() }?.let { DriveAuthAttempt.Token(it) }
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+

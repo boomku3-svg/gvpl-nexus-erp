@@ -99,6 +99,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
     var editingItem by remember { mutableStateOf<ItemRecord?>(null) }
     var editingConfig by remember { mutableStateOf<ConfigMasterRecord?>(null) }
     var inspectingItem by remember { mutableStateOf<ItemRecord?>(null) }
+    var workbenchItem by remember { mutableStateOf<ItemRecord?>(null) }
 
     LaunchedEffect(pendingSubSection) {
         val sub = pendingSubSection ?: return@LaunchedEffect
@@ -306,6 +307,9 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                         onEdit = { editingItem = item },
                         onDelete = { viewModel.deleteRecord("items", item.id, item.itemName) },
                         onInspectConnections = { inspectingItem = item },
+                        onOpenWorkbench = if (activeSection == ItemMasterSection.FINISH_GOODS || activeSection == ItemMasterSection.SEMI_FINISH) {
+                            { workbenchItem = item }
+                        } else null,
                         onBuyIndent = if (activeSection != ItemMasterSection.PRODUCT_GROUP) {
                             { viewModel.requestPurchaseIndentForItem(item, sourceLabel = "Item Master") }
                         } else null,
@@ -404,6 +408,16 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
             onDismiss = { inspectingItem = null }
         )
     }
+
+    workbenchItem?.let { target ->
+        ItemDetailWorkbenchDialog(
+            viewModel = viewModel,
+            item = target,
+            existingBom = null,
+            canWrite = canWriteItem,
+            onDismiss = { workbenchItem = null }
+        )
+    }
 }
 
 @Composable
@@ -451,6 +465,7 @@ private fun ItemInventoryCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onInspectConnections: () -> Unit,
+    onOpenWorkbench: (() -> Unit)?,
     onBuyIndent: (() -> Unit)?,
     onConvertToExisting: (() -> Unit)?
 ) {
@@ -619,7 +634,7 @@ private fun ItemInventoryCard(
             OutlinedButton(
                 onClick = onInspectConnections,
                 modifier = Modifier
-                    .heightIn(min = 40.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("inspect_item_${item.id}"),
                 shape = RoundedCornerShape(6.dp),
                 border = BorderStroke(1.dp, t.border),
@@ -628,6 +643,21 @@ private fun ItemInventoryCard(
                 Icon(GvplIcons.Search, contentDescription = "Where used links", tint = t.textSecondary, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Links", style = MaterialTheme.typography.labelSmall, color = t.textPrimary)
+            }
+            if (onOpenWorkbench != null) {
+                OutlinedButton(
+                    onClick = onOpenWorkbench,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("workbench_item_${item.id}"),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, t.accentBorder),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(GvplIcons.Configuration, contentDescription = "Open 6-tab item workbench", tint = t.accentPrimary, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Workbench", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = t.accentPrimary)
+                }
             }
             if (onBuyIndent != null) {
                 OutlinedButton(

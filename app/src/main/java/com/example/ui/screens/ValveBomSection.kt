@@ -19,9 +19,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -71,6 +73,7 @@ fun ValveBomSectionContent(
     var editingBom by remember { mutableStateOf<BomDefinitionRecord?>(null) }
     var showCreateBom by remember { mutableStateOf(false) }
     var explodeBom by remember { mutableStateOf<BomDefinitionRecord?>(null) }
+    var workbenchBom by remember { mutableStateOf<BomDefinitionRecord?>(null) }
 
     val filtered = remember(boms, searchQuery) {
         boms.filter {
@@ -161,10 +164,15 @@ fun ValveBomSectionContent(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = { explodeBom = bom }, modifier = Modifier.testTag("explode_bom_${bom.id}")) {
+                        OutlinedButton(onClick = { explodeBom = bom }, modifier = Modifier.heightIn(min = 48.dp).testTag("explode_bom_${bom.id}")) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Explode for PRC", modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Explode for PRC")
+                        }
+                        OutlinedButton(onClick = { workbenchBom = bom }, modifier = Modifier.heightIn(min = 48.dp).testTag("workbench_bom_${bom.id}")) {
+                            Icon(Icons.Default.Build, contentDescription = "Open 6-tab item workbench", modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Workbench")
                         }
                         if (canWrite) {
                             IconButton(onClick = { editingBom = bom }) {
@@ -208,6 +216,31 @@ fun ValveBomSectionContent(
                 viewModel.issueBomMaterialsForPrc(bom, prc)
                 explodeBom = null
             }
+        )
+    }
+
+    workbenchBom?.let { bom ->
+        val matchedItem = items.firstOrNull {
+            it.id == bom.parentItemId || it.itemName.equals(bom.parentItemName, true)
+        } ?: ItemRecord(
+            id = bom.parentItemId,
+            itemType = "FINISH_GOODS",
+            itemCode = bom.parentItemCode,
+            itemName = bom.parentItemName,
+            category = "Valves",
+            uom = "NOS",
+            hsnCode = "84818030",
+            gstPercent = 18.0,
+            price = bom.totalEstCost,
+            mfgStatus = "Inhouse",
+            remark = bom.remark
+        )
+        ItemDetailWorkbenchDialog(
+            viewModel = viewModel,
+            item = matchedItem,
+            existingBom = bom,
+            canWrite = canWrite,
+            onDismiss = { workbenchBom = null }
         )
     }
 }

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Plus, Trash2 } from 'lucide-react';
+import { Camera, Download, Plus, QrCode, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { WebQrCameraScannerModal } from '../components/WebQrCameraScannerModal';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { formatDateDmy, nextPurchaseDocNo, PURCHASE_UOM_OPTIONS, serializePurchaseLineItems, toIsoInputDate } from '../data/purchaseCatalog';
 import { getFyDateBounds } from '../lib/financialYear';
@@ -11,6 +12,7 @@ import {
   computeItemHistoryLedger,
   nextStoreDocNo,
   parseStoreLineItems,
+  parseStoreQrPayload,
   serializeStoreLineItems,
   type StoreLineItem,
 } from '../data/storeCatalog';
@@ -635,7 +637,10 @@ export const StockVerifyModal: React.FC<{
 
 // ---------------- 5. MANUAL REJECTION MODAL ----------------
 export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const { allStoreTxns, items, financialYear, saveRecord, adjustItemStock } = useErp();
+  const { allStoreTxns, items, financialYear, saveRecord, adjustItemStock, notify } = useErp();
+  const [txnDate, setTxnDate] = useState(todayIsoDate());
+  const [qrInput, setQrInput] = useState('');
+  const [camOpen, setCamOpen] = useState(false);
   const [itemName, setItemName] = useState('');
   const [remark, setRemark] = useState('');
   const [rejQtyMap, setRejQtyMap] = useState<Record<string, string>>({});
@@ -652,6 +657,8 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
     }
     if (initSessionRef.current === 'open') return;
     initSessionRef.current = 'open';
+    setTxnDate(todayIsoDate());
+    setQrInput('');
     setItemName('');
     setRemark('');
     setRejQtyMap({});
@@ -660,6 +667,38 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
   }, [open]);
 
   const batches = useMemo(() => computeBatchStockForItem(itemName, allStoreTxns, items), [itemName, allStoreTxns, items]);
+
+  const applyQrForRejection = (raw: string) => {
+    setQrInput(raw);
+    const parsed = parseStoreQrPayload(raw);
+    if (!parsed) return;
+    const matchedGrn = allStoreTxns.find(
+      (t) =>
+        (t.txnType === 'GRN' || t.txnType === 'OPENING_STOCK') &&
+        ((parsed.docNo && t.docNo.toLowerCase() === parsed.docNo.toLowerCase()) ||
+          (parsed.heatBatchNo && t.heatBatchNo.toLowerCase() === parsed.heatBatchNo.toLowerCase()))
+    );
+    const matchedItemObj = items.find(
+      (it) =>
+        (parsed.itemName && it.itemName.toLowerCase() === parsed.itemName.toLowerCase()) ||
+        (parsed.docNo && it.itemCode.toLowerCase() === parsed.docNo.toLowerCase())
+    );
+    const resolvedItem = matchedGrn?.itemName || matchedItemObj?.itemName || parsed.itemName;
+    if (resolvedItem) {
+      setItemName(resolvedItem);
+      const batchCode = matchedGrn?.heatBatchNo || parsed.heatBatchNo;
+      const bList = computeBatchStockForItem(resolvedItem, allStoreTxns, items);
+      const matchB =
+        (batchCode && bList.find((b) => b.heatBatchNo.toLowerCase() === batchCode.toLowerCase())) ||
+        (parsed.rack && bList.find((b) => b.rack.toLowerCase() === parsed.rack.toLowerCase()));
+      if (matchB) {
+        setRejQtyMap({ [matchB.key]: String(parsed.qty > 0 ? Math.min(parsed.qty, matchB.stockQty) : 1) });
+      }
+      notify(`QR matched: ${resolvedItem}${batchCode ? ` (${batchCode})` : ''}`, 'success');
+    } else {
+      notify('QR scanned, but no matching Store Batch or Item was found.', 'info');
+    }
+  };
 
   const handleSave = async () => {
     if (saving) return;
@@ -683,6 +722,7 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
     try {
       const match = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
       const baseDocNo = nextStoreDocNo(allStoreTxns, 'MANUAL_REJECTION', financialYear);
+      const dateStr = formatDateDmy(txnDate || todayIsoDate());
       let totalRej = 0;
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];
@@ -694,7 +734,7 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
           {
             txnType: 'MANUAL_REJECTION',
             docNo,
-            txnDate: formatDateDmy(todayIsoDate()),
+            txnDate: dateStr,
             grnType: '',
             partyName: '',
             poNo: '',
@@ -736,85 +776,119 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
   return (
     <>
       <Modal
-      open={open}
-      onClose={() => !saving && onClose()}
-      title="Add Manual Rejection"
-      maxWidthClass="max-w-2xl"
-      footer={
-        <>
-          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
-            Close
-          </button>
-          <SaveActionButton saving={saving} label="Save Rejection" onClick={handleSave} />
-        </>
-      }
-    >
-      <InlineFormError message={error} />
-      <SearchableSelect
-        label="Item *"
-        value={itemName}
-        options={items.map((it) => ({
-          value: it.itemName,
-          label: it.itemName,
-          sublabel: [it.itemCode, it.materialGrade].filter(Boolean).join(' • '),
-          badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
-        }))}
-        onChange={setItemName}
-        placeholder="Search & select Item..."
-        allowCustom
-        addNewLabel="+ Add Item in Item Master"
-        onAddNew={(query) =>
-          setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'RAW_MATERIAL' })
+        open={open}
+        onClose={() => !saving && onClose()}
+        title="Add Manual Rejection"
+        subtitle="Scan QR or select Item & Location/Batch rows to deduct scrapped stock"
+        maxWidthClass="max-w-2xl"
+        footer={
+          <>
+            <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+              Close
+            </button>
+            <SaveActionButton saving={saving} label="Save Rejection" onClick={handleSave} />
+          </>
         }
-      />
-      <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md">
-        <table className="w-full text-xs border-collapse">
-          <thead>
-            <tr className="bg-slate-800 text-white text-[11px]">
-              <th className="px-3 py-2 text-left">Location</th>
-              <th className="px-3 py-2 text-left">Batch No.</th>
-              <th className="px-3 py-2 text-right">Stock Qty.</th>
-              <th className="px-3 py-2 text-right w-28">Rej. Qty.</th>
-            </tr>
-          </thead>
-          <tbody>
-            {batches.length === 0 ? (
-              <tr className="border-t border-[var(--gvpl-border)]">
-                <td className="px-3 py-2">RM A-1</td>
-                <td className="px-3 py-2 font-mono">GENERAL</td>
-                <td className="px-3 py-2 text-right font-mono">0</td>
-                <td className="px-2 py-1">
-                  <input
-                    type="number"
-                    value={manualRej}
-                    onChange={(e) => setManualRej(e.target.value)}
-                    placeholder="0"
-                    className="w-full px-2 py-1 text-right font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
-                  />
-                </td>
+      >
+        <InlineFormError message={error} />
+        <div className="p-2 rounded-lg border border-dashed border-[var(--gvpl-accent)]/50 bg-[var(--gvpl-accent-soft)]/30 flex flex-wrap items-center gap-2">
+          <QrCode className="w-4 h-4 text-[var(--gvpl-accent)] shrink-0" />
+          <input
+            type="text"
+            value={qrInput}
+            onChange={(e) => setQrInput(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && applyQrForRejection(qrInput)}
+            placeholder="Scan QR / Paste batch tag payload..."
+            className="flex-1 min-w-[160px] bg-transparent text-xs font-mono text-[var(--gvpl-text)] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => applyQrForRejection(qrInput)}
+            className="px-2.5 py-1 text-[11px] font-semibold rounded bg-[var(--gvpl-accent)] text-white"
+          >
+            Lookup
+          </button>
+          <button
+            type="button"
+            onClick={() => setCamOpen(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-card)]"
+          >
+            <Camera className="w-3.5 h-3.5" /> Scan QR
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+          <div className="sm:col-span-2">
+            <SearchableSelect
+              label="Item *"
+              value={itemName}
+              options={items.map((it) => ({
+                value: it.itemName,
+                label: it.itemName,
+                sublabel: [it.itemCode, it.materialGrade].filter(Boolean).join(' • '),
+                badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
+              }))}
+              onChange={(v) => {
+                setItemName(v);
+                setRejQtyMap({});
+              }}
+              placeholder="Search & select Item..."
+              allowCustom
+              addNewLabel="+ Add Item in Item Master"
+              onAddNew={(query) =>
+                setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'RAW_MATERIAL' })
+              }
+            />
+          </div>
+          <Field label="Trans. Date *" value={txnDate} onChange={setTxnDate} type="date" />
+        </div>
+        <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md">
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="bg-slate-800 text-white text-[11px]">
+                <th className="px-3 py-2 text-left">Location / Rack</th>
+                <th className="px-3 py-2 text-left">Batch No.</th>
+                <th className="px-3 py-2 text-right">Stock Qty.</th>
+                <th className="px-3 py-2 text-right w-28">Rej. Qty.</th>
               </tr>
-            ) : (
-              batches.map((b) => (
-                <tr key={b.key} className="border-t border-[var(--gvpl-border)]">
-                  <td className="px-3 py-1.5">{b.rack}</td>
-                  <td className="px-3 py-1.5 font-mono">{b.heatBatchNo}</td>
-                  <td className="px-3 py-1.5 text-right font-mono">{b.stockQty}</td>
+            </thead>
+            <tbody>
+              {batches.length === 0 ? (
+                <tr className="border-t border-[var(--gvpl-border)]">
+                  <td className="px-3 py-2">RM A-1 (Main Store)</td>
+                  <td className="px-3 py-2 font-mono">GENERAL</td>
+                  <td className="px-3 py-2 text-right font-mono">0</td>
                   <td className="px-2 py-1">
                     <input
                       type="number"
-                      value={rejQtyMap[b.key] || ''}
+                      value={manualRej}
+                      onChange={(e) => setManualRej(e.target.value)}
                       placeholder="0"
-                      onChange={(e) => setRejQtyMap((p) => ({ ...p, [b.key]: e.target.value }))}
                       className="w-full px-2 py-1 text-right font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
                     />
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-      <TextAreaField label="Rejection Reason / Remark" value={remark} onChange={setRemark} rows={2} />
+              ) : (
+                batches.map((b) => (
+                  <tr key={b.key} className="border-t border-[var(--gvpl-border)]">
+                    <td className="px-3 py-1.5">{b.rack} ({b.location})</td>
+                    <td className="px-3 py-1.5 font-mono">{b.heatBatchNo}</td>
+                    <td className="px-3 py-1.5 text-right font-mono font-semibold text-emerald-600">{b.stockQty}</td>
+                    <td className="px-2 py-1">
+                      <input
+                        type="number"
+                        value={rejQtyMap[b.key] || ''}
+                        placeholder="0"
+                        onChange={(e) => setRejQtyMap((p) => ({ ...p, [b.key]: e.target.value }))}
+                        className="w-full px-2 py-1 text-right font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                      />
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        <TextAreaField label="Rejection Reason / Remark" value={remark} onChange={setRemark} rows={2} />
       </Modal>
       <ItemQuickAddModal
         target={quickAddTarget}
@@ -823,6 +897,12 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
           setItemName(createdValue);
           setQuickAddTarget(null);
         }}
+      />
+      <WebQrCameraScannerModal
+        open={camOpen}
+        onClose={() => setCamOpen(false)}
+        onDecoded={(decoded) => applyQrForRejection(decoded)}
+        title="Scan QR Tag for Rejection"
       />
     </>
   );
@@ -992,13 +1072,13 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
   );
 };
 
-// ---------------- 7. MULTI-ITEM OUT CHALLAN MODAL ----------------
+// ---------------- 7. MULTI-ITEM OUT CHALLAN MODAL (WITH LOCATION/BATCH TABLE + QR SCAN) ----------------
 export const OutChallanModal: React.FC<{
   open: boolean;
   editing: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ open, editing, onClose }) => {
-  const { allStoreTxns, parties, items, financialYear, saveRecord, applyItemStockDeltas } = useErp();
+  const { allStoreTxns, parties, items, financialYear, saveRecord, applyItemStockDeltas, notify } = useErp();
   const [docNo, setDocNo] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [partyName, setPartyName] = useState('');
@@ -1008,6 +1088,9 @@ export const OutChallanModal: React.FC<{
   const [lnQty, setLnQty] = useState('1');
   const [lnRet, setLnRet] = useState('Yes');
   const [lnRemark, setLnRemark] = useState('');
+  const [batchQtyMap, setBatchQtyMap] = useState<Record<string, string>>({});
+  const [qrInput, setQrInput] = useState('');
+  const [camOpen, setCamOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
@@ -1055,6 +1138,8 @@ export const OutChallanModal: React.FC<{
     setLnQty('1');
     setLnRet('Yes');
     setLnRemark('');
+    setBatchQtyMap({});
+    setQrInput('');
     const clean = buildCleanOutValues();
     baselineRef.current = JSON.stringify(clean);
     const saved = loadLocalDraft<typeof clean>(outSessionKey);
@@ -1080,31 +1165,100 @@ export const OutChallanModal: React.FC<{
     baselineRef,
   });
 
+  const lnBatches = useMemo(
+    () => computeBatchStockForItem(lnItem, allStoreTxns, items),
+    [lnItem, allStoreTxns, items]
+  );
+
+  const applyQrForOutChallan = (raw: string) => {
+    setQrInput(raw);
+    const parsed = parseStoreQrPayload(raw);
+    if (!parsed) return;
+    const matchedGrn = allStoreTxns.find(
+      (t) =>
+        (t.txnType === 'GRN' || t.txnType === 'OPENING_STOCK') &&
+        ((parsed.docNo && t.docNo.toLowerCase() === parsed.docNo.toLowerCase()) ||
+          (parsed.heatBatchNo && t.heatBatchNo.toLowerCase() === parsed.heatBatchNo.toLowerCase()))
+    );
+    const matchedItemObj = items.find(
+      (it) =>
+        (parsed.itemName && it.itemName.toLowerCase() === parsed.itemName.toLowerCase()) ||
+        (parsed.docNo && it.itemCode.toLowerCase() === parsed.docNo.toLowerCase())
+    );
+    const resolvedItem = matchedGrn?.itemName || matchedItemObj?.itemName || parsed.itemName;
+    if (resolvedItem) {
+      setLnItem(resolvedItem);
+      const batchCode = matchedGrn?.heatBatchNo || parsed.heatBatchNo;
+      const bList = computeBatchStockForItem(resolvedItem, allStoreTxns, items);
+      const matchB =
+        (batchCode && bList.find((b) => b.heatBatchNo.toLowerCase() === batchCode.toLowerCase())) ||
+        (parsed.rack && bList.find((b) => b.rack.toLowerCase() === parsed.rack.toLowerCase()));
+      if (matchB) {
+        const chosenQ = parsed.qty > 0 ? Math.min(parsed.qty, matchB.stockQty) : 1;
+        setBatchQtyMap({ [matchB.key]: String(chosenQ) });
+        setLnQty(String(chosenQ));
+      }
+      notify(`QR matched: ${resolvedItem}${batchCode ? ` (${batchCode})` : ''}`, 'success');
+    } else {
+      notify('QR scanned, but no matching Item or Store Batch was found.', 'info');
+    }
+  };
+
   const addLine = () => {
-    if (!lnItem.trim() || Number(lnQty) <= 0) {
-      setError('Select an Item and Qty > 0.');
+    if (!lnItem.trim()) {
+      setError('Select an Item first.');
       return;
     }
     const match = items.find((i) => i.itemName.toLowerCase() === lnItem.trim().toLowerCase());
-    setLines((prev) => [
-      ...prev,
-      {
-        id: `och_${Date.now()}_${prev.length + 1}`,
-        itemName: lnItem.trim(),
-        itemCategory: match?.itemType || 'RAW_MATERIAL',
-        uom: match?.uom || 'NOS',
-        qty: Number(lnQty) || 0,
-        price: match?.price || 0,
-        heatBatchNo: '',
-        location: 'Main Store',
-        rack: 'RM A-1',
-        returnable: lnRet === 'Yes',
-        remark: lnRemark.trim(),
-      },
-    ]);
+    const batchAllocated = lnBatches
+      .map((b) => ({ batch: b, qty: Number(batchQtyMap[b.key] || 0) }))
+      .filter((x) => x.qty > 0);
+
+    if (batchAllocated.length > 0) {
+      setLines((prev) => [
+        ...prev,
+        ...batchAllocated.map((x, idx) => ({
+          id: `och_${Date.now()}_${prev.length + idx + 1}`,
+          itemName: lnItem.trim(),
+          itemCategory: match?.itemType || 'RAW_MATERIAL',
+          uom: match?.uom || 'NOS',
+          qty: x.qty,
+          price: match?.price || 0,
+          heatBatchNo: x.batch.heatBatchNo,
+          location: x.batch.location,
+          rack: x.batch.rack,
+          returnable: lnRet === 'Yes',
+          remark: lnRemark.trim(),
+        })),
+      ]);
+    } else {
+      const qVal = Number(lnQty);
+      if (!(qVal > 0)) {
+        setError('Enter Batch Qty or Item Qty > 0.');
+        return;
+      }
+      const topBatch = lnBatches[0];
+      setLines((prev) => [
+        ...prev,
+        {
+          id: `och_${Date.now()}_${prev.length + 1}`,
+          itemName: lnItem.trim(),
+          itemCategory: match?.itemType || 'RAW_MATERIAL',
+          uom: match?.uom || 'NOS',
+          qty: qVal,
+          price: match?.price || 0,
+          heatBatchNo: topBatch?.heatBatchNo || '',
+          location: topBatch?.location || 'Main Store',
+          rack: topBatch?.rack || 'RM A-1',
+          returnable: lnRet === 'Yes',
+          remark: lnRemark.trim(),
+        },
+      ]);
+    }
     setLnItem('');
     setLnQty('1');
     setLnRemark('');
+    setBatchQtyMap({});
     setError(null);
   };
 
@@ -1135,11 +1289,11 @@ export const OutChallanModal: React.FC<{
           itemName: lines.length === 1 ? first.itemName : `${first.itemName} (+${lines.length - 1} more)`,
           itemCategory: first.itemCategory || 'RAW_MATERIAL',
           uom: first.uom || 'NOS',
-          location: 'Main Store',
-          rack: 'RM A-1',
-          heatBatchNo: '',
+          location: first.location || 'Main Store',
+          rack: first.rack || 'RM A-1',
+          heatBatchNo: first.heatBatchNo || '',
           qty: totalQty,
-          returnQty: 0,
+          returnQty: editing?.returnQty || 0,
           acceptedQty: 0,
           rejectedQty: 0,
           stockBefore: 0,
@@ -1175,135 +1329,208 @@ export const OutChallanModal: React.FC<{
   return (
     <>
       <Modal
-      open={open}
-      onClose={() => !saving && onClose()}
-      title={editing ? `Edit Out Challan — ${editing.docNo}` : 'Add Out Challan'}
-      maxWidthClass="max-w-4xl"
-      footer={
-        <>
-          <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
-            Cancel
-          </button>
-          <SaveActionButton saving={saving} label="Save Out Challan" onClick={handleSave} />
-        </>
-      }
-    >
-      <DraftRestoredBanner
-        restoredAt={draftRestoredAt}
-        onDiscard={() => {
-          clearLocalDraft(outSessionKey);
-          const clean = buildCleanOutValues();
-          baselineRef.current = JSON.stringify(clean);
-          applyOutValues(clean);
-          setDraftRestoredAt(null);
-        }}
-      />
-      <InlineFormError message={error} />
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <Field label="Challan No. *" value={docNo} onChange={setDocNo} mono />
-        <Field label="Challan Date *" value={txnDate} onChange={setTxnDate} type="date" />
-        <SearchableSelect
-          label="Party Name *"
-          value={partyName}
-          options={parties.map((p) => ({
-            value: p.companyName,
-            label: p.companyName,
-            sublabel: [p.city, p.gstin].filter(Boolean).join(' • '),
-            badge: p.partyType,
-          }))}
-          onChange={setPartyName}
-          placeholder="Search party..."
-          allowCustom
-          addNewLabel="+ Add Party / Vendor"
-          onAddNew={(query) =>
-            setQuickAddTarget({ type: 'CUSTOMER', initialQuery: query, defaultPartyType: 'VENDOR' })
-          }
+        open={open}
+        onClose={() => !saving && onClose()}
+        title={editing ? `Edit Out Challan — ${editing.docNo}` : 'Add Out Challan'}
+        subtitle="Select exact Location / Batch stock rows or scan QR tag for vendor jobwork dispatch"
+        maxWidthClass="max-w-4xl"
+        footer={
+          <>
+            <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
+              Cancel
+            </button>
+            <SaveActionButton saving={saving} label="Save Out Challan" onClick={handleSave} />
+          </>
+        }
+      >
+        <DraftRestoredBanner
+          restoredAt={draftRestoredAt}
+          onDiscard={() => {
+            clearLocalDraft(outSessionKey);
+            const clean = buildCleanOutValues();
+            baselineRef.current = JSON.stringify(clean);
+            applyOutValues(clean);
+            setDraftRestoredAt(null);
+          }}
         />
-      </div>
-
-      <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]/60 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-        <div className="sm:col-span-5">
+        <InlineFormError message={error} />
+        <div className="p-2 rounded-lg border border-dashed border-[var(--gvpl-accent)]/50 bg-[var(--gvpl-accent-soft)]/30 flex flex-wrap items-center gap-2">
+          <QrCode className="w-4 h-4 text-[var(--gvpl-accent)] shrink-0" />
+          <input
+            type="text"
+            value={qrInput}
+            onChange={(e) => setQrInput(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && applyQrForOutChallan(qrInput)}
+            placeholder="Scan QR / Paste GVPL|GI/26-27/1|... to auto-fill Item & Batch..."
+            className="flex-1 min-w-[180px] bg-transparent text-xs font-mono text-[var(--gvpl-text)] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => applyQrForOutChallan(qrInput)}
+            className="px-2.5 py-1 text-[11px] font-semibold rounded bg-[var(--gvpl-accent)] text-white"
+          >
+            Lookup QR
+          </button>
+          <button
+            type="button"
+            onClick={() => setCamOpen(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-card)]"
+          >
+            <Camera className="w-3.5 h-3.5" /> Scan QR
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Challan No. *" value={docNo} onChange={setDocNo} mono />
+          <Field label="Challan Date *" value={txnDate} onChange={setTxnDate} type="date" />
           <SearchableSelect
-            label="Item Name *"
-            value={lnItem}
-            options={items.map((it) => ({
-              value: it.itemName,
-              label: it.itemName,
-              sublabel: [it.itemCode, it.materialGrade].filter(Boolean).join(' • '),
-              badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
+            label="Party Name *"
+            value={partyName}
+            options={parties.map((p) => ({
+              value: p.companyName,
+              label: p.companyName,
+              sublabel: [p.city, p.gstin].filter(Boolean).join(' • '),
+              badge: p.partyType,
             }))}
-            onChange={setLnItem}
-            placeholder="Search Item Master..."
+            onChange={setPartyName}
+            placeholder="Search party..."
             allowCustom
-            addNewLabel="+ Add Item in Item Master"
+            addNewLabel="+ Add Party / Vendor"
             onAddNew={(query) =>
-              setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'RAW_MATERIAL' })
+              setQuickAddTarget({ type: 'CUSTOMER', initialQuery: query, defaultPartyType: 'VENDOR' })
             }
           />
         </div>
-        <div className="sm:col-span-2">
-          <Field label="Qty. *" value={lnQty} onChange={setLnQty} type="number" />
-        </div>
-        <div className="sm:col-span-2">
-          <SelectField label="Returnable" value={lnRet} options={['Yes', 'No']} onChange={setLnRet} />
-        </div>
-        <div className="sm:col-span-2">
-          <Field label="Remark" value={lnRemark} onChange={setLnRemark} placeholder="Jobwork" />
-        </div>
-        <div className="sm:col-span-1">
-          <button
-            type="button"
-            onClick={addLine}
-            className="w-full inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-semibold rounded-md bg-emerald-600 text-white"
-          >
-            <Plus className="w-3.5 h-3.5" /> Add
-          </button>
-        </div>
-      </div>
 
-      <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md">
-        <table className="w-full text-xs border-collapse">
-          <thead>
-            <tr className="bg-slate-800 text-white text-[11px]">
-              <th className="px-2 py-2 text-center">#</th>
-              <th className="px-2 py-2 text-left">Item Name</th>
-              <th className="px-2 py-2 text-right">Qty.</th>
-              <th className="px-2 py-2 text-center">Returnable</th>
-              <th className="px-2 py-2 text-left">Remark</th>
-              <th className="px-2 py-2 text-center">Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {lines.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="px-3 py-5 text-center text-[var(--gvpl-text-meta)]">
-                  No items added yet.
-                </td>
+        <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]/60 space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+            <div className="sm:col-span-5">
+              <SearchableSelect
+                label="Item Name *"
+                value={lnItem}
+                options={items.map((it) => ({
+                  value: it.itemName,
+                  label: it.itemName,
+                  sublabel: [it.itemCode, it.materialGrade].filter(Boolean).join(' • '),
+                  badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
+                }))}
+                onChange={(v) => {
+                  setLnItem(v);
+                  setBatchQtyMap({});
+                }}
+                placeholder="Search Item Master..."
+                allowCustom
+                addNewLabel="+ Add Item in Item Master"
+                onAddNew={(query) =>
+                  setQuickAddTarget({ type: 'SUB_ITEM', initialQuery: query, defaultItemType: 'RAW_MATERIAL' })
+                }
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="Total Qty *" value={lnQty} onChange={setLnQty} type="number" />
+            </div>
+            <div className="sm:col-span-2">
+              <SelectField label="Returnable" value={lnRet} options={['Yes', 'No']} onChange={setLnRet} />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="Remark" value={lnRemark} onChange={setLnRemark} placeholder="Jobwork" />
+            </div>
+            <div className="sm:col-span-1">
+              <button
+                type="button"
+                onClick={addLine}
+                className="w-full inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-semibold rounded-md bg-emerald-600 text-white"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add
+              </button>
+            </div>
+          </div>
+
+          {lnItem.trim() && lnBatches.length > 0 && (
+            <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md bg-[var(--gvpl-card)]">
+              <table className="w-full text-[11px] border-collapse">
+                <thead>
+                  <tr className="bg-slate-800 text-white">
+                    <th className="px-2.5 py-1.5 text-left">Location / Rack</th>
+                    <th className="px-2.5 py-1.5 text-left">Batch / Heat No.</th>
+                    <th className="px-2.5 py-1.5 text-right">Avail Qty</th>
+                    <th className="px-2.5 py-1.5 text-right w-28">Dispatch Qty</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lnBatches.map((b) => (
+                    <tr key={b.key} className="border-t border-[var(--gvpl-border)]">
+                      <td className="px-2.5 py-1">{b.rack} ({b.location})</td>
+                      <td className="px-2.5 py-1 font-mono">{b.heatBatchNo}</td>
+                      <td className="px-2.5 py-1 text-right font-mono font-semibold text-emerald-600">{b.stockQty}</td>
+                      <td className="px-2 py-1">
+                        <input
+                          type="number"
+                          value={batchQtyMap[b.key] || ''}
+                          placeholder="0"
+                          onChange={(e) => {
+                            const nextMap = { ...batchQtyMap, [b.key]: e.target.value };
+                            setBatchQtyMap(nextMap);
+                            const sum = lnBatches.reduce((s, x) => s + (Number(nextMap[x.key] || 0) || 0), 0);
+                            if (sum > 0) setLnQty(String(Number(sum.toFixed(3))));
+                          }}
+                          className="w-full px-2 py-0.5 text-right font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-md">
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="bg-slate-800 text-white text-[11px]">
+                <th className="px-2 py-2 text-center">#</th>
+                <th className="px-2 py-2 text-left">Item Name</th>
+                <th className="px-2 py-2 text-left">Rack / Batch</th>
+                <th className="px-2 py-2 text-right">Qty.</th>
+                <th className="px-2 py-2 text-center">Returnable</th>
+                <th className="px-2 py-2 text-left">Remark</th>
+                <th className="px-2 py-2 text-center">Action</th>
               </tr>
-            ) : (
-              lines.map((l, idx) => (
-                <tr key={l.id} className="border-t border-[var(--gvpl-border)]">
-                  <td className="px-2 py-1.5 text-center font-mono">{idx + 1}</td>
-                  <td className="px-2 py-1.5 font-semibold">{l.itemName}</td>
-                  <td className="px-2 py-1.5 text-right font-mono">{l.qty}</td>
-                  <td className="px-2 py-1.5 text-center">{l.returnable ? 'Yes' : 'No'}</td>
-                  <td className="px-2 py-1.5">{l.remark || '-'}</td>
-                  <td className="px-2 py-1.5 text-center">
-                    <button
-                      type="button"
-                      onClick={() => setLines((p) => p.filter((_, i) => i !== idx))}
-                      className="p-1 rounded bg-rose-500/15 text-rose-600"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+            </thead>
+            <tbody>
+              {lines.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-3 py-5 text-center text-[var(--gvpl-text-meta)]">
+                    No items added yet.
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-      <Field label="Challan Remark" value={remark} onChange={setRemark} placeholder="Transport / vehicle / return notes" />
+              ) : (
+                lines.map((l, idx) => (
+                  <tr key={l.id} className="border-t border-[var(--gvpl-border)]">
+                    <td className="px-2 py-1.5 text-center font-mono">{idx + 1}</td>
+                    <td className="px-2 py-1.5 font-semibold">{l.itemName}</td>
+                    <td className="px-2 py-1.5 font-mono text-[11px]">
+                      {l.rack || l.location || '-'} / {l.heatBatchNo || '-'}
+                    </td>
+                    <td className="px-2 py-1.5 text-right font-mono">{l.qty}</td>
+                    <td className="px-2 py-1.5 text-center">{l.returnable ? 'Yes' : 'No'}</td>
+                    <td className="px-2 py-1.5">{l.remark || '-'}</td>
+                    <td className="px-2 py-1.5 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setLines((p) => p.filter((_, i) => i !== idx))}
+                        className="p-1 rounded bg-rose-500/15 text-rose-600"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        <Field label="Challan Remark" value={remark} onChange={setRemark} placeholder="Transport / vehicle / return notes" />
       </Modal>
       <ItemQuickAddModal
         target={quickAddTarget}
@@ -1313,9 +1540,16 @@ export const OutChallanModal: React.FC<{
             setPartyName(createdValue);
           } else if (meta?.targetType === 'SUB_ITEM') {
             setLnItem(createdValue);
+            setBatchQtyMap({});
           }
           setQuickAddTarget(null);
         }}
+      />
+      <WebQrCameraScannerModal
+        open={camOpen}
+        onClose={() => setCamOpen(false)}
+        onDecoded={(decoded) => applyQrForOutChallan(decoded)}
+        title="Scan QR Tag for Out Challan"
       />
     </>
   );
