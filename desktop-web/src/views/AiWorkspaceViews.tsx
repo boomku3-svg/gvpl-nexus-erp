@@ -1,20 +1,22 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
-  ArrowRight,
-  Bot,
   CheckCircle2,
+  Command,
   Cpu,
   Eye,
   EyeOff,
+  HelpCircle,
   KeyRound,
-  Play,
+  Mic,
+  MicOff,
   RotateCcw,
   Send,
   ShieldCheck,
   Sliders,
   Sparkles,
+  Volume2,
+  VolumeX,
   Wrench,
   X,
 } from 'lucide-react';
@@ -27,11 +29,32 @@ import {
   type AgentAction,
 } from '../lib/geminiAi';
 import { LEGACY_FLAG_DESCRIPTIONS } from '../lib/legacyFlags';
+import { GvplDostEmblem } from '../components/GvplDostEmblem';
+import { AiActionPreviewCard } from '../components/AiActionPreviewCard';
+import { AiCommandDrawer } from '../components/AiCommandDrawer';
+import {
+  AI_POWER_COMMANDS,
+  type AiHumorLevel,
+  type AiPersonaVibe,
+  type AiPowerCommand,
+} from '../data/aiKnowledgeCatalog';
+import type { AiActionContextBridge } from '../lib/aiActionExecutor';
+import {
+  isTtsSupported,
+  isVoiceInputSupported,
+  loadDostPrefs,
+  pushRecentPrompt,
+  saveDostPrefs,
+  speakText,
+  startWebSpeechRecognition,
+  stopSpeaking,
+  toggleFavoriteCommand,
+  type DostUserPrefs,
+} from '../lib/aiVoiceAndPrefs';
 import {
   ERP_CONSTANTS,
   type AiKeyPreference,
   type DiagnosticIssue,
-  type ErpDestination,
   type LegacyFeatureFlags,
 } from '../types/erp';
 
@@ -40,6 +63,7 @@ interface ChatTurn {
   role: 'user' | 'assistant';
   text: string;
   actions?: AgentAction[];
+  followUps?: string[];
   modelUsed?: string;
   error?: boolean;
 }
@@ -240,6 +264,8 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
 export const AiCopilotView: React.FC = () => {
   const {
     financialYear,
+    setFinancialYear,
+    setThemeMode,
     items,
     parties,
     configMasters,
@@ -269,24 +295,52 @@ export const AiCopilotView: React.FC = () => {
     setPurchaseSubSection,
     setStoreSubSection,
     setProductionSubSection,
+    setSalesSubSection,
     setAutoFixOpen,
     setAgentDraftAction,
+    setExplainGuideOpen,
+    canWrite,
+    isAdmin,
+    canWriteModule,
+    saveRecord,
+    sendTeamMessage,
+    adjustItemStock,
     notify,
   } = useErp();
 
+  const [prefs, setPrefs] = useState<DostUserPrefs>(() => loadDostPrefs());
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
+  const [commandDrawerOpen, setCommandDrawerOpen] = useState(false);
+  const stopMicRef = useRef<(() => void) | null>(null);
+
   const [turns, setTurns] = useState<ChatTurn[]>([
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'GVPL Engineering & Operations AI Agent is ready. Ask to analyze low stock, raise Purchase Indents, review PRC & Outsource bottlenecks, check QC holds, or run 1-click ERP Auto-Fix.',
+      text: 'Namaste Boss! Main hoon GVPL Dost — aapka witty factory friend aur full-power ERP copilot. Koi bhi screen samajhni ho, low stock check karke Purchase Indent banana ho, PRC/Outsource delay pakadna ho, ya Seedha ERP record save karna ho — bas Hinglish ya English mein bolo!',
       actions: [
         { type: 'OPEN_AUTOFIX', label: 'Run ERP Health Scan & Auto-Fix' },
         { type: 'NAVIGATE', label: 'Open Production MRP', destination: 'PRODUCTION', subSection: 'MRP' },
+        { type: 'OPEN_EXPLAIN', label: 'Open Section Guide & Valve Glossary' },
+      ],
+      followUps: [
+        'Aaj ka factory health summary aur top 3 tension points batao',
+        'Kaunse raw materials min stock se neeche hain? Indent draft banao',
+        'Mujhe PRC SOP Desk step-by-step Hinglish mein samjhao',
       ],
     },
   ]);
+
+  const updatePrefs = (patch: Partial<DostUserPrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveDostPrefs(next);
+      return next;
+    });
+  };
 
   const diagnostics = useMemo(
     () =>
@@ -305,63 +359,74 @@ export const AiCopilotView: React.FC = () => {
     [items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans, allQcRecords, allSalesDocs, allDispatchRecords]
   );
 
-  const executeAgentAction = (act: AgentAction) => {
-    if (act.type === 'OPEN_AUTOFIX') {
-      setAutoFixOpen(true);
-      return;
-    }
-    if (act.type === 'OPEN_PR') {
-      setAgentDraftAction({ type: 'OPEN_PR', payload: act.payload || {} });
-      setPurchaseSubSection('PURCHASE_INDENT');
-      setDestination('PURCHASE');
-      return;
-    }
-    if (act.type === 'OPEN_PRC') {
-      setAgentDraftAction({ type: 'OPEN_PRC', payload: act.payload || {} });
-      setProductionSubSection('SOP_DESK');
-      setDestination('PRODUCTION');
-      return;
-    }
-    if (act.type === 'OPEN_OUTSOURCE') {
-      setAgentDraftAction({ type: 'OPEN_OUTSOURCE', payload: act.payload || {} });
-      setProductionSubSection('OUTSOURCE');
-      setDestination('PRODUCTION');
-      return;
-    }
-    if (act.type === 'OPEN_QC') {
-      setAgentDraftAction({ type: 'OPEN_QC', payload: act.payload || {} });
-      setDestination('QUALITY_NDT');
-      return;
-    }
-    if (act.type === 'OPEN_MAINTENANCE') {
-      setAgentDraftAction({ type: 'OPEN_MAINTENANCE', payload: act.payload || {} });
-      setDestination('MAINTENANCE');
-      return;
-    }
-    if (act.type === 'OPEN_SALES') {
-      setAgentDraftAction({ type: 'OPEN_SALES', payload: act.payload || {} });
-      setDestination('SALES');
-      return;
-    }
-    if (act.destination) {
-      setDestination(act.destination);
-      if (act.destination === 'ITEM_MASTER' && act.subSection) setItemSubSection(act.subSection as never);
-      if (act.destination === 'PURCHASE' && act.subSection) setPurchaseSubSection(act.subSection as never);
-      if (act.destination === 'STORE' && act.subSection) setStoreSubSection(act.subSection as never);
-      if (act.destination === 'PRODUCTION' && act.subSection) setProductionSubSection(act.subSection as never);
-      if (act.destination === 'OUTSOURCE') setProductionSubSection('OUTSOURCE');
-    }
-  };
+  const actionBridge: AiActionContextBridge = useMemo(
+    () => ({
+      financialYear,
+      canWrite,
+      isAdmin,
+      canWriteModule,
+      setDestination,
+      setItemSubSection: setItemSubSection as (s: never) => void,
+      setPurchaseSubSection: setPurchaseSubSection as (s: never) => void,
+      setStoreSubSection: setStoreSubSection as (s: never) => void,
+      setProductionSubSection: setProductionSubSection as (s: never) => void,
+      setSalesSubSection: setSalesSubSection as (s: never) => void,
+      setFinancialYear,
+      setThemeMode,
+      setAutoFixOpen,
+      setAgentDraftAction,
+      onOpenExplainModal: () => setExplainGuideOpen(true),
+      onOpenQrLookup: () => window.dispatchEvent(new CustomEvent('gvpl:open-qr-lookup')),
+      saveRecord,
+      sendTeamMessage,
+      adjustItemStock,
+      items,
+      notify,
+    }),
+    [
+      financialYear,
+      canWrite,
+      isAdmin,
+      canWriteModule,
+      setDestination,
+      setItemSubSection,
+      setPurchaseSubSection,
+      setStoreSubSection,
+      setProductionSubSection,
+      setSalesSubSection,
+      setFinancialYear,
+      setThemeMode,
+      setAutoFixOpen,
+      setAgentDraftAction,
+      setExplainGuideOpen,
+      saveRecord,
+      sendTeamMessage,
+      adjustItemStock,
+      items,
+      notify,
+    ]
+  );
 
   const submitPrompt = async (customText?: string) => {
     const q = (customText ?? prompt).trim();
     if (!q || loading) return;
+    if (q.toLowerCase() === '/commands') {
+      if (!customText) setPrompt('');
+      setCommandDrawerOpen(true);
+      return;
+    }
+    if (q.toLowerCase() === '/explain') {
+      if (!customText) setPrompt('');
+      setExplainGuideOpen(true);
+      return;
+    }
     if (!resolvedAiKey.apiKey) {
       notify('Configure a Personal Gemini Key or enable Workspace Shared Key in AI Settings.', 'error');
       setDestination('AI_SETTINGS');
       return;
     }
     if (!customText) setPrompt('');
+    setPrefs((prev) => pushRecentPrompt(prev, q));
     setTurns((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text: q }]);
     setLoading(true);
     try {
@@ -386,23 +451,37 @@ export const AiCopilotView: React.FC = () => {
         diagnostics
       );
       const agentEnabled = !legacyFlags.legacyStaticAiMode && (sharedAiConfig?.aiAgentEnabled ?? true);
+      const expanded = q.startsWith('/')
+        ? AI_POWER_COMMANDS.find((c) => c.slash.toLowerCase() === q.toLowerCase())
+        : undefined;
       const reply = await callGeminiErpAgent({
         apiKey: resolvedAiKey.apiKey,
         model: resolvedAiKey.model,
-        prompt: q,
+        prompt: expanded ? expanded.prompt : q,
         erpContext: ctxSummary,
         agentEnabled,
+        history: turns.map((t) => ({ role: t.role, text: t.text })),
+        persona: {
+          vibe: prefs.vibe,
+          humorLevel: prefs.humorLevel,
+        },
       });
+      const turnId = `a_${Date.now()}`;
       setTurns((prev) => [
         ...prev,
         {
-          id: `a_${Date.now()}`,
+          id: turnId,
           role: 'assistant',
           text: reply.text,
           actions: reply.actions,
+          followUps: reply.followUps,
           modelUsed: reply.modelUsed,
         },
       ]);
+      if (prefs.autoSpeak && isTtsSupported()) {
+        setSpeakingTurnId(turnId);
+        speakText(reply.text, { onEnd: () => setSpeakingTurnId(null) });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI request failed.';
       setTurns((prev) => [...prev, { id: `e_${Date.now()}`, role: 'assistant', text: msg, error: true }]);
@@ -411,37 +490,95 @@ export const AiCopilotView: React.FC = () => {
     }
   };
 
+  const handleToggleMic = () => {
+    if (listening) {
+      stopMicRef.current?.();
+      stopMicRef.current = null;
+      setListening(false);
+      return;
+    }
+    if (!isVoiceInputSupported()) {
+      notify('Voice Mic works in Chrome or Edge desktop browsers.', 'error');
+      return;
+    }
+    setListening(true);
+    stopMicRef.current = startWebSpeechRecognition({
+      lang: 'en-IN',
+      onTranscript: (spoken) => setPrompt((prev) => (prev ? `${prev} ${spoken}` : spoken)),
+      onError: (msg) => {
+        notify(msg, 'error');
+        setListening(false);
+      },
+      onEnd: () => {
+        setListening(false);
+        stopMicRef.current = null;
+      },
+    });
+  };
+
+  const handleRunCommand = (cmd: AiPowerCommand) => {
+    void submitPrompt(cmd.prompt);
+  };
+
   return (
     <div className="flex h-[calc(100vh-130px)] min-h-[540px] flex-col gap-3">
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--gvpl-accent)] text-white">
-            <Bot className="h-5 w-5" />
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
+            <GvplDostEmblem size={34} state={listening ? 'LISTENING' : loading ? 'THINKING' : 'WITTY'} />
           </div>
           <div>
-            <h2 className="text-sm font-bold text-[var(--gvpl-text)]">GVPL AI Engineering Agent &amp; Auto-Fix</h2>
+            <h2 className="text-sm font-extrabold text-[var(--gvpl-text)]">
+              GVPL Dost AI Command Center &amp; Auto-Fix
+            </h2>
             <p className="text-xs text-[var(--gvpl-text-sec)]">
-              FY {financialYear} Live Context • {diagnostics.length} Diagnostic Alert(s)
+              FY {financialYear} Live Context • {diagnostics.length} Diagnostic Alert(s) • 108 AI Powers Ready
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold ${
-              resolvedAiKey.source === 'NONE'
-                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-            }`}
+          <div className="inline-flex rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-0.5 text-[11px] font-bold">
+            {(
+              [
+                { id: 'FUNNY_DOST', label: 'Dost Hinglish' },
+                { id: 'SIMPLE_HINDI', label: 'Hindi' },
+                { id: 'EXECUTIVE', label: 'Boss Brief' },
+              ] as Array<{ id: AiPersonaVibe; label: string }>
+            ).map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => updatePrefs({ vibe: v.id })}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  prefs.vibe === v.id
+                    ? 'bg-[var(--gvpl-accent)] text-white'
+                    : 'text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]'
+                }`}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCommandDrawerOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--gvpl-accent)]/40 bg-[var(--gvpl-accent-soft)] px-3 py-1.5 text-xs font-bold text-[var(--gvpl-accent)]"
           >
-            <KeyRound className="h-3 w-3" />
-            {resolvedAiKey.source === 'PERSONAL'
-              ? `Personal Key (${resolvedAiKey.model})`
-              : resolvedAiKey.source === 'WORKSPACE'
-                ? `Workspace Shared Key (${resolvedAiKey.model})`
-                : 'No API Key Active'}
-          </span>
+            <Command className="h-3.5 w-3.5" />
+            108 AI Powers
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setExplainGuideOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+          >
+            <HelpCircle className="h-3.5 w-3.5 text-[var(--gvpl-accent)]" />
+            Samjhao (?)
+          </button>
 
           <button
             type="button"
@@ -453,7 +590,7 @@ export const AiCopilotView: React.FC = () => {
             }`}
           >
             <Wrench className="h-3.5 w-3.5" />
-            ERP Auto-Fix ({diagnostics.length})
+            Auto-Fix ({diagnostics.length})
           </button>
 
           <button
@@ -468,12 +605,22 @@ export const AiCopilotView: React.FC = () => {
       </div>
 
       {/* Quick Prompts */}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold ${
+            resolvedAiKey.source === 'NONE'
+              ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+              : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+          }`}
+        >
+          <KeyRound className="h-3 w-3" />
+          {resolvedAiKey.source === 'NONE' ? 'Key Needed' : `${resolvedAiKey.source} (${resolvedAiKey.model})`}
+        </span>
         {[
-          'Scan ERP data issues and suggest Auto-Fix actions',
-          'Which raw materials or valve items are below minimum stock and need Purchase Indents?',
-          'Summarize active Production PRCs and Outsource Challans pending return',
-          'Summarize QC failures and Quality hold items for current FY',
+          'Aaj ka Morning Boss Brief do — low stock, delayed PRC aur urgent QC',
+          'Low stock raw materials check karo aur 1-click Purchase Indent draft do',
+          'Pending Outsource Challans aur machine breakdowns summarize karo',
+          'Pending Sales Enquiries aur dispatch bottlenecks Hinglish mein batao',
         ].map((q) => (
           <button
             key={q}
@@ -493,7 +640,7 @@ export const AiCopilotView: React.FC = () => {
         {turns.map((turn) => (
           <div key={turn.id} className={`flex ${turn.role === 'user' ? 'justify-end' : 'justify-start'}`}>
             <div
-              className={`max-w-[85%] space-y-2 rounded-xl border px-4 py-3 text-xs ${
+              className={`max-w-[88%] space-y-2.5 rounded-xl border px-4 py-3 text-xs ${
                 turn.role === 'user'
                   ? 'border-[var(--gvpl-accent)] bg-[var(--gvpl-accent)] text-white'
                   : turn.error
@@ -501,24 +648,58 @@ export const AiCopilotView: React.FC = () => {
                     : 'border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]'
               }`}
             >
-              {turn.modelUsed && (
-                <div className="flex items-center gap-1 text-[10px] font-mono text-[var(--gvpl-text-meta)]">
-                  <Cpu className="h-3 w-3" /> {turn.modelUsed}
+              {turn.role === 'assistant' && !turn.error && (
+                <div className="flex items-center justify-between gap-3 text-[10px] font-mono text-[var(--gvpl-text-meta)]">
+                  <span className="inline-flex items-center gap-1 font-sans font-bold text-[var(--gvpl-accent)]">
+                    <Cpu className="h-3 w-3" /> {turn.modelUsed || 'GVPL Dost'}
+                  </span>
+                  {isTtsSupported() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (speakingTurnId === turn.id) {
+                          stopSpeaking();
+                          setSpeakingTurnId(null);
+                        } else {
+                          setSpeakingTurnId(turn.id);
+                          speakText(turn.text, { onEnd: () => setSpeakingTurnId(null) });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-0.5 font-sans font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+                    >
+                      {speakingTurnId === turn.id ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                      {speakingTurnId === turn.id ? 'Stop' : 'Sunao'}
+                    </button>
+                  )}
                 </div>
               )}
+
               <div className="whitespace-pre-wrap leading-relaxed">{turn.text}</div>
+
               {turn.actions && turn.actions.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
+                <div className="flex flex-wrap gap-2 pt-1.5 border-t border-[var(--gvpl-border)]">
                   {turn.actions.map((act, idx) => (
+                    <AiActionPreviewCard
+                      key={act.id || `${turn.id}-act-${idx}`}
+                      action={act}
+                      bridge={actionBridge}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {turn.followUps && turn.followUps.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[var(--gvpl-border)]">
+                  <span className="text-[10px] font-bold text-[var(--gvpl-text-meta)]">Try next:</span>
+                  {turn.followUps.map((f, fIdx) => (
                     <button
-                      key={`${turn.id}-act-${idx}`}
+                      key={fIdx}
                       type="button"
-                      onClick={() => executeAgentAction(act)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--gvpl-accent)] hover:opacity-90"
+                      disabled={loading}
+                      onClick={() => void submitPrompt(f)}
+                      className="rounded-full border border-[var(--gvpl-accent)]/35 bg-[var(--gvpl-card)] px-2.5 py-1 text-[10px] font-semibold text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition-colors"
                     >
-                      <Play className="h-3 w-3" />
-                      {act.label}
-                      <ArrowRight className="h-3 w-3" />
+                      {f}
                     </button>
                   ))}
                 </div>
@@ -527,9 +708,9 @@ export const AiCopilotView: React.FC = () => {
           </div>
         ))}
         {loading && (
-          <div className="inline-flex items-center gap-2 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs text-[var(--gvpl-text-sec)]">
-            <Activity className="h-3.5 w-3.5 animate-spin text-[var(--gvpl-accent)]" />
-            Analyzing live GVPL workspace data...
+          <div className="inline-flex items-center gap-2.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3.5 py-2.5 text-xs text-[var(--gvpl-text-sec)]">
+            <GvplDostEmblem size={24} state="THINKING" />
+            <span>GVPL Dost live ERP data scan kar raha hai...</span>
           </div>
         )}
       </div>
@@ -542,11 +723,26 @@ export const AiCopilotView: React.FC = () => {
         }}
         className="flex items-center gap-2 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3"
       >
+        <button
+          type="button"
+          onClick={handleToggleMic}
+          disabled={loading}
+          title={listening ? 'Stop Voice Mic' : 'Speak Prompt'}
+          aria-label="Toggle Voice Input"
+          className={`shrink-0 rounded-lg border p-2.5 transition-colors ${
+            listening
+              ? 'border-rose-500 bg-rose-500 text-white animate-pulse'
+              : 'border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text-sec)] hover:border-[var(--gvpl-accent)]'
+          }`}
+        >
+          {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+        </button>
+
         <input
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           disabled={loading}
-          placeholder="Ask GVPL AI Agent (e.g., Check low stock items & open Purchase Indent, or Run Auto-Fix)..."
+          placeholder="GVPL Dost se Hinglish mein poochho (e.g., 10 Gate Valve ka Indent banao, ya /commands)..."
           className="flex-1 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3.5 py-2.5 text-xs text-[var(--gvpl-text)] focus:border-[var(--gvpl-accent)] focus:outline-none"
         />
         <button
@@ -558,6 +754,14 @@ export const AiCopilotView: React.FC = () => {
           Send
         </button>
       </form>
+
+      <AiCommandDrawer
+        open={commandDrawerOpen}
+        onClose={() => setCommandDrawerOpen(false)}
+        favoriteIds={prefs.favoriteCommandIds}
+        onToggleFavorite={(id) => setPrefs((prev) => toggleFavoriteCommand(prev, id))}
+        onRunCommand={handleRunCommand}
+      />
     </div>
   );
 };
@@ -578,6 +782,7 @@ export const AiSettingsPanel: React.FC = () => {
     notify,
   } = useErp();
 
+  const [prefs, setPrefs] = useState<DostUserPrefs>(() => loadDostPrefs());
   const [localKey, setLocalKey] = useState(personalAiKey);
   const [localModel, setLocalModel] = useState(personalAiModel);
   const [localPref, setLocalPref] = useState<AiKeyPreference>(aiKeyPreference);
@@ -593,9 +798,17 @@ export const AiSettingsPanel: React.FC = () => {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
+  const updatePrefs = (patch: Partial<DostUserPrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveDostPrefs(next);
+      return next;
+    });
+  };
+
   const handleSavePersonal = () => {
     setPersonalAiSettings({ apiKey: localKey.trim(), model: localModel, preference: localPref });
-    notify('Personal device Gemini AI settings saved to this browser/PC.', 'success');
+    notify('Personal device Gemini AI & GVPL Dost preferences saved to this browser/PC.', 'success');
   };
 
   const handleTest = async () => {
@@ -631,16 +844,20 @@ export const AiSettingsPanel: React.FC = () => {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4">
-        <div>
-          <h2 className="text-sm font-bold text-[var(--gvpl-text)] flex items-center gap-2">
-            <Bot className="h-4 w-4 text-[var(--gvpl-accent)]" />
-            AI Configuration, Shared Workspace Key &amp; Compatibility Controls
-          </h2>
-          <p className="text-xs text-[var(--gvpl-text-sec)]">
-            Active Key Source:{' '}
-            <strong className="text-[var(--gvpl-text)]">{resolvedAiKey.source}</strong> • Model:{' '}
-            <span className="font-mono">{resolvedAiKey.model}</span>
-          </p>
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
+            <GvplDostEmblem size={30} state="IDLE" />
+          </div>
+          <div>
+            <h2 className="text-sm font-bold text-[var(--gvpl-text)]">
+              GVPL Dost Persona, Shared Workspace Key &amp; Compatibility Controls
+            </h2>
+            <p className="text-xs text-[var(--gvpl-text-sec)]">
+              Active Key Source:{' '}
+              <strong className="text-[var(--gvpl-text)]">{resolvedAiKey.source}</strong> • Model:{' '}
+              <span className="font-mono">{resolvedAiKey.model}</span>
+            </p>
+          </div>
         </div>
         <div className="flex gap-2">
           <button
@@ -656,9 +873,62 @@ export const AiSettingsPanel: React.FC = () => {
             onClick={() => setDestination('AI_ASSISTANT')}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-3.5 py-2 text-xs font-bold text-white"
           >
-            <Bot className="h-3.5 w-3.5" />
-            Open AI Agent
+            <Sparkles className="h-3.5 w-3.5" />
+            Open GVPL Dost
           </button>
+        </div>
+      </div>
+
+      {/* GVPL Dost Persona & Humor Defaults */}
+      <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[var(--gvpl-text)]">
+              GVPL Dost Personality, Hinglish Vibe &amp; Voice Preferences
+            </h3>
+            <p className="text-xs text-[var(--gvpl-text-sec)]">
+              Customize how friendly, witty, or concise your AI companion sounds on this PC.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-[var(--gvpl-text-sec)]">Default AI Vibe</label>
+            <select
+              value={prefs.vibe}
+              onChange={(e) => updatePrefs({ vibe: e.target.value as AiPersonaVibe })}
+              className="w-full rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs text-[var(--gvpl-text)]"
+            >
+              <option value="FUNNY_DOST">Funny Hinglish Dost (Friendly + Witty)</option>
+              <option value="SIMPLE_HINDI">Simple Hindi (Easy Devanagari)</option>
+              <option value="EXECUTIVE">Executive Boss Brief (Crisp Formal)</option>
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-[var(--gvpl-text-sec)]">Humor Level</label>
+            <select
+              value={prefs.humorLevel}
+              onChange={(e) => updatePrefs({ humorLevel: e.target.value as AiHumorLevel })}
+              className="w-full rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs text-[var(--gvpl-text)]"
+            >
+              <option value="PLAYFUL">Playful (Desi factory humor)</option>
+              <option value="SUBTLE">Subtle (Light smile)</option>
+              <option value="OFF">Off (Zero jokes, numbers only)</option>
+            </select>
+          </div>
+
+          <div className="flex items-end">
+            <label className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs font-semibold text-[var(--gvpl-text)]">
+              <input
+                type="checkbox"
+                checked={prefs.autoSpeak}
+                onChange={(e) => updatePrefs({ autoSpeak: e.target.checked })}
+              />
+              Auto-Read Replies Aloud (Voice TTS)
+            </label>
+          </div>
         </div>
       </div>
 
@@ -821,7 +1091,7 @@ export const AiSettingsPanel: React.FC = () => {
                 </label>
                 <label className="flex items-center gap-2 font-medium text-[var(--gvpl-text)]">
                   <input type="checkbox" checked={wsAgentEnabled} onChange={(e) => setWsAgentEnabled(e.target.checked)} />
-                  Enable Interactive AI Agent Actions (Navigation, Draft Forms &amp; Auto-Fix)
+                  Enable Interactive AI Agent Actions (Navigation, 1-Click Records &amp; Auto-Fix)
                 </label>
               </div>
 

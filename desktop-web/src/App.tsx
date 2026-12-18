@@ -13,6 +13,7 @@ import {
   ClipboardList,
   Download,
   Factory,
+  HelpCircle,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -41,7 +42,8 @@ import {
 import { ErpProvider, useErp, useErpToasts } from './context/ErpContext';
 import { AuthGate } from './components/AuthGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { GeminiEmblem } from './components/GeminiEmblem';
+import { GvplDostEmblem } from './components/GvplDostEmblem';
+import { ExplainSectionModal } from './components/ExplainSectionModal';
 import { GeminiScreenCopilotPanel } from './components/GeminiScreenCopilotPanel';
 import { Modal, UpdateModal } from './components/UiPrimitives';
 import { LinkedRecordsBlockerModal } from './components/LinkedRecordsBlockerModal';
@@ -167,6 +169,10 @@ const ErpWorkspaceShell: React.FC = () => {
     setPermissionTargetKey,
     screenCopilotOpen,
     toggleScreenCopilot,
+    explainGuideOpen,
+    setExplainGuideOpen,
+    askDostOnScreen,
+    salesSubSection,
   } = useErp();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -219,7 +225,7 @@ const ErpWorkspaceShell: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [accessStatus]);
 
-  // Global Ctrl+K / Cmd+K search shortcut
+  // Global Ctrl+K / Cmd+K search shortcut & AI QR Lookup event
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -227,8 +233,13 @@ const ErpWorkspaceShell: React.FC = () => {
         setSearchOpen((prev) => !prev);
       }
     };
+    const onOpenQr = () => setQrLookupOpen(true);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('gvpl:open-qr-lookup', onOpenQr);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('gvpl:open-qr-lookup', onOpenQr);
+    };
   }, []);
 
   const searchHits = useMemo(() => {
@@ -703,9 +714,20 @@ const ErpWorkspaceShell: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => setExplainGuideOpen(true)}
+              title="Samjhao (?) — Explain Current Screen, Fields & Valve Glossary"
+              aria-label="Samjhao Section Guide"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-xs font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" />
+              <span className="hidden xl:inline">Samjhao (?)</span>
+            </button>
+
+            <button
+              type="button"
               onClick={toggleScreenCopilot}
-              title="Open Gemini Screen Analysis & Report Copilot"
-              aria-label="Gemini Screen Analysis Copilot"
+              title="Open GVPL Dost — Screen Analysis, 108 AI Powers & Report Copilot"
+              aria-label="GVPL Dost AI Copilot"
               aria-pressed={screenCopilotOpen}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-colors ${
                 screenCopilotOpen
@@ -713,8 +735,8 @@ const ErpWorkspaceShell: React.FC = () => {
                   : 'border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]'
               }`}
             >
-              <GeminiEmblem size={17} analyzing={false} active={screenCopilotOpen} />
-              <span className="hidden xl:inline">Gemini</span>
+              <GvplDostEmblem size={20} state={screenCopilotOpen ? 'EXPLAINING' : 'IDLE'} />
+              <span className="hidden xl:inline">GVPL Dost</span>
             </button>
 
             <button
@@ -981,6 +1003,26 @@ const ErpWorkspaceShell: React.FC = () => {
       <AutoFixDiagnosticsModal open={autoFixOpen} onClose={() => setAutoFixOpen(false)} />
 
       <UniversalQrLookupModal open={qrLookupOpen} onClose={() => setQrLookupOpen(false)} />
+
+      <ExplainSectionModal
+        open={explainGuideOpen}
+        onClose={() => setExplainGuideOpen(false)}
+        destination={destination}
+        subSection={
+          destination === 'ITEM_MASTER'
+            ? itemSubSection
+            : destination === 'PURCHASE'
+              ? purchaseSubSection
+              : destination === 'STORE'
+                ? storeSubSection
+                : destination === 'PRODUCTION'
+                  ? productionSubSection
+                  : destination === 'SALES'
+                    ? salesSubSection
+                    : undefined
+        }
+        onAskDostLive={(question) => askDostOnScreen(question)}
+      />
 
       <UndoDeleteViewport />
       <ToastViewport />

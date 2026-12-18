@@ -472,6 +472,56 @@ object GvplIcons {
         }
     }
 
+    val MicVoice: ImageVector by lazy {
+        geometricIcon("MicVoice") {
+            moveTo(9f, 6f); arcToRelative(3f, 3f, 0f, true, true, 6f, 0f)
+            lineTo(15f, 11f); arcToRelative(3f, 3f, 0f, true, true, -6f, 0f); close()
+            moveTo(6f, 11f); curveTo(6f, 14.5f, 8.7f, 16.5f, 12f, 16.5f)
+            curveTo(15.3f, 16.5f, 18f, 14.5f, 18f, 11f)
+            moveTo(12f, 16.5f); lineTo(12f, 20.5f)
+            moveTo(9f, 20.5f); lineTo(15f, 20.5f)
+        }
+    }
+
+    val SpeakerAudio: ImageVector by lazy {
+        geometricIcon("SpeakerAudio") {
+            moveTo(4f, 9.5f); lineTo(8f, 9.5f); lineTo(13f, 5.5f); lineTo(13f, 18.5f); lineTo(8f, 14.5f); lineTo(4f, 14.5f); close()
+            moveTo(16.5f, 8.5f); curveTo(18.2f, 10.2f, 18.2f, 13.8f, 16.5f, 15.5f)
+            moveTo(19f, 6f); curveTo(21.8f, 9f, 21.8f, 15f, 19f, 18f)
+        }
+    }
+
+    val HelpBook: ImageVector by lazy {
+        geometricIcon("HelpBook") {
+            moveTo(12f, 4f); arcToRelative(8f, 8f, 0f, true, true, 0f, 16f)
+            arcToRelative(8f, 8f, 0f, true, true, 0f, -16f)
+            moveTo(9.8f, 9.2f); curveTo(9.8f, 7.8f, 11f, 7f, 12.2f, 7f)
+            curveTo(13.6f, 7f, 14.5f, 7.9f, 14.5f, 9.1f)
+            curveTo(14.5f, 10.5f, 12f, 11.2f, 12f, 13f)
+            moveTo(12f, 16.5f); lineTo(12f, 16.9f)
+        }
+    }
+
+    val StarFavorite: ImageVector by lazy {
+        geometricIcon("StarFavorite") {
+            moveTo(12f, 3.5f); lineTo(14.6f, 8.8f); lineTo(20.5f, 9.6f)
+            lineTo(16.2f, 13.8f); lineTo(17.2f, 19.6f); lineTo(12f, 16.9f)
+            lineTo(6.8f, 19.6f); lineTo(7.8f, 13.8f); lineTo(3.5f, 9.6f)
+            lineTo(9.4f, 8.8f); close()
+        }
+    }
+
+    val TranslateLang: ImageVector by lazy {
+        geometricIcon("TranslateLang") {
+            moveTo(4f, 6f); lineTo(14f, 6f)
+            moveTo(9f, 4f); lineTo(9f, 6f)
+            moveTo(12f, 6f); curveTo(11f, 10.5f, 8f, 13.5f, 5f, 15f)
+            moveTo(7f, 9.5f); curveTo(8.5f, 11.8f, 10.5f, 13.5f, 12.5f, 14.5f)
+            moveTo(13.5f, 19.5f); lineTo(16.8f, 11f); lineTo(20f, 19.5f)
+            moveTo(14.6f, 17f); lineTo(18.9f, 17f)
+        }
+    }
+
     val PlusAdd: ImageVector get() = Plus
     val Download: ImageVector get() = ExportCsv
     val DescriptionDoc: ImageVector get() = AuditHistory

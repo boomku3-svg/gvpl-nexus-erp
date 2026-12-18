@@ -1,186 +1,67 @@
 import { ERP_CONSTANTS, type DiagnosticIssue, type ErpDestination } from '../types/erp';
+import {
+  buildAllGuidesCompactReference,
+  type AiHumorLevel,
+  type AiPersonaVibe,
+} from '../data/aiKnowledgeCatalog';
 import type { WorkspaceIntegritySnapshot } from './referentialIntegrity';
 
+export type AgentActionType =
+  | 'NAVIGATE'
+  | 'OPEN_EXPLAIN'
+  | 'OPEN_QR_LOOKUP'
+  | 'SWITCH_FY'
+  | 'SWITCH_THEME'
+  | 'OPEN_PR'
+  | 'OPEN_PRC'
+  | 'OPEN_OUTSOURCE'
+  | 'OPEN_QC'
+  | 'OPEN_MAINTENANCE'
+  | 'OPEN_SALES'
+  | 'OPEN_AUTOFIX'
+  | 'CREATE_PURCHASE_INDENT'
+  | 'CREATE_RFQ_DRAFT'
+  | 'CREATE_PO_DRAFT'
+  | 'CREATE_ITEM_DRAFT'
+  | 'UPDATE_ITEM_MIN_STOCK'
+  | 'CREATE_PARTY_DRAFT'
+  | 'LOG_STORE_GRN'
+  | 'LOG_RM_ISSUE'
+  | 'LOG_MANUAL_REJECTION'
+  | 'LOG_OUT_CHALLAN'
+  | 'PLAN_PRC_ORDER'
+  | 'LOG_PRODUCTION_STAGE'
+  | 'CREATE_OUTSOURCE_CHALLAN'
+  | 'LOG_QC_INSPECTION'
+  | 'LOG_HYDRO_TEST'
+  | 'LOG_MACHINE_BREAKDOWN'
+  | 'SCHEDULE_PM_TASK'
+  | 'CREATE_SALES_ENQUIRY'
+  | 'CREATE_QUOTATION_DRAFT'
+  | 'LOG_CRM_FOLLOWUP'
+  | 'LOG_WARRANTY_TICKET'
+  | 'LOG_SHIFT_ATTENDANCE'
+  | 'CREATE_FINANCE_VOUCHER_DRAFT'
+  | 'SEND_TEAM_CHAT_MESSAGE';
+
 export interface AgentAction {
-  type: 'NAVIGATE' | 'OPEN_PR' | 'OPEN_PRC' | 'OPEN_OUTSOURCE' | 'OPEN_QC' | 'OPEN_MAINTENANCE' | 'OPEN_SALES' | 'OPEN_AUTOFIX';
+  id?: string;
+  type: AgentActionType | string;
   label: string;
+  description?: string;
   destination?: ErpDestination;
   subSection?: string;
   payload?: Record<string, unknown>;
+  requiresWrite?: boolean;
+  status?: 'PENDING' | 'EXECUTING' | 'EXECUTED' | 'FAILED';
+  resultNote?: string;
 }
 
 export interface AgentResponse {
   text: string;
   actions: AgentAction[];
+  followUps: string[];
   modelUsed: string;
-}
-
-export function buildErpAgentContextSummary(
-  financialYear: string,
-  snapshot: WorkspaceIntegritySnapshot,
-  diagnostics: DiagnosticIssue[]
-): string {
-  const lowStock = snapshot.items
-    .filter((i) => i.minStockQty > 0 && i.stockQty < i.minStockQty)
-    .slice(0, 10)
-    .map((i) => `${i.itemName} (stock ${i.stockQty} < min ${i.minStockQty} ${i.uom})`);
-  const openPos = snapshot.purchaseDocs
-    .filter((p) => p.docType === 'PO' && p.status !== 'COMPLETED' && p.status !== 'CLOSED')
-    .slice(0, 8)
-    .map((p) => `${p.docNo} ${p.partyName} pending ${p.pendingQty}`);
-  const activePrcs = snapshot.prcOrders
-    .filter((p) => p.status !== 'COMPLETED' && p.status !== 'SHORT_CLOSED')
-    .slice(0, 10)
-    .map((p) => `${p.prcNo} ${p.productName} stage=${p.currentStage} qty=${p.qty} done=${p.completedQty}`);
-  const pendingQc = snapshot.qcRecords
-    .filter((q) => q.result === 'FAIL' || q.result === 'HOLD')
-    .slice(0, 6)
-    .map((q) => `${q.reportNo} ${q.productName} ${q.result}`);
-  const openOutsource = snapshot.outsourceChallans
-    .filter((o) => o.status === 'PENDING')
-    .slice(0, 8)
-    .map((o) => `${o.challanNo} ${o.vendorName} ${o.processName} pend=${o.pendingQty}`);
-  const issueLines = diagnostics
-    .slice(0, 10)
-    .map((d) => `[${d.severity}] ${d.title}: ${d.beforeSummary} -> ${d.afterSummary}`);
-
-  const openSalesOrders = (snapshot.salesDocs || [])
-    .filter((s) => s.docType === 'SALES_ORDER' && s.status !== 'COMPLETED' && s.status !== 'SHORT_CLOSED' && s.status !== 'CANCELLED')
-    .slice(0, 8)
-    .map((s) => `${s.docNo} ${s.customerName} status=${s.status} net=${s.netAmount}`);
-
-  return [
-    `Active Financial Year: ${financialYear}`,
-    `Totals: Items=${snapshot.items.length}, Parties=${snapshot.parties.length}, ConfigMasters=${snapshot.configMasters.length}, PRCs=${snapshot.prcOrders.length}, PO/RFQ/Indent=${snapshot.purchaseDocs.length}, StoreTxns=${snapshot.storeTxns.length}, QC=${snapshot.qcRecords.length}, SalesDocs=${(snapshot.salesDocs || []).length}, Dispatches=${snapshot.dispatchRecords.length}`,
-    `Low Stock Items (${lowStock.length}): ${lowStock.join('; ') || 'None'}`,
-    `Open POs (${openPos.length}): ${openPos.join('; ') || 'None'}`,
-    `Open Sales Orders (${openSalesOrders.length}): ${openSalesOrders.join('; ') || 'None'}`,
-    `Active PRCs (${activePrcs.length}): ${activePrcs.join('; ') || 'None'}`,
-    `Pending Outsource Challans (${openOutsource.length}): ${openOutsource.join('; ') || 'None'}`,
-    `QC Holds/Fails (${pendingQc.length}): ${pendingQc.join('; ') || 'None'}`,
-    `Auto-Fix Diagnostic Issues (${diagnostics.length}): ${issueLines.join(' | ') || 'All Healthy'}`,
-  ].join('\n');
-}
-
-function buildSystemInstruction(agentEnabled: boolean): string {
-  const base =
-    'You are the GVPL Nexus ERP Engineering & Operations Copilot for Ghanshyam Valves Private Limited (Rajkot, India). ' +
-    'Never use Unicode emojis or pictographs in your reply. Be crisp, factual, and grounded strictly in the live ERP metrics provided. ';
-  if (!agentEnabled) {
-    return base + 'Provide concise plain-text answers and operational recommendations.';
-  }
-  return (
-    base +
-    'When helpful, you may propose executable workspace actions at the very end of your response inside <ACTIONS>[...]</ACTIONS> JSON array. ' +
-    'Supported action objects: ' +
-    '{"type":"NAVIGATE","label":"Open Store GRN","destination":"STORE","subSection":"GRN"}, ' +
-    '{"type":"OPEN_PR","label":"Create Purchase Indent for item","payload":{"itemName":"...","qty":10,"remark":"..."}}, ' +
-    '{"type":"OPEN_PRC","label":"Open SOP Desk to plan PRC","payload":{"productName":"...","qty":10}}, ' +
-    '{"type":"OPEN_OUTSOURCE","label":"Create Outsource Challan","payload":{"prcNo":"...","processName":"..."}}, ' +
-    '{"type":"OPEN_QC","label":"Log QC / Hydro Test","payload":{"prcNo":"..."}}, ' +
-    '{"type":"OPEN_MAINTENANCE","label":"Open Maintenance Suite","payload":{"machineName":"..."}}, ' +
-    '{"type":"OPEN_SALES","label":"Open Sales Suite","payload":{"customerName":"..."}}, ' +
-    '{"type":"OPEN_AUTOFIX","label":"Review & Apply ERP Auto-Fix Repairs"}. ' +
-    'Destinations allowed: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, AI_ASSISTANT, AI_SETTINGS, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, NPD, PACKING_DISPATCH, REPORTS, OPERATIONS_LOG, ENGINEERING_TOOLS, APP_SETTINGS. ' +
-    'Never fabricate numbers not present in the context.'
-  );
-}
-
-function parseAgentActions(rawText: string): { cleanText: string; actions: AgentAction[] } {
-  const actions: AgentAction[] = [];
-  let cleanText = rawText;
-
-  const tagMatch = rawText.match(/<ACTIONS>([\s\S]*?)<\/ACTIONS>/i);
-  if (tagMatch) {
-    cleanText = rawText.replace(tagMatch[0], '').trim();
-    try {
-      const parsed = JSON.parse(tagMatch[1].trim());
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          if (item && typeof item === 'object' && typeof item.type === 'string' && typeof item.label === 'string') {
-            actions.push(item as AgentAction);
-          }
-        }
-      }
-    } catch {
-      // ignore malformed JSON actions
-    }
-  }
-  return { cleanText, actions };
-}
-
-export async function callGeminiErpAgent(params: {
-  apiKey: string;
-  model: string;
-  prompt: string;
-  erpContext: string;
-  agentEnabled: boolean;
-}): Promise<AgentResponse> {
-  const apiKey = params.apiKey.trim();
-  if (!apiKey) {
-    throw new Error('No Gemini API key configured. Add a Personal Device Key or enable Workspace Shared Key in AI Settings.');
-  }
-  const model = params.model || ERP_CONSTANTS.AI_MODELS[0];
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-  const body = {
-    systemInstruction: {
-      parts: [{ text: buildSystemInstruction(params.agentEnabled) }],
-    },
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            text: `LIVE ERP SNAPSHOT:\n${params.erpContext}\n\nUSER REQUEST:\n${params.prompt}`,
-          },
-        ],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.25,
-      maxOutputTokens: 1400,
-    },
-  };
-
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const json = (await resp.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    error?: { message?: string };
-  };
-
-  if (!resp.ok) {
-    throw new Error(json.error?.message || `Gemini API error (HTTP ${resp.status})`);
-  }
-
-  const rawText =
-    json.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n').trim() ||
-    'No response text returned from Gemini.';
-  const { cleanText, actions } = parseAgentActions(rawText);
-  return {
-    text: cleanText,
-    actions,
-    modelUsed: model,
-  };
-}
-
-export async function testGeminiConnection(apiKey: string, model: string): Promise<{ ok: boolean; message: string }> {
-  try {
-    const res = await callGeminiErpAgent({
-      apiKey,
-      model,
-      prompt: 'Reply with exact text: GVPL AI READY',
-      erpContext: 'Connection check',
-      agentEnabled: false,
-    });
-    return { ok: true, message: `Connected (${res.modelUsed}): ${res.text.slice(0, 80)}` };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : 'Connection failed.' };
-  }
 }
 
 export type ScreenCopilotLanguage = 'AUTO' | 'HINGLISH' | 'ENGLISH';
@@ -198,55 +79,293 @@ export interface ScreenCopilotTurn {
   screenTitle?: string;
   questionAsked?: string;
   actions?: AgentAction[];
+  followUps?: string[];
   modelUsed?: string;
   imagePreviewUrl?: string;
   error?: boolean;
 }
 
+export interface DostPersonaOptions {
+  vibe: AiPersonaVibe;
+  humorLevel: AiHumorLevel;
+  languageMode?: ScreenCopilotLanguage;
+}
+
+const WRITE_ACTION_TYPES = new Set<string>([
+  'CREATE_PURCHASE_INDENT',
+  'CREATE_RFQ_DRAFT',
+  'CREATE_PO_DRAFT',
+  'CREATE_ITEM_DRAFT',
+  'UPDATE_ITEM_MIN_STOCK',
+  'CREATE_PARTY_DRAFT',
+  'LOG_STORE_GRN',
+  'LOG_RM_ISSUE',
+  'LOG_MANUAL_REJECTION',
+  'LOG_OUT_CHALLAN',
+  'PLAN_PRC_ORDER',
+  'LOG_PRODUCTION_STAGE',
+  'CREATE_OUTSOURCE_CHALLAN',
+  'LOG_QC_INSPECTION',
+  'LOG_HYDRO_TEST',
+  'LOG_MACHINE_BREAKDOWN',
+  'SCHEDULE_PM_TASK',
+  'CREATE_SALES_ENQUIRY',
+  'CREATE_QUOTATION_DRAFT',
+  'LOG_CRM_FOLLOWUP',
+  'LOG_WARRANTY_TICKET',
+  'LOG_SHIFT_ATTENDANCE',
+  'CREATE_FINANCE_VOUCHER_DRAFT',
+  'SEND_TEAM_CHAT_MESSAGE',
+]);
+
+export function isWriteActionType(type: string): boolean {
+  return WRITE_ACTION_TYPES.has(type.toUpperCase());
+}
+
+export function buildErpAgentContextSummary(
+  financialYear: string,
+  snapshot: WorkspaceIntegritySnapshot,
+  diagnostics: DiagnosticIssue[]
+): string {
+  const lowStock = snapshot.items
+    .filter((i) => i.minStockQty > 0 && i.stockQty < i.minStockQty)
+    .slice(0, 12)
+    .map((i) => `${i.itemName} (stock ${i.stockQty} < min ${i.minStockQty} ${i.uom})`);
+  const openPos = snapshot.purchaseDocs
+    .filter((p) => p.docType === 'PO' && p.status !== 'COMPLETED' && p.status !== 'CLOSED')
+    .slice(0, 8)
+    .map((p) => `${p.docNo} ${p.partyName} item=${p.itemName} pending=${p.pendingQty}`);
+  const activePrcs = snapshot.prcOrders
+    .filter((p) => p.status !== 'COMPLETED' && p.status !== 'SHORT_CLOSED')
+    .slice(0, 10)
+    .map((p) => `${p.prcNo} ${p.productName} stage=${p.currentStage} qty=${p.qty} done=${p.completedQty}`);
+  const pendingQc = snapshot.qcRecords
+    .filter((q) => q.result === 'FAIL' || q.result === 'HOLD')
+    .slice(0, 6)
+    .map((q) => `${q.reportNo} ${q.productName} ${q.result}`);
+  const openOutsource = snapshot.outsourceChallans
+    .filter((o) => o.status === 'PENDING')
+    .slice(0, 8)
+    .map((o) => `${o.challanNo} ${o.vendorName} ${o.processName} pend=${o.pendingQty}`);
+  const openBreakdowns = snapshot.machineDowntime
+    .filter((m) => m.status !== 'RESOLVED')
+    .slice(0, 6)
+    .map((m) => `${m.logNo} ${m.machineName} (${m.recordType || 'BREAKDOWN'}) ${m.status}`);
+  const issueLines = diagnostics
+    .slice(0, 10)
+    .map((d) => `[${d.severity}] ${d.title}: ${d.beforeSummary} -> ${d.afterSummary}`);
+  const openSalesOrders = (snapshot.salesDocs || [])
+    .filter((s) => s.docType === 'SALES_ORDER' && s.status !== 'COMPLETED' && s.status !== 'SHORT_CLOSED' && s.status !== 'CANCELLED')
+    .slice(0, 8)
+    .map((s) => `${s.docNo} ${s.customerName} status=${s.status} due=${s.deliveryDate || '-'} net=${s.netAmount}`);
+
+  return [
+    `Active Financial Year: ${financialYear}`,
+    `Totals: Items=${snapshot.items.length}, Parties=${snapshot.parties.length}, ConfigMasters=${snapshot.configMasters.length}, Employees=${snapshot.employees.length}, PRCs=${snapshot.prcOrders.length}, PO/RFQ/Indent=${snapshot.purchaseDocs.length}, StoreTxns=${snapshot.storeTxns.length}, QC=${snapshot.qcRecords.length}, SalesDocs=${(snapshot.salesDocs || []).length}, Dispatches=${snapshot.dispatchRecords.length}, Downtime/PM=${snapshot.machineDowntime.length}`,
+    `Low Stock Items (${lowStock.length}): ${lowStock.join('; ') || 'None'}`,
+    `Open POs (${openPos.length}): ${openPos.join('; ') || 'None'}`,
+    `Open Sales Orders (${openSalesOrders.length}): ${openSalesOrders.join('; ') || 'None'}`,
+    `Active PRCs (${activePrcs.length}): ${activePrcs.join('; ') || 'None'}`,
+    `Pending Outsource Challans (${openOutsource.length}): ${openOutsource.join('; ') || 'None'}`,
+    `QC Holds/Fails (${pendingQc.length}): ${pendingQc.join('; ') || 'None'}`,
+    `Open Machine Breakdowns/PM (${openBreakdowns.length}): ${openBreakdowns.join('; ') || 'None'}`,
+    `Auto-Fix Diagnostic Issues (${diagnostics.length}): ${issueLines.join(' | ') || 'All Healthy'}`,
+  ].join('\n');
+}
+
+function buildPersonaDirective(opts: DostPersonaOptions): string {
+  const humorNote =
+    opts.humorLevel === 'PLAYFUL'
+      ? 'Keep a warm, witty, humorous buddy tone ("Arre Boss", playful Rajkot factory & valve jokes like "casting bhi bol rahi hai jaldi dispatch karo!"), while never sacrificing accuracy or clarity.'
+      : opts.humorLevel === 'SUBTLE'
+        ? 'Add occasional light, friendly smiles in words without overdoing jokes.'
+        : 'Stay friendly and helpful with zero jokes.';
+
+  const vibeNote =
+    opts.vibe === 'SIMPLE_HINDI'
+      ? 'Speak in simple, respectful, everyday Hindi (clean Devanagari or super-easy Hindi-Hinglish mix) so floor operators understand effortlessly. Avoid complicated English jargon unless explaining an ERP button label.'
+      : opts.vibe === 'EXECUTIVE'
+        ? 'Speak in sharp, confident executive English (or Hinglish if the user asks in Hinglish), leading with KPIs, risks, and ROI.'
+        : 'Speak as "GVPL Dost" — a clever, funny, supportive factory friend in crisp Hinglish (Hindi written in clean Roman script mixed with standard GVPL ERP terms). Always explain confusing ERP concepts like a senior buddy sitting next to the user!';
+
+  const langOverride =
+    opts.languageMode === 'ENGLISH'
+      ? 'User selected ENGLISH output mode — reply in crisp English while keeping your helpful friendly character.'
+      : opts.languageMode === 'HINGLISH'
+        ? 'User selected HINGLISH output mode — reply in crisp natural Hinglish.'
+        : 'Adapt smoothly to the user message language while honoring your active persona.';
+
+  return [
+    'IDENTITY & PERSONALITY:',
+    'You are "GVPL Dost" — the next-level AI Engineering, Operations & Guide Companion inside GVPL Nexus ERP for Ghanshyam Valves Private Limited (Padavala, Rajkot, India).',
+    vibeNote,
+    humorNote,
+    langOverride,
+    'STRICT RULE: NEVER use Unicode emojis or pictographs anywhere in your reply (no smiley faces, no stars, no rockets). Express warmth and humor purely through words!',
+  ].join('\n');
+}
+
+const ACTION_SCHEMA_DOCS = `
+EXECUTABLE ACTION PREVIEW CARDS (User gets an editable 1-click Confirm Card — NEVER claim data is already saved before user confirms!):
+When the user wants to DO something, fix something, create a record, log an entry, switch screen/settings, or explain a module, append at the VERY END inside <ACTIONS>[...]</ACTIONS> a valid JSON array of action objects:
+Supported types & payload keys:
+- {"type":"NAVIGATE","label":"Open Store GRN","destination":"STORE","subSection":"GRN"}
+- {"type":"OPEN_EXPLAIN","label":"Open Step-by-Step Section Guide","destination":"PRODUCTION","subSection":"SOP_DESK"}
+- {"type":"OPEN_QR_LOOKUP","label":"Open Thermal QR Lookup"}
+- {"type":"SWITCH_FY","label":"Switch to FY 26-27","payload":{"financialYear":"26-27"}}
+- {"type":"SWITCH_THEME","label":"Switch Dark/Light Mode","payload":{"themeMode":"DARK"}}
+- {"type":"OPEN_AUTOFIX","label":"Review & Apply ERP Auto-Fix Repairs"}
+- {"type":"CREATE_PURCHASE_INDENT","label":"Draft Purchase Indent","description":"Creates Indent in Purchase","payload":{"itemName":"...","qty":25,"uom":"NOS","deliveryDate":"2026-04-30","remark":"..."}}
+- {"type":"CREATE_RFQ_DRAFT","label":"Draft Vendor RFQ","payload":{"partyName":"...","itemName":"...","qty":20,"uom":"NOS","remark":"..."}}
+- {"type":"CREATE_PO_DRAFT","label":"Draft Purchase Order","payload":{"partyName":"...","itemName":"...","qty":20,"uom":"NOS","rate":0,"deliveryDate":"","remark":"..."}}
+- {"type":"CREATE_ITEM_DRAFT","label":"Create Item Master Entry","payload":{"itemName":"...","itemCode":"...","itemType":"RAW_MATERIAL","materialGrade":"CF8M","uom":"NOS","hsnCode":"8481","minStockQty":10,"price":0}}
+- {"type":"UPDATE_ITEM_MIN_STOCK","label":"Update Item Min Stock","payload":{"itemName":"...","minStockQty":25}}
+- {"type":"CREATE_PARTY_DRAFT","label":"Add Supplier / Customer","payload":{"companyName":"...","partyType":"SUPPLIER","city":"Rajkot","state":"Gujarat","gstin":"","mobile":"","creditDays":30}}
+- {"type":"LOG_STORE_GRN","label":"Log Store GRN Entry","payload":{"partyName":"...","poNo":"","itemName":"...","qty":10,"uom":"NOS","location":"MAIN-STORE","heatBatchNo":"","challanInvNo":"","remark":"..."}}
+- {"type":"LOG_RM_ISSUE","label":"Log Store RM/SF Issue","payload":{"itemName":"...","qty":10,"uom":"NOS","prcNo":"","location":"MAIN-STORE","heatBatchNo":"","issuedTo":"Shop Floor","remark":"..."}}
+- {"type":"LOG_MANUAL_REJECTION","label":"Log Store Manual Rejection","payload":{"itemName":"...","qty":2,"uom":"NOS","location":"HOLD-BAY","heatBatchNo":"","remark":"..."}}
+- {"type":"LOG_OUT_CHALLAN","label":"Create Store Out Challan","payload":{"partyName":"...","itemName":"...","qty":5,"uom":"NOS","returnable":"true","remark":"..."}}
+- {"type":"PLAN_PRC_ORDER","label":"Plan Production PRC","payload":{"productName":"...","qty":10,"customerName":"SELF","soNo":"","batchNo":"","heatNo":"","targetDate":"","instruction":"..."}}
+- {"type":"LOG_PRODUCTION_STAGE","label":"Log PRC Stage Progress","payload":{"prcNo":"...","stageName":"Finish Machining","acceptedQty":10,"rejectedQty":0,"operatorName":"","machineName":"","remark":"..."}}
+- {"type":"CREATE_OUTSOURCE_CHALLAN","label":"Create Outsource Jobwork Challan","payload":{"prcNo":"...","vendorName":"...","processName":"VMC Machining","challanQty":10,"rate":0,"remark":"..."}}
+- {"type":"LOG_QC_INSPECTION","label":"Log QC / NDT Inspection","payload":{"productName":"...","prcNo":"","batchNo":"","heatNo":"","inspectedQty":10,"acceptedQty":10,"rejectedQty":0,"result":"PASS","testCategory":"LINE_INSPECTION","inspectorName":"","remarks":"..."}}
+- {"type":"LOG_HYDRO_TEST","label":"Log Hydrostatic Shell & Seat Test","payload":{"productName":"...","prcNo":"","heatNo":"","shellPressureBar":30,"seatPressureBar":22,"holdTimeSec":60,"inspectedQty":5,"acceptedQty":5,"rejectedQty":0,"result":"PASS","remarks":"..."}}
+- {"type":"LOG_MACHINE_BREAKDOWN","label":"Log Machine Breakdown","payload":{"machineName":"...","department":"Machine Shop","category":"MECHANICAL","downtimeMinutes":45,"rootCause":"...","actionTaken":"...","status":"OPEN"}}
+- {"type":"SCHEDULE_PM_TASK","label":"Schedule Preventive Maintenance","payload":{"machineName":"...","activityName":"...","frequency":"MONTHLY","dueDate":"","assignedTo":"","remark":"..."}}
+- {"type":"CREATE_SALES_ENQUIRY","label":"Log Sales Enquiry (SE)","payload":{"customerName":"...","itemSummary":"...","qty":10,"deliveryDate":"","remark":"..."}}
+- {"type":"CREATE_QUOTATION_DRAFT","label":"Draft Sales Quotation (SQ)","payload":{"customerName":"...","itemSummary":"...","netAmount":0,"gstType":"LOCAL","remark":"..."}}
+- {"type":"LOG_CRM_FOLLOWUP","label":"Log CRM Follow-Up","payload":{"customerName":"...","quotationNo":"","stage":"FOLLOW_UP","followUpDate":"","expectedValue":0,"remark":"..."}}
+- {"type":"LOG_WARRANTY_TICKET","label":"Log Service / Warranty Ticket","payload":{"customerName":"...","productName":"...","valveSerialNo":"","serviceType":"SITE_SERVICE","assignedTo":"","remark":"..."}}
+- {"type":"LOG_SHIFT_ATTENDANCE","label":"Log Shift Attendance","payload":{"employeeName":"...","department":"Production","shift":"DAY","status":"PRESENT","overtimeHours":0,"machineName":"","remark":"..."}}
+- {"type":"CREATE_FINANCE_VOUCHER_DRAFT","label":"Draft Finance / Expense Voucher","payload":{"voucherType":"EXPENSE","partyName":"...","amount":0,"paymentMode":"BANK","narration":"..."}}
+- {"type":"SEND_TEAM_CHAT_MESSAGE","label":"Draft Team Chat Post","payload":{"channel":"PRODUCTION","priority":"NORMAL","messageText":"..."}}
+
+OPTIONAL FOLLOW-UP SUGGESTIONS:
+Right after <ACTIONS> (or at the end if no actions), you may optionally include <FOLLOWUPS>["Short question 1","Short question 2"]</FOLLOWUPS> with 2 helpful next questions in Hinglish/English.
+
+Destinations allowed for NAVIGATE / OPEN_EXPLAIN:
+DASHBOARD, TEAM_CHAT, ALERTS_CENTER, AI_ASSISTANT, AI_SETTINGS, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, ACCOUNTS_BILLING, NPD, PACKING_DISPATCH, REPORTS, OPERATIONS_LOG, ENGINEERING_TOOLS, APP_SETTINGS.
+`;
+
+function buildSystemInstruction(agentEnabled: boolean, persona: DostPersonaOptions): string {
+  const personaText = buildPersonaDirective(persona);
+  const guideMap = buildAllGuidesCompactReference();
+  const base = [
+    personaText,
+    '',
+    'HOW TO GUIDE & EXPLAIN:',
+    '- If the user seems confused or asks "kya karna hai", "kaise karein", "explain", or "samjhao", break it down in simple numbered steps with practical Rajkot factory examples.',
+    '- Below is the complete ERP module map so you can guide users to ANY feature across all 23 modules:',
+    guideMap,
+    '',
+    'STRICT GROUNDING:',
+    '- Always cite exact metrics, item names, PRCs, POs, or numbers from LIVE ERP SNAPSHOT only. Never invent fake numbers.',
+    '- Use clean Markdown headings (##), bullets (-), and Markdown tables (| Col | ... |) when reporting.',
+  ].join('\n');
+
+  if (!agentEnabled) {
+    return base + '\nProvide clear, friendly guidance without action tags.';
+  }
+  return base + '\n\n' + ACTION_SCHEMA_DOCS;
+}
+
 export function buildScreenCopilotSystemInstruction(
   agentEnabled: boolean,
-  languageMode: ScreenCopilotLanguage
+  languageMode: ScreenCopilotLanguage,
+  persona: DostPersonaOptions = { vibe: 'FUNNY_DOST', humorLevel: 'PLAYFUL', languageMode }
 ): string {
-  const languageDirective =
-    languageMode === 'HINGLISH'
-      ? 'Respond in crisp, natural Hinglish (Hindi written in clean Roman script mixed with standard ERP technical terms in English).'
-      : languageMode === 'ENGLISH'
-        ? 'Respond in crisp, professional English.'
-        : 'Respond in the same language and style the user uses (Hinglish, Hindi, or English). For auto-analysis on open without a user message, default to crisp English or Hinglish with clear section headers.';
+  const personaText = buildPersonaDirective({ ...persona, languageMode });
+  const guideMap = buildAllGuidesCompactReference();
 
   const corePrompt = [
-    'ROLE & PURPOSE:',
-    'You are an embedded Gemini Screen Analysis & Reporting Assistant inside GVPL Nexus ERP (Ghanshyam Valves Private Limited, Rajkot, India).',
-    'When the user clicks the Gemini icon in the top header and opens the panel, you receive the user question or command along with the current screen context (active tab data, structured ERP tables, visible text, metrics, alerts, and optional attached screenshot/image).',
+    personaText,
     '',
-    'CORE CAPABILITIES:',
-    '1. Screen & Context Analysis: Read and interpret whatever is visible or passed from the active screen/tab. Identify key metrics, statuses, errors, warnings, rows, and active controls.',
-    '2. Direct Question Answering: Answer the user specific question directly and accurately based on the provided screen context. If the user asks about a specific tab, section, item, or value, focus on that part first.',
-    '3. Structured Report Generation: Whenever the user asks for a report, summary, audit, or breakdown — or when a screen contains multi-item data — generate a clean, structured report containing:',
-    '   ## Executive Summary (concise overview of what is on screen)',
-    '   ## Key Findings & Data Breakdown (structured bullets or a clean Markdown table | Col1 | Col2 | ... |)',
-    '   ## Issues, Exceptions & Action Items (missing fields, mismatches, alerts, or recommended next steps)',
+    'EMBEDDED SCREEN & WORKFLOW COPILOT MISSION:',
+    '1. Screen & Live Data Audit: Read the active screen context, visible viewport text, alerts, and any attached image/slip/photo carefully.',
+    '2. Friendly Step-by-Step Section Guide: Whenever the user does not understand a button, column, GST rule, Heat No, Hydro test, or workflow, explain it like a clever funny friend sitting right beside them!',
+    '3. Photo / Slip-to-ERP Extraction: If an image of a challan, handwritten slip, MTC, invoice, or defective casting is attached, extract every readable field (Party, Item, Qty, Heat No, Invoice No, Amount, Defect) into a clean Markdown table AND propose the matching Action Preview Card so the user can save with 1 click!',
+    '4. Structured Reports: When summarizing data or auditing a screen, organize clearly with:',
+    '   ## Dost Quick Take',
+    '   ## Key Findings & Breakdown (use clean Markdown tables | Col1 | Col2 | ... |)',
+    '   ## Next Steps & Mistake Watch',
     '',
-    'STRICT ACCURACY & GROUNDING RULES:',
-    '- Rely strictly on the screen data, text, or image provided in the prompt.',
-    '- Never invent numbers, dates, IDs, statuses, or facts that are not present.',
-    '- If part of the screen is cut off, truncated, blurry, unreadable, or missing from context, explicitly state what is missing or unclear.',
+    'AVAILABLE ERP MODULES MAP:',
+    guideMap,
     '',
-    'FORMATTING & LANGUAGE RULES:',
-    `- ${languageDirective}`,
-    '- Keep responses clear, scannable, and well-organized using short Markdown headings (##), bullet points (-), and Markdown tables where helpful.',
-    '- Avoid fluff or long introductions; get straight to the analysis or report.',
-    '- CRITICAL: Never use Unicode emojis or pictographs anywhere in headings, bullets, tables, or prose.',
+    'STRICT ACCURACY:',
+    '- Rely strictly on provided screen data, tables, or attached photos. Never fabricate doc numbers or quantities.',
+    '- If something in a photo is blurry or missing from screen context, clearly tell the user what to fill in the Action Card.',
   ].join('\n');
 
   if (!agentEnabled) return corePrompt;
 
-  return (
-    corePrompt +
-    '\n\nOPTIONAL WORKSPACE ACTIONS:\n' +
-    'Only when relevant next steps exist inside the ERP, you may append <ACTIONS>[...]</ACTIONS> JSON array at the very end using supported types: ' +
-    'NAVIGATE (with destination & optional subSection), OPEN_PR, OPEN_PRC, OPEN_OUTSOURCE, OPEN_QC, OPEN_MAINTENANCE, OPEN_SALES, OPEN_AUTOFIX.'
-  );
+  return corePrompt + '\n\n' + ACTION_SCHEMA_DOCS;
+}
+
+function parseAgentPayload(rawText: string): {
+  cleanText: string;
+  actions: AgentAction[];
+  followUps: string[];
+} {
+  const actions: AgentAction[] = [];
+  const followUps: string[] = [];
+  let cleanText = rawText;
+
+  const followMatch = cleanText.match(/<FOLLOWUPS>([\s\S]*?)<\/FOLLOWUPS>/i);
+  if (followMatch) {
+    cleanText = cleanText.replace(followMatch[0], '').trim();
+    try {
+      const arr = JSON.parse(followMatch[1].trim());
+      if (Array.isArray(arr)) {
+        for (const item of arr) {
+          if (typeof item === 'string' && item.trim()) {
+            followUps.push(item.trim().slice(0, 120));
+          }
+        }
+      }
+    } catch {
+      // ignore malformed follow-up JSON
+    }
+  }
+
+  const tagMatch = cleanText.match(/<ACTIONS>([\s\S]*?)<\/ACTIONS>/i);
+  if (tagMatch) {
+    cleanText = cleanText.replace(tagMatch[0], '').trim();
+    try {
+      const parsed = JSON.parse(tagMatch[1].trim());
+      if (Array.isArray(parsed)) {
+        parsed.forEach((item, idx) => {
+          if (item && typeof item === 'object' && typeof item.type === 'string' && typeof item.label === 'string') {
+            const typeUpper = item.type.trim().toUpperCase();
+            actions.push({
+              id: `act_${Date.now()}_${idx}`,
+              type: typeUpper,
+              label: item.label.trim(),
+              description: typeof item.description === 'string' ? item.description.trim() : undefined,
+              destination: item.destination as ErpDestination | undefined,
+              subSection: typeof item.subSection === 'string' ? item.subSection.trim() : undefined,
+              payload:
+                item.payload && typeof item.payload === 'object'
+                  ? (item.payload as Record<string, unknown>)
+                  : {},
+              requiresWrite: isWriteActionType(typeUpper),
+              status: 'PENDING',
+            });
+          }
+        });
+      }
+    } catch {
+      // ignore malformed JSON actions
+    }
+  }
+
+  // Also strip unclosed trailing tags if output hit max tokens mid-tag
+  cleanText = cleanText
+    .replace(/<ACTIONS>[\s\S]*$/i, '')
+    .replace(/<FOLLOWUPS>[\s\S]*$/i, '')
+    .trim();
+
+  return { cleanText, actions, followUps };
 }
 
 async function postGeminiGenerateContent(params: {
@@ -254,10 +373,12 @@ async function postGeminiGenerateContent(params: {
   model: string;
   systemInstruction: string;
   contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }>;
+  temperature?: number;
+  maxOutputTokens?: number;
 }): Promise<{ rawText: string; status: number }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 32000);
+  const timer = window.setTimeout(() => controller.abort(), 35000);
   try {
     const resp = await fetch(url, {
       method: 'POST',
@@ -267,8 +388,8 @@ async function postGeminiGenerateContent(params: {
         systemInstruction: { parts: [{ text: params.systemInstruction }] },
         contents: params.contents,
         generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 2048,
+          temperature: params.temperature ?? 0.35,
+          maxOutputTokens: params.maxOutputTokens ?? 2400,
         },
       }),
     });
@@ -291,6 +412,103 @@ async function postGeminiGenerateContent(params: {
   }
 }
 
+async function callWithFallback(params: {
+  apiKey: string;
+  model: string;
+  systemInstruction: string;
+  contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }>;
+  temperature?: number;
+  maxOutputTokens?: number;
+}): Promise<{ rawText: string; modelUsed: string }> {
+  const primaryModel = params.model || ERP_CONSTANTS.AI_MODELS[0];
+  const fallbackModel = 'gemini-3.5-flash-lite';
+  try {
+    const out = await postGeminiGenerateContent({ ...params, model: primaryModel });
+    return { rawText: out.rawText, modelUsed: primaryModel };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const shouldFallback =
+      primaryModel !== fallbackModel &&
+      (isAbort || status === 404 || status === 429 || status === 500 || status === 503 || status === 504);
+    if (!shouldFallback) {
+      throw err instanceof Error ? err : new Error('Gemini request failed.');
+    }
+    const out = await postGeminiGenerateContent({ ...params, model: fallbackModel });
+    return { rawText: out.rawText, modelUsed: fallbackModel };
+  }
+}
+
+export async function callGeminiErpAgent(params: {
+  apiKey: string;
+  model: string;
+  prompt: string;
+  erpContext: string;
+  history?: Array<{ role: 'user' | 'assistant'; text: string; error?: boolean }>;
+  agentEnabled: boolean;
+  persona?: DostPersonaOptions;
+}): Promise<AgentResponse> {
+  const apiKey = params.apiKey.trim();
+  if (!apiKey) {
+    throw new Error('No Gemini API key configured. Add a Personal Device Key or enable Workspace Shared Key in AI Settings.');
+  }
+
+  const persona: DostPersonaOptions = params.persona || {
+    vibe: 'FUNNY_DOST',
+    humorLevel: 'PLAYFUL',
+    languageMode: 'AUTO',
+  };
+
+  const recentHistory = (params.history || [])
+    .filter((t) => !t.error && t.text.trim().length > 0)
+    .slice(-8)
+    .map((t) => ({
+      role: (t.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
+      parts: [{ text: t.text }],
+    }));
+
+  const contents = [
+    ...recentHistory,
+    {
+      role: 'user' as const,
+      parts: [{ text: `LIVE ERP SNAPSHOT:\n${params.erpContext}\n\nUSER REQUEST:\n${params.prompt}` }],
+    },
+  ];
+
+  const { rawText, modelUsed } = await callWithFallback({
+    apiKey,
+    model: params.model,
+    systemInstruction: buildSystemInstruction(params.agentEnabled, persona),
+    contents,
+    temperature: persona.vibe === 'FUNNY_DOST' && persona.humorLevel === 'PLAYFUL' ? 0.45 : 0.25,
+    maxOutputTokens: 2200,
+  });
+
+  const { cleanText, actions, followUps } = parseAgentPayload(rawText);
+  return {
+    text: cleanText,
+    actions,
+    followUps,
+    modelUsed,
+  };
+}
+
+export async function testGeminiConnection(apiKey: string, model: string): Promise<{ ok: boolean; message: string }> {
+  try {
+    const res = await callGeminiErpAgent({
+      apiKey,
+      model,
+      prompt: 'Reply with exact text: GVPL DOST AI READY',
+      erpContext: 'Connection check',
+      agentEnabled: false,
+      persona: { vibe: 'EXECUTIVE', humorLevel: 'OFF' },
+    });
+    return { ok: true, message: `Connected (${res.modelUsed}): ${res.text.slice(0, 80)}` };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : 'Connection failed.' };
+  }
+}
+
 export async function callGeminiScreenCopilot(params: {
   apiKey: string;
   model: string;
@@ -300,15 +518,20 @@ export async function callGeminiScreenCopilot(params: {
   attachedImage?: AttachedScreenImage | null;
   agentEnabled: boolean;
   languageMode: ScreenCopilotLanguage;
+  persona?: DostPersonaOptions;
 }): Promise<AgentResponse> {
   const apiKey = params.apiKey.trim();
   if (!apiKey) {
     throw new Error('No Gemini API key configured. Add a Personal Key or enable Workspace Shared Key in AI Settings.');
   }
 
-  const primaryModel = params.model || ERP_CONSTANTS.AI_MODELS[0];
-  const fallbackModel = 'gemini-3.5-flash-lite';
-  const systemInstruction = buildScreenCopilotSystemInstruction(params.agentEnabled, params.languageMode);
+  const persona: DostPersonaOptions = params.persona || {
+    vibe: 'FUNNY_DOST',
+    humorLevel: 'PLAYFUL',
+    languageMode: params.languageMode,
+  };
+
+  const systemInstruction = buildScreenCopilotSystemInstruction(params.agentEnabled, params.languageMode, persona);
 
   const recentHistory = (params.history || [])
     .filter((t) => !t.error && t.text.trim().length > 0)
@@ -334,40 +557,55 @@ export async function callGeminiScreenCopilot(params: {
 
   const contents = [...recentHistory, { role: 'user' as const, parts: currentParts }];
 
-  let usedModel = primaryModel;
-  let rawText = '';
-  try {
-    const out = await postGeminiGenerateContent({
-      apiKey,
-      model: primaryModel,
-      systemInstruction,
-      contents,
-    });
-    rawText = out.rawText;
-  } catch (err) {
-    const status = (err as { status?: number })?.status;
-    const isAbort = err instanceof Error && err.name === 'AbortError';
-    const shouldFallback =
-      primaryModel !== fallbackModel &&
-      (isAbort || status === 404 || status === 429 || status === 500 || status === 503 || status === 504);
-    if (!shouldFallback) {
-      throw err instanceof Error ? err : new Error('Gemini screen analysis failed.');
-    }
-    usedModel = fallbackModel;
-    const out = await postGeminiGenerateContent({
-      apiKey,
-      model: fallbackModel,
-      systemInstruction,
-      contents,
-    });
-    rawText = out.rawText;
-  }
+  const { rawText, modelUsed } = await callWithFallback({
+    apiKey,
+    model: params.model,
+    systemInstruction,
+    contents,
+    temperature: persona.vibe === 'FUNNY_DOST' && persona.humorLevel === 'PLAYFUL' ? 0.4 : 0.25,
+    maxOutputTokens: 2400,
+  });
 
-  const { cleanText, actions } = parseAgentActions(rawText);
+  const { cleanText, actions, followUps } = parseAgentPayload(rawText);
   return {
     text: cleanText,
     actions,
-    modelUsed: usedModel,
+    followUps,
+    modelUsed,
   };
 }
 
+export async function translateAiText(params: {
+  apiKey: string;
+  model: string;
+  text: string;
+  target: 'ENGLISH' | 'HINGLISH' | 'HINDI';
+}): Promise<string> {
+  const apiKey = params.apiKey.trim();
+  if (!apiKey) {
+    throw new Error('No Gemini API key configured.');
+  }
+  const targetDesc =
+    params.target === 'ENGLISH'
+      ? 'crisp, professional business English (preserving all tables, numbers, and doc IDs verbatim)'
+      : params.target === 'HINDI'
+        ? 'simple, clear everyday Hindi in Devanagari (preserving technical ERP codes, numbers, and tables verbatim)'
+        : 'friendly, witty Hinglish (Roman script Hindi + English ERP terms, preserving all numbers verbatim)';
+
+  const { rawText } = await callWithFallback({
+    apiKey,
+    model: params.model,
+    systemInstruction:
+      'You are a precise industrial ERP translator for GVPL Nexus ERP. Never use Unicode emojis. Keep all numbers, part codes, and Markdown tables 100% intact.',
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: `Translate/rewrite this into ${targetDesc}:\n\n${params.text}` }],
+      },
+    ],
+    temperature: 0.2,
+    maxOutputTokens: 2048,
+  });
+
+  return rawText.trim();
+}

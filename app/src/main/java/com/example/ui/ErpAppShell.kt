@@ -114,8 +114,9 @@ import com.example.data.ErpDestination
 import com.example.data.ErpRepository
 import com.example.ui.components.AutoFixDiagnosticsDialog
 import com.example.ui.components.BadgeTone
-import com.example.ui.components.GeminiEmblem
+import com.example.ui.components.DostMascotMood
 import com.example.ui.components.GvplCard
+import com.example.ui.components.GvplDostEmblem
 import com.example.ui.components.LinkedRecordsBlockerDialog
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
@@ -129,6 +130,7 @@ import com.example.ui.screens.AuthSignInScreen
 import com.example.ui.screens.ConfigurationScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EngineeringToolsScreen
+import com.example.ui.screens.ExplainSectionDialog
 import com.example.ui.screens.GeminiScreenCopilotSheet
 import com.example.ui.screens.GlobalErpSearchDialog
 import com.example.ui.screens.InAppUpdateModalDialog
@@ -600,6 +602,10 @@ private fun AdaptiveErpShell(
     val lastAutoFixUndo by viewModel.lastAutoFixUndo.collectAsStateWithLifecycle()
     val pendingReturnContext by viewModel.pendingReturnContext.collectAsStateWithLifecycle()
     val pendingDeletes by viewModel.pendingDeletes.collectAsStateWithLifecycle()
+    val showExplainDialog by viewModel.showExplainDialog.collectAsStateWithLifecycle()
+    val showCopilotSheetEvent by viewModel.showCopilotSheetEvent.collectAsStateWithLifecycle()
+    val screenSubSectionHint by viewModel.screenSubSectionHint.collectAsStateWithLifecycle()
+    val copilotGenerating by viewModel.screenCopilotGenerating.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val onlineStaffCount = remember(members) {
@@ -671,6 +677,13 @@ private fun AdaptiveErpShell(
     LaunchedEffect(streamError) {
         if (!streamError.isNullOrBlank()) {
             snackbarHostState.showSnackbar("Sync notice: $streamError")
+        }
+    }
+
+    LaunchedEffect(showCopilotSheetEvent) {
+        if (showCopilotSheetEvent) {
+            showScreenCopilot = true
+            viewModel.consumeShowCopilotSheetEvent()
         }
     }
 
@@ -811,7 +824,20 @@ private fun AdaptiveErpShell(
                                         )
                                     }
 
-                                    // Top-Bar Gemini Screen Analysis & Report Copilot button
+                                    // Samjhao (?) Contextual Section Guide button
+                                    IconButton(
+                                        onClick = { viewModel.openExplainDialog() },
+                                        modifier = Modifier.testTag("topbar_samjhao_explain_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = GvplIcons.HelpBook,
+                                            contentDescription = "Samjhao - Open Section Guide",
+                                            tint = if (showExplainDialog) t.accentPrimary else t.textPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+
+                                    // Top-Bar GVPL Dost Screen Analysis & Report Copilot button
                                     Surface(
                                         onClick = { showScreenCopilot = !showScreenCopilot },
                                         shape = RoundedCornerShape(8.dp),
@@ -819,15 +845,15 @@ private fun AdaptiveErpShell(
                                         border = BorderStroke(1.dp, if (showScreenCopilot) t.accentPrimary else t.border),
                                         modifier = Modifier
                                             .padding(end = 2.dp)
-                                            .size(40.dp)
+                                            .size(48.dp)
                                             .testTag("topbar_gemini_screen_btn")
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
-                                            GeminiEmblem(
-                                                size = 20.dp,
-                                                analyzing = false,
+                                            GvplDostEmblem(
+                                                size = 24.dp,
+                                                mood = if (copilotGenerating) DostMascotMood.THINKING else DostMascotMood.WITTY,
                                                 active = showScreenCopilot,
-                                                description = "Open Gemini Screen Analysis & Report Copilot"
+                                                description = "Open GVPL Dost Screen Copilot"
                                             )
                                         }
                                     }
@@ -1275,6 +1301,7 @@ private fun AdaptiveErpShell(
                         viewModel = viewModel,
                         isPcLayout = true,
                         onOpenAiSettings = { viewModel.navigateTo(ErpDestination.AI_SETTINGS) },
+                        onOpenQrLookup = { showQrLookup = true },
                         onDismiss = { showScreenCopilot = false }
                     )
                 }
@@ -1316,6 +1343,7 @@ private fun AdaptiveErpShell(
                             viewModel = viewModel,
                             isPcLayout = false,
                             onOpenAiSettings = { viewModel.navigateTo(ErpDestination.AI_SETTINGS) },
+                            onOpenQrLookup = { showQrLookup = true },
                             onDismiss = { showScreenCopilot = false }
                         )
                     }
@@ -1351,16 +1379,17 @@ private fun AdaptiveErpShell(
         AiAssistantDialog(
             viewModel = viewModel,
             onOpenSettings = { viewModel.navigateTo(ErpDestination.AI_SETTINGS) },
+            onOpenQrLookup = { showQrLookup = true },
             onDismiss = { showAiAssistant = false }
         )
     }
 
-    if (showScreenCopilot) {
-        GeminiScreenCopilotSheet(
-            viewModel = viewModel,
-            isPcLayout = false,
-            onOpenAiSettings = { viewModel.navigateTo(ErpDestination.AI_SETTINGS) },
-            onDismiss = { showScreenCopilot = false }
+    if (showExplainDialog) {
+        ExplainSectionDialog(
+            activeDestination = activeDestination,
+            subSectionHint = screenSubSectionHint,
+            onAskDostLive = { promptText -> viewModel.askDostOnScreen(promptText) },
+            onDismiss = { viewModel.dismissExplainDialog() }
         )
     }
 

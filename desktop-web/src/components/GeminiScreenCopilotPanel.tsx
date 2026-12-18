@@ -1,33 +1,63 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
+  Command,
   Copy,
   FileSpreadsheet,
+  HelpCircle,
   ImagePlus,
   KeyRound,
+  Languages,
+  Mic,
+  MicOff,
   Printer,
   RefreshCw,
   Send,
+  Share2,
   Sparkles,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { GeminiEmblem } from './GeminiEmblem';
+import { GvplDostEmblem, type DostVisualState } from './GvplDostEmblem';
+import { AiActionPreviewCard } from './AiActionPreviewCard';
+import { AiCommandDrawer } from './AiCommandDrawer';
 import { scanErpHealth } from '../lib/erpDiagnostics';
 import { buildScreenContext } from '../lib/screenContextBuilder';
 import { exportAiReportToCsv, parseReportBlocks, printAiReportPdf } from '../lib/screenReportExport';
 import {
+  AI_POWER_COMMANDS,
+  type AiHumorLevel,
+  type AiPersonaVibe,
+  type AiPowerCommand,
+} from '../data/aiKnowledgeCatalog';
+import type { AiActionContextBridge } from '../lib/aiActionExecutor';
+import {
+  isTtsSupported,
+  isVoiceInputSupported,
+  loadDostPrefs,
+  pushRecentPrompt,
+  saveDostPrefs,
+  speakText,
+  startWebSpeechRecognition,
+  stopSpeaking,
+  toggleFavoriteCommand,
+  type DostUserPrefs,
+} from '../lib/aiVoiceAndPrefs';
+import {
   callGeminiScreenCopilot,
-  type AgentAction,
+  translateAiText,
   type AttachedScreenImage,
   type ScreenCopilotLanguage,
   type ScreenCopilotTurn,
 } from '../lib/geminiAi';
 
 const DEFAULT_AUTO_ANALYZE_PROMPT =
-  'Is screen par jo live data aur active controls dikh rahe hain uska Executive Summary, Key Findings / Data Breakdown table, aur koi missing field, mismatch, alert ya next action item ho toh structured report banao.';
+  'Bhai Dost, is screen par jo live data aur controls dikh rahe hain uska Executive Summary, Key Findings table, aur koi anomaly, missing field ya next best action ho toh funny Hinglish + clear table mein batao.';
 
 function renderFormattedInline(text: string): React.ReactNode {
   const segments = text.split(/(\*\*[^*]+\*\*)/g);
@@ -121,7 +151,6 @@ async function fileToCompressedImage(file: File): Promise<AttachedScreenImage> {
     reader.readAsDataURL(file);
   });
 
-  // Resize large screenshots down cleanly to max 1280px so Gemini API stays fast
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const i = new Image();
@@ -177,7 +206,10 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     productionSubSection,
     setProductionSubSection,
     salesSubSection,
+    setSalesSubSection,
     financialYear,
+    setFinancialYear,
+    setThemeMode,
     companyInfo,
     items,
     parties,
@@ -207,18 +239,51 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     legacyFlags,
     setAutoFixOpen,
     setAgentDraftAction,
+    setExplainGuideOpen,
+    pendingCopilotPrompt,
+    setPendingCopilotPrompt,
+    canWrite,
+    isAdmin,
+    canWriteModule,
+    saveRecord,
+    sendTeamMessage,
+    adjustItemStock,
     notify,
   } = useErp();
 
+  const [prefs, setPrefs] = useState<DostUserPrefs>(() => loadDostPrefs());
   const [languageMode, setLanguageMode] = useState<ScreenCopilotLanguage>('AUTO');
   const [turns, setTurns] = useState<ScreenCopilotTurn[]>([]);
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
+  const [translatingTurnId, setTranslatingTurnId] = useState<string | null>(null);
+  const [commandDrawerOpen, setCommandDrawerOpen] = useState(false);
   const [attachedImage, setAttachedImage] = useState<AttachedScreenImage | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string>('');
+  const [emblemOverride, setEmblemOverride] = useState<DostVisualState | null>(null);
+
+  const stopMicRef = useRef<(() => void) | null>(null);
   const lastAutoAnalyzedKeyRef = useRef<string>('');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const updatePrefs = (patch: Partial<DostUserPrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveDostPrefs(next);
+      return next;
+    });
+  };
+
+  const emblemState: DostVisualState = useMemo(() => {
+    if (listening) return 'LISTENING';
+    if (loading) return 'THINKING';
+    if (emblemOverride) return emblemOverride;
+    if (prefs.vibe === 'FUNNY_DOST' && prefs.humorLevel === 'PLAYFUL') return 'WITTY';
+    return 'IDLE';
+  }, [listening, loading, emblemOverride, prefs.vibe, prefs.humorLevel]);
 
   const diagnostics = useMemo(
     () =>
@@ -248,7 +313,6 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     ]
   );
 
-  // Build snapshot on open and whenever destination / tab / data changes
   const screenSnapshot = useMemo(
     () =>
       buildScreenContext({
@@ -310,61 +374,97 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     ]
   );
 
+  const actionBridge: AiActionContextBridge = useMemo(
+    () => ({
+      financialYear,
+      canWrite,
+      isAdmin,
+      canWriteModule,
+      setDestination,
+      setItemSubSection: setItemSubSection as (s: never) => void,
+      setPurchaseSubSection: setPurchaseSubSection as (s: never) => void,
+      setStoreSubSection: setStoreSubSection as (s: never) => void,
+      setProductionSubSection: setProductionSubSection as (s: never) => void,
+      setSalesSubSection: setSalesSubSection as (s: never) => void,
+      setFinancialYear,
+      setThemeMode,
+      setAutoFixOpen,
+      setAgentDraftAction,
+      onOpenExplainModal: () => setExplainGuideOpen(true),
+      onOpenQrLookup: () => window.dispatchEvent(new CustomEvent('gvpl:open-qr-lookup')),
+      saveRecord,
+      sendTeamMessage,
+      adjustItemStock,
+      items,
+      notify,
+    }),
+    [
+      financialYear,
+      canWrite,
+      isAdmin,
+      canWriteModule,
+      setDestination,
+      setItemSubSection,
+      setPurchaseSubSection,
+      setStoreSubSection,
+      setProductionSubSection,
+      setSalesSubSection,
+      setFinancialYear,
+      setThemeMode,
+      setAutoFixOpen,
+      setAgentDraftAction,
+      setExplainGuideOpen,
+      saveRecord,
+      sendTeamMessage,
+      adjustItemStock,
+      items,
+      notify,
+    ]
+  );
+
+  const slashSuggestions = useMemo(() => {
+    const trimmed = prompt.trimStart();
+    if (!trimmed.startsWith('/')) return [];
+    const q = trimmed.toLowerCase();
+    return AI_POWER_COMMANDS.filter(
+      (c) =>
+        c.slash.toLowerCase().includes(q) ||
+        c.title.toLowerCase().includes(q.slice(1))
+    ).slice(0, 6);
+  }, [prompt]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [turns, loading]);
 
-  const executeAgentAction = (act: AgentAction) => {
-    if (act.type === 'OPEN_AUTOFIX') {
-      setAutoFixOpen(true);
-      return;
-    }
-    if (act.type === 'OPEN_PR') {
-      setAgentDraftAction({ type: 'OPEN_PR', payload: act.payload || {} });
-      setPurchaseSubSection('PURCHASE_INDENT');
-      setDestination('PURCHASE');
-      return;
-    }
-    if (act.type === 'OPEN_PRC') {
-      setAgentDraftAction({ type: 'OPEN_PRC', payload: act.payload || {} });
-      setProductionSubSection('SOP_DESK');
-      setDestination('PRODUCTION');
-      return;
-    }
-    if (act.type === 'OPEN_OUTSOURCE') {
-      setAgentDraftAction({ type: 'OPEN_OUTSOURCE', payload: act.payload || {} });
-      setProductionSubSection('OUTSOURCE');
-      setDestination('PRODUCTION');
-      return;
-    }
-    if (act.type === 'OPEN_QC') {
-      setAgentDraftAction({ type: 'OPEN_QC', payload: act.payload || {} });
-      setDestination('QUALITY_NDT');
-      return;
-    }
-    if (act.type === 'OPEN_MAINTENANCE') {
-      setAgentDraftAction({ type: 'OPEN_MAINTENANCE', payload: act.payload || {} });
-      setDestination('MAINTENANCE');
-      return;
-    }
-    if (act.type === 'OPEN_SALES') {
-      setAgentDraftAction({ type: 'OPEN_SALES', payload: act.payload || {} });
-      setDestination('SALES');
-      return;
-    }
-    if (act.destination) {
-      setDestination(act.destination);
-      if (act.destination === 'ITEM_MASTER' && act.subSection) setItemSubSection(act.subSection as never);
-      if (act.destination === 'PURCHASE' && act.subSection) setPurchaseSubSection(act.subSection as never);
-      if (act.destination === 'STORE' && act.subSection) setStoreSubSection(act.subSection as never);
-      if (act.destination === 'PRODUCTION' && act.subSection) setProductionSubSection(act.subSection as never);
-      if (act.destination === 'OUTSOURCE') setProductionSubSection('OUTSOURCE');
-    }
-  };
+  useEffect(() => {
+    return () => {
+      stopMicRef.current?.();
+      stopSpeaking();
+    };
+  }, []);
 
   const runScreenAnalysis = async (userQuestion: string, isAutoAnalysis = false) => {
     const q = userQuestion.trim();
     if (!q || loading) return;
+
+    // Instant local slash shortcuts that do not require an API call
+    if (q.toLowerCase() === '/explain') {
+      setPrompt('');
+      setExplainGuideOpen(true);
+      return;
+    }
+    if (q.toLowerCase() === '/commands') {
+      setPrompt('');
+      setCommandDrawerOpen(true);
+      return;
+    }
+    if (q.toLowerCase() === '/qr') {
+      setPrompt('');
+      window.dispatchEvent(new CustomEvent('gvpl:open-qr-lookup'));
+      return;
+    }
+
     if (!resolvedAiKey.apiKey) {
       return;
     }
@@ -402,16 +502,26 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     const previewToShow = imagePreviewUrl;
     if (!isAutoAnalysis) {
       setPrompt('');
+      setPrefs((prev) => pushRecentPrompt(prev, q));
     }
     setAttachedImage(null);
     setImagePreviewUrl('');
+
+    const expandedCommand = q.startsWith('/')
+      ? AI_POWER_COMMANDS.find((c) => c.slash.toLowerCase() === q.toLowerCase())
+      : undefined;
+    const promptForModel = expandedCommand ? expandedCommand.prompt : q;
 
     setTurns((prev) => [
       ...prev,
       {
         id: `u_${Date.now()}`,
         role: 'user',
-        text: isAutoAnalysis ? `Auto-Analyze Screen: ${activeSnapshot.screenTitle}` : q,
+        text: isAutoAnalysis
+          ? `Analyze Screen: ${activeSnapshot.screenTitle}`
+          : expandedCommand
+            ? `${expandedCommand.slash} — ${expandedCommand.title}`
+            : q,
         screenTitle: activeSnapshot.screenTitle,
         imagePreviewUrl: previewToShow || undefined,
       },
@@ -423,27 +533,42 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
       const reply = await callGeminiScreenCopilot({
         apiKey: resolvedAiKey.apiKey,
         model: resolvedAiKey.model,
-        prompt: q,
+        prompt: promptForModel,
         screenContext: activeSnapshot.contextText,
         history: turns,
         attachedImage: imgToSend,
         agentEnabled,
         languageMode,
+        persona: {
+          vibe: prefs.vibe,
+          humorLevel: prefs.humorLevel,
+          languageMode,
+        },
       });
 
       lastAutoAnalyzedKeyRef.current = activeSnapshot.screenKey;
+      const newTurnId = `a_${Date.now()}`;
       setTurns((prev) => [
         ...prev,
         {
-          id: `a_${Date.now()}`,
+          id: newTurnId,
           role: 'assistant',
           text: reply.text,
           screenTitle: activeSnapshot.screenTitle,
-          questionAsked: isAutoAnalysis ? 'Auto Screen Analysis' : q,
+          questionAsked: isAutoAnalysis ? 'Screen Analysis' : q,
           actions: reply.actions,
+          followUps: reply.followUps,
           modelUsed: reply.modelUsed,
         },
       ]);
+
+      setEmblemOverride(reply.actions.length > 0 ? 'SUCCESS' : 'EXPLAINING');
+      window.setTimeout(() => setEmblemOverride(null), 2600);
+
+      if (prefs.autoSpeak && isTtsSupported()) {
+        setSpeakingTurnId(newTurnId);
+        speakText(reply.text, { onEnd: () => setSpeakingTurnId(null) });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Screen analysis failed.';
       setTurns((prev) => [
@@ -461,11 +586,25 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     }
   };
 
-  // Auto-analyze current screen when panel opens for the first time on a screenKey
+  // Pick up external Ask Dost Live triggers (e.g. from ExplainSectionModal)
+  useEffect(() => {
+    if (!screenCopilotOpen || !pendingCopilotPrompt) return;
+    if (!resolvedAiKey.apiKey) {
+      notify('Configure a Gemini API key in AI Settings first so GVPL Dost can reply live.', 'error');
+      setPendingCopilotPrompt(null);
+      return;
+    }
+    const q = pendingCopilotPrompt;
+    setPendingCopilotPrompt(null);
+    void runScreenAnalysis(q, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screenCopilotOpen, pendingCopilotPrompt, resolvedAiKey.apiKey]);
+
+  // Auto-analyze current screen when panel opens cleanly
   useEffect(() => {
     if (!screenCopilotOpen) return;
     if (!resolvedAiKey.apiKey) return;
-    if (loading) return;
+    if (loading || pendingCopilotPrompt) return;
     if (turns.length === 0 && lastAutoAnalyzedKeyRef.current !== screenSnapshot.screenKey) {
       lastAutoAnalyzedKeyRef.current = screenSnapshot.screenKey;
       void runScreenAnalysis(DEFAULT_AUTO_ANALYZE_PROMPT, true);
@@ -509,26 +648,91 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     }
   };
 
+  const handleToggleMic = () => {
+    if (listening) {
+      stopMicRef.current?.();
+      stopMicRef.current = null;
+      setListening(false);
+      return;
+    }
+    if (!isVoiceInputSupported()) {
+      notify('Voice Mic works in Chrome or Edge desktop browsers.', 'error');
+      return;
+    }
+    setListening(true);
+    stopMicRef.current = startWebSpeechRecognition({
+      lang: languageMode === 'HINGLISH' ? 'hi-IN' : 'en-IN',
+      onTranscript: (spoken) => {
+        setPrompt((prev) => (prev ? `${prev} ${spoken}` : spoken));
+      },
+      onError: (msg) => {
+        notify(msg, 'error');
+        setListening(false);
+      },
+      onEnd: () => {
+        setListening(false);
+        stopMicRef.current = null;
+      },
+    });
+  };
+
+  const handleTranslateTurn = async (turn: ScreenCopilotTurn, target: 'ENGLISH' | 'HINGLISH' | 'HINDI') => {
+    if (!resolvedAiKey.apiKey || translatingTurnId) return;
+    setTranslatingTurnId(turn.id);
+    try {
+      const translated = await translateAiText({
+        apiKey: resolvedAiKey.apiKey,
+        model: resolvedAiKey.model,
+        text: turn.text,
+        target,
+      });
+      setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, text: translated } : t)));
+      notify(`Translated reply to ${target}.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Translation failed.', 'error');
+    } finally {
+      setTranslatingTurnId(null);
+    }
+  };
+
+  const handleShareTurnToTeamChat = async (turn: ScreenCopilotTurn) => {
+    const summary = `[GVPL Dost • ${turn.screenTitle || screenSnapshot.screenTitle}]\n${turn.text.slice(0, 700)}`;
+    const res = await sendTeamMessage('GENERAL', summary, '', '', 'NORMAL');
+    if (res.ok) {
+      notify('Posted GVPL Dost insight to #GENERAL Team Chat.', 'success');
+    } else {
+      notify(res.error || 'Could not share to Team Chat.', 'error');
+    }
+  };
+
+  const handleRunPowerCommand = (cmd: AiPowerCommand) => {
+    if (cmd.id === 'cmd_explain_screen' && !resolvedAiKey.apiKey) {
+      setExplainGuideOpen(true);
+      return;
+    }
+    void runScreenAnalysis(cmd.prompt, false);
+  };
+
   if (!screenCopilotOpen) return null;
 
   return (
     <aside
-      aria-label="Gemini Screen Analysis Copilot"
-      className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[440px] flex-col border-l border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl lg:static lg:z-auto lg:w-[430px] xl:w-[465px] lg:shrink-0 lg:shadow-none"
+      aria-label="GVPL Dost AI Copilot"
+      className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[460px] flex-col border-l border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl lg:static lg:z-auto lg:w-[445px] xl:w-[480px] lg:shrink-0 lg:shadow-none"
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] px-3.5 py-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
-            <GeminiEmblem size={22} analyzing={loading} active />
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
+            <GvplDostEmblem size={30} state={emblemState} />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <h2 className="text-xs font-extrabold tracking-tight text-[var(--gvpl-text)] truncate">
-                Gemini Screen Copilot
+                GVPL Dost AI
               </h2>
               <span className="rounded bg-[var(--gvpl-accent-soft)] px-1.5 py-0.5 text-[9px] font-bold uppercase text-[var(--gvpl-accent)]">
-                LIVE
+                DOST 2.0
               </span>
             </div>
             <p className="text-[10px] font-medium text-[var(--gvpl-text-meta)] truncate">
@@ -540,27 +744,49 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
+            onClick={() => setExplainGuideOpen(true)}
+            title="Samjhao (?) — Offline + Live Section & Field Guide"
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--gvpl-accent)]/40 bg-[var(--gvpl-accent-soft)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition-colors"
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+            <span>Samjhao</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCommandDrawerOpen(true)}
+            title="Open 108 AI Power Commands (/)"
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+          >
+            <Command className="h-3.5 w-3.5 text-[var(--gvpl-accent)]" />
+            <span>108</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               lastAutoAnalyzedKeyRef.current = screenSnapshot.screenKey;
               void runScreenAnalysis(DEFAULT_AUTO_ANALYZE_PROMPT, true);
             }}
             disabled={loading || !resolvedAiKey.apiKey}
-            title="Re-Analyze Current Screen"
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-2 py-1 text-[11px] font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] disabled:opacity-45"
+            title="Analyze Current Screen"
+            aria-label="Analyze Current Screen"
+            className="rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-1.5 text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] disabled:opacity-45"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-[var(--gvpl-accent)]' : ''}`} />
-            <span className="hidden sm:inline">Analyze</span>
           </button>
 
           {turns.length > 0 && (
             <button
               type="button"
               onClick={() => {
+                stopSpeaking();
+                setSpeakingTurnId(null);
                 setTurns([]);
                 lastAutoAnalyzedKeyRef.current = '';
               }}
               title="Clear Chat"
-              aria-label="Clear Screen Copilot Chat"
+              aria-label="Clear GVPL Dost Chat"
               className="rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-1.5 text-[var(--gvpl-text-sec)] hover:border-rose-400 hover:text-rose-500"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -570,8 +796,8 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => setScreenCopilotOpen(false)}
-            title="Close Screen Copilot"
-            aria-label="Close Screen Copilot"
+            title="Close GVPL Dost"
+            aria-label="Close GVPL Dost"
             className="rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-1.5 text-[var(--gvpl-text-sec)] hover:border-[var(--gvpl-accent)]"
           >
             <X className="h-3.5 w-3.5" />
@@ -579,28 +805,73 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Language Switcher + Model Badge */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3.5 py-2">
+      {/* Vibe, Humor & Language Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-1.5">
         <div className="inline-flex rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-0.5 text-[10px] font-bold">
-          {(['AUTO', 'HINGLISH', 'ENGLISH'] as ScreenCopilotLanguage[]).map((mode) => (
+          {(
+            [
+              { id: 'FUNNY_DOST', label: 'Dost Hinglish' },
+              { id: 'SIMPLE_HINDI', label: 'Hindi' },
+              { id: 'EXECUTIVE', label: 'Boss Brief' },
+            ] as Array<{ id: AiPersonaVibe; label: string }>
+          ).map((v) => (
             <button
-              key={mode}
+              key={v.id}
               type="button"
-              onClick={() => setLanguageMode(mode)}
+              onClick={() => updatePrefs({ vibe: v.id })}
               className={`rounded px-2 py-0.5 transition-colors ${
-                languageMode === mode
+                prefs.vibe === v.id
                   ? 'bg-[var(--gvpl-accent)] text-white'
                   : 'text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]'
               }`}
             >
-              {mode === 'AUTO' ? 'Auto' : mode === 'HINGLISH' ? 'Hinglish' : 'English'}
+              {v.label}
             </button>
           ))}
         </div>
 
-        <span className="text-[10px] font-mono text-[var(--gvpl-text-meta)] truncate">
-          {resolvedAiKey.source === 'NONE' ? 'Key Needed' : resolvedAiKey.model}
-        </span>
+        <div className="flex items-center gap-1.5">
+          <select
+            aria-label="Humor Level"
+            value={prefs.humorLevel}
+            onChange={(e) => updatePrefs({ humorLevel: e.target.value as AiHumorLevel })}
+            className="rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--gvpl-text)]"
+          >
+            <option value="PLAYFUL">Humor: Playful</option>
+            <option value="SUBTLE">Humor: Light</option>
+            <option value="OFF">Humor: Strict</option>
+          </select>
+
+          <select
+            aria-label="Language Mode"
+            value={languageMode}
+            onChange={(e) => setLanguageMode(e.target.value as ScreenCopilotLanguage)}
+            className="rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--gvpl-text)]"
+          >
+            <option value="AUTO">Lang: Auto</option>
+            <option value="HINGLISH">Lang: Hinglish</option>
+            <option value="ENGLISH">Lang: English</option>
+          </select>
+
+          {isTtsSupported() && (
+            <button
+              type="button"
+              onClick={() => {
+                if (prefs.autoSpeak) stopSpeaking();
+                updatePrefs({ autoSpeak: !prefs.autoSpeak });
+              }}
+              title={prefs.autoSpeak ? 'Auto-Speak ON (Click to mute)' : 'Auto-Speak OFF'}
+              aria-label="Toggle Auto Speak"
+              className={`rounded border p-1 ${
+                prefs.autoSpeak
+                  ? 'border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]'
+                  : 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text-meta)]'
+              }`}
+            >
+              {prefs.autoSpeak ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Screen Changed Notification Banner */}
@@ -623,29 +894,63 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
         </div>
       )}
 
+      {/* Proactive Screen Anomaly Coach Banner */}
+      {screenSnapshot.anomalyTips.length > 0 && (
+        <div className="flex items-center justify-between gap-2 border-b border-amber-300/70 bg-amber-50/80 px-3 py-1.5 text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span className="truncate font-semibold">{screenSnapshot.anomalyTips[0].title}</span>
+          </div>
+          <button
+            type="button"
+            disabled={loading || resolvedAiKey.source === 'NONE'}
+            onClick={() => void runScreenAnalysis(screenSnapshot.anomalyTips[0].fixPrompt, false)}
+            className="shrink-0 rounded bg-amber-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-amber-500 disabled:opacity-45"
+          >
+            Fix with Dost
+          </button>
+        </div>
+      )}
+
       {/* Missing API Key Banner */}
       {resolvedAiKey.source === 'NONE' && (
         <div className="m-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 space-y-2">
           <div className="flex items-center gap-2 font-bold">
             <KeyRound className="h-4 w-4 text-amber-600 shrink-0" />
-            <span>Gemini API Key Required</span>
+            <span>Gemini API Key Required for Live AI</span>
           </div>
           <p className="text-[11px] leading-relaxed">
-            Screen analysis and report generation use your Personal Device Key or Shared Workspace Key from AI Settings.
+            Offline &ldquo;Samjhao (?)&rdquo; guides &amp; Valve Glossary work right now. Add your Personal or Workspace Gemini Key in AI Settings for live Dost chat &amp; 1-click ERP Action Cards.
           </p>
-          <button
-            type="button"
-            onClick={() => setDestination('AI_SETTINGS')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-3 py-1.5 text-[11px] font-bold text-white"
-          >
-            Open AI Settings <ArrowRight className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setDestination('AI_SETTINGS')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-3 py-1.5 text-[11px] font-bold text-white"
+            >
+              Open AI Settings <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setExplainGuideOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-white/80 px-3 py-1.5 text-[11px] font-bold text-amber-900 dark:bg-slate-900 dark:text-amber-200"
+            >
+              <HelpCircle className="h-3.5 w-3.5" /> Open Offline Guide
+            </button>
+          </div>
         </div>
       )}
 
       {/* Quick Prompts */}
       <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-3 py-2">
         <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--gvpl-accent)]" />
+        <button
+          type="button"
+          onClick={() => setExplainGuideOpen(true)}
+          className="shrink-0 rounded-full border border-[var(--gvpl-accent)]/40 bg-[var(--gvpl-accent-soft)] px-2.5 py-1 text-[10px] font-bold text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition-colors"
+        >
+          Is Screen Ko Samjhao
+        </button>
         {screenSnapshot.quickPrompts.map((qp, idx) => (
           <button
             key={idx}
@@ -662,23 +967,33 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
       {/* Chat & Reports Body */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
         {turns.length === 0 && !loading && resolvedAiKey.source !== 'NONE' && (
-          <div className="rounded-xl border border-dashed border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-5 text-center space-y-2">
-            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
-              <GeminiEmblem size={24} analyzing={false} active />
+          <div className="rounded-xl border border-dashed border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-5 text-center space-y-2.5">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
+              <GvplDostEmblem size={34} state={emblemState} />
             </div>
-            <div className="text-xs font-bold text-[var(--gvpl-text)]">
-              Ready to Analyze {screenSnapshot.screenTitle}
+            <div className="text-xs font-extrabold text-[var(--gvpl-text)]">
+              Namaste! Main GVPL Dost hoon — {screenSnapshot.screenTitle} Ready Hai
             </div>
-            <p className="text-[11px] text-[var(--gvpl-text-sec)]">
-              Ask any question in Hinglish or English, paste/attach a screenshot, or click Analyze to build an audit report with PDF &amp; CSV export.
+            <p className="text-[11px] text-[var(--gvpl-text-sec)] leading-relaxed">
+              Hinglish mein kuch bhi poochho, bill/MTC/slip ki photo attach karo, <span className="font-mono font-bold">/commands</span> se 108 AI powers dekho, ya 1-click Action Card se ERP entries save karo.
             </p>
-            <button
-              type="button"
-              onClick={() => void runScreenAnalysis(DEFAULT_AUTO_ANALYZE_PROMPT, true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-3.5 py-1.5 text-xs font-bold text-white"
-            >
-              Analyze Active Screen
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void runScreenAnalysis(DEFAULT_AUTO_ANALYZE_PROMPT, true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-3.5 py-1.5 text-xs font-bold text-white"
+              >
+                Analyze Screen
+              </button>
+              <button
+                type="button"
+                onClick={() => setExplainGuideOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-3.5 py-1.5 text-xs font-bold text-[var(--gvpl-text)]"
+              >
+                <HelpCircle className="h-3.5 w-3.5 text-[var(--gvpl-accent)]" />
+                Samjhao (?)
+              </button>
+            </div>
           </div>
         )}
 
@@ -689,7 +1004,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
                 {turn.imagePreviewUrl && (
                   <img
                     src={turn.imagePreviewUrl}
-                    alt="Attached screen capture"
+                    alt="Attached screen or slip capture"
                     className="max-h-36 w-auto rounded-lg border border-white/25 object-contain"
                   />
                 )}
@@ -714,25 +1029,97 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
 
                 <FormattedReportBody text={turn.text} />
 
-                {/* Executable ERP Actions */}
+                {/* 1-Click Editable ERP Action Preview Cards */}
                 {turn.actions && turn.actions.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[var(--gvpl-border)]">
-                    {turn.actions.map((act, aIdx) => (
+                  <div className="space-y-2 pt-2 border-t border-[var(--gvpl-border)]">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wide text-[var(--gvpl-accent)]">
+                      1-Click ERP Actions
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {turn.actions.map((act, aIdx) => (
+                        <AiActionPreviewCard
+                          key={act.id || `${turn.id}_act_${aIdx}`}
+                          action={act}
+                          bridge={actionBridge}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Dynamic Follow-up Chips */}
+                {turn.followUps && turn.followUps.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[var(--gvpl-border)]">
+                    <span className="text-[10px] font-bold text-[var(--gvpl-text-meta)]">Next:</span>
+                    {turn.followUps.map((f, fIdx) => (
                       <button
-                        key={aIdx}
+                        key={fIdx}
                         type="button"
-                        onClick={() => executeAgentAction(act)}
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] px-2.5 py-1 text-[10px] font-bold text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition-colors"
+                        disabled={loading}
+                        onClick={() => void runScreenAnalysis(f, false)}
+                        className="rounded-full border border-[var(--gvpl-accent)]/35 bg-[var(--gvpl-card)] px-2.5 py-1 text-[10px] font-semibold text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition-colors"
                       >
-                        {act.label}
-                        <ArrowRight className="h-3 w-3" />
+                        {f}
                       </button>
                     ))}
                   </div>
                 )}
 
-                {/* Report Export Toolbar */}
+                {/* Report Export, Voice & Translate Toolbar */}
                 <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--gvpl-border)]">
+                  {isTtsSupported() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (speakingTurnId === turn.id) {
+                          stopSpeaking();
+                          setSpeakingTurnId(null);
+                        } else {
+                          setSpeakingTurnId(turn.id);
+                          speakText(turn.text, { onEnd: () => setSpeakingTurnId(null) });
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-bold ${
+                        speakingTurnId === turn.id
+                          ? 'border-[var(--gvpl-accent)] bg-[var(--gvpl-accent)] text-white'
+                          : 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]'
+                      }`}
+                    >
+                      {speakingTurnId === turn.id ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                      {speakingTurnId === turn.id ? 'Stop' : 'Sunao'}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={translatingTurnId === turn.id}
+                    onClick={() => void handleTranslateTurn(turn, 'HINDI')}
+                    title="Translate reply to Simple Hindi"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] disabled:opacity-45"
+                  >
+                    <Languages className="h-3 w-3" />
+                    {translatingTurnId === turn.id ? '...' : 'Hindi'}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={translatingTurnId === turn.id}
+                    onClick={() => void handleTranslateTurn(turn, 'ENGLISH')}
+                    title="Translate reply to English"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] disabled:opacity-45"
+                  >
+                    EN
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleShareTurnToTeamChat(turn)}
+                    title="Post insight to #GENERAL Team Chat"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+                  >
+                    <Share2 className="h-3 w-3" /> Team Chat
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -748,9 +1135,9 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
                         notify('Allow popups for GVPL Nexus ERP to open print/PDF preview.', 'error');
                       }
                     }}
-                    className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
                   >
-                    <Printer className="h-3 w-3" /> Print / Save PDF
+                    <Printer className="h-3 w-3" /> PDF
                   </button>
 
                   <button
@@ -762,20 +1149,20 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
                       );
                       notify(`Exported ${count} report row(s) to CSV.`, 'success');
                     }}
-                    className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
                   >
-                    <FileSpreadsheet className="h-3 w-3" /> Export CSV
+                    <FileSpreadsheet className="h-3 w-3" /> CSV
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
                       void navigator.clipboard?.writeText(turn.text);
-                      notify('Report copied to clipboard.', 'success');
+                      notify('Copied to clipboard.', 'success');
                     }}
-                    className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
                   >
-                    <Copy className="h-3 w-3" /> Copy
+                    <Copy className="h-3 w-3" />
                   </button>
                 </div>
               </div>
@@ -785,8 +1172,8 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
 
         {loading && (
           <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3.5 flex items-center gap-3 text-xs text-[var(--gvpl-text-sec)]">
-            <GeminiEmblem size={20} analyzing active />
-            <span>Reading {screenSnapshot.screenTitle} and preparing grounded report...</span>
+            <GvplDostEmblem size={28} state="THINKING" />
+            <span>GVPL Dost {screenSnapshot.screenTitle} padh raha hai...</span>
           </div>
         )}
         <div ref={messagesEndRef} />
@@ -798,15 +1185,54 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
           e.preventDefault();
           void runScreenAnalysis(prompt, false);
         }}
-        className="border-t border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-3 space-y-2"
+        className="relative border-t border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-3 space-y-2"
       >
+        {/* Slash Autocomplete Menu */}
+        {slashSuggestions.length > 0 && (
+          <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-1.5 shadow-xl space-y-1 max-h-48 overflow-y-auto">
+            {slashSuggestions.map((cmd) => (
+              <button
+                key={cmd.id}
+                type="button"
+                onClick={() => {
+                  setPrompt('');
+                  handleRunPowerCommand(cmd);
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--gvpl-accent-soft)]"
+              >
+                <div className="min-w-0">
+                  <span className="font-mono text-[11px] font-bold text-[var(--gvpl-accent)] mr-2">
+                    {cmd.slash}
+                  </span>
+                  <span className="font-semibold text-[var(--gvpl-text)]">{cmd.title}</span>
+                </div>
+                <span className="text-[10px] text-[var(--gvpl-text-meta)] shrink-0">{cmd.category}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         {imagePreviewUrl && (
           <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-2">
             <div className="flex items-center gap-2 min-w-0">
-              <img src={imagePreviewUrl} alt="Screenshot preview" className="h-10 w-10 rounded object-cover border border-[var(--gvpl-border)]" />
-              <span className="truncate text-[11px] font-medium text-[var(--gvpl-text-sec)]">
-                {attachedImage?.name || 'Attached Screenshot'}
-              </span>
+              <img src={imagePreviewUrl} alt="Slip or screen preview" className="h-10 w-10 rounded object-cover border border-[var(--gvpl-border)]" />
+              <div className="min-w-0">
+                <div className="truncate text-[11px] font-bold text-[var(--gvpl-text)]">
+                  {attachedImage?.name || 'Attached Image'}
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runScreenAnalysis(
+                      'Is photo/slip/MTC/challan ko read karke sari details extract karo aur sahi GVPL ERP Action Preview Card banao.',
+                      false
+                    )
+                  }
+                  className="text-[10px] font-bold text-[var(--gvpl-accent)] hover:underline"
+                >
+                  Extract Slip into Action Card
+                </button>
+              </div>
             </div>
             <button
               type="button"
@@ -814,7 +1240,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
                 setAttachedImage(null);
                 setImagePreviewUrl('');
               }}
-              aria-label="Remove attached screenshot"
+              aria-label="Remove attached image"
               className="rounded p-1 text-[var(--gvpl-text-sec)] hover:text-rose-500"
             >
               <X className="h-3.5 w-3.5" />
@@ -834,11 +1260,26 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={loading || resolvedAiKey.source === 'NONE'}
-            title="Attach Screenshot or Photo"
+            title="Attach Screenshot, Handwritten Slip, MTC or Defect Photo"
             aria-label="Attach Screenshot or Photo"
             className="shrink-0 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-2 text-[var(--gvpl-text-sec)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)] disabled:opacity-45"
           >
             <ImagePlus className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleMic}
+            disabled={loading || resolvedAiKey.source === 'NONE'}
+            title={listening ? 'Stop Voice Mic' : 'Speak in Hinglish / English'}
+            aria-label={listening ? 'Stop Voice Mic' : 'Voice Input Mic'}
+            className={`shrink-0 rounded-lg border p-2 transition-colors disabled:opacity-45 ${
+              listening
+                ? 'border-rose-500 bg-rose-500 text-white animate-pulse'
+                : 'border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text-sec)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]'
+            }`}
+          >
+            {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
           </button>
 
           <input
@@ -847,20 +1288,28 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
             onChange={(e) => setPrompt(e.target.value)}
             onPaste={(e) => void handlePasteImage(e)}
             disabled={loading || resolvedAiKey.source === 'NONE'}
-            placeholder="Ask about this screen or request a report..."
+            placeholder="Hinglish mein poochho ya /commands type karo..."
             className="flex-1 min-w-0 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs text-[var(--gvpl-text)] placeholder:text-[var(--gvpl-text-meta)] focus:border-[var(--gvpl-accent)] focus:outline-none disabled:opacity-45"
           />
 
           <button
             type="submit"
             disabled={loading || !prompt.trim() || resolvedAiKey.source === 'NONE'}
-            aria-label="Send Screen Question"
+            aria-label="Send to GVPL Dost"
             className="shrink-0 rounded-lg bg-[var(--gvpl-accent)] p-2 text-white hover:opacity-95 disabled:opacity-45"
           >
             <Send className="h-4 w-4" />
           </button>
         </div>
       </form>
+
+      <AiCommandDrawer
+        open={commandDrawerOpen}
+        onClose={() => setCommandDrawerOpen(false)}
+        favoriteIds={prefs.favoriteCommandIds}
+        onToggleFavorite={(id) => setPrefs((prev) => toggleFavoriteCommand(prev, id))}
+        onRunCommand={handleRunPowerCommand}
+      />
     </aside>
   );
 };

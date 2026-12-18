@@ -72,11 +72,17 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AiHumorLevel
+import com.example.data.AiPersonaVibe
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
 import com.example.services.PrintAndExportService
+import com.example.ui.components.AiActionPreviewCard
+import com.example.ui.components.AiCommandPickerSheet
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.DostMascotMood
 import com.example.ui.components.GvplCard
+import com.example.ui.components.GvplDostEmblem
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.CrispCardSurface
@@ -716,6 +722,99 @@ fun AiSettingsScreen(
         }
 
         GvplCard(contentPadding = PaddingValues(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                GvplDostEmblem(size = 34.dp, mood = DostMascotMood.WITTY)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("GVPL Dost Personality & Voice", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
+                    Text(
+                        "Customize how your AI friend speaks across Android and Copilot screens.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedSlateInk
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("Conversation Style", style = MaterialTheme.typography.labelMedium, color = DeepCharcoalInk)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AiPersonaVibe.entries.forEach { vibe ->
+                    val selected = settings.personaVibe == vibe
+                    Surface(
+                        onClick = { viewModel.saveDostPreferences(personaVibe = vibe) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (selected) GvplBlueContainer else CrispCardSurface,
+                        border = BorderStroke(1.dp, if (selected) GvplRoyalBlue else StructuralBorder),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                            Text(
+                                text = vibe.label,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (selected) GvplRoyalBlue else DeepCharcoalInk
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text("Humor & Friendliness Level", style = MaterialTheme.typography.labelMedium, color = DeepCharcoalInk)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AiHumorLevel.entries.forEach { level ->
+                    val selected = settings.humorLevel == level
+                    Surface(
+                        onClick = { viewModel.saveDostPreferences(humorLevel = level) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (selected) GvplBlueContainer else CrispCardSurface,
+                        border = BorderStroke(1.dp, if (selected) GvplRoyalBlue else StructuralBorder),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                            Text(
+                                text = level.label,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (selected) GvplRoyalBlue else DeepCharcoalInk
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { viewModel.saveDostPreferences(autoSpeak = !settings.autoSpeak) }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Auto-Speak GVPL Dost Replies (Voice TTS)", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = DeepCharcoalInk)
+                    Text("Automatically read new AI insights aloud in Screen Copilot", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
+                }
+                androidx.compose.material3.Switch(
+                    checked = settings.autoSpeak,
+                    onCheckedChange = { viewModel.saveDostPreferences(autoSpeak = it) }
+                )
+            }
+        }
+
+        GvplCard(contentPadding = PaddingValues(16.dp)) {
             Text("GVPL Operational Assistant", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
             Spacer(Modifier.height(4.dp))
             Text(
@@ -763,6 +862,7 @@ fun AiSettingsScreen(
 fun AiAssistantDialog(
     viewModel: ErpViewModel,
     onOpenSettings: () -> Unit,
+    onOpenQrLookup: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -772,8 +872,12 @@ fun AiAssistantDialog(
     val isGenerating by viewModel.aiGenerating.collectAsStateWithLifecycle()
     val streamingText by viewModel.aiStreamingText.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
+    val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val canWrite = com.example.data.AiActionExecutor.canUserWrite(session)
 
     var promptInput by remember { mutableStateOf("") }
+    var showCommandPicker by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -783,9 +887,9 @@ fun AiAssistantDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp)
-                .widthIn(max = 660.dp)
-                .heightIn(min = 420.dp, max = 720.dp),
-            shape = RoundedCornerShape(10.dp),
+                .widthIn(max = 680.dp)
+                .heightIn(min = 440.dp, max = 740.dp),
+            shape = RoundedCornerShape(12.dp),
             color = CrispCardSurface,
             border = BorderStroke(1.dp, StructuralBorder)
         ) {
@@ -794,25 +898,54 @@ fun AiAssistantDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(TableHeaderSurface)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("GVPL Operational Assistant", style = MaterialTheme.typography.titleLarge, color = DeepCharcoalInk)
-                        Text(
-                            "${resolvedCreds.model} | ${resolvedCreds.sourceLabel}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MutedSlateInk
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        GvplDostEmblem(
+                            size = 32.dp,
+                            mood = if (isGenerating) DostMascotMood.THINKING else DostMascotMood.WITTY
                         )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("GVPL Dost Command Center", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
+                            Text(
+                                "${resolvedCreds.model} | ${aiSettings.personaVibe.shortLabel}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MutedSlateInk
+                            )
+                        }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(
+                            onClick = { showCommandPicker = true },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("108", style = MaterialTheme.typography.labelSmall, color = GvplRoyalBlue)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                viewModel.openExplainDialog()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("Samjhao", style = MaterialTheme.typography.labelSmall, color = GvplRoyalBlue)
+                        }
                         OutlinedButton(
                             onClick = {
                                 onDismiss()
                                 onOpenSettings()
                             },
-                            modifier = Modifier.heightIn(min = 40.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                             shape = RoundedCornerShape(6.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
@@ -864,10 +997,10 @@ fun AiAssistantDialog(
                     }
 
                     listOf(
-                        "Summarize Active PRCs & Shop-Floor Bottlenecks",
-                        "MRP Shortage & Procurement Action Plan",
+                        "Aaj subah factory mein sabse zaroori 3 kaam kaunse hain?",
+                        "MRP Shortages aur Purchase Plan action card banao",
                         "QC / NDT Rejection & Hydrostatic Test Summary",
-                        "Draft Shift Handover & Dispatch Readiness Note"
+                        "Pending Outsource Jobwork Challans check karo"
                     ).forEach { quickPrompt ->
                         Surface(
                             modifier = Modifier.clickable(enabled = !isGenerating) {
@@ -901,11 +1034,11 @@ fun AiAssistantDialog(
                         val aiReady = resolvedCreds.useFirebaseAi || resolvedCreds.apiKey.isNotBlank()
                         item {
                             GvplCard(contentPadding = PaddingValues(14.dp)) {
-                                Text("Ready for Industrial Operations & Agent Actions", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
+                                Text("Namaste! GVPL Dost Ready Hai", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     if (!aiReady) "Enter a Personal Gemini Key or switch to Firebase AI Logic in AI Settings first, then select a quick brief or ask a question about PRCs, shortages, challans, or QC."
-                                    else "Ask any operational question or tap a quick brief above. Copilot analyzes live KPIs, PRCs, MRP shortages, and proposes 1-tap actions.",
+                                    else "Hinglish, Hindi ya English mein kuch bhi poochho! GVPL Dost live Firestore KPIs analyze karega aur editable 1-click ERP Action Preview Cards dega.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedSlateInk
                                 )
@@ -930,7 +1063,7 @@ fun AiAssistantDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = if (msg.isUser) "Supervisor Query" else "GVPL AI Brief (${msg.modelUsed.ifBlank { resolvedCreds.model }})",
+                                            text = if (msg.isUser) "You" else "GVPL Dost (${msg.modelUsed.ifBlank { resolvedCreds.model }})",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = if (msg.isUser) GvplRoyalBlue else ForestGreen
                                         )
@@ -939,10 +1072,9 @@ fun AiAssistantDialog(
                                             if (!msg.isUser) {
                                                 IconButton(
                                                     onClick = {
-                                                        val html = "<html><body style='font-family:sans-serif;padding:18px;'><h2>${company.companyName} — Operational AI Brief</h2><pre style='white-space:pre-wrap;font-family:sans-serif;'>${msg.content}</pre></body></html>"
+                                                        val html = "<html><body style='font-family:sans-serif;padding:18px;'><h2>${company.companyName} - Operational AI Brief</h2><pre style='white-space:pre-wrap;font-family:sans-serif;'>${msg.content}</pre></body></html>"
                                                         PrintAndExportService.printHtmlDocument(context, "GVPL_Operational_Brief", html)
-                                                    },
-                                                    modifier = Modifier.size(28.dp)
+                                                    }
                                                 ) {
                                                     Icon(GvplIcons.PrintDoc, contentDescription = "Print AI brief", tint = DeepCharcoalInk, modifier = Modifier.size(16.dp))
                                                 }
@@ -957,30 +1089,48 @@ fun AiAssistantDialog(
                                         HorizontalDivider(color = StructuralBorder)
                                         Spacer(Modifier.height(8.dp))
                                         Text(
-                                            text = "Proposed Workspace Actions",
+                                            text = "Proposed Action Preview Cards",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = GvplRoyalBlue
                                         )
                                         Spacer(Modifier.height(6.dp))
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             msg.actions.forEach { action ->
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        viewModel.executeAgentAction(action, onDismissAssistant = onDismiss)
+                                                AiActionPreviewCard(
+                                                    action = action,
+                                                    canWrite = canWrite,
+                                                    onExecute = { edited ->
+                                                        viewModel.executeConfirmedAiAction(
+                                                            action = action,
+                                                            editedPayload = edited,
+                                                            onOpenQrLookup = onOpenQrLookup,
+                                                            onDismissAssistant = onDismiss
+                                                        )
                                                     },
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(min = 44.dp),
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    border = BorderStroke(1.dp, GvplRoyalBlue)
+                                                    onJumpToRecord = { dest, sub ->
+                                                        viewModel.navigateTo(dest, sub)
+                                                        onDismiss()
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (!msg.isUser && msg.followUps.isNotEmpty()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            msg.followUps.forEach { q ->
+                                                OutlinedButton(
+                                                    onClick = { if (!isGenerating) viewModel.sendAiAssistantPrompt(q) },
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
-                                                    Text(
-                                                        text = action.label,
-                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = GvplRoyalBlue,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    Icon(GvplIcons.ChevronRight, contentDescription = action.label, tint = GvplRoyalBlue, modifier = Modifier.size(16.dp))
+                                                    Text(q, style = MaterialTheme.typography.labelSmall, color = GvplRoyalBlue)
                                                 }
                                             }
                                         }
@@ -1001,7 +1151,7 @@ fun AiAssistantDialog(
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
                                         Text(
-                                            text = "GVPL AI Brief (${resolvedCreds.model})",
+                                            text = "GVPL Dost (${resolvedCreds.model})",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = ForestGreen
                                         )
@@ -1017,9 +1167,9 @@ fun AiAssistantDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(8.dp)
                             ) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = GvplRoyalBlue)
+                                GvplDostEmblem(size = 22.dp, mood = DostMascotMood.THINKING)
                                 Text(
-                                    if (activeStream.isNullOrEmpty()) "Analyzing live GVPL Firestore telemetry..." else "Streaming response...",
+                                    if (activeStream.isNullOrEmpty()) "GVPL Dost live Firestore padh raha hai..." else "Streaming response...",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedSlateInk
                                 )
@@ -1042,7 +1192,7 @@ fun AiAssistantDialog(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("ai_prompt_input"),
-                        placeholder = { Text("Ask about PRCs, MRP shortages, QC, dispatch...") },
+                        placeholder = { Text("Ask GVPL Dost about PRCs, shortages, QC, dispatch...") },
                         singleLine = true,
                         shape = RoundedCornerShape(6.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1069,5 +1219,20 @@ fun AiAssistantDialog(
                 }
             }
         }
+    }
+
+    if (showCommandPicker) {
+        AiCommandPickerSheet(
+            favoriteIds = aiSettings.favoriteCommandIds,
+            onToggleFavorite = { cmdId -> viewModel.toggleFavoriteCommand(cmdId) },
+            onSelectCommand = { cmd ->
+                if (!isGenerating) {
+                    viewModel.sendAiAssistantPrompt(cmd.prompt)
+                } else {
+                    promptInput = cmd.prompt
+                }
+            },
+            onDismiss = { showCommandPicker = false }
+        )
     }
 }

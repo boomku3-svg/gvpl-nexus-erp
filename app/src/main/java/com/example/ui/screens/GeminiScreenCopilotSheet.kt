@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,7 +22,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -48,8 +51,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -72,16 +78,27 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AgentAction
+import com.example.data.AiActionExecutionOutcome
+import com.example.data.AiActionExecutor
+import com.example.data.AiHumorLevel
+import com.example.data.AiKnowledgeCatalog
+import com.example.data.AiPersonaVibe
+import com.example.data.ErpDestination
 import com.example.data.ScreenCopilotLanguage
 import com.example.data.ScreenCopilotMessage
 import com.example.services.AiReportBlock
 import com.example.services.PrintAndExportService
 import com.example.services.ScreenReportExporter
-import com.example.ui.components.GeminiEmblem
+import com.example.ui.components.AiActionPreviewCard
+import com.example.ui.components.AiCommandPickerSheet
+import com.example.ui.components.DostMascotMood
+import com.example.ui.components.GvplDostEmblem
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,13 +106,14 @@ fun GeminiScreenCopilotSheet(
     viewModel: ErpViewModel,
     isPcLayout: Boolean,
     onOpenAiSettings: () -> Unit,
+    onOpenQrLookup: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val t = LocalGvplTheme.current
     if (isPcLayout) {
         Row(
             modifier = Modifier
-                .width(420.dp)
+                .width(440.dp)
                 .fillMaxHeight()
                 .background(t.cardSurface)
         ) {
@@ -103,6 +121,7 @@ fun GeminiScreenCopilotSheet(
             GeminiScreenCopilotContent(
                 viewModel = viewModel,
                 onOpenAiSettings = onOpenAiSettings,
+                onOpenQrLookup = onOpenQrLookup,
                 onDismiss = onDismiss,
                 modifier = Modifier
                     .weight(1f)
@@ -120,6 +139,7 @@ fun GeminiScreenCopilotSheet(
             GeminiScreenCopilotContent(
                 viewModel = viewModel,
                 onOpenAiSettings = onOpenAiSettings,
+                onOpenQrLookup = onOpenQrLookup,
                 onDismiss = onDismiss,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -135,6 +155,7 @@ fun GeminiScreenCopilotSheet(
 private fun GeminiScreenCopilotContent(
     viewModel: ErpViewModel,
     onOpenAiSettings: () -> Unit,
+    onOpenQrLookup: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -142,6 +163,7 @@ private fun GeminiScreenCopilotContent(
     val clipboard = LocalClipboardManager.current
     val t = LocalGvplTheme.current
 
+    val session by viewModel.session.collectAsStateWithLifecycle()
     val activeDestination by viewModel.activeDestination.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
@@ -151,15 +173,65 @@ private fun GeminiScreenCopilotContent(
     val languageMode by viewModel.screenCopilotLanguage.collectAsStateWithLifecycle()
     val lastAnalyzedKey by viewModel.lastAnalyzedScreenKey.collectAsStateWithLifecycle()
     val resolvedCreds by viewModel.effectiveAiCredentials.collectAsStateWithLifecycle()
+    val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
+    val pendingPrompt by viewModel.pendingCopilotPrompt.collectAsStateWithLifecycle()
 
     val snapshot = remember(activeDestination, selectedFy, messages.size, isGenerating) {
         viewModel.currentScreenContextSnapshot()
     }
     val aiReady = resolvedCreds.useFirebaseAi || resolvedCreds.apiKey.isNotBlank()
+    val canWrite = AiActionExecutor.canUserWrite(session)
 
     var inputPrompt by remember { mutableStateOf("") }
     var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var showCommandPicker by remember { mutableStateOf(false) }
+    var isVoiceListening by remember { mutableStateOf(false) }
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+    var ttsReady by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    val tts = remember {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val res = engine?.setLanguage(Locale("en", "IN"))
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    engine?.language = Locale.US
+                }
+                ttsReady = true
+            }
+        }
+        engine
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                tts.stop()
+                tts.shutdown()
+            }
+        }
+    }
+
+    fun speakMessage(msgId: String, rawText: String) {
+        if (!ttsReady) {
+            viewModel.showMessage("Text-to-Speech initializing...")
+            return
+        }
+        if (speakingMessageId == msgId) {
+            tts.stop()
+            speakingMessageId = null
+            return
+        }
+        val cleanSpeech = rawText
+            .replace(Regex("[#*|`_>\\-]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(1500)
+        if (cleanSpeech.isBlank()) return
+        speakingMessageId = msgId
+        tts.speak(cleanSpeech, TextToSpeech.QUEUE_FLUSH, null, msgId)
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -173,7 +245,7 @@ private fun GeminiScreenCopilotContent(
                 if (bmp != null) {
                     attachedBitmap = bmp
                 } else {
-                    viewModel.showMessage("Could not decode selected screenshot.")
+                    viewModel.showMessage("Could not decode selected image.")
                 }
             }.onFailure {
                 viewModel.showMessage("Failed to load image.")
@@ -181,9 +253,38 @@ private fun GeminiScreenCopilotContent(
         }
     }
 
+    val voiceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        isVoiceListening = false
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+            if (spoken.isNotBlank()) {
+                inputPrompt = if (inputPrompt.isBlank()) spoken else "${inputPrompt.trim()} $spoken"
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
-        if (aiReady) {
+        if (aiReady && pendingPrompt.isNullOrBlank()) {
             viewModel.analyzeCurrentScreenIfNeeded(force = false)
+        }
+    }
+
+    LaunchedEffect(pendingPrompt, aiReady) {
+        val next = pendingPrompt
+        if (!next.isNullOrBlank() && aiReady) {
+            val consumed = viewModel.consumePendingCopilotPrompt()
+            if (!consumed.isNullOrBlank()) {
+                viewModel.sendScreenCopilotPrompt(consumed)
+            }
+        }
+    }
+
+    LaunchedEffect(aiSettings.autoSpeak, messages.lastOrNull()?.id) {
+        val latest = messages.lastOrNull()
+        if (aiSettings.autoSpeak && latest != null && !latest.isUser && !latest.isError && ttsReady) {
+            speakMessage(latest.id, latest.content)
         }
     }
 
@@ -191,6 +292,24 @@ private fun GeminiScreenCopilotContent(
         val total = messages.size + (if (isGenerating) 1 else 0)
         if (total > 0) {
             listState.animateScrollToItem(total - 1)
+        }
+    }
+
+    val mascotMood = when {
+        isVoiceListening -> DostMascotMood.LISTENING
+        isGenerating -> DostMascotMood.THINKING
+        messages.lastOrNull()?.actions?.isNotEmpty() == true -> DostMascotMood.SUCCESS
+        aiSettings.personaVibe == AiPersonaVibe.FUNNY_DOST -> DostMascotMood.WITTY
+        else -> DostMascotMood.EXPLAINING
+    }
+
+    val slashSuggestions = remember(inputPrompt) {
+        if (!inputPrompt.startsWith("/")) emptyList()
+        else {
+            val q = inputPrompt.trim().lowercase()
+            AiKnowledgeCatalog.powerCommands.filter {
+                it.slash.lowercase().startsWith(q) || it.title.lowercase().contains(q.removePrefix("/"))
+            }.take(5)
         }
     }
 
@@ -207,13 +326,13 @@ private fun GeminiScreenCopilotContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(t.headerSurface)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Surface(
@@ -223,16 +342,16 @@ private fun GeminiScreenCopilotContent(
                     modifier = Modifier.size(38.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        GeminiEmblem(size = 22.dp, analyzing = isGenerating, active = false)
+                        GvplDostEmblem(size = 26.dp, mood = mascotMood)
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
-                            text = "Gemini Screen Copilot",
+                            text = "GVPL Dost 2.0",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = t.textPrimary,
                             maxLines = 1,
@@ -243,7 +362,7 @@ private fun GeminiScreenCopilotContent(
                             color = t.accentContainer
                         ) {
                             Text(
-                                text = "LIVE",
+                                text = "108 AI",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp),
                                 color = t.accentPrimary,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -262,6 +381,28 @@ private fun GeminiScreenCopilotContent(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
+                    onClick = { viewModel.openExplainDialog() },
+                    modifier = Modifier.testTag("gemini_copilot_explain_btn")
+                ) {
+                    Icon(
+                        imageVector = GvplIcons.HelpBook,
+                        contentDescription = "Samjhao Guide",
+                        tint = t.accentPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { showCommandPicker = true },
+                    modifier = Modifier.testTag("gemini_copilot_commands_btn")
+                ) {
+                    Icon(
+                        imageVector = GvplIcons.MoreGrid,
+                        contentDescription = "Browse 108 AI Powers",
+                        tint = t.textPrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(
                     onClick = { viewModel.analyzeCurrentScreenIfNeeded(force = true, attachedBitmap = attachedBitmap) },
                     enabled = !isGenerating && aiReady,
                     modifier = Modifier.testTag("gemini_copilot_reanalyze_btn")
@@ -275,7 +416,11 @@ private fun GeminiScreenCopilotContent(
                 }
                 if (messages.isNotEmpty()) {
                     IconButton(
-                        onClick = { viewModel.clearScreenCopilotChat() },
+                        onClick = {
+                            tts.stop()
+                            speakingMessageId = null
+                            viewModel.clearScreenCopilotChat()
+                        },
                         modifier = Modifier.testTag("gemini_copilot_clear_btn")
                     ) {
                         Icon(
@@ -292,7 +437,7 @@ private fun GeminiScreenCopilotContent(
                 ) {
                     Icon(
                         imageVector = GvplIcons.CloseX,
-                        contentDescription = "Close Gemini Screen Copilot",
+                        contentDescription = "Close GVPL Dost",
                         tint = t.textPrimary,
                         modifier = Modifier.size(20.dp)
                     )
@@ -301,44 +446,133 @@ private fun GeminiScreenCopilotContent(
         }
         HorizontalDivider(color = t.border)
 
-        // Language Toggle + Active Model Strip
+        // Dost Persona, Humor & Language Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(t.pageBackground)
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ScreenCopilotLanguage.entries.forEach { mode ->
-                    val selected = languageMode == mode
-                    Surface(
-                        onClick = { viewModel.setScreenCopilotLanguage(mode) },
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (selected) t.accentPrimary else t.cardSurface,
-                        border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
-                        modifier = Modifier.testTag("copilot_lang_${mode.name.lowercase()}")
-                    ) {
-                        Text(
-                            text = mode.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (selected) androidx.compose.ui.graphics.Color.White else t.textSecondary,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
-                    }
+            AiPersonaVibe.entries.forEach { vibe ->
+                val selected = aiSettings.personaVibe == vibe
+                Surface(
+                    onClick = { viewModel.saveDostPreferences(personaVibe = vibe) },
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (selected) t.accentPrimary else t.cardSurface,
+                    border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("dost_vibe_${vibe.name.lowercase()}")
+                ) {
+                    Text(
+                        text = vibe.shortLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (selected) Color.White else t.textSecondary,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                    )
                 }
             }
 
-            Text(
-                text = resolvedCreds.model,
-                style = MonoCodeStyle.copy(fontSize = 10.sp),
-                color = t.textMeta,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Surface(
+                onClick = {
+                    val levels = AiHumorLevel.entries
+                    val next = levels[(levels.indexOf(aiSettings.humorLevel) + 1) % levels.size]
+                    viewModel.saveDostPreferences(humorLevel = next)
+                },
+                shape = RoundedCornerShape(6.dp),
+                color = t.cardSurface,
+                border = BorderStroke(1.dp, t.border),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("dost_humor_cycle_btn")
+            ) {
+                Text(
+                    text = "Humor: ${aiSettings.humorLevel.label}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = t.accentPrimary,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                )
+            }
+
+            ScreenCopilotLanguage.entries.forEach { mode ->
+                val selected = languageMode == mode
+                Surface(
+                    onClick = { viewModel.setScreenCopilotLanguage(mode) },
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (selected) t.accentContainer else t.cardSurface,
+                    border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("copilot_lang_${mode.name.lowercase()}")
+                ) {
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (selected) t.accentPrimary else t.textSecondary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            Surface(
+                onClick = { viewModel.saveDostPreferences(autoSpeak = !aiSettings.autoSpeak) },
+                shape = RoundedCornerShape(6.dp),
+                color = if (aiSettings.autoSpeak) t.successBg else t.cardSurface,
+                border = BorderStroke(1.dp, if (aiSettings.autoSpeak) t.successBorder else t.border),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("dost_autospeak_toggle")
+            ) {
+                Text(
+                    text = if (aiSettings.autoSpeak) "Auto-Speak: ON" else "Auto-Speak: OFF",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (aiSettings.autoSpeak) t.successInk else t.textMeta,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
         }
         HorizontalDivider(color = t.border)
+
+        // Screen Anomaly Proactive Coach Banner
+        if (snapshot.anomalyTips.isNotEmpty()) {
+            val topTip = snapshot.anomalyTips.first()
+            Surface(
+                color = t.warningBg,
+                border = BorderStroke(1.dp, t.warningBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = topTip.title,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = t.warningInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { if (!isGenerating && aiReady) viewModel.sendScreenCopilotPrompt(topTip.fixPrompt) },
+                        enabled = !isGenerating && aiReady,
+                        colors = ButtonDefaults.buttonColors(containerColor = t.warningInk),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Fix with Dost", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                    }
+                }
+            }
+        }
 
         // Screen Switched Banner
         if (screenChangedSinceAnalysis) {
@@ -350,7 +584,7 @@ private fun GeminiScreenCopilotContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -368,9 +602,9 @@ private fun GeminiScreenCopilotContent(
                         shape = RoundedCornerShape(6.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.heightIn(min = 32.dp)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        Text("Analyze Screen", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                        Text("Analyze Screen", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
                     }
                 }
             }
@@ -381,7 +615,7 @@ private fun GeminiScreenCopilotContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(t.cardSurface),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(
@@ -393,7 +627,8 @@ private fun GeminiScreenCopilotContent(
                     onClick = { if (!isGenerating && aiReady) viewModel.sendScreenCopilotPrompt(qp, attachedBitmap) },
                     shape = RoundedCornerShape(16.dp),
                     color = t.pageBackground,
-                    border = BorderStroke(1.dp, t.border)
+                    border = BorderStroke(1.dp, t.border),
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Text(
                         text = qp,
@@ -403,7 +638,7 @@ private fun GeminiScreenCopilotContent(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .widthIn(max = 260.dp)
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
                     )
                 }
             }
@@ -435,7 +670,7 @@ private fun GeminiScreenCopilotContent(
                                 color = t.warningInk
                             )
                             Text(
-                                text = "Enable Built-in Firebase AI Logic or enter a Personal/Workspace Gemini Key in AI Settings to run live screen analysis.",
+                                text = "Enable Built-in Firebase AI Logic or enter a Personal/Workspace Gemini Key in AI Settings to run GVPL Dost.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = t.textPrimary
                             )
@@ -444,9 +679,10 @@ private fun GeminiScreenCopilotContent(
                                     onDismiss()
                                     onOpenAiSettings()
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                Text("Open AI Settings")
+                                Text("Open AI Settings", color = Color.White)
                             }
                         }
                     }
@@ -454,7 +690,7 @@ private fun GeminiScreenCopilotContent(
             } else if (messages.isEmpty() && !isGenerating) {
                 item {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = t.cardSurface,
                         border = BorderStroke(1.dp, t.border),
                         modifier = Modifier.fillMaxWidth()
@@ -462,25 +698,50 @@ private fun GeminiScreenCopilotContent(
                         Column(
                             modifier = Modifier.padding(18.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            GeminiEmblem(size = 28.dp, analyzing = false, active = false)
+                            GvplDostEmblem(size = 42.dp, mood = DostMascotMood.WITTY)
                             Text(
-                                text = "Ready to Analyze ${snapshot.screenTitle}",
+                                text = "Namaste! Main hoon GVPL Dost",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = t.textPrimary
                             )
                             Text(
-                                text = "Ask any question in Hinglish or English, attach a screenshot/photo, or export structured reports to GVPL PDF and CSV.",
+                                text = "Aapki screen \"${snapshot.screenTitle}\" par sab ready hai! Koi bhi field samajhna ho, photo slip scan karni ho, ya 1-click Indent/PRC/QC save karna ho — bas bolo!",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = t.textSecondary
                             )
-                            Button(
-                                onClick = { viewModel.analyzeCurrentScreenIfNeeded(force = true) },
-                                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
-                                modifier = Modifier.heightIn(min = 44.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Analyze Active Screen")
+                                Button(
+                                    onClick = { viewModel.analyzeCurrentScreenIfNeeded(force = true) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    Text("Analyze Screen", color = Color.White)
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.openExplainDialog() },
+                                    border = BorderStroke(1.dp, t.accentPrimary),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    Text("Samjhao (?)", color = t.accentPrimary)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showCommandPicker = true },
+                                border = BorderStroke(1.dp, t.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("Explore All 108 AI Powers (/commands)", color = t.textPrimary)
                             }
                         }
                     }
@@ -492,6 +753,11 @@ private fun GeminiScreenCopilotContent(
                     msg = msg,
                     fallbackScreenTitle = snapshot.screenTitle,
                     fallbackModel = resolvedCreds.model,
+                    canWrite = canWrite,
+                    isSpeaking = speakingMessageId == msg.id,
+                    onToggleSpeak = { speakMessage(msg.id, msg.content) },
+                    onTranslate = { targetLang -> viewModel.translateScreenCopilotMessage(msg.id, targetLang) },
+                    onShareTeamChat = { viewModel.shareCopilotInsightToTeamChat(msg.screenTitle.ifBlank { snapshot.screenTitle }, msg.content) },
                     onPrintPdf = {
                         val html = ScreenReportExporter.buildBrandedAiReportHtml(
                             company = company,
@@ -521,8 +787,22 @@ private fun GeminiScreenCopilotContent(
                         clipboard.setText(AnnotatedString(msg.content))
                         viewModel.showMessage("Report copied to clipboard.")
                     },
-                    onExecuteAction = { act ->
-                        viewModel.executeAgentAction(act, onDismissAssistant = onDismiss)
+                    onExecuteAction = { act, editedPayload ->
+                        viewModel.executeConfirmedAiAction(
+                            action = act,
+                            editedPayload = editedPayload,
+                            onOpenQrLookup = onOpenQrLookup,
+                            onDismissAssistant = onDismiss
+                        )
+                    },
+                    onJumpToRecord = { dest, sub ->
+                        viewModel.navigateTo(dest, sub)
+                        onDismiss()
+                    },
+                    onFollowUpClick = { q ->
+                        if (!isGenerating && aiReady) {
+                            viewModel.sendScreenCopilotPrompt(q)
+                        }
                     }
                 )
             }
@@ -560,12 +840,12 @@ private fun GeminiScreenCopilotContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            GeminiEmblem(size = 20.dp, analyzing = true, active = false)
+                            GvplDostEmblem(size = 24.dp, mood = DostMascotMood.THINKING)
                             Text(
                                 text = if (activeStream.isNullOrBlank()) {
-                                    "Reading ${snapshot.screenTitle} and preparing grounded report..."
+                                    "GVPL Dost ${snapshot.screenTitle} padh raha hai..."
                                 } else {
-                                    "Streaming structured analysis..."
+                                    "Soch-vichaar + report taiyaar ho rahi hai..."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = t.textSecondary
@@ -578,7 +858,7 @@ private fun GeminiScreenCopilotContent(
 
         HorizontalDivider(color = t.border)
 
-        // Bottom Input Composer + Zero-Permission Photo Picker
+        // Bottom Input Composer + Slash Autocomplete + Photo Picker + Voice Mic
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -586,6 +866,56 @@ private fun GeminiScreenCopilotContent(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (slashSuggestions.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = t.cardSurface,
+                    border = BorderStroke(1.dp, t.accentBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        slashSuggestions.forEachIndexed { idx, cmd ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${cmd.slash} — ${cmd.title}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = t.accentPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = cmd.description,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = t.textMeta,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        inputPrompt = ""
+                                        if (!isGenerating && aiReady) {
+                                            viewModel.sendScreenCopilotPrompt(cmd.prompt)
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Run", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.accentPrimary)
+                                }
+                            }
+                            if (idx < slashSuggestions.lastIndex) HorizontalDivider(color = t.border)
+                        }
+                    }
+                }
+            }
+
             val previewBmp = attachedBitmap
             if (previewBmp != null) {
                 Surface(
@@ -601,26 +931,39 @@ private fun GeminiScreenCopilotContent(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Image(
                                 bitmap = previewBmp.asImageBitmap(),
-                                contentDescription = "Attached screenshot preview",
+                                contentDescription = "Attached photo preview",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .border(1.dp, t.border, RoundedCornerShape(6.dp))
                             )
-                            Text(
-                                text = "Screenshot / Image attached",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = t.textPrimary
-                            )
+                            Button(
+                                onClick = {
+                                    val bmp = attachedBitmap
+                                    if (bmp != null && !isGenerating && aiReady) {
+                                        attachedBitmap = null
+                                        viewModel.sendScreenCopilotPrompt(
+                                            "Is photo / slip / MTC / casting photo ko dhyan se read karo aur saare items, quantities, heat numbers aur vendor nikal kar ek ready-to-save ERP <ACTIONS> Preview Card banao.",
+                                            attachedBitmap = bmp
+                                        )
+                                    }
+                                },
+                                enabled = !isGenerating && aiReady,
+                                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Extract Slip -> Action Card", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                            }
                         }
                         IconButton(
-                            onClick = { attachedBitmap = null },
-                            modifier = Modifier.size(32.dp)
+                            onClick = { attachedBitmap = null }
                         ) {
                             Icon(GvplIcons.CloseX, contentDescription = "Remove attached image", tint = t.textSecondary, modifier = Modifier.size(16.dp))
                         }
@@ -649,8 +992,40 @@ private fun GeminiScreenCopilotContent(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = GvplIcons.ImagePhoto,
-                            contentDescription = "Attach Screenshot or Image",
+                            contentDescription = "Attach Photo or Slip",
                             tint = t.accentPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "GVPL Dost se Hinglish ya English mein bolein...")
+                        }
+                        runCatching {
+                            isVoiceListening = true
+                            voiceLauncher.launch(intent)
+                        }.onFailure {
+                            isVoiceListening = false
+                            viewModel.showMessage("Voice input service not available on this device.")
+                        }
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isVoiceListening) t.accentPrimary else t.cardSurface,
+                    border = BorderStroke(1.dp, if (isVoiceListening) t.accentPrimary else t.border),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("gemini_copilot_voice_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = GvplIcons.MicVoice,
+                            contentDescription = "Voice Input to GVPL Dost",
+                            tint = if (isVoiceListening) Color.White else t.accentPrimary,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -661,7 +1036,7 @@ private fun GeminiScreenCopilotContent(
                     onValueChange = { inputPrompt = it },
                     placeholder = {
                         Text(
-                            text = "Ask about this screen or request a report...",
+                            text = "Bolo ya /command type karo...",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall
@@ -707,7 +1082,7 @@ private fun GeminiScreenCopilotContent(
                             Icon(
                                 imageVector = GvplIcons.SendArrow,
                                 contentDescription = "Send Screen Query",
-                                tint = if (inputPrompt.isNotBlank() && aiReady) androidx.compose.ui.graphics.Color.White else t.textMeta,
+                                tint = if (inputPrompt.isNotBlank() && aiReady) Color.White else t.textMeta,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -716,6 +1091,21 @@ private fun GeminiScreenCopilotContent(
             }
         }
     }
+
+    if (showCommandPicker) {
+        AiCommandPickerSheet(
+            favoriteIds = aiSettings.favoriteCommandIds,
+            onToggleFavorite = { cmdId -> viewModel.toggleFavoriteCommand(cmdId) },
+            onSelectCommand = { cmd ->
+                if (!isGenerating && aiReady) {
+                    viewModel.sendScreenCopilotPrompt(cmd.prompt)
+                } else {
+                    inputPrompt = cmd.prompt
+                }
+            },
+            onDismiss = { showCommandPicker = false }
+        )
+    }
 }
 
 @Composable
@@ -723,10 +1113,17 @@ private fun ScreenCopilotMessageCard(
     msg: ScreenCopilotMessage,
     fallbackScreenTitle: String,
     fallbackModel: String,
+    canWrite: Boolean,
+    isSpeaking: Boolean,
+    onToggleSpeak: () -> Unit,
+    onTranslate: (String) -> Unit,
+    onShareTeamChat: () -> Unit,
     onPrintPdf: () -> Unit,
     onExportCsv: () -> Unit,
     onCopyText: () -> Unit,
-    onExecuteAction: (com.example.data.AgentAction) -> Unit
+    onExecuteAction: (AgentAction, Map<String, String>) -> AiActionExecutionOutcome,
+    onJumpToRecord: (ErpDestination, String?) -> Unit,
+    onFollowUpClick: (String) -> Unit
 ) {
     val t = LocalGvplTheme.current
     if (msg.isUser) {
@@ -751,7 +1148,7 @@ private fun ScreenCopilotMessageCard(
                     Text(
                         text = msg.content,
                         style = MaterialTheme.typography.bodySmall,
-                        color = androidx.compose.ui.graphics.Color.White
+                        color = Color.White
                     )
                 }
             }
@@ -814,23 +1211,42 @@ private fun ScreenCopilotMessageCard(
 
             if (msg.actions.isNotEmpty()) {
                 HorizontalDivider(color = t.border)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     msg.actions.forEach { act ->
-                        OutlinedButton(
-                            onClick = { onExecuteAction(act) },
+                        AiActionPreviewCard(
+                            action = act,
+                            canWrite = canWrite,
+                            onExecute = { edited -> onExecuteAction(act, edited) },
+                            onJumpToRecord = onJumpToRecord
+                        )
+                    }
+                }
+            }
+
+            if (msg.followUps.isNotEmpty()) {
+                HorizontalDivider(color = t.border)
+                Text(
+                    text = "Next Follow-Ups",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = t.textMeta
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    msg.followUps.forEach { q ->
+                        Surface(
+                            onClick = { onFollowUpClick(q) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = t.pageBackground,
+                            border = BorderStroke(1.dp, t.border),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 44.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, t.accentPrimary)
+                                .minimumInteractiveComponentSize()
                         ) {
                             Text(
-                                text = act.label,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                text = q,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = t.accentPrimary,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
                             )
-                            Icon(GvplIcons.ChevronRight, contentDescription = act.label, tint = t.accentPrimary, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -838,7 +1254,7 @@ private fun ScreenCopilotMessageCard(
 
             HorizontalDivider(color = t.border)
 
-            // Export & Copy Toolbar
+            // Audio, Translate, Share, Export & Copy Toolbar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -846,9 +1262,59 @@ private fun ScreenCopilotMessageCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 OutlinedButton(
+                    onClick = onToggleSpeak,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, if (isSpeaking) t.accentPrimary else t.border)
+                ) {
+                    Icon(GvplIcons.SpeakerAudio, contentDescription = "Listen", tint = t.accentPrimary, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (isSpeaking) "Stop" else "Sunao",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = t.accentPrimary
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { onTranslate("HINDI") },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, t.border)
+                ) {
+                    Icon(GvplIcons.TranslateLang, contentDescription = "Translate to Hindi", tint = t.textPrimary, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Hindi", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textPrimary)
+                }
+
+                OutlinedButton(
+                    onClick = { onTranslate("ENGLISH") },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, t.border)
+                ) {
+                    Text("EN", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textPrimary)
+                }
+
+                OutlinedButton(
+                    onClick = onShareTeamChat,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, t.border)
+                ) {
+                    Icon(GvplIcons.TeamChat, contentDescription = "Share to Team Chat", tint = t.textPrimary, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Team Chat", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textPrimary)
+                }
+
+                OutlinedButton(
                     onClick = onPrintPdf,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 38.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(1.dp, t.border)
                 ) {
@@ -860,7 +1326,7 @@ private fun ScreenCopilotMessageCard(
                 OutlinedButton(
                     onClick = onExportCsv,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 38.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(1.dp, t.border)
                 ) {
@@ -872,7 +1338,7 @@ private fun ScreenCopilotMessageCard(
                 TextButton(
                     onClick = onCopyText,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 38.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(GvplIcons.CopyDoc, contentDescription = "Copy Text", tint = t.textSecondary, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))

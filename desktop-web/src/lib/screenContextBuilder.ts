@@ -30,6 +30,7 @@ import {
   type UserMasterSection,
   type WorkspaceMember,
 } from '../types/erp';
+import { resolveModuleExplainGuide } from '../data/aiKnowledgeCatalog';
 
 export interface ScreenSnapshotInput {
   destination: ErpDestination;
@@ -60,12 +61,20 @@ export interface ScreenSnapshotInput {
   smartAlerts: ErpSmartAlert[];
 }
 
+export interface ScreenAnomalyTip {
+  id: string;
+  severity: 'WARNING' | 'INFO';
+  title: string;
+  fixPrompt: string;
+}
+
 export interface BuiltScreenContext {
   screenKey: string;
   screenTitle: string;
   subTabLabel: string;
   contextText: string;
   quickPrompts: string[];
+  anomalyTips: ScreenAnomalyTip[];
 }
 
 function captureVisibleViewportText(): string {
@@ -107,22 +116,121 @@ function resolveSubTabLabel(input: ScreenSnapshotInput): string {
   }
 }
 
+function detectScreenAnomalies(input: ScreenSnapshotInput): ScreenAnomalyTip[] {
+  const tips: ScreenAnomalyTip[] = [];
+  switch (input.destination) {
+    case 'ITEM_MASTER': {
+      const missingMeta = input.items.filter((i) => !i.itemCode || !i.hsnCode || !i.materialGrade);
+      if (missingMeta.length > 0) {
+        tips.push({
+          id: 'item_missing_meta',
+          severity: 'WARNING',
+          title: `${missingMeta.length} item(s) mein Item Code, HSN ya Material Grade missing hai`,
+          fixPrompt: 'Item Master mein kaunse items ke Code, HSN ya Grade missing hain aur kaise theek karein?',
+        });
+      }
+      const noMinStock = input.items.filter((i) => i.demandQty > 0 && i.minStockQty <= 0);
+      if (noMinStock.length > 0) {
+        tips.push({
+          id: 'item_zero_min',
+          severity: 'INFO',
+          title: `${noMinStock.length} active-demand item(s) par Min Stock 0 set hai`,
+          fixPrompt: 'Jin items par demand hai par Min Stock 0 hai unke liye UPDATE_ITEM_MIN_STOCK Action Card do.',
+        });
+      }
+      break;
+    }
+    case 'ACCOUNT_MASTER': {
+      const missingGst = input.parties.filter((p) => p.active && (!p.gstin || !p.state));
+      if (missingGst.length > 0) {
+        tips.push({
+          id: 'party_missing_gst',
+          severity: 'WARNING',
+          title: `${missingGst.length} active party/parties ka GSTIN ya State missing hai`,
+          fixPrompt: 'Kis customer/supplier ka GSTIN aur State missing hai? List dikhao.',
+        });
+      }
+      break;
+    }
+    case 'STORE': {
+      const missingHeat = input.storeTxns.filter((t) => t.txnType === 'GRN' && !t.heatBatchNo);
+      if (missingHeat.length > 0) {
+        tips.push({
+          id: 'store_missing_heat',
+          severity: 'WARNING',
+          title: `${missingHeat.length} GRN entry mein Heat/Batch No blank hai`,
+          fixPrompt: 'Kaunse GRNs mein Heat/Batch No missing hai aur MTC traceability par kya asar padega?',
+        });
+      }
+      break;
+    }
+    case 'QUALITY_NDT': {
+      const holds = input.qcRecords.filter((q) => q.result === 'FAIL' || q.result === 'HOLD');
+      if (holds.length > 0) {
+        tips.push({
+          id: 'qc_holds',
+          severity: 'WARNING',
+          title: `${holds.length} QC lot(s) FAIL ya HOLD status mein pade hain`,
+          fixPrompt: 'FAIL aur HOLD QC reports ka summary aur next CAPA steps batao.',
+        });
+      }
+      break;
+    }
+    case 'MAINTENANCE': {
+      const openDown = input.machineDowntime.filter((m) => m.status !== 'RESOLVED');
+      if (openDown.length > 0) {
+        tips.push({
+          id: 'mnt_open',
+          severity: 'WARNING',
+          title: `${openDown.length} machine breakdown/PM record abhi open hai`,
+          fixPrompt: 'Open breakdowns aur pending PM tasks ko priority wise dikhao.',
+        });
+      }
+      break;
+    }
+    default: {
+      if (input.diagnostics.length > 0) {
+        tips.push({
+          id: 'diag_warn',
+          severity: 'WARNING',
+          title: `${input.diagnostics.length} ERP data health diagnostic alert(s) active hain`,
+          fixPrompt: 'ERP diagnostic issues scan karke Auto-Fix action card do.',
+        });
+      }
+      break;
+    }
+  }
+  return tips.slice(0, 3);
+}
+
 export function buildScreenContext(input: ScreenSnapshotInput): BuiltScreenContext {
   const navTitle = NAV_ITEMS.find((n) => n.id === input.destination)?.title || input.destination;
   const subTabLabel = resolveSubTabLabel(input);
   const screenTitle = subTabLabel ? `${navTitle} (${subTabLabel})` : navTitle;
   const screenKey = `${input.destination}:${subTabLabel || 'MAIN'}:${input.financialYear}`;
+  const activeGuide = resolveModuleExplainGuide(
+    input.destination,
+    input.destination === 'ITEM_MASTER'
+      ? input.itemSubSection
+      : input.destination === 'PURCHASE'
+        ? input.purchaseSubSection
+        : input.destination === 'STORE'
+          ? input.storeSubSection
+          : input.destination === 'PRODUCTION'
+            ? input.productionSubSection
+            : undefined
+  );
 
   const sections: string[] = [
     `ACTIVE SCREEN: ${screenTitle}`,
     `MODULE ID: ${input.destination} | SUB-TAB: ${subTabLabel || 'Primary View'} | ACTIVE FY: ${input.financialYear}`,
     `COMPANY: ${input.companyInfo?.companyName || 'Ghanshyam Valves Pvt. Ltd.'}`,
+    `MODULE GUIDE SUMMARY: ${activeGuide.title} — ${activeGuide.whatItDoes}`,
   ];
 
   const itemNetShortage = (i: ItemRecord) =>
     Math.max(0, (i.demandQty || 0) + (i.minStockQty || 0) - ((i.stockQty || 0) + (i.wipQty || 0) + (i.poQty || 0)));
 
-  // Module-focused structured records so Gemini gets exact numbers even beyond paginated/scrolled tables
   switch (input.destination) {
     case 'DASHBOARD': {
       const lowStock = input.items.filter((i) => i.minStockQty > 0 && i.stockQty < i.minStockQty);
@@ -159,7 +267,7 @@ export function buildScreenContext(input: ScreenSnapshotInput): BuiltScreenConte
       sections.push(
         `PURCHASE (${input.purchaseSubSection}) — ${filtered.length} docs:`,
         ...filtered.slice(0, 18).map(
-          (p) => `${p.docNo} | ${p.docDate} | ${p.partyName || 'No Vendor'} | Status=${p.status} | Qty=${p.orderQty} | Rec=${p.receiveQty} | Pend=${p.pendingQty} | Net=INR ${Number(p.netAmount || 0).toFixed(2)}`
+          (p) => `${p.docNo} | ${p.docDate} | ${p.partyName || 'No Vendor'} | Item=${p.itemName} | Status=${p.status} | Qty=${p.orderQty} | Rec=${p.receiveQty} | Pend=${p.pendingQty} | Net=INR ${Number(p.netAmount || 0).toFixed(2)}`
         )
       );
       break;
@@ -170,7 +278,7 @@ export function buildScreenContext(input: ScreenSnapshotInput): BuiltScreenConte
       sections.push(
         `STORE LEDGER (${input.storeTxns.length} txns in FY ${input.financialYear}):`,
         ...input.storeTxns.slice(0, 18).map(
-          (t) => `${t.docNo} (${t.txnType}) | ${t.txnDate} | ${t.itemName} | Qty=${t.qty} ${t.uom} | Acc=${t.acceptedQty} Rej=${t.rejectedQty} | Status=${t.status} | Loc=${t.location}`
+          (t) => `${t.docNo} (${t.txnType}) | ${t.txnDate} | ${t.itemName} | Qty=${t.qty} ${t.uom || 'NOS'} | Acc=${t.acceptedQty ?? 0} Rej=${t.rejectedQty ?? 0} | Status=${t.status} | Loc=${t.location} | Heat=${t.heatBatchNo || '-'}`
         ),
         `LOW/CRITICAL STOCK ITEMS (${lowStock.length}): ${lowStock.slice(0, 10).map((i) => `${i.itemName} (${i.stockQty}/${i.minStockQty})`).join(', ') || 'None'}`
       );
@@ -280,7 +388,6 @@ export function buildScreenContext(input: ScreenSnapshotInput): BuiltScreenConte
     }
   }
 
-  // Always include top diagnostics & alerts summary for cross-checking
   if (input.diagnostics.length > 0) {
     sections.push(
       `ACTIVE DIAGNOSTIC WARNINGS (${input.diagnostics.length}):`,
@@ -288,13 +395,13 @@ export function buildScreenContext(input: ScreenSnapshotInput): BuiltScreenConte
     );
   }
 
-  // Visible DOM text snapshot directly from what the user is looking at right now
   const visibleDomText = captureVisibleViewportText();
   if (visibleDomText) {
     sections.push(`VISIBLE ON-SCREEN VIEWPORT TEXT:\n${visibleDomText}`);
   }
 
   const quickPrompts = buildQuickPromptsForDestination(input.destination, screenTitle);
+  const anomalyTips = detectScreenAnomalies(input);
 
   return {
     screenKey,
@@ -302,34 +409,35 @@ export function buildScreenContext(input: ScreenSnapshotInput): BuiltScreenConte
     subTabLabel,
     contextText: sections.join('\n\n'),
     quickPrompts,
+    anomalyTips,
   };
 }
 
 function buildQuickPromptsForDestination(dest: ErpDestination, screenTitle: string): string[] {
   const base = [
-    `Is ${screenTitle} screen ka summary do aur koi error ya missing detail ho toh report banao.`,
-    `Analyze what is on this screen and highlight urgent actions or bottlenecks.`,
+    `Dost, is ${screenTitle} screen ko step-by-step Hinglish mein samjhao — yahan kya aur kaise karna hai?`,
+    `Is ${screenTitle} screen ka funny Hinglish audit report aur urgent Action Cards do.`,
   ];
   switch (dest) {
     case 'PURCHASE':
-      return [...base, 'Open POs aur pending quantity ka breakdown table do.', 'Kaunse Purchase Indents ya RFQs urgent hain?'];
+      return [...base, 'Low stock items ke liye Purchase Indent Preview Cards banao.', 'Open POs aur pending quantity ka breakdown table do.'];
     case 'STORE':
-      return [...base, 'Low stock items aur pending inspection GRNs ki list do.', 'Stock ledger anomalies ya rejection summary batao.'];
+      return [...base, 'Low stock items aur pending inspection GRNs ki list do.', 'Store GRN ya RM Issue ka ek editable Action Card draft karo.'];
     case 'PRODUCTION':
     case 'OUTSOURCE':
-      return [...base, 'Kaunse PRCs delayed ya on-hold hain aur next stage kya hai?', 'Pending Outsource challans ka summary do.'];
+      return [...base, 'Kaunse PRCs delayed hain aur naya PRC plan karne ka card do.', 'Pending Outsource challans vendor-wise dikhao.'];
     case 'QUALITY_NDT':
-      return [...base, 'Pending Inward QC, Rejection Review aur FIR lots ki report do.', 'Failures aur hold lots ka breakdown batao.'];
+      return [...base, 'Pending Inward QC, Rejection Review aur FIR lots ki report do.', 'Hydrostatic Test ya QC record log karne ka Action Card banao.'];
     case 'SALES':
     case 'PACKING_DISPATCH':
-      return [...base, 'Overdue Sales Orders aur pending dispatch quantities batao.', 'Customer-wise order aur dispatch summary report banao.'];
+      return [...base, 'Overdue Sales Orders aur pending dispatch quantities batao.', 'Nayi Sales Enquiry ya CRM follow-up ka Action Card banao.'];
     case 'NPD':
       return [...base, 'Pending NPD feasibility enquiries aur missing drawings check karo.', 'Enquiry to Sample PRC status report banao.'];
     case 'MAINTENANCE':
-      return [...base, 'Top machine breakdown hours aur due PM schedules batao.', 'Spares requirement aur pending breakdowns ki report do.'];
+      return [...base, 'Top machine breakdown hours aur due PM schedules batao.', 'Machine Breakdown ya PM task schedule karne ka Action Card do.'];
     case 'ITEM_MASTER':
-      return [...base, 'Items with Net Shortage ya missing HSN/Code list karo.', 'Inventory stock value aur WIP summary report do.'];
+      return [...base, 'Items with Net Shortage ya missing HSN/Code list karo.', 'Naya Item Master record banane ka editable Action Card do.'];
     default:
-      return [...base, 'Important metrics aur pending warnings table me dikhao.', 'Executive PDF/CSV report ke liye crisp breakdown do.'];
+      return [...base, 'Aaj subah factory mein sabse pehle kya 3 kaam niptaane chahiye?', 'Team Chat par bhejne ke liye Shift Update draft card banao.'];
   }
 }

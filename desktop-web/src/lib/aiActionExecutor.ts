@@ -1,0 +1,801 @@
+import { FIRESTORE_COLLECTIONS, type ErpDestination } from '../types/erp';
+import type { AgentAction } from './geminiAi';
+
+export interface AiActionContextBridge {
+  financialYear: string;
+  canWrite: boolean;
+  isAdmin: boolean;
+  canWriteModule: (moduleKey: string) => boolean;
+  setDestination: (d: ErpDestination) => void;
+  setItemSubSection: (s: never) => void;
+  setPurchaseSubSection: (s: never) => void;
+  setStoreSubSection: (s: never) => void;
+  setProductionSubSection: (s: never) => void;
+  setSalesSubSection: (s: never) => void;
+  setFinancialYear: (fy: string) => void;
+  setThemeMode: (m: 'LIGHT' | 'DARK' | 'SYSTEM') => void;
+  setAutoFixOpen: (open: boolean) => void;
+  setAgentDraftAction: (act: { type: string; payload: Record<string, unknown> } | null) => void;
+  onOpenExplainModal?: (dest?: ErpDestination, subSection?: string) => void;
+  onOpenQrLookup?: () => void;
+  saveRecord: <T extends Record<string, unknown>>(
+    collectionName: string,
+    id: string | null,
+    payload: T,
+    moduleLabel: string,
+    docRef: string
+  ) => Promise<void>;
+  sendTeamMessage: (
+    channel: 'GENERAL' | 'PRODUCTION' | 'QUALITY' | 'DISPATCH' | 'DIRECT',
+    text: string,
+    recipientUid?: string,
+    recipientName?: string,
+    priority?: 'NORMAL' | 'URGENT'
+  ) => Promise<{ ok: boolean; error?: string }>;
+  adjustItemStock: (itemName: string, delta: number, absoluteValue?: number) => Promise<void>;
+  items: Array<{ id: string; itemName: string; uom: string; minStockQty: number; itemCode: string; hsnCode: string; materialGrade: string }>;
+  notify: (text: string, tone?: 'info' | 'success' | 'error') => void;
+}
+
+export interface ActionExecutionOutcome {
+  ok: boolean;
+  message: string;
+  docNo?: string;
+  jumpDestination?: ErpDestination;
+  jumpSubSection?: string;
+}
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function makeDocNo(prefix: string): string {
+  const d = new Date();
+  const yr = String(d.getFullYear()).slice(-2);
+  const rand = String(Math.floor(1000 + Math.random() * 8999));
+  return `${prefix}-${yr}-${rand}`;
+}
+
+function numVal(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function strVal(v: unknown, fallback = ''): string {
+  if (v === null || v === undefined) return fallback;
+  return String(v).trim() || fallback;
+}
+
+export async function executeConfirmedAgentAction(
+  action: AgentAction,
+  editedPayload: Record<string, unknown>,
+  bridge: AiActionContextBridge
+): Promise<ActionExecutionOutcome> {
+  const type = action.type.trim().toUpperCase();
+  const p = { ...(action.payload || {}), ...editedPayload };
+
+  // Non-mutating UI / workspace actions
+  switch (type) {
+    case 'OPEN_AUTOFIX':
+      bridge.setAutoFixOpen(true);
+      return { ok: true, message: 'Opened ERP Health & Auto-Fix Scanner.' };
+
+    case 'OPEN_EXPLAIN':
+      if (action.destination) {
+        bridge.setDestination(action.destination);
+      }
+      bridge.onOpenExplainModal?.(action.destination, action.subSection);
+      return { ok: true, message: 'Opened Section & Field Guide.' };
+
+    case 'OPEN_QR_LOOKUP':
+      bridge.onOpenQrLookup?.();
+      return { ok: true, message: 'Opened Universal QR Lookup.' };
+
+    case 'SWITCH_FY': {
+      const fy = strVal(p.financialYear, bridge.financialYear);
+      bridge.setFinancialYear(fy);
+      bridge.notify(`Financial Year switched to FY ${fy}.`, 'success');
+      return { ok: true, message: `Switched active Financial Year to FY ${fy}.` };
+    }
+
+    case 'SWITCH_THEME': {
+      const raw = strVal(p.themeMode, 'DARK').toUpperCase();
+      const mode = raw === 'LIGHT' ? 'LIGHT' : raw === 'SYSTEM' ? 'SYSTEM' : 'DARK';
+      bridge.setThemeMode(mode);
+      bridge.notify(`Theme updated to ${mode}.`, 'success');
+      return { ok: true, message: `Switched theme to ${mode}.` };
+    }
+
+    case 'OPEN_PR':
+      bridge.setAgentDraftAction({ type: 'OPEN_PR', payload: p });
+      bridge.setPurchaseSubSection('PURCHASE_INDENT' as never);
+      bridge.setDestination('PURCHASE');
+      return { ok: true, message: 'Opened Purchase Indent form pre-filled from AI.' };
+
+    case 'OPEN_PRC':
+      bridge.setAgentDraftAction({ type: 'OPEN_PRC', payload: p });
+      bridge.setProductionSubSection('SOP_DESK' as never);
+      bridge.setDestination('PRODUCTION');
+      return { ok: true, message: 'Opened Production SOP Desk pre-filled from AI.' };
+
+    case 'OPEN_OUTSOURCE':
+      bridge.setAgentDraftAction({ type: 'OPEN_OUTSOURCE', payload: p });
+      bridge.setProductionSubSection('OUTSOURCE' as never);
+      bridge.setDestination('PRODUCTION');
+      return { ok: true, message: 'Opened Outsource Challan desk.' };
+
+    case 'OPEN_QC':
+      bridge.setAgentDraftAction({ type: 'OPEN_QC', payload: p });
+      bridge.setDestination('QUALITY_NDT');
+      return { ok: true, message: 'Opened Quality & NDT suite.' };
+
+    case 'OPEN_MAINTENANCE':
+      bridge.setAgentDraftAction({ type: 'OPEN_MAINTENANCE', payload: p });
+      bridge.setDestination('MAINTENANCE');
+      return { ok: true, message: 'Opened Maintenance suite.' };
+
+    case 'OPEN_SALES':
+      bridge.setAgentDraftAction({ type: 'OPEN_SALES', payload: p });
+      bridge.setDestination('SALES');
+      return { ok: true, message: 'Opened Sales suite.' };
+
+    case 'NAVIGATE': {
+      const dest = action.destination || 'DASHBOARD';
+      bridge.setDestination(dest);
+      if (dest === 'ITEM_MASTER' && action.subSection) bridge.setItemSubSection(action.subSection as never);
+      if (dest === 'PURCHASE' && action.subSection) bridge.setPurchaseSubSection(action.subSection as never);
+      if (dest === 'STORE' && action.subSection) bridge.setStoreSubSection(action.subSection as never);
+      if (dest === 'PRODUCTION' && action.subSection) bridge.setProductionSubSection(action.subSection as never);
+      if (dest === 'OUTSOURCE') bridge.setProductionSubSection('OUTSOURCE' as never);
+      return { ok: true, message: `Jumped to ${dest}.` };
+    }
+  }
+
+  // Write-enabled ERP actions (verified via saveRecord / module permissions)
+  if (!bridge.canWrite) {
+    return {
+      ok: false,
+      message: 'Read-Only Access: Your account cannot save new records. Ask GVPL Admin for write permissions.',
+    };
+  }
+
+  try {
+    switch (type) {
+      case 'CREATE_PURCHASE_INDENT':
+      case 'CREATE_RFQ_DRAFT':
+      case 'CREATE_PO_DRAFT': {
+        const docType =
+          type === 'CREATE_RFQ_DRAFT' ? 'RFQ' : type === 'CREATE_PO_DRAFT' ? 'PO' : 'INDENT';
+        const prefix = docType === 'RFQ' ? 'RFQ' : docType === 'PO' ? 'PO' : 'IND';
+        const docNo = makeDocNo(prefix);
+        const itemName = strVal(p.itemName, '2" Class 150 Gate Valve Body');
+        const qty = Math.max(1, numVal(p.qty, 10));
+        const rate = Math.max(0, numVal(p.rate, 0));
+        const subTotal = Number((qty * rate).toFixed(2));
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+          null,
+          {
+            docType,
+            docNo,
+            docDate: todayIso(),
+            deliveryDate: strVal(p.deliveryDate),
+            partyName: strVal(p.partyName),
+            gstin: '',
+            refNo: 'AI-DOST',
+            itemName,
+            uom: strVal(p.uom, 'NOS'),
+            orderQty: qty,
+            receiveQty: 0,
+            pendingQty: qty,
+            rate,
+            discount: 0,
+            cgstPercent: 0,
+            sgstPercent: 0,
+            igstPercent: 0,
+            tcsAmount: 0,
+            tdsAmount: 0,
+            roundOff: 0,
+            subTotal,
+            netAmount: subTotal,
+            leadTimeDays: 7,
+            moq: 1,
+            status: 'PENDING',
+            lineItemsText: `${itemName} x ${qty} ${strVal(p.uom, 'NOS')}`,
+            remark: strVal(p.remark, 'Drafted via GVPL Dost AI Action Card'),
+          },
+          'Purchase',
+          docNo
+        );
+        const sub = docType === 'RFQ' ? 'PURCHASE_RFQ' : docType === 'PO' ? 'PURCHASE_ORDER' : 'PURCHASE_INDENT';
+        return {
+          ok: true,
+          docNo,
+          jumpDestination: 'PURCHASE',
+          jumpSubSection: sub,
+          message: `Saved ${docType} ${docNo} (${itemName}, Qty ${qty}) to Purchase.`,
+        };
+      }
+
+      case 'CREATE_ITEM_DRAFT': {
+        const itemName = strVal(p.itemName, 'New Valve Component');
+        const itemCode = strVal(p.itemCode, makeDocNo('GV'));
+        const itemTypeRaw = strVal(p.itemType, 'RAW_MATERIAL').toUpperCase();
+        const itemType = ['FINISH_GOODS', 'RAW_MATERIAL', 'SEMI_FINISH', 'CONSUMABLE', 'PACKING_MATERIAL', 'PRODUCT_GROUP'].includes(itemTypeRaw)
+          ? itemTypeRaw
+          : 'RAW_MATERIAL';
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.ITEMS,
+          null,
+          {
+            itemType,
+            itemCode,
+            itemName,
+            category: strVal(p.category, 'Valve Components'),
+            groupName: strVal(p.groupName, 'General'),
+            materialGrade: strVal(p.materialGrade, 'CF8M'),
+            uom: strVal(p.uom, 'NOS'),
+            hsnCode: strVal(p.hsnCode, '8481'),
+            gstPercent: numVal(p.gstPercent, 18),
+            price: numVal(p.price, 0),
+            weightKg: numVal(p.weightKg, 0),
+            minStockQty: Math.max(0, numVal(p.minStockQty, 10)),
+            stockQty: Math.max(0, numVal(p.stockQty, 0)),
+            wipQty: 0,
+            demandQty: 0,
+            poQty: 0,
+            pendingQcQty: 0,
+            mfgStatus: 'ACTIVE',
+            makeBrand: 'GVPL',
+            packingType: 'Standard',
+            bomSummary: '',
+            remark: strVal(p.remark, 'Created via GVPL Dost AI Action Card'),
+          },
+          'Item Master',
+          itemCode
+        );
+        return {
+          ok: true,
+          docNo: itemCode,
+          jumpDestination: 'ITEM_MASTER',
+          jumpSubSection: itemType,
+          message: `Created Item ${itemName} (${itemCode}) in Item Master.`,
+        };
+      }
+
+      case 'UPDATE_ITEM_MIN_STOCK': {
+        const itemName = strVal(p.itemName);
+        const minQty = Math.max(0, numVal(p.minStockQty, 10));
+        const match = bridge.items.find(
+          (i) => i.itemName.toLowerCase() === itemName.toLowerCase() || i.itemCode.toLowerCase() === itemName.toLowerCase()
+        );
+        if (!match) {
+          return { ok: false, message: `Item "${itemName}" not found in Item Master. Edit the Item Name to match an existing item.` };
+        }
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.ITEMS,
+          match.id,
+          { minStockQty: minQty },
+          'Item Master',
+          match.itemName
+        );
+        return {
+          ok: true,
+          docNo: match.itemCode || match.itemName,
+          jumpDestination: 'ITEM_MASTER',
+          message: `Updated Min Stock for ${match.itemName} to ${minQty} ${match.uom}.`,
+        };
+      }
+
+      case 'CREATE_PARTY_DRAFT': {
+        const companyName = strVal(p.companyName, 'New GVPL Partner');
+        const partyTypeRaw = strVal(p.partyType, 'SUPPLIER').toUpperCase();
+        const partyType = ['CUSTOMER', 'LEAD', 'SUPPLIER', 'VENDOR', 'BOTH'].includes(partyTypeRaw)
+          ? partyTypeRaw
+          : 'SUPPLIER';
+        const partyCode = makeDocNo('PTY');
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.PARTIES,
+          null,
+          {
+            partyType,
+            partyCode,
+            companyName,
+            salesExecutive: '',
+            contactPerson: strVal(p.contactPerson),
+            designation: '',
+            mobile: strVal(p.mobile),
+            whatsapp: strVal(p.mobile),
+            email: strVal(p.email),
+            gstin: strVal(p.gstin).toUpperCase(),
+            pan: '',
+            creditDays: Math.max(0, numVal(p.creditDays, 30)),
+            registrationType: strVal(p.gstin) ? 'REGULAR' : 'UNREGISTERED',
+            currency: 'INR',
+            distanceKm: 0,
+            country: 'India',
+            state: strVal(p.state, 'Gujarat'),
+            city: strVal(p.city, 'Rajkot'),
+            pincode: '',
+            address: strVal(p.address),
+            extraContacts: '',
+            gstDetails: '',
+            vendorProcesses: strVal(p.vendorProcesses),
+            active: true,
+          },
+          'Account Master',
+          companyName
+        );
+        return {
+          ok: true,
+          docNo: partyCode,
+          jumpDestination: 'ACCOUNT_MASTER',
+          message: `Saved ${partyType} ${companyName} (${partyCode}) to Account Master.`,
+        };
+      }
+
+      case 'LOG_STORE_GRN':
+      case 'LOG_RM_ISSUE':
+      case 'LOG_MANUAL_REJECTION':
+      case 'LOG_OUT_CHALLAN': {
+        const txnType =
+          type === 'LOG_STORE_GRN'
+            ? 'GRN'
+            : type === 'LOG_RM_ISSUE'
+              ? 'RM_ISSUE'
+              : type === 'LOG_MANUAL_REJECTION'
+                ? 'MANUAL_REJECTION'
+                : 'OUT_CHALLAN';
+        const prefix =
+          txnType === 'GRN'
+            ? 'GRN'
+            : txnType === 'RM_ISSUE'
+              ? 'ISS'
+              : txnType === 'MANUAL_REJECTION'
+                ? 'REJ'
+                : 'OCH';
+        const docNo = makeDocNo(prefix);
+        const itemName = strVal(p.itemName, 'Raw Material Item');
+        const qty = Math.max(0.01, numVal(p.qty, 10));
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+          null,
+          {
+            txnType,
+            docNo,
+            txnDate: todayIso(),
+            partyName: strVal(p.partyName),
+            poNo: strVal(p.poNo),
+            prcNo: strVal(p.prcNo),
+            challanInvNo: strVal(p.challanInvNo),
+            itemName,
+            itemCategory: strVal(p.itemCategory, 'Raw Material'),
+            uom: strVal(p.uom, 'NOS'),
+            location: strVal(p.location, 'MAIN-STORE'),
+            rack: strVal(p.rack, 'RACK-1'),
+            heatBatchNo: strVal(p.heatBatchNo),
+            qty,
+            acceptedQty: txnType === 'MANUAL_REJECTION' ? 0 : qty,
+            rejectedQty: txnType === 'MANUAL_REJECTION' ? qty : 0,
+            stockBefore: 0,
+            price: numVal(p.price, 0),
+            returnable: String(p.returnable || '').toLowerCase() === 'true',
+            finalStore: false,
+            issuedTo: strVal(p.issuedTo, txnType === 'RM_ISSUE' ? 'Shop Floor' : ''),
+            status: txnType === 'GRN' ? 'PENDING_INSPECTION' : 'COMPLETED',
+            remark: strVal(p.remark, 'Logged via GVPL Dost AI Action Card'),
+          },
+          'Store',
+          docNo
+        );
+        return {
+          ok: true,
+          docNo,
+          jumpDestination: 'STORE',
+          jumpSubSection: txnType,
+          message: `Saved Store ${txnType} ${docNo} (${itemName}, Qty ${qty}).`,
+        };
+      }
+
+      case 'PLAN_PRC_ORDER': {
+        const prcNo = makeDocNo('PRC');
+        const productName = strVal(p.productName, '2" Class 150 Gate Valve');
+        const qty = Math.max(1, numVal(p.qty, 10));
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.PRCS,
+          null,
+          {
+            prcNo,
+            prcDate: todayIso(),
+            targetDate: strVal(p.targetDate, todayIso()),
+            customerName: strVal(p.customerName, 'SELF'),
+            soNo: strVal(p.soNo),
+            custPoNo: strVal(p.custPoNo),
+            productName,
+            valveCategory: strVal(p.valveCategory, 'Gate Valve'),
+            mfgRoute: 'Machining -> Assembly -> Hydro Test',
+            batchNo: strVal(p.batchNo, makeDocNo('BCH')),
+            heatNo: strVal(p.heatNo),
+            qty,
+            completedQty: 0,
+            rejectedQty: 0,
+            currentStage: 'RM / Forging / Casting Inward',
+            pendingQcQty: 0,
+            stageStockQty: qty,
+            status: 'PLANNING',
+            revisionNo: 'R0',
+            instruction: strVal(p.instruction, 'Planned via GVPL Dost AI'),
+            orderValue: 0,
+          },
+          'Production',
+          prcNo
+        );
+        return {
+          ok: true,
+          docNo: prcNo,
+          jumpDestination: 'PRODUCTION',
+          jumpSubSection: 'SOP_DESK',
+          message: `Created Production PRC ${prcNo} for ${productName} (Qty ${qty}).`,
+        };
+      }
+
+      case 'LOG_PRODUCTION_STAGE': {
+        const logNo = makeDocNo('PLOG');
+        const prcNo = strVal(p.prcNo, 'PRC-DRAFT');
+        const stageName = strVal(p.stageName, 'Finish Machining');
+        const acceptedQty = Math.max(0, numVal(p.acceptedQty, 10));
+        const rejectedQty = Math.max(0, numVal(p.rejectedQty, 0));
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.PROCESS_LOGS,
+          null,
+          {
+            prcId: '',
+            prcNo,
+            productName: strVal(p.productName, ''),
+            batchNo: strVal(p.batchNo, ''),
+            stageName,
+            processFrom: stageName,
+            nextStage: 'Line Inspection',
+            actionType: 'STAGE_LOG',
+            logDate: todayIso(),
+            acceptedQty,
+            rejectedQty,
+            pendingQty: 0,
+            operatorName: strVal(p.operatorName, 'Operator'),
+            machineName: strVal(p.machineName, 'CNC-01'),
+            remark: strVal(p.remark, 'Logged via GVPL Dost AI'),
+          },
+          'Production',
+          `${prcNo}:${logNo}`
+        );
+        return {
+          ok: true,
+          docNo: prcNo,
+          jumpDestination: 'PRODUCTION',
+          jumpSubSection: 'PRODUCTION_LOG',
+          message: `Logged stage ${stageName} on ${prcNo} (OK=${acceptedQty}, Rej=${rejectedQty}).`,
+        };
+      }
+
+      case 'CREATE_OUTSOURCE_CHALLAN': {
+        const challanNo = makeDocNo('OCH');
+        const challanQty = Math.max(1, numVal(p.challanQty, 10));
+        const vendorName = strVal(p.vendorName, 'Jobwork Vendor');
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
+          null,
+          {
+            challanNo,
+            challanDate: todayIso(),
+            deliveryDate: todayIso(),
+            vendorName,
+            prcNo: strVal(p.prcNo),
+            productName: strVal(p.productName, 'Valve Body'),
+            processName: strVal(p.processName, 'VMC Machining'),
+            batchNo: strVal(p.batchNo),
+            challanQty,
+            okQty: 0,
+            rejQty: 0,
+            wpReturnQty: 0,
+            pendingQty: challanQty,
+            rate: numVal(p.rate, 0),
+            materialWeight: 0,
+            materialPrice: 0,
+            preProcessCost: 0,
+            materialValue: 0,
+            transportName: '',
+            vehicleNo: '',
+            status: 'PENDING',
+            remark: strVal(p.remark, 'Created via GVPL Dost AI'),
+          },
+          'Production',
+          challanNo
+        );
+        return {
+          ok: true,
+          docNo: challanNo,
+          jumpDestination: 'PRODUCTION',
+          jumpSubSection: 'OUTSOURCE',
+          message: `Created Outsource Challan ${challanNo} for ${vendorName} (Qty ${challanQty}).`,
+        };
+      }
+
+      case 'LOG_QC_INSPECTION':
+      case 'LOG_HYDRO_TEST': {
+        const isHydro = type === 'LOG_HYDRO_TEST';
+        const reportNo = makeDocNo(isHydro ? 'HYD' : 'QC');
+        const productName = strVal(p.productName, 'Valve Assembly');
+        const inspectedQty = Math.max(1, numVal(p.inspectedQty, 5));
+        const acceptedQty = Math.max(0, numVal(p.acceptedQty, inspectedQty));
+        const rejectedQty = Math.max(0, numVal(p.rejectedQty, 0));
+        const resultRaw = strVal(p.result, 'PASS').toUpperCase();
+        const result = ['PASS', 'FAIL', 'PENDING', 'HOLD'].includes(resultRaw) ? resultRaw : 'PASS';
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.QC_RECORDS,
+          null,
+          {
+            reportNo,
+            inspectionDate: todayIso(),
+            prcNo: strVal(p.prcNo),
+            batchNo: strVal(p.batchNo),
+            heatNo: strVal(p.heatNo),
+            productName,
+            customerName: strVal(p.customerName),
+            testCategory: isHydro ? 'HYDROSTATIC_TEST' : strVal(p.testCategory, 'LINE_INSPECTION'),
+            testMethod: isHydro ? 'API 598 Hydrostatic' : 'Visual & Dimensional',
+            standardSpec: isHydro ? 'API 598 / BS EN 12266' : 'GVPL QAP',
+            shellPressureBar: numVal(p.shellPressureBar, isHydro ? 30 : 0),
+            seatPressureBar: numVal(p.seatPressureBar, isHydro ? 22 : 0),
+            pneumaticPressureBar: numVal(p.pneumaticPressureBar, 0),
+            holdTimeSec: numVal(p.holdTimeSec, isHydro ? 60 : 0),
+            inspectedQty,
+            acceptedQty,
+            rejectedQty,
+            inspectorName: strVal(p.inspectorName, 'QA Engineer'),
+            result,
+            remarks: strVal(p.remarks, 'Logged via GVPL Dost AI'),
+            qcModule: isHydro ? 'HYDRO_NDT' : 'LINE_QC',
+          },
+          'Quality & NDT',
+          reportNo
+        );
+        return {
+          ok: true,
+          docNo: reportNo,
+          jumpDestination: 'QUALITY_NDT',
+          message: `Saved ${isHydro ? 'Hydrostatic Test' : 'QC Report'} ${reportNo} (${productName}, Result: ${result}).`,
+        };
+      }
+
+      case 'LOG_MACHINE_BREAKDOWN':
+      case 'SCHEDULE_PM_TASK': {
+        const isPm = type === 'SCHEDULE_PM_TASK';
+        const logNo = makeDocNo(isPm ? 'PM' : 'MNT');
+        const machineName = strVal(p.machineName, 'CNC-01');
+        const catRaw = strVal(p.category, isPm ? 'PREVENTIVE' : 'MECHANICAL').toUpperCase();
+        const category = ['MECHANICAL', 'ELECTRICAL', 'TOOLING', 'POWER', 'PREVENTIVE'].includes(catRaw)
+          ? catRaw
+          : 'MECHANICAL';
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+          null,
+          {
+            logNo,
+            logDate: todayIso(),
+            machineName,
+            department: strVal(p.department, 'Machine Shop'),
+            category,
+            startTime: '09:00',
+            endTime: '',
+            downtimeMinutes: isPm ? 0 : Math.max(0, numVal(p.downtimeMinutes, 30)),
+            reportedBy: 'GVPL Dost AI',
+            rootCause: isPm ? '' : strVal(p.rootCause, 'Breakdown reported'),
+            actionTaken: strVal(p.actionTaken, ''),
+            status: 'OPEN',
+            recordType: isPm ? 'PM_PLAN' : 'BREAKDOWN',
+            activityName: isPm ? strVal(p.activityName, 'Monthly Spindle & Lube Check') : '',
+            frequency: isPm ? strVal(p.frequency, 'MONTHLY') : '',
+            dueDate: isPm ? strVal(p.dueDate, todayIso()) : '',
+            workflowStage: isPm ? 'PLANNED' : '',
+            assignedTo: strVal(p.assignedTo),
+            remark: strVal(p.remark, 'Logged via GVPL Dost AI'),
+          },
+          'Maintenance',
+          logNo
+        );
+        return {
+          ok: true,
+          docNo: logNo,
+          jumpDestination: 'MAINTENANCE',
+          message: `Saved ${isPm ? 'PM Task' : 'Breakdown'} ${logNo} for ${machineName}.`,
+        };
+      }
+
+      case 'CREATE_SALES_ENQUIRY':
+      case 'CREATE_QUOTATION_DRAFT': {
+        const isQuote = type === 'CREATE_QUOTATION_DRAFT';
+        const docType = isQuote ? 'QUOTATION' : 'ENQUIRY';
+        const docNo = makeDocNo(isQuote ? 'SQ' : 'SE');
+        const customerName = strVal(p.customerName, 'Valued Customer');
+        const summary = strVal(p.itemSummary, 'Industrial Valve Requirement');
+        const netAmount = Math.max(0, numVal(p.netAmount, 0));
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.SALES_DOCS,
+          null,
+          {
+            docType,
+            docNo,
+            docDate: todayIso(),
+            revNo: '0',
+            customerName,
+            customerGstin: '',
+            currency: 'INR',
+            gstType: strVal(p.gstType, 'LOCAL').toUpperCase() === 'INTERSTATE' ? 'INTERSTATE' : 'LOCAL',
+            refNo: 'AI-DOST',
+            refDate: todayIso(),
+            deliveryDate: strVal(p.deliveryDate),
+            sourceDocId: '',
+            sourceDocNo: '',
+            feasibleStatus: 'PENDING',
+            status: 'PENDING',
+            itemsJson: JSON.stringify([{ itemName: summary, qty: Math.max(1, numVal(p.qty, 1)), rate: netAmount }]),
+            subTotal: netAmount,
+            freightAmount: 0,
+            packingAmount: 0,
+            cgstAmount: 0,
+            sgstAmount: 0,
+            igstAmount: 0,
+            roundOffAmount: 0,
+            netAmount,
+            termsAndConditions: '',
+            approvedBy: '',
+            approvedDate: '',
+            createdByName: 'GVPL Dost AI',
+            updatedByName: 'GVPL Dost AI',
+            remark: `${summary}${p.remark ? ` — ${strVal(p.remark)}` : ''}`,
+          },
+          'Packing & Dispatch',
+          docNo
+        );
+        return {
+          ok: true,
+          docNo,
+          jumpDestination: 'SALES',
+          message: `Created ${docType} ${docNo} for ${customerName}.`,
+        };
+      }
+
+      case 'LOG_CRM_FOLLOWUP':
+      case 'LOG_WARRANTY_TICKET': {
+        const isWarranty = type === 'LOG_WARRANTY_TICKET';
+        const docNo = makeDocNo(isWarranty ? 'SRV' : 'CRM');
+        const customerName = strVal(p.customerName, 'Customer');
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS,
+          null,
+          {
+            recordType: isWarranty ? 'WARRANTY_SERVICE' : 'CRM_FOLLOWUP',
+            docNo,
+            customerName,
+            contactPerson: strVal(p.contactPerson),
+            phone: strVal(p.phone),
+            quotationNo: strVal(p.quotationNo),
+            soNo: strVal(p.soNo),
+            valveSerialNo: strVal(p.valveSerialNo),
+            productName: strVal(p.productName),
+            stage: strVal(p.stage, isWarranty ? 'OPEN_TICKET' : 'FOLLOW_UP'),
+            expectedValue: numVal(p.expectedValue, 0),
+            followUpDate: strVal(p.followUpDate, todayIso()),
+            lastContactDate: todayIso(),
+            lostReason: '',
+            warrantyStartDate: '',
+            warrantyEndDate: '',
+            serviceType: isWarranty ? strVal(p.serviceType, 'SITE_SERVICE') : '',
+            assignedTo: strVal(p.assignedTo),
+            serviceCost: 0,
+            status: 'OPEN',
+            remark: strVal(p.remark, 'Logged via GVPL Dost AI'),
+          },
+          'Packing & Dispatch',
+          docNo
+        );
+        return {
+          ok: true,
+          docNo,
+          jumpDestination: 'SALES',
+          message: `Saved ${isWarranty ? 'Warranty Ticket' : 'CRM Follow-Up'} ${docNo} for ${customerName}.`,
+        };
+      }
+
+      case 'LOG_SHIFT_ATTENDANCE': {
+        const employeeName = strVal(p.employeeName, 'Operator');
+        const statusRaw = strVal(p.status, 'PRESENT').toUpperCase();
+        const status = ['PRESENT', 'LATE', 'HALF_DAY', 'ABSENT', 'OVERTIME'].includes(statusRaw) ? statusRaw : 'PRESENT';
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE,
+          null,
+          {
+            attendanceDate: todayIso(),
+            empCode: strVal(p.empCode),
+            employeeName,
+            department: strVal(p.department, 'Production'),
+            shift: strVal(p.shift, 'DAY'),
+            checkInTime: '08:30',
+            checkOutTime: '',
+            overtimeHours: Math.max(0, numVal(p.overtimeHours, 0)),
+            machineName: strVal(p.machineName),
+            status,
+            remark: strVal(p.remark, 'Logged via GVPL Dost AI'),
+          },
+          'Production',
+          `${employeeName} (${status})`
+        );
+        return {
+          ok: true,
+          docNo: employeeName,
+          jumpDestination: 'OPERATIONS_LOG',
+          message: `Saved Shift Attendance for ${employeeName} (${status}).`,
+        };
+      }
+
+      case 'CREATE_FINANCE_VOUCHER_DRAFT': {
+        const voucherNo = makeDocNo('JV');
+        const amount = Math.max(0, numVal(p.amount, 0));
+        await bridge.saveRecord(
+          FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+          null,
+          {
+            voucherNo,
+            voucherDate: todayIso(),
+            voucherType: strVal(p.voucherType, 'EXPENSE').toUpperCase(),
+            partyName: strVal(p.partyName, 'Factory Expense'),
+            paymentMode: strVal(p.paymentMode, 'BANK'),
+            referenceNo: 'AI-DOST',
+            taxableAmount: amount,
+            gstAmount: 0,
+            totalAmount: amount,
+            status: 'DRAFT',
+            narration: strVal(p.narration, 'Drafted via GVPL Dost AI'),
+          },
+          'Accounts & Billing',
+          voucherNo
+        );
+        return {
+          ok: true,
+          docNo: voucherNo,
+          jumpDestination: 'ACCOUNTS_BILLING',
+          message: `Saved Draft Voucher ${voucherNo} (INR ${amount.toFixed(2)}).`,
+        };
+      }
+
+      case 'SEND_TEAM_CHAT_MESSAGE': {
+        const rawChan = strVal(p.channel, 'GENERAL').toUpperCase();
+        const channel: 'GENERAL' | 'PRODUCTION' | 'QUALITY' | 'DISPATCH' =
+          rawChan === 'PRODUCTION' || rawChan === 'QUALITY' || rawChan === 'DISPATCH' ? rawChan : 'GENERAL';
+        const priority = strVal(p.priority, 'NORMAL').toUpperCase() === 'URGENT' ? 'URGENT' : 'NORMAL';
+        const text = strVal(p.messageText, 'GVPL Dost Update');
+        const res = await bridge.sendTeamMessage(channel, text, '', '', priority);
+        if (!res.ok) {
+          return { ok: false, message: res.error || 'Could not post to Team Chat.' };
+        }
+        return {
+          ok: true,
+          docNo: channel,
+          jumpDestination: 'TEAM_CHAT',
+          message: `Posted message to #${channel} Team Chat.`,
+        };
+      }
+
+      default:
+        return {
+          ok: false,
+          message: `Unsupported action type "${type}". Use the module form directly.`,
+        };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Failed to execute AI action.',
+    };
+  }
+}

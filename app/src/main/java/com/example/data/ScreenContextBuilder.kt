@@ -2,12 +2,19 @@ package com.example.data
 
 import java.text.DecimalFormat
 
+data class ScreenAnomalyTip(
+    val id: String,
+    val title: String,
+    val fixPrompt: String
+)
+
 data class ScreenContextSnapshot(
     val screenKey: String,
     val screenTitle: String,
     val subTabLabel: String,
     val contextText: String,
-    val quickPrompts: List<String>
+    val quickPrompts: List<String>,
+    val anomalyTips: List<ScreenAnomalyTip> = emptyList()
 )
 
 object ScreenContextBuilder {
@@ -45,6 +52,10 @@ object ScreenContextBuilder {
         val sections = mutableListOf<String>()
         sections += "ACTIVE SCREEN: $screenTitle"
         sections += "MODULE: ${destination.name} | ACTIVE TAB/SUB-SECTION: ${cleanSub.ifEmpty { "Primary View" }} | ACTIVE FY: $financialYear"
+
+        val guide = AiKnowledgeCatalog.resolveGuide(destination, cleanSub)
+        sections += "ACTIVE SCREEN GUIDE:\nWhat it does: ${guide.whatItDoes}\nKey Fields: ${guide.keyFields.joinToString("; ") { "${it.label}: ${it.meaning}" }}"
+
         if (searchHint.isNotBlank()) {
             sections += "ACTIVE SEARCH / FILTER QUERY: \"${searchHint.trim()}\""
         }
@@ -197,56 +208,102 @@ object ScreenContextBuilder {
             sections += "TOP SMART ALERTS (${smartAlerts.size}):\n$alertText"
         }
 
+        val anomalyTips = detectAnomalies(destination, items, parties, purchaseDocs, storeTxns, prcs, qcRecords, machineDowntime, diagnostics)
+
         return ScreenContextSnapshot(
             screenKey = screenKey,
             screenTitle = screenTitle,
             subTabLabel = cleanSub,
             contextText = sections.joinToString("\n\n"),
-            quickPrompts = quickPromptsFor(destination, screenTitle)
+            quickPrompts = quickPromptsFor(destination, screenTitle),
+            anomalyTips = anomalyTips
         )
+    }
+
+    private fun detectAnomalies(
+        dest: ErpDestination,
+        items: List<ItemRecord>,
+        parties: List<PartyRecord>,
+        purchaseDocs: List<PurchaseDocRecord>,
+        storeTxns: List<StoreTxnRecord>,
+        prcs: List<PrcRecord>,
+        qcRecords: List<QcRecord>,
+        machineDowntime: List<MachineDowntimeRecord>,
+        diagnostics: List<DiagnosticIssue>
+    ): List<ScreenAnomalyTip> {
+        val tips = mutableListOf<ScreenAnomalyTip>()
+        val missingHsn = items.count { it.itemCode.isBlank() || it.hsnCode.isBlank() || it.materialGrade.isBlank() }
+        if (dest == ErpDestination.ITEM_MASTER && missingHsn > 0) {
+            tips += ScreenAnomalyTip("itm_missing", "$missingHsn item(s) missing Code, HSN or Grade", "Kaunse items mein HSN Code ya Material Grade missing hai? List aur fix guide do.")
+        }
+        val lowStock = items.count { it.minStockQty > 0.0 && it.stockQty < it.minStockQty }
+        if ((dest == ErpDestination.DASHBOARD || dest == ErpDestination.STORE || dest == ErpDestination.PURCHASE) && lowStock > 0) {
+            tips += ScreenAnomalyTip("low_stock", "$lowStock item(s) Min Stock se neeche hain", "Low stock items ki list dikhao aur sabse urgent ke liye Purchase Indent Action Card banao.")
+        }
+        val pendGrn = storeTxns.count { it.txnType == "GRN" && it.status == "PENDING_INSPECTION" }
+        if ((dest == ErpDestination.STORE || dest == ErpDestination.QUALITY_NDT) && pendGrn > 0) {
+            tips += ScreenAnomalyTip("pend_grn", "$pendGrn GRN Inward QC ke liye pending hain", "Pending Inspection GRN lot check karo aur Inward QC logging steps samjhao.")
+        }
+        val failQc = qcRecords.count { it.result == "FAIL" || it.result == "HOLD" }
+        if (dest == ErpDestination.QUALITY_NDT && failQc > 0) {
+            tips += ScreenAnomalyTip("qc_hold", "$failQc QC / Hydro lots HOLD ya FAIL par hain", "HOLD aur FAIL QC lots ka breakdown aur next CAPA step batao.")
+        }
+        val openPrc = prcs.count { it.status == "PLANNING" }
+        if (dest == ErpDestination.PRODUCTION && openPrc > 0) {
+            tips += ScreenAnomalyTip("prc_plan", "$openPrc PRC abhi PLANNING mein ruke hain", "Planning PRCs ko shop floor par launch karne ke liye missing material ya next step check karo.")
+        }
+        val openBd = machineDowntime.count { it.status != "RESOLVED" }
+        if (dest == ErpDestination.MAINTENANCE && openBd > 0) {
+            tips += ScreenAnomalyTip("mnt_open", "$openBd machine breakdown / PM task open hai", "Open breakdowns aur due PM schedules ki priority list batao.")
+        }
+        val noGstin = parties.count { it.gstin.isBlank() }
+        if (dest == ErpDestination.ACCOUNT_MASTER && noGstin > 0) {
+            tips += ScreenAnomalyTip("pty_gst", "$noGstin party record mein GSTIN missing hai", "Missing GSTIN wale customers/vendors ki list do.")
+        }
+        if (purchaseDocs.isNotEmpty() && diagnostics.isNotEmpty() && tips.isEmpty()) {
+            tips += ScreenAnomalyTip("diag_warn", "${diagnostics.size} ERP Health alert active hai", "Active ERP diagnostics scan karke Auto-Fix action suggest karo.")
+        }
+        return tips.take(2)
     }
 
     private fun quickPromptsFor(dest: ErpDestination, screenTitle: String): List<String> {
         val base = listOf(
-            "Is $screenTitle screen ka summary do aur koi error ya missing detail ho toh report banao.",
-            "Analyze this screen and highlight urgent action items or mismatches."
+            "Bhai Dost, is $screenTitle screen ko simple Hinglish mein samjhao!",
+            "Is screen ka live audit table aur next 3 action items batao."
         )
         val extra = when (dest) {
             ErpDestination.PURCHASE -> listOf(
-                "Open POs aur pending quantity ka breakdown table do.",
-                "Kaunse Purchase Indents ya RFQs urgent hain?"
+                "Low stock items ke liye Purchase Indent Action Card banao.",
+                "Open POs aur pending qty ka summary table do."
             )
             ErpDestination.STORE -> listOf(
                 "Low stock items aur pending inspection GRNs ki list do.",
-                "Stock ledger anomalies ya rejection summary batao."
+                "Main Store ke stock anomalies aur next steps batao."
             )
             ErpDestination.PRODUCTION, ErpDestination.OUTSOURCE -> listOf(
-                "Kaunse PRCs delayed ya on-hold hain aur next stage kya hai?",
-                "Pending Outsource challans ka summary do."
+                "Kaunse PRCs delayed hain aur Outsource challan kitna pending hai?",
+                "Naya PRC plan karne ka Action Preview Card banao."
             )
             ErpDestination.QUALITY_NDT -> listOf(
-                "Pending Inward QC, Rejection Review aur FIR lots ki report do.",
-                "Failures aur hold lots ka breakdown batao."
+                "API 598 Hydro Test log karne ka 1-tap Action Card banao.",
+                "Pending Inward QC, Rejection Review aur FIR lots ki report do."
             )
             ErpDestination.SALES, ErpDestination.PACKING_DISPATCH -> listOf(
-                "Overdue Sales Orders aur pending dispatch quantities batao.",
-                "Customer-wise order aur dispatch summary report banao."
+                "Overdue Sales Orders aur dispatch bottlenecks batao.",
+                "Nayi Sales Enquiry log karne ka Action Card banao."
             )
             ErpDestination.NPD -> listOf(
-                "Pending NPD feasibility enquiries aur missing details check karo.",
-                "Enquiry to Sample PRC status report banao."
+                "Pending NPD feasibility enquiries aur Sample PRC check karo."
             )
             ErpDestination.MAINTENANCE -> listOf(
-                "Top machine breakdown minutes aur due PM schedules batao.",
-                "Pending breakdowns aur preventive plan ki report do."
+                "Top machine breakdowns aur due PM plan batao.",
+                "Preventive PM task schedule karne ka Action Card do."
             )
             ErpDestination.ITEM_MASTER -> listOf(
-                "Items with Net Shortage ya missing HSN/Code list karo.",
-                "Inventory stock, PO aur WIP summary report do."
+                "Items with Net Shortage ya missing HSN/Code list karo."
             )
             else -> listOf(
-                "Important metrics aur warnings table format me dikhao.",
-                "Executive PDF/CSV report ke liye structured breakdown do."
+                "Subah ka Boss Brief aur urgent alerts dikhao."
             )
         }
         return base + extra

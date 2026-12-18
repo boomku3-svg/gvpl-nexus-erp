@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -66,7 +67,11 @@ data class AiSettingsState(
     val apiKey: String = "",
     val selectedModel: String = ErpConstants.AI_MODELS.first(),
     val keyPreference: AiKeyPreference = AiKeyPreference.AUTO,
-    val agentEnabled: Boolean = true
+    val agentEnabled: Boolean = true,
+    val personaVibe: AiPersonaVibe = AiPersonaVibe.FUNNY_DOST,
+    val humorLevel: AiHumorLevel = AiHumorLevel.PLAYFUL,
+    val autoSpeak: Boolean = false,
+    val favoriteCommandIds: Set<String> = setOf("cmd_explain_screen", "cmd_low_stock", "cmd_prc_delay", "cmd_hydro_log")
 )
 
 data class ResolvedAiCredentials(
@@ -85,7 +90,8 @@ data class AiTestResult(
 data class AgentResponse(
     val text: String,
     val actions: List<AgentAction>,
-    val modelUsed: String
+    val modelUsed: String,
+    val followUps: List<String> = emptyList()
 )
 
 enum class ScreenCopilotLanguage(val label: String) {
@@ -102,6 +108,7 @@ data class ScreenCopilotMessage(
     val screenTitle: String = "",
     val questionAsked: String = "",
     val actions: List<AgentAction> = emptyList(),
+    val followUps: List<String> = emptyList(),
     val modelUsed: String = "",
     val thumbnail: Bitmap? = null,
     val isError: Boolean = false
@@ -112,6 +119,10 @@ class AiSettingsRepository(private val context: Context) {
     private val keyModel = stringPreferencesKey("gemini_model")
     private val keyPref = stringPreferencesKey("gemini_key_preference")
     private val keyAgentEnabled = booleanPreferencesKey("gemini_agent_enabled")
+    private val keyPersonaVibe = stringPreferencesKey("dost_persona_vibe")
+    private val keyHumorLevel = stringPreferencesKey("dost_humor_level")
+    private val keyAutoSpeak = booleanPreferencesKey("dost_auto_speak")
+    private val keyFavCommands = stringSetPreferencesKey("dost_fav_commands")
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -121,19 +132,35 @@ class AiSettingsRepository(private val context: Context) {
 
     // Lazy default Firebase AI Logic instances (never evaluated eagerly at construction time)
     private val defaultFirebasePrimaryModel: GenerativeModel by lazy {
-        createFirebaseModel(PRIMARY_MODEL, ThinkingLevel.LOW, buildSystemInstruction(agentEnabled = true))
+        createFirebaseModel(
+            PRIMARY_MODEL,
+            ThinkingLevel.LOW,
+            buildSystemInstruction(agentEnabled = true, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL)
+        )
     }
 
     private val defaultFirebaseFallbackModel: GenerativeModel by lazy {
-        createFirebaseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, buildSystemInstruction(agentEnabled = true))
+        createFirebaseModel(
+            FALLBACK_MODEL,
+            ThinkingLevel.MINIMAL,
+            buildSystemInstruction(agentEnabled = true, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL)
+        )
     }
 
     private val plainFirebasePrimaryModel: GenerativeModel by lazy {
-        createFirebaseModel(PRIMARY_MODEL, ThinkingLevel.LOW, buildSystemInstruction(agentEnabled = false))
+        createFirebaseModel(
+            PRIMARY_MODEL,
+            ThinkingLevel.LOW,
+            buildSystemInstruction(agentEnabled = false, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL)
+        )
     }
 
     private val plainFirebaseFallbackModel: GenerativeModel by lazy {
-        createFirebaseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, buildSystemInstruction(agentEnabled = false))
+        createFirebaseModel(
+            FALLBACK_MODEL,
+            ThinkingLevel.MINIMAL,
+            buildSystemInstruction(agentEnabled = false, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL)
+        )
     }
 
     val settingsFlow: Flow<AiSettingsState> = context.aiSettingsDataStore.data.map { prefs ->
@@ -146,11 +173,22 @@ class AiSettingsRepository(private val context: Context) {
             savedPref != AiKeyPreference.FIREBASE_AI && savedModel in ErpConstants.LEGACY_AI_MODELS -> savedModel
             else -> ErpConstants.AI_MODELS.first()
         }
+        val vibe = prefs[keyPersonaVibe]?.let { raw ->
+            AiPersonaVibe.entries.firstOrNull { it.name == raw }
+        } ?: AiPersonaVibe.FUNNY_DOST
+        val humor = prefs[keyHumorLevel]?.let { raw ->
+            AiHumorLevel.entries.firstOrNull { it.name == raw }
+        } ?: AiHumorLevel.PLAYFUL
+        val favs = prefs[keyFavCommands] ?: setOf("cmd_explain_screen", "cmd_low_stock", "cmd_prc_delay", "cmd_hydro_log")
         AiSettingsState(
             apiKey = prefs[keyApiKey] ?: "",
             selectedModel = resolvedModel,
             keyPreference = savedPref,
-            agentEnabled = prefs[keyAgentEnabled] ?: true
+            agentEnabled = prefs[keyAgentEnabled] ?: true,
+            personaVibe = vibe,
+            humorLevel = humor,
+            autoSpeak = prefs[keyAutoSpeak] ?: false,
+            favoriteCommandIds = favs
         )
     }
 
@@ -158,7 +196,10 @@ class AiSettingsRepository(private val context: Context) {
         apiKey: String,
         model: String,
         keyPreference: AiKeyPreference = AiKeyPreference.AUTO,
-        agentEnabled: Boolean = true
+        agentEnabled: Boolean = true,
+        personaVibe: AiPersonaVibe? = null,
+        humorLevel: AiHumorLevel? = null,
+        autoSpeak: Boolean? = null
     ) {
         val validModel = when {
             model in ErpConstants.AI_MODELS -> model
@@ -170,6 +211,28 @@ class AiSettingsRepository(private val context: Context) {
             prefs[keyModel] = validModel
             prefs[keyPref] = keyPreference.name
             prefs[keyAgentEnabled] = agentEnabled
+            if (personaVibe != null) prefs[keyPersonaVibe] = personaVibe.name
+            if (humorLevel != null) prefs[keyHumorLevel] = humorLevel.name
+            if (autoSpeak != null) prefs[keyAutoSpeak] = autoSpeak
+        }
+    }
+
+    suspend fun saveDostPreferences(
+        personaVibe: AiPersonaVibe,
+        humorLevel: AiHumorLevel,
+        autoSpeak: Boolean
+    ) {
+        context.aiSettingsDataStore.edit { prefs ->
+            prefs[keyPersonaVibe] = personaVibe.name
+            prefs[keyHumorLevel] = humorLevel.name
+            prefs[keyAutoSpeak] = autoSpeak
+        }
+    }
+
+    suspend fun toggleFavoriteCommand(commandId: String) {
+        context.aiSettingsDataStore.edit { prefs ->
+            val current = prefs[keyFavCommands] ?: emptySet()
+            prefs[keyFavCommands] = if (commandId in current) current - commandId else current + commandId
         }
     }
 
@@ -244,8 +307,10 @@ class AiSettingsRepository(private val context: Context) {
                 streamViaFirebaseAi(
                     modelName = normalizeSupportedModel(model),
                     erpContextSummary = "Connection check for Ghanshyam Valves Pvt Ltd GVPL Nexus ERP.",
-                    userPrompt = "Reply with exact text: GVPL Nexus ERP AI link verified.",
+                    userPrompt = "Reply with exact text: GVPL DOST AI READY.",
                     agentEnabled = false,
+                    persona = AiPersonaVibe.EXECUTIVE,
+                    humor = AiHumorLevel.OFF,
                     onPartialText = {}
                 )
             } else {
@@ -253,8 +318,10 @@ class AiSettingsRepository(private val context: Context) {
                     apiKey = cleanKey,
                     model = model,
                     erpContextSummary = "Connection check for Ghanshyam Valves Pvt Ltd GVPL Nexus ERP.",
-                    userPrompt = "Reply with exact text: GVPL Nexus ERP AI link verified.",
-                    agentEnabled = false
+                    userPrompt = "Reply with exact text: GVPL DOST AI READY.",
+                    agentEnabled = false,
+                    persona = AiPersonaVibe.EXECUTIVE,
+                    humor = AiHumorLevel.OFF
                 )
             }
             val elapsed = System.currentTimeMillis() - start
@@ -298,6 +365,8 @@ class AiSettingsRepository(private val context: Context) {
         userPrompt: String,
         agentEnabled: Boolean,
         useFirebaseAi: Boolean,
+        persona: AiPersonaVibe = AiPersonaVibe.FUNNY_DOST,
+        humor: AiHumorLevel = AiHumorLevel.PLAYFUL,
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
         return if (useFirebaseAi) {
@@ -306,6 +375,8 @@ class AiSettingsRepository(private val context: Context) {
                 erpContextSummary = erpContextSummary,
                 userPrompt = userPrompt,
                 agentEnabled = agentEnabled,
+                persona = persona,
+                humor = humor,
                 onPartialText = onPartialText
             )
         } else {
@@ -314,7 +385,9 @@ class AiSettingsRepository(private val context: Context) {
                 model = model,
                 erpContextSummary = erpContextSummary,
                 userPrompt = userPrompt,
-                agentEnabled = agentEnabled
+                agentEnabled = agentEnabled,
+                persona = persona,
+                humor = humor
             )
         }
     }
@@ -324,16 +397,23 @@ class AiSettingsRepository(private val context: Context) {
         erpContextSummary: String,
         userPrompt: String,
         agentEnabled: Boolean,
+        persona: AiPersonaVibe,
+        humor: AiHumorLevel,
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
         val chosenPrimary = normalizeSupportedModel(modelName)
-        val systemInstructionText = buildSystemInstruction(agentEnabled)
+        val isDefaultPersona = persona == AiPersonaVibe.FUNNY_DOST && humor == AiHumorLevel.PLAYFUL
+        val systemInstructionText = buildSystemInstruction(agentEnabled, persona, humor)
         val primaryModel = when {
-            chosenPrimary == PRIMARY_MODEL && agentEnabled -> defaultFirebasePrimaryModel
-            chosenPrimary == PRIMARY_MODEL && !agentEnabled -> plainFirebasePrimaryModel
+            isDefaultPersona && chosenPrimary == PRIMARY_MODEL && agentEnabled -> defaultFirebasePrimaryModel
+            isDefaultPersona && chosenPrimary == PRIMARY_MODEL && !agentEnabled -> plainFirebasePrimaryModel
             else -> createFirebaseModel(chosenPrimary, thinkingLevelFor(chosenPrimary), systemInstructionText)
         }
-        val fallbackModel = if (agentEnabled) defaultFirebaseFallbackModel else plainFirebaseFallbackModel
+        val fallbackModel = when {
+            isDefaultPersona && agentEnabled -> defaultFirebaseFallbackModel
+            isDefaultPersona && !agentEnabled -> plainFirebaseFallbackModel
+            else -> createFirebaseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemInstructionText)
+        }
         val fullPrompt = buildFullPrompt(erpContextSummary, userPrompt)
 
         return try {
@@ -348,7 +428,7 @@ class AiSettingsRepository(private val context: Context) {
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         accumulated.append(delta)
-                        val visiblePartial = stripActionsTagForStreaming(accumulated.toString())
+                        val visiblePartial = stripStructuredTagsForStreaming(accumulated.toString())
                         if (visiblePartial.isNotEmpty()) {
                             onPartialText(visiblePartial)
                         }
@@ -360,8 +440,8 @@ class AiSettingsRepository(private val context: Context) {
             if (rawText.isBlank()) {
                 Result.failure(IllegalStateException("Gemini returned an empty response."))
             } else {
-                val (cleanText, actions) = parseAgentActions(rawText)
-                Result.success(AgentResponse(cleanText, actions, usedModel))
+                val (cleanText, actions, followUps) = parseAgentPayload(rawText)
+                Result.success(AgentResponse(cleanText, actions, usedModel, followUps))
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Firebase AI generation timed out after fallback attempt", e)
@@ -389,7 +469,7 @@ class AiSettingsRepository(private val context: Context) {
     ): GenerativeModel = Firebase.ai.generativeModel(
         modelName = modelName,
         generationConfig = generationConfig {
-            temperature = 0.25f
+            temperature = 0.35f
             maxOutputTokens = 4096
             thinkingConfig = thinkingConfig {
                 thinkingLevel = level
@@ -448,7 +528,9 @@ class AiSettingsRepository(private val context: Context) {
         model: String,
         erpContextSummary: String,
         userPrompt: String,
-        agentEnabled: Boolean
+        agentEnabled: Boolean,
+        persona: AiPersonaVibe = AiPersonaVibe.FUNNY_DOST,
+        humor: AiHumorLevel = AiHumorLevel.PLAYFUL
     ): Result<AgentResponse> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val chosenModel = model.ifBlank { ErpConstants.AI_MODELS.first() }
@@ -459,7 +541,7 @@ class AiSettingsRepository(private val context: Context) {
         }
         try {
             val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$chosenModel:generateContent"
-            val systemInstruction = buildSystemInstruction(agentEnabled)
+            val systemInstruction = buildSystemInstruction(agentEnabled, persona, humor)
             val fullPrompt = buildFullPrompt(erpContextSummary, userPrompt)
 
             val requestJson = JSONObject().apply {
@@ -471,8 +553,8 @@ class AiSettingsRepository(private val context: Context) {
                     put("parts", JSONArray().put(JSONObject().put("text", fullPrompt)))
                 }))
                 put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.25)
-                    put("maxOutputTokens", 1400)
+                    put("temperature", if (persona == AiPersonaVibe.FUNNY_DOST && humor == AiHumorLevel.PLAYFUL) 0.42 else 0.25)
+                    put("maxOutputTokens", 2200)
                 })
             }
 
@@ -513,8 +595,8 @@ class AiSettingsRepository(private val context: Context) {
                 if (rawText.isBlank()) {
                     Result.failure(IllegalStateException("Model returned an empty response."))
                 } else {
-                    val (cleanText, actions) = parseAgentActions(rawText)
-                    Result.success(AgentResponse(cleanText, actions, chosenModel))
+                    val (cleanText, actions, followUps) = parseAgentPayload(rawText)
+                    Result.success(AgentResponse(cleanText, actions, chosenModel, followUps))
                 }
             }
         } catch (e: CancellationException) {
@@ -524,30 +606,133 @@ class AiSettingsRepository(private val context: Context) {
         }
     }
 
-    private fun buildSystemInstruction(agentEnabled: Boolean): String {
+    suspend fun translateReply(
+        apiKey: String,
+        model: String,
+        text: String,
+        targetLabel: String,
+        useFirebaseAi: Boolean
+    ): Result<String> {
+        val sys = "You are a precise industrial ERP translator for GVPL Nexus ERP. Never use Unicode emojis. Keep all numbers, doc IDs, and Markdown tables 100% intact."
+        val targetInstruction = when (targetLabel.uppercase()) {
+            "HINDI" -> "simple everyday Hindi in Devanagari script (keep ERP terms like PRC, GRN, PO clear)"
+            "ENGLISH" -> "crisp professional English"
+            else -> "warm friendly Hinglish (Roman script Hindi + English ERP terms)"
+        }
+        val prompt = "Translate/rewrite this into $targetInstruction:\n\n$text"
+        return if (useFirebaseAi) {
+            streamViaFirebaseAi(
+                modelName = normalizeSupportedModel(model),
+                erpContextSummary = sys,
+                userPrompt = prompt,
+                agentEnabled = false,
+                persona = AiPersonaVibe.EXECUTIVE,
+                humor = AiHumorLevel.OFF,
+                onPartialText = {}
+            ).map { it.text }
+        } else {
+            generateAgentResponse(
+                apiKey = apiKey,
+                model = model,
+                erpContextSummary = sys,
+                userPrompt = prompt,
+                agentEnabled = false,
+                persona = AiPersonaVibe.EXECUTIVE,
+                humor = AiHumorLevel.OFF
+            ).map { it.text }
+        }
+    }
+
+    private fun buildPersonaBlock(persona: AiPersonaVibe, humor: AiHumorLevel): String {
+        val vibeRule = when (persona) {
+            AiPersonaVibe.FUNNY_DOST ->
+                "Speak like \"GVPL Dost\" — a warm, super-smart factory buddy from Rajkot who explains ERP & valve engineering in crisp Hinglish (natural Hindi in Roman script + English ERP terms). Sound encouraging and clear for shop-floor operators, supervisors, and directors alike."
+            AiPersonaVibe.SIMPLE_HINDI ->
+                "Speak in simple, friendly Hindi (Devanagari script) with easy everyday examples so any helper or storekeeper understands immediately. Keep ERP codes like PRC, GRN, PO, API 598 clear."
+            AiPersonaVibe.EXECUTIVE ->
+                "Speak as a crisp Executive Operations Director — direct bullet takeaways, quantified risks, financial impact, and clear ownership."
+        }
+        val humorRule = when {
+            humor == AiHumorLevel.OFF || persona == AiPersonaVibe.EXECUTIVE ->
+                "Keep tone clean and zero jokes — stick strictly to facts, explanations, and numbers."
+            humor == AiHumorLevel.SUBTLE ->
+                "Add a light, relatable Rajkot shop-floor smile or metaphor without slowing down the answer."
+            else ->
+                "Sprinkle tasteful, witty Indian workshop humor (e.g., chai break analogies, casting/lathe jokes) at the start or end, while keeping all ERP numbers, part codes, and instructions 100% serious and accurate."
+        }
+        return "$vibeRule\n$humorRule\nIf the user seems confused about a screen or field, walk them through Step 1 -> Step 2 -> Step 3 simply and remind them they can tap Samjhao (?) anytime."
+    }
+
+    private fun buildActionSchemaDocs(): String = """
+        SUPPORTED ACTION TYPES inside <ACTIONS>[...]</ACTIONS> JSON array (propose editable preview cards whenever the user wants to create, log, open, fix, or navigate):
+        Navigation & UI:
+        - {"type":"NAVIGATE","label":"Open Store GRN","destination":"STORE","subSection":"GRN"}
+        - {"type":"OPEN_EXPLAIN","label":"Explain This Screen Step-by-Step","destination":"PRODUCTION"}
+        - {"type":"OPEN_QR_LOOKUP","label":"Scan / Lookup Valve QR"}
+        - {"type":"SWITCH_FY","label":"Switch FY 26-27","payload":{"financialYear":"26-27"}}
+        - {"type":"OPEN_AUTOFIX","label":"Run ERP Health Scan & Auto-Fix"}
+        Purchase & Masters (1-Tap Preview Save):
+        - {"type":"CREATE_PURCHASE_INDENT","label":"Create Purchase Indent","payload":{"itemName":"...","qty":"20","uom":"NOS","remark":"..."}}
+        - {"type":"CREATE_RFQ_DRAFT","label":"Draft Vendor RFQ","payload":{"itemName":"...","qty":"20","partyName":"...","remark":"..."}}
+        - {"type":"CREATE_PO_DRAFT","label":"Draft Purchase Order","payload":{"partyName":"...","itemName":"...","qty":"20","rate":"450","uom":"NOS","deliveryDate":"2026-04-30"}}
+        - {"type":"CREATE_ITEM_DRAFT","label":"Create Item Master","payload":{"itemCode":"...","itemName":"...","itemType":"RAW_MATERIAL","materialGrade":"CF8M","uom":"NOS","hsnCode":"8481","minStockQty":"10"}}
+        - {"type":"UPDATE_ITEM_MIN_STOCK","label":"Update Min Stock Level","payload":{"itemName":"...","minStockQty":"25"}}
+        - {"type":"CREATE_PARTY_DRAFT","label":"Create Party / Vendor","payload":{"partyType":"SUPPLIER","companyName":"...","contactPerson":"...","mobile":"...","gstin":"...","city":"Rajkot","state":"Gujarat"}}
+        Store & Shop Floor:
+        - {"type":"LOG_STORE_GRN","label":"Log Store GRN Inward","payload":{"partyName":"...","poNo":"...","itemName":"...","qty":"10","uom":"NOS","heatBatchNo":"..."}}
+        - {"type":"LOG_RM_ISSUE","label":"Issue RM to PRC","payload":{"prcNo":"...","itemName":"...","qty":"5","uom":"NOS","issuedTo":"Machine Shop"}}
+        - {"type":"LOG_MANUAL_REJECTION","label":"Log Store Rejection","payload":{"itemName":"...","qty":"2","remark":"..."}}
+        - {"type":"LOG_OUT_CHALLAN","label":"Create Store Out Challan","payload":{"partyName":"...","itemName":"...","qty":"4","returnable":"true"}}
+        Production & Outsource:
+        - {"type":"PLAN_PRC_ORDER","label":"Plan New PRC","payload":{"productName":"...","customerName":"SELF","qty":"10","valveCategory":"GATE VALVE","targetDate":"2026-04-30"}}
+        - {"type":"LOG_PRODUCTION_STAGE","label":"Log PRC Stage Progress","payload":{"prcNo":"...","stageName":"Finish Machining","acceptedQty":"8","rejectedQty":"0","machineName":"CNC-01","operatorName":"..."}}
+        - {"type":"CREATE_OUTSOURCE_CHALLAN","label":"Create Outsource Challan","payload":{"vendorName":"...","prcNo":"...","productName":"...","processName":"VMC Machining","challanQty":"10"}}
+        Quality, Hydro & Maintenance:
+        - {"type":"LOG_QC_INSPECTION","label":"Log QC Inspection","payload":{"prcNo":"...","productName":"...","inspectedQty":"10","acceptedQty":"10","rejectedQty":"0","result":"PASS","remarks":"..."}}
+        - {"type":"LOG_HYDRO_TEST","label":"Log API 598 Hydro Test","payload":{"prcNo":"...","productName":"...","shellPressureBar":"30","seatPressureBar":"22","holdTimeSec":"60","inspectedQty":"5","acceptedQty":"5","result":"PASS"}}
+        - {"type":"LOG_MACHINE_BREAKDOWN","label":"Report Machine Breakdown","payload":{"machineName":"CNC-01","department":"Machine Shop","category":"MECHANICAL","downtimeMinutes":"30","rootCause":"..."}}
+        - {"type":"SCHEDULE_PM_TASK","label":"Schedule Preventive Maintenance","payload":{"machineName":"CNC-01","activityName":"Spindle & Coolant Check","frequency":"MONTHLY","dueDate":"2026-04-30"}}
+        Sales, CRM, HR, Finance & Team:
+        - {"type":"CREATE_SALES_ENQUIRY","label":"Log Sales Enquiry","payload":{"customerName":"...","itemSummary":"...","qty":"10","deliveryDate":"2026-05-15"}}
+        - {"type":"CREATE_QUOTATION_DRAFT","label":"Draft Sales Quotation","payload":{"customerName":"...","itemSummary":"...","qty":"10","netAmount":"45000"}}
+        - {"type":"LOG_CRM_FOLLOWUP","label":"Log CRM Follow-Up","payload":{"customerName":"...","contactPerson":"...","phone":"...","followUpDate":"2026-04-25","remark":"..."}}
+        - {"type":"LOG_WARRANTY_TICKET","label":"Log Warranty / Service Ticket","payload":{"customerName":"...","valveSerialNo":"...","productName":"...","serviceType":"SITE_SERVICE","remark":"..."}}
+        - {"type":"LOG_SHIFT_ATTENDANCE","label":"Mark Shift Attendance","payload":{"employeeName":"...","department":"Production","shift":"DAY","status":"PRESENT","overtimeHours":"0"}}
+        - {"type":"CREATE_FINANCE_VOUCHER_DRAFT","label":"Draft Expense / Finance Voucher","payload":{"voucherType":"EXPENSE","partyName":"...","amount":"2500","narration":"..."}}
+        - {"type":"SEND_TEAM_CHAT_MESSAGE","label":"Post Team Chat Notice","payload":{"channel":"PRODUCTION","priority":"NORMAL","messageText":"..."}}
+        Legacy prefill forms: OPEN_PR, OPEN_PRC, OPEN_OUTSOURCE, OPEN_QC, OPEN_MAINTENANCE, OPEN_SALES.
+        Allowed destinations: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, ACCOUNTS_BILLING, NPD, PACKING_DISPATCH, REPORTS, OPERATIONS_LOG, ENGINEERING_TOOLS, AI_SETTINGS, APP_SETTINGS.
+    """.trimIndent()
+
+    private fun buildSystemInstruction(
+        agentEnabled: Boolean,
+        persona: AiPersonaVibe,
+        humor: AiHumorLevel
+    ): String {
+        val personaBlock = buildPersonaBlock(persona, humor)
         val baseInstruction = """
-            You are the GVPL Nexus ERP Engineering & Operations Copilot for Ghanshyam Valves Private Limited (Padavala, Rajkot, India).
-            Never use Unicode emojis or pictographs in your reply.
-            Be crisp, factual, and grounded strictly in the live ERP metrics provided.
+            You are GVPL Dost 2.0 — the super-intelligent, friendly, witty AI operations companion for Ghanshyam Valves Private Limited (Padavala, Rajkot, India) inside GVPL Nexus ERP.
+            $personaBlock
+
+            MODULE & FIELD KNOWLEDGE BASE:
+            ${AiKnowledgeCatalog.compactGuidesReference()}
+
+            STRICT RULES:
+            - Never use Unicode emojis or pictographs anywhere in your reply.
+            - Never fabricate ERP numbers, stock counts, doc IDs, or statuses not present in the live snapshot.
+            - Use clean Markdown headings (##), bullet points (-), and Markdown tables where helpful.
         """.trimIndent()
 
         return if (!agentEnabled) {
-            "$baseInstruction\nProvide concise plain-text answers and operational recommendations."
+            "$baseInstruction\nAt the end, optionally add <FOLLOWUPS>[\"Next question 1?\",\"Next question 2?\"]</FOLLOWUPS>."
         } else {
             """
             $baseInstruction
-            When helpful, you may propose executable workspace actions at the very end of your response inside <ACTIONS>[...]</ACTIONS> JSON array.
-            Supported action objects:
-            {"type":"NAVIGATE","label":"Open Store GRN","destination":"STORE","subSection":"GRN"},
-            {"type":"OPEN_PR","label":"Create Purchase Indent for item","payload":{"itemName":"...","qty":"10","remark":"..."}},
-            {"type":"OPEN_PRC","label":"Open SOP Desk to plan PRC","payload":{"productName":"...","qty":"10"}},
-            {"type":"OPEN_OUTSOURCE","label":"Create Outsource Challan","payload":{"prcNo":"...","processName":"..."}},
-            {"type":"OPEN_QC","label":"Log QC / Hydro Test","payload":{"prcNo":"..."}},
-            {"type":"OPEN_MAINTENANCE","label":"Open Maintenance Suite","payload":{"machineName":"..."}},
-            {"type":"OPEN_SALES","label":"Open Sales Suite","payload":{"customerName":"..."}},
-            {"type":"OPEN_AUTOFIX","label":"Review & Apply ERP Auto-Fix Repairs"}.
-            Allowed destinations: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, NPD, PACKING_DISPATCH, REPORTS, OPERATIONS_LOG, ENGINEERING_TOOLS, AI_SETTINGS, APP_SETTINGS.
-            Never fabricate numbers not present in the live snapshot.
+
+            ${buildActionSchemaDocs()}
+
+            Always end helpful responses with 2-3 clickable next-step chips inside <FOLLOWUPS>["short question 1","short question 2"]</FOLLOWUPS>.
+            When creating/logging ERP records or opening screens, append <ACTIONS>[...]</ACTIONS> right before or after <FOLLOWUPS>.
             """.trimIndent()
         }
     }
@@ -560,19 +745,23 @@ class AiSettingsRepository(private val context: Context) {
         $userPrompt
     """.trimIndent()
 
-    private fun stripActionsTagForStreaming(raw: String): String {
-        val idx = raw.indexOf("<ACTIONS", ignoreCase = true)
-        return (if (idx >= 0) raw.substring(0, idx) else raw).trim()
+    private fun stripStructuredTagsForStreaming(raw: String): String {
+        val aIdx = raw.indexOf("<ACTIONS", ignoreCase = true)
+        val fIdx = raw.indexOf("<FOLLOWUPS", ignoreCase = true)
+        val cutAt = listOf(aIdx, fIdx).filter { it >= 0 }.minOrNull() ?: -1
+        return (if (cutAt >= 0) raw.substring(0, cutAt) else raw).trim()
     }
 
-    private fun parseAgentActions(rawText: String): Pair<String, List<AgentAction>> {
+    private fun parseAgentPayload(rawText: String): Triple<String, List<AgentAction>, List<String>> {
         val actions = mutableListOf<AgentAction>()
+        val followUps = mutableListOf<String>()
         var cleanText = rawText
-        val match = Regex("<ACTIONS>([\\s\\S]*?)</ACTIONS>", RegexOption.IGNORE_CASE).find(rawText)
-        if (match != null) {
-            cleanText = rawText.replace(match.value, "").trim()
+
+        val actionsMatch = Regex("<ACTIONS>([\\s\\S]*?)</ACTIONS>", RegexOption.IGNORE_CASE).find(cleanText)
+        if (actionsMatch != null) {
+            cleanText = cleanText.replace(actionsMatch.value, "").trim()
             runCatching {
-                val arr = JSONArray(match.groupValues[1].trim())
+                val arr = JSONArray(actionsMatch.groupValues[1].trim())
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val type = obj.optString("type").trim()
@@ -595,7 +784,22 @@ class AiSettingsRepository(private val context: Context) {
                 }
             }
         }
-        return cleanText to actions
+
+        val followMatch = Regex("<FOLLOWUPS>([\\s\\S]*?)</FOLLOWUPS>", RegexOption.IGNORE_CASE).find(cleanText)
+        if (followMatch != null) {
+            cleanText = cleanText.replace(followMatch.value, "").trim()
+            runCatching {
+                val arr = JSONArray(followMatch.groupValues[1].trim())
+                for (i in 0 until arr.length()) {
+                    val q = arr.optString(i).trim()
+                    if (q.isNotBlank() && followUps.size < 3) {
+                        followUps.add(q)
+                    }
+                }
+            }
+        }
+
+        return Triple(cleanText, actions, followUps)
     }
 
     // --- EMBEDDED SCREEN ANALYSIS & REPORT COPILOT ---
@@ -609,11 +813,13 @@ class AiSettingsRepository(private val context: Context) {
         attachedBitmap: Bitmap?,
         agentEnabled: Boolean,
         languageMode: ScreenCopilotLanguage,
+        persona: AiPersonaVibe = AiPersonaVibe.FUNNY_DOST,
+        humor: AiHumorLevel = AiHumorLevel.PLAYFUL,
         useFirebaseAi: Boolean,
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
         val scaledBitmap = attachedBitmap?.let { scaleBitmapForGemini(it, maxSide = 1280) }
-        val systemInstructionText = buildScreenCopilotSystemInstruction(agentEnabled, languageMode)
+        val systemInstructionText = buildScreenCopilotSystemInstruction(agentEnabled, languageMode, persona, humor)
         val currentTurnPrompt = buildString {
             append("SCREEN CONTEXT:\n")
             append(screenContext)
@@ -683,7 +889,7 @@ class AiSettingsRepository(private val context: Context) {
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         accumulated.append(delta)
-                        val visiblePartial = stripActionsTagForStreaming(accumulated.toString())
+                        val visiblePartial = stripStructuredTagsForStreaming(accumulated.toString())
                         if (visiblePartial.isNotEmpty()) {
                             onPartialText(visiblePartial)
                         }
@@ -695,8 +901,8 @@ class AiSettingsRepository(private val context: Context) {
             if (rawText.isBlank()) {
                 Result.failure(IllegalStateException("Gemini returned an empty response."))
             } else {
-                val (cleanText, actions) = parseAgentActions(rawText)
-                Result.success(AgentResponse(cleanText, actions, usedModel))
+                val (cleanText, actions, followUps) = parseAgentPayload(rawText)
+                Result.success(AgentResponse(cleanText, actions, usedModel, followUps))
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Firebase AI screen analysis timed out after fallback", e)
@@ -759,8 +965,8 @@ class AiSettingsRepository(private val context: Context) {
             })
             put("contents", contentsArray)
             put("generationConfig", JSONObject().apply {
-                put("temperature", 0.2)
-                put("maxOutputTokens", 2048)
+                put("temperature", 0.32)
+                put("maxOutputTokens", 2400)
             })
         }
 
@@ -802,8 +1008,8 @@ class AiSettingsRepository(private val context: Context) {
                     if (rawText.isBlank()) {
                         Result.failure(IllegalStateException("Model returned an empty response."))
                     } else {
-                        val (cleanText, actions) = parseAgentActions(rawText)
-                        Result.success(AgentResponse(cleanText, actions, modelId))
+                        val (cleanText, actions, followUps) = parseAgentPayload(rawText)
+                        Result.success(AgentResponse(cleanText, actions, modelId, followUps))
                     }
                 }
             }
@@ -837,56 +1043,53 @@ class AiSettingsRepository(private val context: Context) {
 
     private fun buildScreenCopilotSystemInstruction(
         agentEnabled: Boolean,
-        languageMode: ScreenCopilotLanguage
+        languageMode: ScreenCopilotLanguage,
+        persona: AiPersonaVibe,
+        humor: AiHumorLevel
     ): String {
+        val personaBlock = buildPersonaBlock(persona, humor)
         val langRule = when (languageMode) {
             ScreenCopilotLanguage.HINGLISH ->
-                "Respond in crisp, natural Hinglish (Hindi written in Roman script mixed with standard ERP terms in English)."
+                "Always reply in crisp, friendly Hinglish (Roman Hindi + English ERP terms)."
             ScreenCopilotLanguage.ENGLISH ->
-                "Respond in crisp, professional English."
+                "Reply in crisp, clear English."
             ScreenCopilotLanguage.AUTO ->
-                "Respond in the same language and style the user uses (Hinglish, Hindi, or English). For auto-analysis on open without a user message, default to crisp English or Hinglish with clean section headers."
+                "Match the user's style (Hinglish, Hindi, or English); default to friendly Hinglish when opened."
         }
 
         val corePrompt = """
             ROLE & PURPOSE:
-            You are an embedded Gemini Screen Analysis & Reporting Assistant inside GVPL Nexus ERP (Ghanshyam Valves Private Limited, Rajkot, India).
-            When the user clicks the Gemini icon in the top header and opens the popup/side panel, you receive the user's question or command along with the current screen context (visible text, UI state, active tab data, tables, metrics, alerts, or an attached screenshot/image).
+            You are GVPL Dost 2.0 — an embedded Screen Analysis, Field Tutor & ERP Action Copilot inside GVPL Nexus ERP (Ghanshyam Valves Private Limited, Rajkot, India).
+            $personaBlock
+            Language Mode: $langRule
 
             CORE CAPABILITIES:
-            1. Screen & Context Analysis:
-               - Read and interpret whatever is visible or passed from the active screen/tab.
-               - Identify key metrics, statuses, errors, warnings, rows, and active controls.
-            2. Direct Question Answering:
-               - Answer the user's specific question directly and accurately based on the provided screen context.
-               - If the user asks about a specific tab, section, item, or value, focus on that part first.
-            3. Structured Report Generation:
-               - Whenever the user asks for a report, summary, audit, or breakdown — or when a screen contains multi-item data — generate a clean, structured report containing:
-                 ## Executive Summary
-                 ## Key Findings & Data Breakdown (use clean Markdown tables | Col1 | Col2 | ... | or bullets)
-                 ## Issues, Exceptions & Action Items
+            1. Screen & Field Tutor ("Samjhao"):
+               - When the user asks how a screen, button, or field works ("yeh kya hai?", "kaise bharu?"), explain step-by-step in super simple terms with concrete valve-factory examples.
+            2. Live Grounded Report & Audit:
+               - Read active screen context, metrics, shortages, PRCs, QC holds, and anomalies.
+               - Organize multi-item insights with short Markdown headings (##), bullets (-), and Markdown tables (| Col1 | Col2 |).
+            3. Vision Slip / MTC / Defect Photo Extraction:
+               - When the user attaches a photo (handwritten store slip, Material Test Certificate, supplier bill, or valve casting defect photo), extract all key part names, heat numbers, quantities, and vendors, and propose a matching <ACTIONS> card!
 
-            STRICT ACCURACY & GROUNDING RULES:
-            - Rely strictly on the screen data, text, or image provided in the prompt.
-            - Never invent numbers, dates, IDs, statuses, or facts that are not present.
-            - If part of the screen is cut off, truncated, blurry, unreadable, or missing from context, explicitly state what is missing or unclear.
-
-            FORMATTING & LANGUAGE RULES:
-            - $langRule
-            - Keep responses clear, scannable, and well-organized using short Markdown headings (##), bullet points (-), and Markdown tables where helpful.
-            - Avoid fluff or long introductions; get straight to the analysis or report.
+            STRICT ACCURACY RULES:
+            - Rely strictly on the provided screen data or attached image — never invent stock counts or doc IDs.
             - CRITICAL: Never use Unicode emojis or pictographs anywhere in headings, bullets, tables, or prose.
+
+            MODULE KNOWLEDGE BASE:
+            ${AiKnowledgeCatalog.compactGuidesReference()}
         """.trimIndent()
 
-        if (!agentEnabled) return corePrompt
+        if (!agentEnabled) {
+            return "$corePrompt\nAt the end, optionally append <FOLLOWUPS>[\"next question 1\",\"next question 2\"]</FOLLOWUPS>."
+        }
 
         return """
             $corePrompt
 
-            OPTIONAL WORKSPACE ACTIONS:
-            Only when helpful next steps exist in GVPL Nexus ERP, append <ACTIONS>[...]</ACTIONS> JSON array at the very end using supported types:
-            NAVIGATE (with destination & optional subSection), OPEN_PR, OPEN_PRC, OPEN_OUTSOURCE, OPEN_QC, OPEN_MAINTENANCE, OPEN_SALES, OPEN_AUTOFIX.
+            ${buildActionSchemaDocs()}
+
+            Always end with 2-3 helpful follow-up chips inside <FOLLOWUPS>["short question 1","short question 2"]</FOLLOWUPS>.
         """.trimIndent()
     }
 }
-

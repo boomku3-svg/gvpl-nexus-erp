@@ -9,7 +9,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AccessStatus
 import com.example.data.AgentAction
+import com.example.data.AiActionExecutionOutcome
+import com.example.data.AiActionExecutor
+import com.example.data.AiHumorLevel
 import com.example.data.AiKeyPreference
+import com.example.data.AiKnowledgeCatalog
+import com.example.data.AiPersonaVibe
 import com.example.data.AiSettingsRepository
 import com.example.data.AiSettingsState
 import com.example.data.AiTestResult
@@ -146,7 +151,8 @@ data class AiChatMessage(
     val content: String,
     val timestamp: String,
     val actions: List<AgentAction> = emptyList(),
-    val modelUsed: String = ""
+    val modelUsed: String = "",
+    val followUps: List<String> = emptyList()
 )
 
 data class PendingDeleteEntry(
@@ -749,6 +755,7 @@ class ErpViewModel(
 
     // Embedded Top-Bar Gemini Screen Analysis & Report Copilot state
     private val _screenSubSectionHint = MutableStateFlow("")
+    val screenSubSectionHint: StateFlow<String> = _screenSubSectionHint.asStateFlow()
     private val _screenFilterHint = MutableStateFlow("")
     private val _screenExtraSummaryHint = MutableStateFlow("")
 
@@ -766,6 +773,15 @@ class ErpViewModel(
 
     private val _lastAnalyzedScreenKey = MutableStateFlow("")
     val lastAnalyzedScreenKey: StateFlow<String> = _lastAnalyzedScreenKey.asStateFlow()
+
+    private val _showExplainDialog = MutableStateFlow(false)
+    val showExplainDialog: StateFlow<Boolean> = _showExplainDialog.asStateFlow()
+
+    private val _showCopilotSheetEvent = MutableStateFlow(false)
+    val showCopilotSheetEvent: StateFlow<Boolean> = _showCopilotSheetEvent.asStateFlow()
+
+    private val _pendingCopilotPrompt = MutableStateFlow<String?>(null)
+    val pendingCopilotPrompt: StateFlow<String?> = _pendingCopilotPrompt.asStateFlow()
 
     private val _deleteBlockerState = MutableStateFlow<DeleteBlockerState?>(null)
     val deleteBlockerState: StateFlow<DeleteBlockerState?> = _deleteBlockerState.asStateFlow()
@@ -3660,6 +3676,46 @@ class ErpViewModel(
         }
     }
 
+    fun saveDostPreferences(
+        personaVibe: AiPersonaVibe = aiSettings.value.personaVibe,
+        humorLevel: AiHumorLevel = aiSettings.value.humorLevel,
+        autoSpeak: Boolean = aiSettings.value.autoSpeak
+    ) {
+        viewModelScope.launch {
+            aiRepository.saveDostPreferences(personaVibe, humorLevel, autoSpeak)
+            showMessage("Dost mode: ${personaVibe.shortLabel} (${humorLevel.label})")
+        }
+    }
+
+    fun toggleFavoriteCommand(commandId: String) {
+        viewModelScope.launch {
+            aiRepository.toggleFavoriteCommand(commandId)
+        }
+    }
+
+    fun openExplainDialog() {
+        _showExplainDialog.value = true
+    }
+
+    fun dismissExplainDialog() {
+        _showExplainDialog.value = false
+    }
+
+    fun askDostOnScreen(promptText: String) {
+        _pendingCopilotPrompt.value = promptText
+        _showCopilotSheetEvent.value = true
+    }
+
+    fun consumeShowCopilotSheetEvent() {
+        _showCopilotSheetEvent.value = false
+    }
+
+    fun consumePendingCopilotPrompt(): String? {
+        val value = _pendingCopilotPrompt.value
+        _pendingCopilotPrompt.value = null
+        return value
+    }
+
     fun saveSharedAiConfig(
         sharedApiKey: String,
         defaultModel: String,
@@ -3788,6 +3844,8 @@ class ErpViewModel(
                 userPrompt = clean,
                 agentEnabled = useAgent,
                 useFirebaseAi = resolved.useFirebaseAi,
+                persona = aiSettings.value.personaVibe,
+                humor = aiSettings.value.humorLevel,
                 onPartialText = { partial ->
                     _aiStreamingText.value = partial
                 }
@@ -3802,7 +3860,8 @@ class ErpViewModel(
                         content = res.text,
                         timestamp = replyTime,
                         actions = res.actions,
-                        modelUsed = res.modelUsed
+                        modelUsed = res.modelUsed,
+                        followUps = res.followUps
                     )
                 },
                 onFailure = { err ->
@@ -3967,6 +4026,8 @@ class ErpViewModel(
                 attachedBitmap = attachedBitmap,
                 agentEnabled = useAgent,
                 languageMode = _screenCopilotLanguage.value,
+                persona = aiSettings.value.personaVibe,
+                humor = aiSettings.value.humorLevel,
                 useFirebaseAi = resolved.useFirebaseAi,
                 onPartialText = { partial ->
                     _screenCopilotStreamingText.value = partial
@@ -3986,6 +4047,7 @@ class ErpViewModel(
                         screenTitle = snapshot.screenTitle,
                         questionAsked = if (isAutoAnalysis) "Auto Screen Analysis" else clean,
                         actions = res.actions,
+                        followUps = res.followUps,
                         modelUsed = res.modelUsed
                     )
                 },
@@ -4003,6 +4065,65 @@ class ErpViewModel(
             )
             _screenCopilotMessages.value = _screenCopilotMessages.value + msg
         }
+    }
+
+    fun executeConfirmedAiAction(
+        action: AgentAction,
+        editedPayload: Map<String, String>,
+        onOpenQrLookup: () -> Unit = {},
+        onDismissAssistant: () -> Unit = {}
+    ): AiActionExecutionOutcome {
+        val outcome = AiActionExecutor.execute(
+            action = action,
+            editedPayload = editedPayload,
+            viewModel = this,
+            onOpenExplain = { _, _ -> openExplainDialog() },
+            onOpenQrLookup = onOpenQrLookup,
+            onDismissAssistant = onDismissAssistant
+        )
+        showMessage(outcome.message)
+        return outcome
+    }
+
+    fun translateScreenCopilotMessage(messageId: String, targetLanguage: String) {
+        val target = _screenCopilotMessages.value.firstOrNull { it.id == messageId } ?: return
+        if (target.isUser || target.content.isBlank() || _screenCopilotGenerating.value) return
+        val resolved = effectiveAiCredentials.value
+        viewModelScope.launch {
+            _screenCopilotGenerating.value = true
+            val res = aiRepository.translateReply(
+                apiKey = resolved.apiKey,
+                model = resolved.model,
+                text = target.content,
+                targetLabel = targetLanguage,
+                useFirebaseAi = resolved.useFirebaseAi
+            )
+            _screenCopilotGenerating.value = false
+            res.fold(
+                onSuccess = { translated ->
+                    _screenCopilotMessages.value = _screenCopilotMessages.value.map { msg ->
+                        if (msg.id == messageId) msg.copy(content = translated) else msg
+                    }
+                    showMessage("Translated report to $targetLanguage.")
+                },
+                onFailure = { err ->
+                    showMessage("Translation failed: ${err.localizedMessage ?: "Check AI connection."}")
+                }
+            )
+        }
+    }
+
+    fun shareCopilotInsightToTeamChat(screenTitle: String, summaryText: String) {
+        val clean = summaryText.trim().take(700)
+        if (clean.isBlank()) return
+        sendTeamMessage(
+            channel = "GENERAL",
+            recipientUid = "",
+            recipientName = "",
+            messageText = "[GVPL Dost - $screenTitle]\n$clean",
+            priority = "NORMAL"
+        )
+        showMessage("Posted GVPL Dost insight to #GENERAL Team Chat.")
     }
 
     // --- SHIFT ATTENDANCE, MACHINE DOWNTIME, AUDIT LOGS & FULL BACKUP ---

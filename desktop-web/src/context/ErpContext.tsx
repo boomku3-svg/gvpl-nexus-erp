@@ -226,6 +226,11 @@ interface ErpContextValue {
   screenCopilotOpen: boolean;
   setScreenCopilotOpen: (open: boolean) => void;
   toggleScreenCopilot: () => void;
+  explainGuideOpen: boolean;
+  setExplainGuideOpen: (open: boolean) => void;
+  pendingCopilotPrompt: string | null;
+  setPendingCopilotPrompt: (prompt: string | null) => void;
+  askDostOnScreen: (promptText: string) => void;
   lastAutoFixUndo: AutoFixUndoEntry | null;
   applyAutoFixBatch: (issues: DiagnosticIssue[]) => Promise<number>;
   undoLastAutoFix: () => Promise<number>;
@@ -744,6 +749,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [autoFixOpen, setAutoFixOpen] = useState(false);
   const [screenCopilotOpen, setScreenCopilotOpen] = useState(false);
   const toggleScreenCopilot = useCallback(() => setScreenCopilotOpen((prev) => !prev), []);
+  const [explainGuideOpen, setExplainGuideOpen] = useState(false);
+  const [pendingCopilotPrompt, setPendingCopilotPrompt] = useState<string | null>(null);
+  const askDostOnScreen = useCallback((promptText: string) => {
+    setPendingCopilotPrompt(promptText);
+    setScreenCopilotOpen(true);
+  }, []);
   const [lastAutoFixUndo, setLastAutoFixUndo] = useState<AutoFixUndoEntry | null>(null);
   const [agentDraftAction, setAgentDraftAction] = useState<{ type: string; payload: Record<string, unknown> } | null>(null);
   const [pendingIndentPrefill, setPendingIndentPrefill] = useState<IndentPrefillDraft | null>(null);
@@ -3731,6 +3742,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     screenCopilotOpen,
     setScreenCopilotOpen,
     toggleScreenCopilot,
+    explainGuideOpen,
+    setExplainGuideOpen,
+    pendingCopilotPrompt,
+    setPendingCopilotPrompt,
+    askDostOnScreen,
     lastAutoFixUndo,
     applyAutoFixBatch,
     undoLastAutoFix,
