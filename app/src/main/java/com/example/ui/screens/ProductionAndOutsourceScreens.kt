@@ -125,6 +125,7 @@ fun ProductionScreen(
     val qcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
     val toolingAssets by viewModel.toolingAssets.collectAsStateWithLifecycle()
     val machineDowntime by viewModel.machineDowntime.collectAsStateWithLifecycle()
+    val bomDefinitions by viewModel.bomDefinitions.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
@@ -189,6 +190,9 @@ fun ProductionScreen(
     var thermalPrcLabels by remember { mutableStateOf<List<ThermalLabelPayload>?>(null) }
     var showVendorRatesDialog by remember { mutableStateOf(false) }
     var toolingAddTrigger by remember { mutableStateOf(0) }
+    var reqMaterialPrc by remember { mutableStateOf<PrcRecord?>(null) }
+    var routePrc by remember { mutableStateOf<PrcRecord?>(null) }
+    var startGatePrc by remember { mutableStateOf<PrcRecord?>(null) }
 
     LaunchedEffect(pendingSubSection) {
         val sub = pendingSubSection ?: return@LaunchedEffect
@@ -257,8 +261,8 @@ fun ProductionScreen(
             legacySubstringMatch = legacyFlags.legacySubstringMrpMatch
         )
     }
-    val stageCards = remember(configMasters, prcs, qcRecords) {
-        ProductionCatalog.computeStageBoardCards(configMasters, prcs, qcRecords)
+    val stageCards = remember(configMasters, prcs, qcRecords, processLogs) {
+        ProductionCatalog.computeStageBoardCards(configMasters, prcs, qcRecords, processLogs)
     }
 
     val openNewPrc: (String, Double) -> Unit = { prod, q ->
@@ -659,11 +663,21 @@ fun ProductionScreen(
                             ) {
                                 if (canWrite && prc.status == "PLANNING") {
                                     Button(
-                                        onClick = { viewModel.savePrc(prc.copy(status = "IN_PROGRESS")) },
+                                        onClick = { startGatePrc = prc },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
-                                        modifier = Modifier.heightIn(min = 48.dp)
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("prc_start_gate_${prc.prcNo}")
                                     ) { Text("Start") }
+                                    OutlinedButton(
+                                        onClick = { reqMaterialPrc = prc },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("prc_req_mat_${prc.prcNo}")
+                                    ) { Text("Mat.", style = MaterialTheme.typography.labelSmall) }
+                                    OutlinedButton(
+                                        onClick = { routePrc = prc },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("prc_set_route_${prc.prcNo}")
+                                    ) { Text("Route", style = MaterialTheme.typography.labelSmall) }
                                 }
                                 if (canWrite && prc.status == "IN_PROGRESS") {
                                     Button(
@@ -676,6 +690,16 @@ fun ProductionScreen(
                                         colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) { Text("QR Log") }
+                                    OutlinedButton(
+                                        onClick = { reqMaterialPrc = prc },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text("Mat.", style = MaterialTheme.typography.labelSmall) }
+                                    OutlinedButton(
+                                        onClick = { routePrc = prc },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text("Route", style = MaterialTheme.typography.labelSmall) }
                                     OutlinedButton(
                                         onClick = { viewModel.savePrc(prc.copy(status = "ON_HOLD")) },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -787,16 +811,20 @@ fun ProductionScreen(
                                             Spacer(Modifier.height(8.dp))
                                             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                                 Column {
+                                                    Text("IN", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                                    Text(card.inQty.toInt().toString(), style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = GvplRoyalBlue)
+                                                }
+                                                Column {
+                                                    Text("OK", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                                    Text(card.okQty.toInt().toString(), style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = ForestGreen)
+                                                }
+                                                Column {
                                                     Text("PEND QC", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
                                                     Text(card.pendingQc.toInt().toString(), style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = WarmAmber)
                                                 }
                                                 Column {
-                                                    Text("PENDING", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
-                                                    Text(card.pending.toInt().toString(), style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = MutedCrimson)
-                                                }
-                                                Column {
                                                     Text("STOCK", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
-                                                    Text(card.stock.toInt().toString(), style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = ForestGreen)
+                                                    Text(card.stock.toInt().toString(), style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = t.textPrimary)
                                                 }
                                             }
                                         }
@@ -1505,6 +1533,57 @@ fun ProductionScreen(
         VendorRateContractsDialog(
             viewModel = viewModel,
             onDismiss = { showVendorRatesDialog = false }
+        )
+    }
+
+    reqMaterialPrc?.let { target ->
+        PrcRequiredMaterialDialog(
+            prc = target,
+            items = itemsList,
+            bomDefinitions = bomDefinitions,
+            stageOptions = stageOptions,
+            onDismiss = { reqMaterialPrc = null },
+            onSave = { lines ->
+                viewModel.savePrcRequiredMaterials(target, lines)
+                reqMaterialPrc = null
+            }
+        )
+    }
+
+    routePrc?.let { target ->
+        PrcSetProcessesDialog(
+            prc = target,
+            items = itemsList,
+            bomDefinitions = bomDefinitions,
+            configMasters = configMasters,
+            stageOptions = stageOptions,
+            onDismiss = { routePrc = null },
+            onSave = { steps ->
+                viewModel.savePrcProcessRoute(target, steps)
+                routePrc = null
+            }
+        )
+    }
+
+    startGatePrc?.let { target ->
+        PrcStartGateDialog(
+            prc = target,
+            items = itemsList,
+            bomDefinitions = bomDefinitions,
+            configMasters = configMasters,
+            onOpenMaterials = {
+                startGatePrc = null
+                reqMaterialPrc = target
+            },
+            onOpenRoute = {
+                startGatePrc = null
+                routePrc = target
+            },
+            onDismiss = { startGatePrc = null },
+            onConfirmStart = { materials, steps ->
+                viewModel.startPrcWithGate(target, materials, steps)
+                startGatePrc = null
+            }
         )
     }
 }

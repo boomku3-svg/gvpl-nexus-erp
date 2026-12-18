@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.BomDefinitionRecord
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
@@ -38,6 +39,7 @@ import com.example.data.IbrEngine
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
 import com.example.data.PrcRecord
+import com.example.data.ProductionCatalog
 import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
 import com.example.data.StoreCatalog
@@ -345,6 +347,7 @@ fun StoreIssueDialog(
     employees: List<EmployeeRecord>,
     txns: List<StoreTxnRecord>,
     prcs: List<PrcRecord> = emptyList(),
+    bomDefinitions: List<BomDefinitionRecord> = emptyList(),
     parties: List<PartyRecord> = emptyList(),
     configMasters: List<ConfigMasterRecord> = emptyList(),
     onQuickAddItem: (ItemRecord) -> Unit = {},
@@ -355,17 +358,31 @@ fun StoreIssueDialog(
     onSave: (StoreTxnRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
+    val initialBomLines = remember(forPrc, itemsList, bomDefinitions) {
+        if (forPrc != null && mode == "RM_ISSUE") {
+            ProductionCatalog.buildDefaultPrcMaterials(forPrc, itemsList, bomDefinitions)
+        } else emptyList()
+    }
+    val initialPickedBom = remember(initialBomLines) {
+        initialBomLines.firstOrNull { (it.requiredQty - it.issuedQty) > 0.001 } ?: initialBomLines.firstOrNull()
+    }
     var docNo by remember { mutableStateOf(nextDocNo) }
     var txnDate by remember { mutableStateOf(today) }
     var prcNo by remember { mutableStateOf(forPrc?.prcNo ?: "") }
-    var itemName by remember { mutableStateOf(forPrc?.productName ?: "") }
+    var itemName by remember { mutableStateOf(initialPickedBom?.itemName ?: "") }
     var issuedTo by remember { mutableStateOf("") }
     var heatBatchNo by remember { mutableStateOf("") }
     var location by remember { mutableStateOf("Raw Material Area") }
     var rack by remember { mutableStateOf("RM A-1") }
-    var qty by remember { mutableStateOf(forPrc?.qty?.takeIf { it > 0 }?.toString() ?: "") }
+    var qty by remember {
+        mutableStateOf(
+            initialPickedBom?.let {
+                (it.requiredQty - it.issuedQty).coerceAtLeast(1.0).toString()
+            } ?: ""
+        )
+    }
     var returnable by remember { mutableStateOf(mode == "TOOL_ISSUE") }
-    var remark by remember { mutableStateOf("") }
+    var remark by remember { mutableStateOf(if (forPrc != null) "Issued for ${forPrc.prcNo}" else "") }
     var qrBanner by remember { mutableStateOf<String?>(null) }
     var showQrScanner by remember { mutableStateOf(false) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
@@ -450,6 +467,14 @@ fun StoreIssueDialog(
                 Text(qrBanner!!, style = MaterialTheme.typography.labelSmall, color = t.accentPrimary, modifier = Modifier.padding(8.dp))
             }
         }
+        val selectedPrc = remember(prcNo, prcs) {
+            if (mode == "RM_ISSUE" && prcNo.isNotBlank()) {
+                prcs.firstOrNull { it.prcNo.equals(prcNo.trim(), true) }
+            } else null
+        }
+        val prcBomRows = remember(selectedPrc, itemsList, bomDefinitions) {
+            selectedPrc?.let { ProductionCatalog.buildDefaultPrcMaterials(it, itemsList, bomDefinitions) } ?: emptyList()
+        }
         if (mode == "RM_ISSUE") {
             ErpSearchableDropdownField(
                 label = "PRC No. (Production Link)",
@@ -458,8 +483,13 @@ fun StoreIssueDialog(
                 onSelect = { chosen ->
                     prcNo = chosen
                     prcs.firstOrNull { it.prcNo.equals(chosen, true) }?.let { rec ->
-                        if (itemName.isBlank() && rec.productName.isNotBlank()) itemName = rec.productName
-                        if (qty.isBlank() && rec.qty > 0.0) qty = rec.qty.toString()
+                        val mats = ProductionCatalog.buildDefaultPrcMaterials(rec, itemsList, bomDefinitions)
+                        val firstPending = mats.firstOrNull { (it.requiredQty - it.issuedQty) > 0.001 } ?: mats.firstOrNull()
+                        if (firstPending != null) {
+                            itemName = firstPending.itemName
+                            qty = (firstPending.requiredQty - firstPending.issuedQty).coerceAtLeast(1.0).toString()
+                        }
+                        if (remark.isBlank()) remark = "Issued for ${rec.prcNo}"
                     }
                 },
                 allowCustom = true,
@@ -467,6 +497,66 @@ fun StoreIssueDialog(
                 onAddNew = { onNavigateToCreator("Material Issue", ErpDestination.PRODUCTION, "SOP_DESK") },
                 testTag = "issue_prc_picker"
             )
+            if (selectedPrc != null) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = t.headerSurface,
+                    border = BorderStroke(1.dp, t.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "PRC BOM Required Materials (${selectedPrc.productName}) — tap component to issue:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = t.accentPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (prcBomRows.isEmpty()) {
+                            Text(
+                                "No BOM components linked on ${selectedPrc.prcNo}. Search raw material below.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = t.warningInk
+                            )
+                        } else {
+                            prcBomRows.forEach { bomLine ->
+                                val pend = (bomLine.requiredQty - bomLine.issuedQty).coerceAtLeast(0.0)
+                                val compStock = itemsList.firstOrNull { it.itemName.equals(bomLine.itemName, true) }?.stockQty ?: 0.0
+                                val active = itemName.equals(bomLine.itemName, true)
+                                Surface(
+                                    onClick = {
+                                        itemName = bomLine.itemName
+                                        qty = (if (pend > 0.0) pend else bomLine.requiredQty).coerceAtLeast(1.0).toString()
+                                    },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (active) t.accentContainer else t.cardSurface,
+                                    border = BorderStroke(1.dp, if (active) t.accentPrimary else t.border),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(bomLine.itemName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "Req ${ErpFormatters.qty(bomLine.requiredQty)} • Iss ${ErpFormatters.qty(bomLine.issuedQty)} • Pend ${ErpFormatters.qty(pend)} ${bomLine.uom}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (pend > 0.0) t.warningInk else ForestGreen
+                                            )
+                                        }
+                                        Text(
+                                            "Stk ${ErpFormatters.qty(compStock)}",
+                                            style = MonoCodeStyle,
+                                            color = if (compStock < pend) MutedCrimson else ForestGreen
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         ErpSearchableDropdownField(
             label = "Search Item to Issue *",

@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -31,6 +32,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -111,6 +113,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
     val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
     val ibrLogs by viewModel.ibrLogs.collectAsStateWithLifecycle()
+    val allBoms by viewModel.bomDefinitions.collectAsStateWithLifecycle()
     var crmAddTrigger by remember { mutableStateOf(0) }
 
     val fyShort = remember(selectedFy) { selectedFy.takeLast(5).ifBlank { "26-27" } }
@@ -156,6 +159,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     var editingPacking by remember { mutableStateOf<DispatchRecord?>(null) }
     var showChallanDialog by remember { mutableStateOf(false) }
     var editingChallan by remember { mutableStateOf<DispatchRecord?>(null) }
+    var pendingApprovalQuoteForSo by remember { mutableStateOf<SalesDocRecord?>(null) }
 
     val q = searchQuery.trim().lowercase()
 
@@ -511,8 +515,14 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                         }
                                         if (canWrite && sq.status in listOf("PENDING", "APPROVED")) {
                                             Button(
-                                                onClick = { openSalesEditor("SALES_ORDER", null, sq) },
-                                                modifier = Modifier.testTag("sq_to_so_$idx")
+                                                onClick = {
+                                                    if (sq.status.equals("APPROVED", ignoreCase = true)) {
+                                                        openSalesEditor("SALES_ORDER", null, sq)
+                                                    } else {
+                                                        pendingApprovalQuoteForSo = sq
+                                                    }
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("sq_to_so_$idx")
                                             ) { Text("Create Order") }
                                         }
                                         OutlinedButton(onClick = {
@@ -724,7 +734,68 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                         StatusBadge("Total Qty: ${ErpFormatters.qty(pk.totalQty)}", BadgeTone.SUCCESS)
                                         if (pk.soNo.isNotBlank()) StatusBadge("SO: ${pk.soNo}", BadgeTone.INFO)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (canWrite) {
+                                            Button(
+                                                onClick = {
+                                                    val linkedSo = orders.firstOrNull { it.docNo.equals(pk.soNo, true) }
+                                                    val matchedCust = customers.firstOrNull { it.companyName.equals(pk.customerName, true) }
+                                                    val matchedItem = allItems.firstOrNull { it.itemName.equals(pk.productName, true) }
+                                                    val soLine = linkedSo?.let {
+                                                        GvplSalesCatalog.parseSalesLines(it.itemsJson)
+                                                            .firstOrNull { ln -> ln.itemName.equals(pk.productName, true) }
+                                                    }
+                                                    val line = com.example.data.SalesLineItem(
+                                                        itemName = pk.productName,
+                                                        itemCode = matchedItem?.itemCode ?: soLine?.itemCode.orEmpty(),
+                                                        hsnCode = matchedItem?.hsnCode ?: soLine?.hsnCode ?: "84818030",
+                                                        uom = matchedItem?.uom ?: soLine?.uom ?: "NOS",
+                                                        qty = pk.totalQty,
+                                                        price = soLine?.price ?: matchedItem?.price ?: 0.0,
+                                                        gstPercent = soLine?.gstPercent ?: matchedItem?.gstPercent ?: 18.0,
+                                                        materialGrade = matchedItem?.materialGrade ?: soLine?.materialGrade.orEmpty()
+                                                    )
+                                                    val cleanCustomer = if (pk.customerName == "FG Store Stock" || pk.customerName == "SELF STOCK") {
+                                                        linkedSo?.customerName ?: ""
+                                                    } else {
+                                                        pk.customerName
+                                                    }
+                                                    editingChallan = DispatchRecord(
+                                                        recordType = "DELIVERY_CHALLAN",
+                                                        dispatchNo = "",
+                                                        customerName = cleanCustomer,
+                                                        customerGstin = matchedCust?.gstin ?: linkedSo?.customerGstin.orEmpty(),
+                                                        soNo = pk.soNo,
+                                                        poNo = linkedSo?.refNo.orEmpty(),
+                                                        poDate = linkedSo?.refDate.orEmpty(),
+                                                        shipTo = matchedCust?.let { c ->
+                                                            listOfNotNull(c.address.takeIf { it.isNotBlank() }, c.city.takeIf { it.isNotBlank() }).joinToString(", ")
+                                                        }.orEmpty(),
+                                                        productName = pk.productName,
+                                                        boxCount = pk.boxCount.coerceAtLeast(1),
+                                                        totalQty = pk.totalQty,
+                                                        netWeightKg = pk.netWeightKg,
+                                                        grossWeightKg = pk.grossWeightKg,
+                                                        itemsJson = if (pk.productName.isNotBlank()) GvplSalesCatalog.serializeSalesLines(listOf(line)) else "",
+                                                        batchDetailsJson = GvplSalesCatalog.serializeChallanBatches(
+                                                            listOf(
+                                                                com.example.data.ChallanBatchRow(
+                                                                    location = "FG Packing",
+                                                                    batchNo = pk.dispatchNo,
+                                                                    stock = pk.totalQty,
+                                                                    boxQty = pk.boxCount.toDouble()
+                                                                )
+                                                            )
+                                                        ),
+                                                        remark = "From Packing ${pk.dispatchNo}"
+                                                    )
+                                                    showChallanDialog = true
+                                                },
+                                                modifier = Modifier.testTag("packing_to_dc_${pk.dispatchNo}")
+                                            ) {
+                                                Text("Create DC")
+                                            }
+                                        }
                                         OutlinedButton(onClick = {
                                             val boxes = pk.boxCount.coerceIn(1, 50)
                                             thermalLabels = (1..boxes).map { idx ->
@@ -965,6 +1036,49 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
         )
     }
 
+    pendingApprovalQuoteForSo?.let { pendingSq ->
+        AlertDialog(
+            onDismissRequest = { pendingApprovalQuoteForSo = null },
+            title = { Text("Quotation Approval Required", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (canModify) {
+                        "Quotation ${pendingSq.docNo} for ${pendingSq.customerName} is still PENDING. Approve it first before converting to a Sales Order?"
+                    } else {
+                        "Quotation ${pendingSq.docNo} is currently PENDING. Ask an authorized manager or approver to approve it before creating a Sales Order."
+                    }
+                )
+            },
+            confirmButton = {
+                if (canModify) {
+                    Button(
+                        onClick = {
+                            val approved = pendingSq.copy(
+                                status = "APPROVED",
+                                approvedBy = actorName,
+                                approvedDate = GvplSalesCatalog.todayIso()
+                            )
+                            viewModel.saveSalesDoc(approved)
+                            pendingApprovalQuoteForSo = null
+                            openSalesEditor("SALES_ORDER", null, approved)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("approve_sq_before_so_btn")
+                    ) {
+                        Text("Approve & Convert")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingApprovalQuoteForSo = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(if (canModify) "Cancel" else "Close")
+                }
+            }
+        )
+    }
+
     editingDocType?.let { type ->
         SalesDocumentFormDialog(
             docType = type,
@@ -1086,6 +1200,8 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             items = allItems,
             prcs = allPrcs,
             salesOrders = orders,
+            bomDefinitions = allBoms,
+            allConfigs = allConfigs,
             fyShort = fyShort,
             onSave = { rec ->
                 viewModel.saveDispatch(rec, syncStockAndOrder = false)

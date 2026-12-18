@@ -88,6 +88,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
     val salesDocs by viewModel.salesDocs.collectAsStateWithLifecycle()
     val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
     val bomDefinitions by viewModel.bomDefinitions.collectAsStateWithLifecycle()
+    val employees by viewModel.employees.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
@@ -100,6 +101,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
     var editingConfig by remember { mutableStateOf<ConfigMasterRecord?>(null) }
     var inspectingItem by remember { mutableStateOf<ItemRecord?>(null) }
     var workbenchItem by remember { mutableStateOf<ItemRecord?>(null) }
+    var schedulingMachine by remember { mutableStateOf<ConfigMasterRecord?>(null) }
 
     LaunchedEffect(pendingSubSection) {
         val sub = pendingSubSection ?: return@LaunchedEffect
@@ -111,6 +113,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
     val canWriteItem = remember(session) { viewModel.canCurrentUserWrite("Item Master") }
     val canModifyItem = remember(session) { viewModel.canCurrentUserModify("Item Master") }
     val canDeleteItem = remember(session) { viewModel.canCurrentUserDelete("Item Master") }
+    val canWriteMaintenance = remember(session) { viewModel.canCurrentUserWrite("Maintenance") }
 
     val sectionOptions = remember(itemsList, configMasters, bomDefinitions) {
         ItemMasterSection.entries.map { sec ->
@@ -279,7 +282,10 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                         canModify = canModifyItem,
                         canDelete = canDeleteItem,
                         onEdit = { editingConfig = cfg },
-                        onDelete = { viewModel.deleteRecord("config_masters", cfg.id, cfg.name) }
+                        onDelete = { viewModel.deleteRecord("config_masters", cfg.id, cfg.name) },
+                        onScheduleActivity = if (activeSection == ItemMasterSection.MACHINE && canWriteMaintenance) {
+                            { schedulingMachine = cfg }
+                        } else null
                     )
                 }
             }
@@ -416,6 +422,19 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
             existingBom = null,
             canWrite = canWriteItem,
             onDismiss = { workbenchItem = null }
+        )
+    }
+
+    schedulingMachine?.let { mc ->
+        MachineActivityScheduleDialog(
+            machine = mc,
+            activities = configMasters.filter { it.masterType == "MAINTENANCE_ACTIVITY" },
+            employees = employees,
+            onDismiss = { schedulingMachine = null },
+            onSave = { pm ->
+                viewModel.saveMachineDowntime(pm)
+                schedulingMachine = null
+            }
         )
     }
 }
@@ -792,7 +811,8 @@ private fun ItemConfigMasterCard(
     canModify: Boolean,
     canDelete: Boolean,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onScheduleActivity: (() -> Unit)? = null
 ) {
     val t = LocalGvplTheme.current
     val gradeSwatch = remember(record.colorCode) { GvplItemCatalog.colorForGradeCode(record.colorCode) }
@@ -918,11 +938,41 @@ private fun ItemConfigMasterCard(
             else -> Unit
         }
         Spacer(Modifier.height(4.dp))
-        Text(
-            text = "Updated ${GvplItemCatalog.formatTimestamp(record.updatedAt ?: record.createdAt)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = t.textMeta
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Updated ${GvplItemCatalog.formatTimestamp(record.updatedAt ?: record.createdAt)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = t.textMeta
+            )
+            if (section == ItemMasterSection.MACHINE && onScheduleActivity != null) {
+                OutlinedButton(
+                    onClick = onScheduleActivity,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("machine_pm_${record.id}"),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, t.accentBorder),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        GvplIcons.WrenchMaintenance,
+                        contentDescription = "Schedule PM Activity",
+                        tint = t.accentPrimary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Machine Activity",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = t.accentPrimary
+                    )
+                }
+            }
+        }
     }
 }
 

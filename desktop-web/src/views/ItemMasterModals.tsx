@@ -27,6 +27,10 @@ import {
   VALVE_SIZES,
   type ValveRoutingStep,
 } from '../data/valveEngineeringCatalog';
+import { todayIsoDate } from '../lib/csv';
+import { nextFyScopedDocNo } from '../lib/financialYear';
+import { computeNextDueDate as computePmDueDate, MAINTENANCE_FREQUENCIES, todayDmy } from '../lib/maintenanceHelpers';
+import { effectiveQcModule, serializeQualityDetails } from '../lib/qualityHelpers';
 import { GroupKitEditorModal, ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   ERP_CONSTANTS,
@@ -1342,7 +1346,7 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
   editing,
   onClose,
 }) => {
-  const { configMasters, saveRecord, notify } = useErp();
+  const { configMasters, qcRecords, financialYear, canWriteModule, saveRecord, notify } = useErp();
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -1519,6 +1523,70 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
         `Item Master (${titles[masterType]})`,
         name.trim()
       );
+      if (masterType === 'GAUGE' && canWriteModule('Quality & NDT')) {
+        const cleanName = name.trim();
+        const cleanCode = code.trim().toUpperCase();
+        const alreadyInStock = qcRecords.some(
+          (q) =>
+            effectiveQcModule(q) === 'GAUGE_STOCK' &&
+            (q.productName.trim().toLowerCase() === cleanName.toLowerCase() ||
+              (cleanCode && (q.refDocNo || '').trim().toUpperCase() === cleanCode))
+        );
+        if (!alreadyInStock) {
+          const gaugeReportNo = nextFyScopedDocNo(
+            'GAU',
+            financialYear,
+            qcRecords.map((q) => q.reportNo),
+            3
+          );
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.QC_RECORDS,
+            null,
+            {
+              reportNo: gaugeReportNo,
+              inspectionDate: todayIsoDate(),
+              prcNo: '',
+              batchNo: '',
+              heatNo: '',
+              productName: cleanName,
+              customerName: '',
+              testCategory: 'GAUGE_STOCK',
+              testMethod: category.trim() || 'Gauges & Instruments',
+              standardSpec: 'ISO / NABL Gauge Master',
+              shellPressureBar: 0,
+              seatPressureBar: 0,
+              pneumaticPressureBar: 0,
+              holdTimeSec: 0,
+              inspectedQty: 1,
+              acceptedQty: 1,
+              rejectedQty: 0,
+              inspectorName: 'GVPL QC Engineer',
+              result: 'PASS',
+              remarks: details.trim(),
+              qcModule: 'GAUGE_STOCK',
+              subStatus: 'IN_STOCK',
+              refDocNo: cleanCode || gaugeReportNo,
+              partyName: '',
+              processName: '',
+              machineName: '',
+              operatorName: '',
+              inspectionTime: '',
+              samplingQty: 1,
+              decision: 'IN_STOCK',
+              detailsJson: serializeQualityDetails({
+                gaugeCode: cleanCode || gaugeReportNo,
+                category: category.trim(),
+                location: 'QC Lab',
+                uom: symbol.trim() || 'NOS',
+                price: Number(numericB) || 0,
+              }),
+              reportImageThumb: '',
+            },
+            'Gauges Stock',
+            gaugeReportNo
+          );
+        }
+      }
       onClose();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to save master record.');
@@ -1865,5 +1933,178 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
         }}
       />
     </>
+  );
+};
+
+interface MachineActivityModalProps {
+  open: boolean;
+  machine: ConfigMasterRecord | null;
+  onClose: () => void;
+}
+
+export const MachineActivityModal: React.FC<MachineActivityModalProps> = ({ open, machine, onClose }) => {
+  const { configMasters, employees, machineDowntime, financialYear, currentMember, saveRecord, notify } = useErp();
+
+  const [activityName, setActivityName] = useState('Spindle & Lubrication Check');
+  const [frequency, setFrequency] = useState<string>('Monthly');
+  const [scheduleDate, setScheduleDate] = useState<string>(todayDmy());
+  const [assignedTo, setAssignedTo] = useState('');
+  const [remark, setRemark] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const pmActivityOptions = useMemo(() => {
+    const configured = configMasters
+      .filter((c) => c.masterType === 'PM_ACTIVITY')
+      .map((c) => ({ value: c.name, label: c.name, badge: c.subtitle || c.category || 'PM' }));
+    const defaults = [
+      'Spindle & Lubrication Check',
+      'Hydraulic Oil & Filter Check',
+      'Chuck Alignment & Runout',
+      'Coolant Tank Cleaning',
+      'Electrical Panel & Earthing',
+    ].map((d) => ({ value: d, label: d, badge: 'STD' }));
+    const seen = new Set<string>();
+    return [...configured, ...defaults].filter((o) => {
+      const k = o.value.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }, [configMasters]);
+
+  const employeeOptions = useMemo(
+    () => employees.map((e) => ({ value: e.name, label: e.name, sublabel: e.department || e.designation })),
+    [employees]
+  );
+
+  useEffect(() => {
+    if (!open || !machine) return;
+    setActivityName('Spindle & Lubrication Check');
+    setFrequency('Monthly');
+    setScheduleDate(todayDmy());
+    setAssignedTo('');
+    setRemark('');
+    setErr(null);
+  }, [open, machine]);
+
+  const computedDueDate = useMemo(
+    () => computePmDueDate(scheduleDate || todayDmy(), frequency),
+    [scheduleDate, frequency]
+  );
+
+  const handleSchedule = async () => {
+    if (!machine || saving) return;
+    if (!activityName.trim()) {
+      setErr('PM Activity Name is required.');
+      return;
+    }
+    setErr(null);
+    setSaving(true);
+    try {
+      const logNo = nextFyScopedDocNo('PM', financialYear, machineDowntime.map((m) => m.logNo), 3);
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+        null,
+        {
+          logNo,
+          logDate: todayIsoDate(),
+          machineName: machine.name,
+          department: 'Production',
+          category: 'PREVENTIVE',
+          startTime: '',
+          endTime: '',
+          downtimeMinutes: 0,
+          reportedBy: currentMember?.displayName || 'GVPL Engineer',
+          rootCause: '',
+          actionTaken: '',
+          status: 'OPEN',
+          recordType: 'PM_PLAN',
+          workflowStage: 'PLANNED',
+          activityName: activityName.trim(),
+          frequency,
+          lastMaintenanceDate: todayDmy(),
+          scheduleDate: scheduleDate.trim() || todayDmy(),
+          dueDate: computedDueDate,
+          assignedTo: assignedTo.trim(),
+          remark: remark.trim(),
+        },
+        'Preventive Maintenance',
+        logNo
+      );
+      notify(`Scheduled PM activity ${logNo} for ${machine.name} (Due ${computedDueDate})`, 'success');
+      onClose();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to schedule PM activity.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !saving && onClose()}
+      title={machine ? `Schedule Machine Activity — ${machine.name}` : 'Machine Activity'}
+      maxWidthClass="max-w-lg"
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <SaveActionButton saving={saving} label="Schedule PM Plan" onClick={handleSchedule} />
+        </>
+      }
+    >
+      <InlineFormError message={err} />
+      <div className="space-y-3">
+        <SearchableSelect
+          label="PM Activity *"
+          value={activityName}
+          options={pmActivityOptions}
+          onChange={setActivityName}
+          allowCustom
+          placeholder="Select or enter PM activity..."
+        />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <SelectField
+            label="Frequency"
+            value={frequency}
+            onChange={setFrequency}
+            options={MAINTENANCE_FREQUENCIES.map((f) => ({ value: f, label: f }))}
+          />
+          <Field
+            label="Schedule Date (DD-MM-YYYY)"
+            value={scheduleDate}
+            onChange={setScheduleDate}
+            mono
+            placeholder="DD-MM-YYYY"
+          />
+        </div>
+        <div className="text-[11px] font-mono text-[var(--gvpl-text-sec)] px-2.5 py-1.5 rounded bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+          Next Auto-Computed Due Date: <strong className="text-[var(--gvpl-accent)]">{computedDueDate}</strong>
+        </div>
+        <SearchableSelect
+          label="Assigned Engineer / Technician"
+          value={assignedTo}
+          options={employeeOptions}
+          onChange={setAssignedTo}
+          allowCustom
+          placeholder="Optional assignee..."
+        />
+        <TextAreaField
+          label="Checklist / Instruction Remark"
+          value={remark}
+          onChange={setRemark}
+          rows={2}
+          placeholder="Checklist items or tooling notes..."
+        />
+      </div>
+    </Modal>
   );
 };

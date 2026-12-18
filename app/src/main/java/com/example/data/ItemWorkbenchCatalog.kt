@@ -406,4 +406,69 @@ object ItemWorkbenchCatalog {
         }
         return Phase3Engines.serializeBomLines(lines)
     }
+
+    fun resolveWorkbench(
+        productName: String,
+        allItems: List<ItemRecord>,
+        boms: List<BomDefinitionRecord>,
+        configs: List<ConfigMasterRecord> = emptyList()
+    ): WorkbenchData? {
+        val target = productName.trim()
+        if (target.isBlank()) return null
+        val item = allItems.firstOrNull { it.itemName.trim().equals(target, ignoreCase = true) }
+            ?: allItems.firstOrNull { it.itemCode.trim().equals(target, ignoreCase = true) }
+        val bom = item?.let { findBomForItem(it, boms) }
+            ?: boms.firstOrNull { it.parentItemName.trim().equals(target, ignoreCase = true) }
+        if (item == null && bom == null) return null
+        return parse(
+            rawJson = bom?.workbenchJson.orEmpty(),
+            item = item,
+            bom = bom,
+            allItems = allItems,
+            processStages = extractProcessStages(configs)
+        )
+    }
+
+    fun toQcParameterRows(
+        params: List<InspectionParamRow>,
+        stageNameFilter: String = ""
+    ): List<QcParameterRow> {
+        if (params.isEmpty()) return emptyList()
+        val stageKey = stageNameFilter.trim()
+        val stageMatched = if (stageKey.isBlank()) {
+            params
+        } else {
+            val hits = params.filter {
+                val st = it.stageName.trim()
+                st.equals(stageKey, ignoreCase = true) ||
+                    st.contains(stageKey, ignoreCase = true) ||
+                    stageKey.contains(st, ignoreCase = true)
+            }
+            hits.ifEmpty { params }
+        }
+        return stageMatched.map { ip ->
+            val tolRaw = ip.tolerance.trim()
+            val (tolMin, tolMax) = when {
+                tolRaw.startsWith("±") || tolRaw.startsWith("+/-") -> {
+                    val mag = tolRaw.removePrefix("±").removePrefix("+/-").trim()
+                    "-$mag" to "+$mag"
+                }
+                tolRaw.contains("/") -> {
+                    val parts = tolRaw.split("/", limit = 2)
+                    parts[0].trim() to parts.getOrElse(1) { "" }.trim()
+                }
+                else -> "" to tolRaw
+            }
+            QcParameterRow(
+                parameter = ip.paramName,
+                specification = ip.specification,
+                tolMin = tolMin,
+                tolMax = tolMax,
+                instrument = ip.checkMethod,
+                frequency = ip.sampleFreq.ifBlank { "100%" },
+                result = "OK",
+                remark = ip.remark
+            )
+        }
+    }
 }

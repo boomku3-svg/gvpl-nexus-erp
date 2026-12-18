@@ -18,9 +18,13 @@ import {
   useDraftAutoSave,
 } from '../lib/formDrafts';
 import {
+  buildDefaultPrcMaterials,
+  buildDefaultPrcRoute,
   GVPL_STAGE_ORDER,
   nextOutsourceChallanNumber,
   nextPrcNumber,
+  serializePrcProcessRoute,
+  serializePrcRequiredMaterials,
 } from '../data/productionCatalog';
 import {
   FIRESTORE_COLLECTIONS,
@@ -53,6 +57,7 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
   const {
     allPrcOrders,
     items,
+    bomDefinitions,
     parties,
     configMasters,
     financialYear,
@@ -290,6 +295,18 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
     setFormError(null);
     setSaving(true);
     try {
+      const seedPrc = {
+        ...(editing || ({} as PrcRecord)),
+        productName: productName.trim(),
+        qty: parsedQty,
+        currentStage,
+      } as PrcRecord;
+      const requiredMaterialsJson =
+        editing?.requiredMaterialsJson ||
+        serializePrcRequiredMaterials(buildDefaultPrcMaterials(seedPrc, items, bomDefinitions)).slice(0, 24000);
+      const processRouteJson =
+        editing?.processRouteJson ||
+        serializePrcProcessRoute(buildDefaultPrcRoute(seedPrc, items, bomDefinitions, configMasters)).slice(0, 12000);
       await saveRecord(
         FIRESTORE_COLLECTIONS.PRCS,
         editing?.id || null,
@@ -318,6 +335,9 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
           instruction: instruction.trim(),
           remark: remark.trim(),
           orderValue: Number(orderValue) || 0,
+          requiredMaterialsJson,
+          processRouteJson,
+          issuedQty: editing?.issuedQty || 0,
         },
         'Production',
         prcNo.trim()

@@ -90,6 +90,7 @@ fun StoreModuleScreen(
     val dispatches by viewModel.dispatches.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
+    val bomDefinitions by viewModel.bomDefinitions.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val canWriteStore = remember(session) { viewModel.canCurrentUserWrite("Store") }
@@ -735,6 +736,7 @@ fun StoreModuleScreen(
             employees = employees,
             txns = allTxns,
             prcs = allPrcs,
+            bomDefinitions = bomDefinitions,
             parties = parties,
             configMasters = configMasters,
             onQuickAddItem = { viewModel.saveItem(it) },

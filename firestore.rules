@@ -553,6 +553,9 @@ service cloud.firestore {
         optString(data, 'instruction', 500) &&
         optString(data, 'remark', 500) &&
         optNumber(data, 'orderValue') &&
+        optString(data, 'requiredMaterialsJson', 24000) &&
+        optString(data, 'processRouteJson', 12000) &&
+        optNumber(data, 'issuedQty') &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
         isValidTimestamp(data.createdAt) &&
@@ -1350,7 +1353,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['prcNo', 'prcDate', 'targetDate', 'customerName', 'productName', 'valveCategory', 'currentStage', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'requiredMaterialsJson', 'processRouteJson', 'issuedQty', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidPrc(incoming()) &&
           canModuleAction(workspaceId, 'Production', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1359,7 +1362,7 @@ service cloud.firestore {
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           (isWorkspaceAdmin(workspaceId) || existing().status != 'SHORT_CLOSED') &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'requiredMaterialsJson', 'processRouteJson', 'issuedQty', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Production', 'D');
       }
 

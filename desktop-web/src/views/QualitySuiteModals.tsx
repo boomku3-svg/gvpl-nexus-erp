@@ -10,6 +10,7 @@ import {
 } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 import { todayIsoDate } from '../lib/csv';
+import { resolveWorkbenchForProduct, workbenchParamsToQcRows } from '../lib/itemWorkbench';
 import {
   computeNextDueDate,
   emptyQcParameterRow,
@@ -23,6 +24,7 @@ import {
   type QualityDetails,
 } from '../lib/qualityHelpers';
 import type {
+  BomDefinitionRecord,
   ConfigMasterRecord,
   EmployeeRecord,
   ItemRecord,
@@ -548,10 +550,24 @@ export const SarIprInspectionModal: React.FC<{
   reportNo: string;
   employees: EmployeeRecord[];
   configMasters: ConfigMasterRecord[];
+  items?: ItemRecord[];
+  bomDefinitions?: BomDefinitionRecord[];
   gaugeOptions: SearchableOption[];
   onClose: () => void;
   onSave: (record: Partial<QcRecord>) => Promise<void>;
-}> = ({ open, mode, prc, reportNo, employees, configMasters, gaugeOptions, onClose, onSave }) => {
+}> = ({
+  open,
+  mode,
+  prc,
+  reportNo,
+  employees,
+  configMasters,
+  items = [],
+  bomDefinitions = [],
+  gaugeOptions,
+  onClose,
+  onSave,
+}) => {
   const [date, setDate] = useState(todayIsoDate());
   const [timeStr, setTimeStr] = useState(() => new Date().toTimeString().slice(0, 5));
   const [processName, setProcessName] = useState(prc?.currentStage || 'CNC Turning');
@@ -565,6 +581,11 @@ export const SarIprInspectionModal: React.FC<{
   const [err, setErr] = useState<string | null>(null);
   const initSessionRef = useRef<string | null>(null);
 
+  const workbenchData = useMemo(
+    () => (prc ? resolveWorkbenchForProduct(prc.productName, items, bomDefinitions, configMasters) : null),
+    [prc, items, bomDefinitions, configMasters]
+  );
+
   useEffect(() => {
     if (!open || !prc) {
       initSessionRef.current = null;
@@ -573,17 +594,19 @@ export const SarIprInspectionModal: React.FC<{
     const sk = `${mode}:${prc.id}`;
     if (initSessionRef.current === sk) return;
     initSessionRef.current = sk;
+    const stage = prc.currentStage || 'CNC Turning';
     setDate(todayIsoDate());
     setTimeStr(new Date().toTimeString().slice(0, 5));
-    setProcessName(prc.currentStage || 'CNC Turning');
+    setProcessName(stage);
     setMachineName('');
     setOperatorName('');
     setSamplingQty(mode === 'SAR' ? '1' : '5');
     setResult('PASS');
-    setParams([emptyQcParameterRow()]);
+    const wbRows = workbenchData ? workbenchParamsToQcRows(workbenchData.inspectionParams, stage) : [];
+    setParams(wbRows.length > 0 ? wbRows : [emptyQcParameterRow()]);
     setRemarks('');
     setErr(null);
-  }, [open, mode, prc]);
+  }, [open, mode, prc, workbenchData]);
 
   const machineOptions = useMemo(
     () => configMasters.filter((c) => c.masterType === 'MACHINE').map((m) => ({ value: m.name, label: m.name, sublabel: m.code })),
@@ -662,7 +685,24 @@ export const SarIprInspectionModal: React.FC<{
         <Field label="Report No." value={reportNo} onChange={() => {}} mono />
         <Field label="Date" value={date} onChange={setDate} type="date" />
         <Field label="Time" value={timeStr} onChange={setTimeStr} type="time" />
-        <Field label="Process" value={processName} onChange={setProcessName} />
+        <div className="flex items-end gap-1.5">
+          <div className="flex-1">
+            <Field label="Process" value={processName} onChange={setProcessName} />
+          </div>
+          {workbenchData && workbenchData.inspectionParams.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const refreshed = workbenchParamsToQcRows(workbenchData.inspectionParams, processName);
+                if (refreshed.length > 0) setParams(refreshed);
+              }}
+              className="px-2 py-2 text-[11px] font-semibold rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] hover:border-[var(--gvpl-accent)]"
+              title="Sync stage inspection specs from Item Workbench"
+            >
+              Sync Specs
+            </button>
+          )}
+        </div>
         <SearchableSelect label="Machine" value={machineName} options={machineOptions} onChange={setMachineName} allowCustom placeholder="Select machine..." />
         <SearchableSelect label="Operator" value={operatorName} options={empOptions} onChange={setOperatorName} allowCustom placeholder="Select operator..." />
         <Field label="Sampling Qty" value={samplingQty} onChange={setSamplingQty} type="number" />
@@ -679,9 +719,11 @@ export const VendorInspectionModal: React.FC<{
   challan: OutsourceChallanRecord | null;
   reportNo: string;
   gaugeOptions: SearchableOption[];
+  items?: ItemRecord[];
+  bomDefinitions?: BomDefinitionRecord[];
   onClose: () => void;
   onSave: (record: Partial<QcRecord>) => Promise<void>;
-}> = ({ challan, reportNo, gaugeOptions, onClose, onSave }) => {
+}> = ({ challan, reportNo, gaugeOptions, items = [], bomDefinitions = [], onClose, onSave }) => {
   const [date, setDate] = useState(todayIsoDate());
   const [samplingQty, setSamplingQty] = useState('5');
   const [acceptedQty, setAcceptedQty] = useState(String(challan?.challanQty ?? 0));
@@ -706,11 +748,13 @@ export const VendorInspectionModal: React.FC<{
     setAcceptedQty(String(challan.challanQty ?? 0));
     setRejectedQty('0');
     setResult('PASS');
-    setParams([emptyQcParameterRow()]);
+    const wb = resolveWorkbenchForProduct(challan.productName, items, bomDefinitions);
+    const wbRows = wb ? workbenchParamsToQcRows(wb.inspectionParams, challan.processName) : [];
+    setParams(wbRows.length > 0 ? wbRows : [emptyQcParameterRow()]);
     setThumb('');
     setRemarks('');
     setErr(null);
-  }, [challan]);
+  }, [challan, items, bomDefinitions]);
 
   if (!challan) return null;
 
@@ -809,9 +853,11 @@ export const PdiInspectionModal: React.FC<{
   prc: PrcRecord | null;
   reportNo: string;
   gaugeOptions: SearchableOption[];
+  items?: ItemRecord[];
+  bomDefinitions?: BomDefinitionRecord[];
   onClose: () => void;
   onSave: (record: Partial<QcRecord>) => Promise<void>;
-}> = ({ prc, reportNo, gaugeOptions, onClose, onSave }) => {
+}> = ({ prc, reportNo, gaugeOptions, items = [], bomDefinitions = [], onClose, onSave }) => {
   const [date, setDate] = useState(todayIsoDate());
   const [revNo, setRevNo] = useState(prc?.revisionNo || 'R0');
   const [samplingQty, setSamplingQty] = useState('5');
@@ -835,10 +881,12 @@ export const PdiInspectionModal: React.FC<{
     setSamplingQty('5');
     setAcceptedQty(String(prc.qty ?? 0));
     setResult('PASS');
-    setParams([emptyQcParameterRow()]);
+    const wb = resolveWorkbenchForProduct(prc.productName, items, bomDefinitions);
+    const wbRows = wb ? workbenchParamsToQcRows(wb.inspectionParams) : [];
+    setParams(wbRows.length > 0 ? wbRows : [emptyQcParameterRow()]);
     setRemarks('');
     setErr(null);
-  }, [prc]);
+  }, [prc, items, bomDefinitions]);
 
   if (!prc) return null;
 

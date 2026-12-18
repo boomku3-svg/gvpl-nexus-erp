@@ -23,7 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { KpiCard, StatusBadge } from '../components/UiPrimitives';
+import { KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import { openEmailShare, openWhatsAppShare } from '../lib/enterpriseEngines';
@@ -41,6 +41,8 @@ import {
   nextRevisionNo,
   nextSalesDocNo,
   parseSalesLines,
+  serializeChallanBatches,
+  serializeSalesLines,
   todayIsoDate,
   type OrderMonitorLine,
 } from '../lib/salesHelpers';
@@ -106,6 +108,7 @@ export const SalesSuiteView: React.FC = () => {
     canWriteModule,
     canModifyModule,
     canDeleteModule,
+    currentMember,
     pendingSalesPrefill,
     setPendingSalesPrefill,
     ibrMtcs,
@@ -128,6 +131,8 @@ export const SalesSuiteView: React.FC = () => {
 
   const [docModalMode, setDocModalMode] = useState<'ENQUIRY' | 'QUOTATION' | 'SALES_ORDER' | null>(null);
   const [editingDoc, setEditingDoc] = useState<SalesDocRecord | null>(null);
+  const [pendingQuoteForSo, setPendingQuoteForSo] = useState<SalesDocRecord | null>(null);
+  const [approvingQuote, setApprovingQuote] = useState(false);
   const [packingModalOpen, setPackingModalOpen] = useState(false);
   const [editingPacking, setEditingPacking] = useState<DispatchRecord | null>(null);
   const [challanModalOpen, setChallanModalOpen] = useState(false);
@@ -330,7 +335,7 @@ export const SalesSuiteView: React.FC = () => {
     setDocModalMode('QUOTATION');
   };
 
-  const handleConvertQuotationToOrder = (q: SalesDocRecord) => {
+  const openOrderModalFromQuotation = (q: SalesDocRecord) => {
     const nextNo = nextSalesDocNo('SO', fyShort, allSalesDocs);
     setEditingDoc({
       ...q,
@@ -343,6 +348,44 @@ export const SalesSuiteView: React.FC = () => {
       status: 'PENDING',
     });
     setDocModalMode('SALES_ORDER');
+  };
+
+  const handleConvertQuotationToOrder = (q: SalesDocRecord) => {
+    if (q.status !== 'APPROVED') {
+      setPendingQuoteForSo(q);
+      return;
+    }
+    openOrderModalFromQuotation(q);
+  };
+
+  const handleApproveAndConvertQuote = async () => {
+    if (!pendingQuoteForSo || approvingQuote) return;
+    setApprovingQuote(true);
+    try {
+      const { id, ...rest } = pendingQuoteForSo;
+      const approvedPayload: Omit<SalesDocRecord, 'id' | 'memberUids' | 'createdBy' | 'createdAtMillis' | 'updatedAtMillis'> = {
+        ...rest,
+        status: 'APPROVED',
+        approvedBy: currentMember?.displayName || 'GVPL Approver',
+        approvedDate: todayIsoDate(),
+      };
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.SALES_DOCS,
+        id,
+        approvedPayload,
+        'Approve Quotation',
+        pendingQuoteForSo.docNo
+      );
+      const updatedQuote: SalesDocRecord = {
+        ...pendingQuoteForSo,
+        ...approvedPayload,
+      };
+      notify(`${pendingQuoteForSo.docNo} approved and ready for Sales Order`, 'success');
+      setPendingQuoteForSo(null);
+      openOrderModalFromQuotation(updatedQuote);
+    } finally {
+      setApprovingQuote(false);
+    }
   };
 
   const handlePlanPrcFromMonitor = async (m: OrderMonitorLine) => {
@@ -1290,6 +1333,93 @@ export const SalesSuiteView: React.FC = () => {
                     <td className="px-3 py-2.5 text-center"><StatusBadge label={p.status} /></td>
                     <td className="px-3 py-2.5 text-right">
                       <div className="inline-flex items-center gap-1">
+                        {canWrite && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const linkedSo = orders.find((o) => safeLower(o.docNo) === safeLower(p.soNo));
+                              const matchedCust = parties.find((c) => safeLower(c.companyName) === safeLower(p.customerName));
+                              const matchedItem = items.find((i) => safeLower(i.itemName) === safeLower(p.productName));
+                              const soLine = linkedSo
+                                ? parseSalesLines(linkedSo.itemsJson).find((ln) => safeLower(ln.itemName) === safeLower(p.productName))
+                                : undefined;
+                              const cleanCustomer =
+                                p.customerName === 'SELF STOCK' || p.customerName === 'FG Store Stock'
+                                  ? linkedSo?.customerName || ''
+                                  : p.customerName;
+                              const prefillLines = p.productName
+                                ? [
+                                    {
+                                      itemId: matchedItem?.id || soLine?.itemId || '',
+                                      itemCode: matchedItem?.itemCode || soLine?.itemCode || '',
+                                      itemName: p.productName,
+                                      partDrgNo: soLine?.partDrgNo || '',
+                                      materialGrade: matchedItem?.materialGrade || soLine?.materialGrade || '',
+                                      hsnCode: matchedItem?.hsnCode || soLine?.hsnCode || '84818030',
+                                      uom: matchedItem?.uom || soLine?.uom || 'NOS',
+                                      fgWeightKg: matchedItem?.weightKg || soLine?.fgWeightKg || 0,
+                                      annualVol: 0,
+                                      moqQty: 0,
+                                      qty: Number(p.totalQty || 0),
+                                      price: soLine?.price || matchedItem?.price || 0,
+                                      toolCost: 0,
+                                      discPercent: 0,
+                                      gstPercent: soLine?.gstPercent || matchedItem?.gstPercent || 18,
+                                      revisionNo: soLine?.revisionNo || '00',
+                                      drawingReceipt: 'YES' as const,
+                                      deliveryDate: soLine?.deliveryDate || '',
+                                      remark: `From Packing ${p.dispatchNo}`,
+                                    },
+                                  ]
+                                : [];
+                              setEditingChallan({
+                                id: '',
+                                memberUids: [],
+                                createdBy: '',
+                                recordType: 'DELIVERY_CHALLAN',
+                                dispatchNo: nextDispatchDocNo('DC', fyShort, dispatches),
+                                dispatchDate: todayIsoDate(),
+                                targetDate: todayIsoDate(),
+                                soNo: p.soNo || '',
+                                prcNo: p.dispatchNo,
+                                customerName: cleanCustomer,
+                                customerGstin: matchedCust?.gstin || linkedSo?.customerGstin || '',
+                                poNo: linkedSo?.refNo || '',
+                                poDate: linkedSo?.refDate || '',
+                                shipTo: matchedCust ? [matchedCust.address, matchedCust.city].filter(Boolean).join(', ') : '',
+                                invoiceNo: '',
+                                productName: p.productName || '',
+                                packingMaterial: p.packingMaterial || '',
+                                packingStandard: p.packingStandard || '',
+                                qtyPerBox: p.qtyPerBox || 0,
+                                boxCount: Math.max(1, Number(p.boxCount || 1)),
+                                totalQty: Number(p.totalQty || 0),
+                                netWeightKg: Number(p.netWeightKg || 0),
+                                grossWeightKg: Number(p.grossWeightKg || 0),
+                                transportName: '',
+                                vehicleNo: '',
+                                lrNo: '',
+                                boxDetailsText: `${p.boxCount} Box x ${p.qtyPerBox} = ${p.totalQty}`,
+                                itemsJson: prefillLines.length > 0 ? serializeSalesLines(prefillLines) : '',
+                                batchDetailsJson: serializeChallanBatches([
+                                  {
+                                    location: 'FG Packing',
+                                    batchNo: p.dispatchNo,
+                                    stock: Number(p.totalQty || 0),
+                                    boxQty: Number(p.boxCount || 1),
+                                  },
+                                ]),
+                                status: 'DISPATCHED',
+                                remark: `Created from Packing ${p.dispatchNo}`,
+                              });
+                              setChallanModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
+                            title="Create Delivery Challan from Packing"
+                          >
+                            <Truck className="w-3 h-3" /> Create DC
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1694,6 +1824,51 @@ export const SalesSuiteView: React.FC = () => {
         defaultSize="100x50"
         onClose={() => setThermalLabels([])}
       />
+
+      <Modal
+        open={Boolean(pendingQuoteForSo)}
+        onClose={() => !approvingQuote && setPendingQuoteForSo(null)}
+        title="Quotation Approval Required"
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={approvingQuote}
+              onClick={() => setPendingQuoteForSo(null)}
+              className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            {canModify && (
+              <button
+                type="button"
+                disabled={approvingQuote}
+                onClick={() => void handleApproveAndConvertQuote()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {approvingQuote ? 'Approving...' : 'Approve & Convert to SO'}
+              </button>
+            )}
+          </>
+        }
+      >
+        {pendingQuoteForSo && (
+          <div className="space-y-2 text-xs text-[var(--gvpl-text-sec)]">
+            <p>
+              Quotation <strong className="font-mono text-[var(--gvpl-text)]">{pendingQuoteForSo.docNo}</strong> (Rev{' '}
+              {pendingQuoteForSo.revNo || '00'}) for <strong>{pendingQuoteForSo.customerName}</strong> is currently{' '}
+              <span className="font-semibold text-amber-600">{pendingQuoteForSo.status}</span>.
+            </p>
+            <p>
+              {canModify
+                ? 'Approve this quotation now to unlock Sales Order conversion.'
+                : 'Please ask an authorized Sales approver (Modify permission) to approve this quotation before creating a Sales Order.'}
+            </p>
+          </div>
+        )}
+      </Modal>
       </ErrorBoundary>
     </div>
   );

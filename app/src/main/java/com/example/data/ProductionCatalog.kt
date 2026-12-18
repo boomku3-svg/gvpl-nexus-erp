@@ -53,13 +53,207 @@ object ProductionCatalog {
         val netShortage: Double
     )
 
+    data class PrcRequiredMaterialLine(
+        val itemName: String = "",
+        val itemCode: String = "",
+        val itemType: String = "RAW_MATERIAL",
+        val uom: String = "NOS",
+        val qtyPerPc: Double = 1.0,
+        val requiredQty: Double = 0.0,
+        val issuedQty: Double = 0.0,
+        val heatBatchNo: String = "",
+        val requiredInProcess: String = "Cutting",
+        val remark: String = ""
+    )
+
+    data class PrcProcessStep(
+        val seq: Int = 1,
+        val processName: String = "",
+        val isInitial: Boolean = false,
+        val isOutsource: Boolean = false,
+        val completedQty: Double = 0.0
+    )
+
     data class StageBoardCard(
         val stageName: String,
+        val inQty: Double = 0.0,
+        val okQty: Double = 0.0,
         val pendingQc: Double,
         val pending: Double,
         val stock: Double,
         val activePrcCount: Int
     )
+
+    fun parsePrcRequiredMaterials(rawJson: String): List<PrcRequiredMaterialLine> {
+        if (rawJson.isBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(rawJson)
+            (0 until arr.length()).mapNotNull { idx ->
+                val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val name = o.optString("itemName").trim()
+                if (name.isBlank()) return@mapNotNull null
+                PrcRequiredMaterialLine(
+                    itemName = name,
+                    itemCode = o.optString("itemCode"),
+                    itemType = o.optString("itemType", "RAW_MATERIAL"),
+                    uom = o.optString("uom", "NOS").ifBlank { "NOS" },
+                    qtyPerPc = o.optDouble("qtyPerPc", 1.0).coerceAtLeast(0.0),
+                    requiredQty = o.optDouble("requiredQty", 0.0).coerceAtLeast(0.0),
+                    issuedQty = o.optDouble("issuedQty", 0.0).coerceAtLeast(0.0),
+                    heatBatchNo = o.optString("heatBatchNo"),
+                    requiredInProcess = o.optString("requiredInProcess", "Cutting").ifBlank { "Cutting" },
+                    remark = o.optString("remark")
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun serializePrcRequiredMaterials(lines: List<PrcRequiredMaterialLine>): String {
+        val arr = org.json.JSONArray()
+        lines.filter { it.itemName.isNotBlank() }.forEach { l ->
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("itemName", l.itemName.trim())
+                    put("itemCode", l.itemCode.trim())
+                    put("itemType", l.itemType.ifBlank { "RAW_MATERIAL" })
+                    put("uom", l.uom.ifBlank { "NOS" })
+                    put("qtyPerPc", StoreCatalog.round3(l.qtyPerPc))
+                    put("requiredQty", StoreCatalog.round3(l.requiredQty))
+                    put("issuedQty", StoreCatalog.round3(l.issuedQty))
+                    put("heatBatchNo", l.heatBatchNo.trim())
+                    put("requiredInProcess", l.requiredInProcess.ifBlank { "Cutting" })
+                    put("remark", l.remark.trim())
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    fun parsePrcProcessRoute(rawJson: String): List<PrcProcessStep> {
+        if (rawJson.isBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(rawJson)
+            (0 until arr.length()).mapNotNull { idx ->
+                val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val name = o.optString("processName").trim()
+                if (name.isBlank()) return@mapNotNull null
+                PrcProcessStep(
+                    seq = o.optInt("seq", idx + 1),
+                    processName = name,
+                    isInitial = o.optBoolean("isInitial", false),
+                    isOutsource = o.optBoolean("isOutsource", false),
+                    completedQty = o.optDouble("completedQty", 0.0).coerceAtLeast(0.0)
+                )
+            }.sortedBy { it.seq }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun serializePrcProcessRoute(steps: List<PrcProcessStep>): String {
+        val arr = org.json.JSONArray()
+        steps.filter { it.processName.isNotBlank() }.forEachIndexed { idx, s ->
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("seq", if (s.seq > 0) s.seq else idx + 1)
+                    put("processName", s.processName.trim())
+                    put("isInitial", s.isInitial)
+                    put("isOutsource", s.isOutsource)
+                    put("completedQty", StoreCatalog.round3(s.completedQty))
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    fun buildDefaultPrcMaterials(
+        prc: PrcRecord,
+        items: List<ItemRecord>,
+        bomDefinitions: List<BomDefinitionRecord>
+    ): List<PrcRequiredMaterialLine> {
+        val existing = parsePrcRequiredMaterials(prc.requiredMaterialsJson)
+        if (existing.isNotEmpty()) return existing
+        val fgItem = items.firstOrNull { it.itemName.equals(prc.productName.trim(), ignoreCase = true) }
+        val bom = fgItem?.let { ItemWorkbenchCatalog.findBomForItem(it, bomDefinitions) }
+        val qty = prc.qty.coerceAtLeast(1.0)
+        if (bom != null) {
+            val wb = ItemWorkbenchCatalog.parse(bom.workbenchJson, fgItem, bom, items, emptyList())
+            if (wb.bomMaterials.isNotEmpty()) {
+                return wb.bomMaterials.filter { it.componentName.isNotBlank() }.map { m ->
+                    val comp = items.firstOrNull { it.itemName.equals(m.componentName.trim(), ignoreCase = true) }
+                    val perPc = m.requiredQty.coerceAtLeast(0.001)
+                    PrcRequiredMaterialLine(
+                        itemName = m.componentName.trim(),
+                        itemCode = m.partCode.ifBlank { comp?.itemCode.orEmpty() },
+                        itemType = comp?.itemType ?: "RAW_MATERIAL",
+                        uom = m.uom.ifBlank { comp?.uom ?: "NOS" },
+                        qtyPerPc = perPc,
+                        requiredQty = StoreCatalog.round3(perPc * qty),
+                        issuedQty = 0.0,
+                        requiredInProcess = m.requiredInProcess.ifBlank { "Cutting" },
+                        remark = m.remark
+                    )
+                }
+            }
+        }
+        val directLines = BomSerializer.parse(fgItem?.bomSummary.orEmpty())
+        val groupLines = if (fgItem != null) {
+            BomSerializer.parseGroups(fgItem.groupName).flatMap { grpName ->
+                val grp = items.firstOrNull { it.itemType == "PRODUCT_GROUP" && it.itemName.equals(grpName, true) }
+                BomSerializer.parse(grp?.bomSummary.orEmpty())
+            }
+        } else emptyList()
+        val combined = (directLines + groupLines).distinctBy { it.itemName.trim().lowercase() }
+        return combined.map { ln ->
+            val comp = items.firstOrNull { it.itemName.equals(ln.itemName.trim(), ignoreCase = true) }
+            val perPc = ln.qty.coerceAtLeast(0.001)
+            PrcRequiredMaterialLine(
+                itemName = ln.itemName.trim(),
+                itemCode = comp?.itemCode.orEmpty(),
+                itemType = comp?.itemType ?: "RAW_MATERIAL",
+                uom = comp?.uom?.ifBlank { "NOS" } ?: "NOS",
+                qtyPerPc = perPc,
+                requiredQty = StoreCatalog.round3(perPc * qty),
+                issuedQty = 0.0,
+                requiredInProcess = prc.currentStage.ifBlank { "Cutting" }
+            )
+        }
+    }
+
+    fun buildDefaultPrcRoute(
+        prc: PrcRecord,
+        items: List<ItemRecord>,
+        bomDefinitions: List<BomDefinitionRecord>,
+        configMasters: List<ConfigMasterRecord>
+    ): List<PrcProcessStep> {
+        val existing = parsePrcProcessRoute(prc.processRouteJson)
+        if (existing.isNotEmpty()) return existing
+        val fgItem = items.firstOrNull { it.itemName.equals(prc.productName.trim(), ignoreCase = true) }
+        val bom = fgItem?.let { ItemWorkbenchCatalog.findBomForItem(it, bomDefinitions) }
+        val stagesFromBom = if (bom != null && bom.workbenchJson.isNotBlank()) {
+            ItemWorkbenchCatalog.parse(bom.workbenchJson, fgItem, bom, items, emptyList())
+                .processes.map { it.processName.trim() }.filter { it.isNotBlank() }
+        } else emptyList()
+        val stageList = stagesFromBom.ifEmpty {
+            listOf("Cutting", "Forging", "Ruff Machining", "Finish Machining", "Assembly", "Testing", "Final Inspection")
+        }
+        val preferredInitial = prc.currentStage.trim()
+        val hasPreferred = stageList.any { it.equals(preferredInitial, ignoreCase = true) }
+        val configByName = configMasters.filter { it.masterType == "PROCESS_STAGE" }
+            .associateBy { it.name.trim().lowercase() }
+        return stageList.mapIndexed { idx, sName ->
+            val cfg = configByName[sName.lowercase()]
+            PrcProcessStep(
+                seq = idx + 1,
+                processName = sName,
+                isInitial = if (hasPreferred) sName.equals(preferredInitial, ignoreCase = true) else idx == 0,
+                isOutsource = cfg?.category.equals("Forging", ignoreCase = true) || sName.contains("Heat", true) || sName.contains("Shot", true),
+                completedQty = 0.0
+            )
+        }
+    }
 
     fun defaultProcesses(): List<Pair<String, ConfigMasterRecord>> = listOf(
         "proc_cutting" to ConfigMasterRecord(masterType = "PROCESS_STAGE", code = "PRC-01", name = "Cutting", category = "Other", flagA = false, subtitle = "Raw bar cutting", details = "Raw bar cutting", status = "ACTIVE"),
@@ -264,7 +458,8 @@ object ProductionCatalog {
     fun computeStageBoardCards(
         configMasters: List<ConfigMasterRecord>,
         prcs: List<PrcRecord>,
-        qcRecords: List<QcRecord>
+        qcRecords: List<QcRecord>,
+        processLogs: List<ProcessLogRecord> = emptyList()
     ): List<StageBoardCard> {
         val custom = configMasters
             .filter { it.masterType == "PROCESS_STAGE" && it.status == "ACTIVE" }
@@ -281,6 +476,18 @@ object ProductionCatalog {
             }
             val pending = stagePrcs.sumOf { (it.qty - it.completedQty).coerceAtLeast(0.0) }
             val stock = stagePrcs.sumOf { it.stageStockQty }
+            val inLogs = processLogs
+                .filter {
+                    (it.actionType == "MOVEMENT" && it.nextStage.trim().equals(stage, ignoreCase = true)) ||
+                        (it.actionType in listOf("LOG", "ADD_LOG") && it.stageName.trim().equals(stage, ignoreCase = true))
+                }
+                .sumOf { it.acceptedQty }
+            val okLogs = processLogs
+                .filter {
+                    it.stageName.trim().equals(stage, ignoreCase = true) &&
+                        it.actionType in listOf("ACCEPT", "MOVEMENT")
+                }
+                .sumOf { it.acceptedQty }
             var pendingQc = stagePrcs.sumOf { it.pendingQcQty }
             if (stage.equals("Final Inspection", ignoreCase = true)) {
                 val qcPending = qcRecords
@@ -290,6 +497,8 @@ object ProductionCatalog {
             }
             StageBoardCard(
                 stageName = stage,
+                inQty = maxOf(inLogs, stock),
+                okQty = okLogs,
                 pendingQc = pendingQc,
                 pending = pending,
                 stock = stock,

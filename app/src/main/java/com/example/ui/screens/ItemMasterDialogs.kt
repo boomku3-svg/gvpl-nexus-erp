@@ -54,13 +54,16 @@ import androidx.compose.ui.unit.dp
 import com.example.data.BomLine
 import com.example.data.BomSerializer
 import com.example.data.ConfigMasterRecord
+import com.example.data.EmployeeRecord
 import com.example.data.ErpConstants
 import com.example.data.GvplItemCatalog
+import com.example.data.GvplMaintenanceCatalog
 import com.example.data.GvplValveEngineeringCatalog
 import com.example.data.ImageThumbHelper
 import com.example.data.ItemEngineeringMeta
 import com.example.data.ItemMasterSection
 import com.example.data.ItemRecord
+import com.example.data.MachineDowntimeRecord
 import com.example.data.PartyRecord
 import com.example.data.ValveRoutingStep
 import com.example.ui.components.ErpDropdownField
@@ -1502,3 +1505,145 @@ fun ItemConfigFormDialog(
         )
     }
 }
+
+@Composable
+fun MachineActivityScheduleDialog(
+    machine: ConfigMasterRecord,
+    activities: List<ConfigMasterRecord>,
+    employees: List<EmployeeRecord>,
+    onDismiss: () -> Unit,
+    onSave: (MachineDowntimeRecord) -> Unit
+) {
+    val t = LocalGvplTheme.current
+    val activityOptions = remember(activities) {
+        activities.filter { it.status != "INACTIVE" }
+            .sortedBy { it.name }
+            .map { act ->
+                com.example.ui.components.SearchableOption(
+                    value = act.name,
+                    label = act.name,
+                    sublabel = act.subtitle.ifBlank { act.category.ifBlank { "Preventive Check" } }
+                )
+            }
+    }
+    val empOptions = remember(employees) {
+        employees.sortedBy { it.name }.map { emp ->
+            com.example.ui.components.SearchableOption(
+                value = emp.name,
+                label = emp.name,
+                sublabel = "${emp.empCode} | ${emp.department}"
+            )
+        }
+    }
+
+    var activityName by remember(machine.id) { mutableStateOf(activityOptions.firstOrNull()?.value ?: "General Preventive Check") }
+    var frequency by remember(machine.id) { mutableStateOf("Monthly") }
+    var scheduleDate by remember(machine.id) { mutableStateOf(GvplMaintenanceCatalog.todayIso()) }
+    var dueDate by remember(machine.id) {
+        mutableStateOf(GvplMaintenanceCatalog.computeNextDueDate(GvplMaintenanceCatalog.todayIso(), "Monthly"))
+    }
+    var assignedTo by remember(machine.id) { mutableStateOf("") }
+    var remark by remember(machine.id) { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    ErpFormDialog(
+        title = "Machine Activity — ${machine.name}",
+        confirmLabel = "Schedule PM Plan",
+        onDismiss = onDismiss,
+        onConfirm = {
+            if (activityName.isBlank()) {
+                errorText = "Maintenance Activity Name is required."
+                return@ErpFormDialog
+            }
+            onSave(
+                MachineDowntimeRecord(
+                    recordType = "PM_PLAN",
+                    machineName = machine.name,
+                    department = "Production",
+                    category = "PREVENTIVE",
+                    status = "OPEN",
+                    workflowStage = "PLANNED",
+                    activityName = activityName.trim(),
+                    frequency = frequency.trim().ifBlank { "Monthly" },
+                    lastMaintenanceDate = GvplMaintenanceCatalog.todayDmy(),
+                    scheduleDate = scheduleDate.trim().ifBlank { GvplMaintenanceCatalog.todayIso() },
+                    dueDate = dueDate.trim().ifBlank {
+                        GvplMaintenanceCatalog.computeNextDueDate(scheduleDate.trim(), frequency)
+                    },
+                    assignedTo = assignedTo.trim(),
+                    remark = remark.trim()
+                )
+            )
+        }
+    ) {
+        if (errorText != null) {
+            Text(
+                text = errorText.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = t.dangerInk
+            )
+        }
+        Text(
+            text = "Machine: ${machine.code.ifBlank { "MCH" }} | ${machine.name} | Process: ${machine.expenseNames.ifBlank { "Shop Floor" }}",
+            style = MaterialTheme.typography.bodySmall,
+            color = t.textSecondary
+        )
+        ErpSearchableDropdownField(
+            label = "Preventive Activity *",
+            selectedValue = activityName,
+            options = activityOptions,
+            onSelect = { chosen ->
+                activityName = chosen
+                errorText = null
+                activities.firstOrNull { it.name.equals(chosen, true) }?.let { act ->
+                    val freqs = GvplMaintenanceCatalog.parseFrequencies(act)
+                    if (freqs.isNotEmpty()) {
+                        frequency = freqs.first()
+                        dueDate = GvplMaintenanceCatalog.computeNextDueDate(scheduleDate, frequency)
+                    }
+                }
+            },
+            allowCustom = true,
+            testTag = "machine_pm_activity_picker"
+        )
+        ErpDropdownField(
+            label = "Frequency",
+            selectedValue = frequency,
+            options = GvplMaintenanceCatalog.FREQUENCIES,
+            onSelect = { chosen ->
+                frequency = chosen
+                dueDate = GvplMaintenanceCatalog.computeNextDueDate(scheduleDate, chosen)
+            }
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(
+                value = scheduleDate,
+                onValueChange = { scheduleDate = it },
+                label = "Schedule Date (YYYY-MM-DD)",
+                modifier = Modifier.weight(1f)
+            )
+            ErpTextField(
+                value = dueDate,
+                onValueChange = { dueDate = it },
+                label = "Next Due Date",
+                modifier = Modifier.weight(1f)
+            )
+        }
+        ErpSearchableDropdownField(
+            label = "Assigned Technician / Engineer",
+            selectedValue = assignedTo,
+            options = empOptions,
+            onSelect = { assignedTo = it },
+            allowCustom = true,
+            testTag = "machine_pm_assignee_picker"
+        )
+        ErpTextField(
+            value = remark,
+            onValueChange = { remark = it },
+            label = "Checklist / PM Notes",
+            singleLine = false,
+            minLines = 2
+        )
+    }
+}
+

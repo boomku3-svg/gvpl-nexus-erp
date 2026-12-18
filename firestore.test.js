@@ -2964,6 +2964,69 @@ test("IBR Quality collections: MTC vault, consumption logs, custody moves, and I
   await assertSucceeds(adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("ibr_mtcs").doc("MTC1001").delete());
 });
 
+test("PRC accepts requiredMaterialsJson, processRouteJson, and issuedQty updates and rejects oversized fields", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").doc("PRC_BOM_01").set({
+      prcNo: "PRC/26-27/101",
+      prcDate: "2026-12-18",
+      targetDate: "2026-12-25",
+      customerName: "SELF",
+      productName: "15MM RB GATE VALVE 800# A-105",
+      valveCategory: "FORGED",
+      mfgRoute: "REGULAR",
+      prcType: "REGULAR",
+      batchNo: "B-101",
+      heatNo: "H-101",
+      qty: 50,
+      completedQty: 0,
+      rejectedQty: 0,
+      currentStage: "Cutting",
+      pendingQcQty: 0,
+      stageStockQty: 50,
+      status: "PLANNING",
+      revisionNo: "R0",
+      instruction: "",
+      remark: "",
+      orderValue: 0,
+      requiredMaterialsJson: JSON.stringify([{ itemName: "A105 ROUND BAR 50MM", qtyPerPc: 1.2, requiredQty: 60, issuedQty: 0 }]),
+      processRouteJson: JSON.stringify([{ seq: 1, stageName: "Cutting", enabled: true }, { seq: 2, stageName: "Finish Machining", enabled: true }]),
+      issuedQty: 0,
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").doc("PRC_BOM_01").update({
+      status: "IN_PROGRESS",
+      issuedQty: 60,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertFails(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").doc("PRC_BOM_01").update({
+      issuedQty: 10,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertFails(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").doc("PRC_BOM_01").update({
+      requiredMaterialsJson: "x".repeat(25000),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
 
 
 

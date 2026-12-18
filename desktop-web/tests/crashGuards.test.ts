@@ -34,12 +34,29 @@ import {
   validateIbrRelease,
 } from '../src/lib/ibrEngine';
 import {
+  buildDefaultPrcMaterials,
+  buildDefaultPrcRoute,
+  computeStageBoardCards,
+  parsePrcProcessRoute,
+  parsePrcRequiredMaterials,
+  serializePrcProcessRoute,
+  serializePrcRequiredMaterials,
+} from '../src/data/productionCatalog';
+import {
+  resolveWorkbenchForProduct,
+  serializeItemWorkbench,
+  workbenchParamsToQcRows,
+} from '../src/lib/itemWorkbench';
+import {
   FIRESTORE_COLLECTIONS,
+  type BomDefinitionRecord,
+  type ConfigMasterRecord,
   type DispatchRecord,
   type IbrLogRecord,
   type IbrMtcRecord,
   type ItemRecord,
   type PrcRecord,
+  type ProcessLogRecord,
   type SalesDocRecord,
 } from '../src/types/erp';
 
@@ -468,4 +485,122 @@ test('Strict IBR order filter excludes commercial valves, negations, and substri
   assert.equal(isDispatchChallanIbr(ibrDc, items, [commercialSo, mixedSo], unrelatedCustomerIbrLog), true);
   assert.equal(matchDispatchIbrStatus(commDc, unrelatedCustomerIbrLog, []).linkedLog, undefined);
 });
+
+test('NBTERP parity: PRC BOM/route hydration, 4-metric Stage Board, and Workbench QC mapping', () => {
+  const fgItem = {
+    id: 'fg-1',
+    itemType: 'FINISH_GOODS',
+    itemCode: 'GV-25-800',
+    itemName: '25mm Gate Valve 800# A105',
+    uom: 'NOS',
+    weightKg: 4.2,
+  } as ItemRecord;
+  const rmItem = {
+    id: 'rm-1',
+    itemType: 'RAW_MATERIAL',
+    itemCode: 'RM-A105-32',
+    itemName: 'ASTM A105 Round Bar 32mm',
+    uom: 'KGS',
+    price: 185,
+  } as ItemRecord;
+  const workbenchJson = serializeItemWorkbench({
+    processes: [
+      { seq: 1, processNo: 'P01', processName: 'Cutting' },
+      { seq: 2, processNo: 'P02', processName: 'Forging' },
+      { seq: 3, processNo: 'P03', processName: 'Finish Machining' },
+    ],
+    processDetails: [],
+    bomMaterials: [
+      {
+        partCode: 'RM-A105-32',
+        componentName: 'ASTM A105 Round Bar 32mm',
+        requiredQty: 2.5,
+        uom: 'KGS',
+        unitCost: 185,
+        requiredInProcess: 'Cutting',
+        alternativeOf: '',
+        remark: '',
+      },
+    ],
+    packingStandards: [],
+    revisions: [],
+    inspectionParams: [
+      {
+        paramName: 'Bore Diameter',
+        specification: '25.00 mm',
+        tolerance: '+/- 0.05',
+        checkMethod: 'Vernier Caliper',
+        sampleFreq: '5 Pcs / Lot',
+        stageName: 'Finish Machining',
+        remark: '',
+      },
+    ],
+  });
+  const bomDef = {
+    id: 'bom-1',
+    parentItemId: fgItem.id,
+    parentItemName: fgItem.itemName,
+    workbenchJson,
+  } as BomDefinitionRecord;
+  const prc = {
+    id: 'prc-1',
+    prcNo: 'PRC/26-27/101',
+    productName: fgItem.itemName,
+    qty: 20,
+    completedQty: 5,
+    pendingQcQty: 4,
+    stageStockQty: 15,
+    currentStage: 'Finish Machining',
+    status: 'IN_PROGRESS',
+  } as PrcRecord;
+
+  const mats = buildDefaultPrcMaterials(prc, [fgItem, rmItem], [bomDef]);
+  assert.equal(mats.length, 1);
+  assert.equal(mats[0].requiredQty, 50);
+  assert.deepEqual(parsePrcRequiredMaterials(serializePrcRequiredMaterials(mats)), mats);
+
+  const stagesCfg = [
+    { id: 's1', masterType: 'PROCESS_STAGE', name: 'Forging', category: 'Forging', status: 'ACTIVE' },
+  ] as ConfigMasterRecord[];
+  const route = buildDefaultPrcRoute(prc, [fgItem, rmItem], [bomDef], stagesCfg);
+  assert.deepEqual(route.map((r) => r.processName), ['Cutting', 'Forging', 'Finish Machining']);
+  assert.equal(route[1].isOutsource, true);
+  assert.equal(route[2].isInitial, true);
+  assert.deepEqual(parsePrcProcessRoute(serializePrcProcessRoute(route)), route);
+
+  const wb = resolveWorkbenchForProduct(fgItem.itemName, [fgItem, rmItem], [bomDef]);
+  assert.ok(wb);
+  const qcRows = workbenchParamsToQcRows(wb.inspectionParams, 'Finish Machining');
+  assert.equal(qcRows.length, 1);
+  assert.equal(qcRows[0].tolMin, '-0.05');
+  assert.equal(qcRows[0].tolMax, '+0.05');
+
+  const logs = [
+    {
+      id: 'l1',
+      prcId: 'prc-1',
+      prcNo: 'PRC/26-27/101',
+      stageName: 'Forging',
+      nextStage: 'Finish Machining',
+      actionType: 'MOVEMENT',
+      acceptedQty: 18,
+    },
+    {
+      id: 'l2',
+      prcId: 'prc-1',
+      prcNo: 'PRC/26-27/101',
+      stageName: 'Finish Machining',
+      actionType: 'ACCEPT',
+      acceptedQty: 9,
+    },
+  ] as ProcessLogRecord[];
+  const cards = computeStageBoardCards([], [prc], [], logs);
+  const finishCard = cards.find((c) => c.stageName === 'Finish Machining');
+  assert.ok(finishCard);
+  assert.equal(finishCard.inQty, 18);
+  assert.equal(finishCard.okQty, 9);
+  assert.equal(finishCard.pendingQc, 4);
+  assert.equal(finishCard.stock, 15);
+});
+
 

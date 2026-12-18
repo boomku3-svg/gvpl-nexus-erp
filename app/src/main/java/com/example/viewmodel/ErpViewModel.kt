@@ -83,6 +83,7 @@ import com.example.data.ScreenCopilotMessage
 import com.example.data.SharedAiConfig
 import com.example.data.ShiftAttendanceRecord
 import com.example.data.StoreCatalog
+import com.example.data.StoreLineItem
 import com.example.data.StoreTxnRecord
 import com.example.data.TeamMessageRecord
 import com.example.data.WorkspaceIntegritySnapshot
@@ -1339,7 +1340,58 @@ class ErpViewModel(
                 .fold(
                     onSuccess = {
                         val label = record.name.ifBlank { record.code }
-                        showMessage("Saved $label")
+                        val shouldSyncGauge = record.masterType == "GAUGE" &&
+                            record.name.isNotBlank() &&
+                            GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Quality & NDT", 'W')
+                        if (shouldSyncGauge) {
+                            val gaugeCode = record.code.trim().ifBlank {
+                                "GAU-${record.name.trim().take(8).uppercase().replace(" ", "")}"
+                            }
+                            val exists = allQcRecords.value.any { q ->
+                                com.example.data.GvplQualityCatalog.effectiveModule(q) == "GAUGE_STOCK" &&
+                                    (q.productName.equals(record.name.trim(), true) ||
+                                        (gaugeCode.isNotBlank() && q.refDocNo.equals(gaugeCode, true)))
+                            }
+                            if (!exists) {
+                                val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+                                val reportNo = FinancialYearHelper.nextFyScopedDocNo("GAU", fy, allQcRecords.value.map { it.reportNo }, 3)
+                                val det = com.example.data.QualityDetails(
+                                    gaugeCode = gaugeCode,
+                                    category = record.category.ifBlank { "Gauges & Instruments" },
+                                    location = "QC Lab",
+                                    uom = record.symbol.ifBlank { "NOS" },
+                                    price = record.numericB
+                                )
+                                val gaugeStock = QcRecord(
+                                    reportNo = reportNo,
+                                    inspectionDate = todayStr(),
+                                    productName = record.name.trim(),
+                                    testCategory = "GAUGE_STOCK",
+                                    testMethod = record.category.ifBlank { "Gauges & Instruments" },
+                                    standardSpec = "ISO / NABL Gauge Master",
+                                    inspectedQty = 1.0,
+                                    acceptedQty = 1.0,
+                                    rejectedQty = 0.0,
+                                    inspectorName = _session.value.member?.displayName?.ifBlank { "QC Engineer" } ?: "QC Engineer",
+                                    result = "PASS",
+                                    remarks = record.details.trim(),
+                                    qcModule = "GAUGE_STOCK",
+                                    subStatus = "IN_STOCK",
+                                    refDocNo = gaugeCode,
+                                    detailsJson = com.example.data.GvplQualityCatalog.serializeDetails(det)
+                                )
+                                repository.saveDocument("qc_records", null, { u, m -> gaugeStock.toCreateMap(u, m) })
+                                    .onSuccess { gId ->
+                                        val nextQc = upsertOptimistic(allQcRecords.value, gId, gaugeStock.copy(id = gId)) { it.id }
+                                        syncItemOperationalCounters(qcRecordsOverride = nextQc)
+                                    }
+                                showMessage("Saved $label & auto-added to Quality -> Gauges Stock ($reportNo)")
+                            } else {
+                                showMessage("Saved $label")
+                            }
+                        } else {
+                            showMessage("Saved $label")
+                        }
                         repository.recordAuditLog("Configuration", if (record.id.isBlank()) "CREATE" else "UPDATE", record.masterType, "Saved $label")
                     },
                     onFailure = { showMessage("Save failed: ${it.localizedMessage}") }
@@ -2057,6 +2109,57 @@ class ErpViewModel(
                                     nextDocsOverride = upsertOptimistic(allPurchaseDocs.value, updatedPo.id, updatedPo) { it.id }
                                 }
                             }
+                            if (txn.txnType == "RM_ISSUE" && txn.prcNo.isNotBlank()) {
+                                val targetPrc = allPrcs.value.firstOrNull {
+                                    it.prcNo.equals(txn.prcNo.trim(), ignoreCase = true)
+                                }
+                                if (targetPrc != null) {
+                                    val baseMats = ProductionCatalog.buildDefaultPrcMaterials(
+                                        targetPrc,
+                                        items.value,
+                                        bomDefinitions.value
+                                    ).toMutableList()
+                                    lines.forEach { issuedLine ->
+                                        val idx = baseMats.indexOfFirst {
+                                            it.itemName.equals(issuedLine.itemName.trim(), ignoreCase = true)
+                                        }
+                                        if (idx >= 0) {
+                                            val old = baseMats[idx]
+                                            baseMats[idx] = old.copy(
+                                                issuedQty = StoreCatalog.round3(old.issuedQty + issuedLine.qty),
+                                                heatBatchNo = txn.heatBatchNo.ifBlank { old.heatBatchNo }
+                                            )
+                                        } else if (issuedLine.itemName.isNotBlank()) {
+                                            baseMats.add(
+                                                ProductionCatalog.PrcRequiredMaterialLine(
+                                                    itemName = issuedLine.itemName.trim(),
+                                                    uom = issuedLine.uom.ifBlank { "NOS" },
+                                                    qtyPerPc = if (targetPrc.qty > 0.0) StoreCatalog.round3(issuedLine.qty / targetPrc.qty) else 1.0,
+                                                    requiredQty = issuedLine.qty,
+                                                    issuedQty = issuedLine.qty,
+                                                    heatBatchNo = txn.heatBatchNo,
+                                                    requiredInProcess = targetPrc.currentStage.ifBlank { "Cutting" }
+                                                )
+                                            )
+                                        }
+                                    }
+                                    val matJson = ProductionCatalog.serializePrcRequiredMaterials(baseMats).take(24000)
+                                    val totalIssued = StoreCatalog.round3(
+                                        if (baseMats.isNotEmpty()) baseMats.sumOf { it.issuedQty } else (targetPrc.issuedQty + txn.qty)
+                                    )
+                                    val updatedPrc = targetPrc.copy(requiredMaterialsJson = matJson, issuedQty = totalIssued)
+                                    repository.saveDocument(
+                                        "prcs",
+                                        targetPrc.id,
+                                        { u, m -> updatedPrc.toCreateMap(u, m) },
+                                        mapOf(
+                                            "requiredMaterialsJson" to matJson,
+                                            "issuedQty" to totalIssued
+                                        )
+                                    )
+                                    upsertOptimistic(allPrcs.value, targetPrc.id, updatedPrc) { it.id }
+                                }
+                            }
                         }
                         if (txn.txnType == "GRN" || nextDocsOverride != null) {
                             syncItemOperationalCounters(
@@ -2331,6 +2434,31 @@ class ErpViewModel(
                 } else if (nonStoreDeduct > 0.0 && qtySource.itemName.isNotBlank() && linkedGrn != null && linkedGrn.acceptedQty <= 0.0) {
                     applyItemStockDeltas(mapOf(qtySource.itemName.trim().lowercase() to -nonStoreDeduct))
                 }
+                if (scrapQty > 0.0 && qtySource.itemName.isNotBlank()) {
+                    val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+                    val scrDocNo = FinancialYearHelper.nextFyScopedDocNo(
+                        prefix = "SCR",
+                        fy = fy,
+                        existingDocNos = gateAndAuditRecords.value.filter { it.recordType == "SCRAP_REGISTER" }.map { it.docNo },
+                        padDigits = 3
+                    )
+                    val matchedItem = items.value.firstOrNull { it.itemName.equals(qtySource.itemName, ignoreCase = true) }
+                    val scrapRec = GateAndAuditRecord(
+                        recordType = "SCRAP_REGISTER",
+                        docNo = scrDocNo,
+                        entryDate = resolvedDate.ifBlank { todayStr() },
+                        partyName = qtySource.partyName,
+                        refDocNo = updatedTxn.docNo,
+                        itemName = qtySource.itemName,
+                        alloyGrade = matchedItem?.materialGrade.orEmpty(),
+                        qty = StoreCatalog.round3(scrapQty),
+                        uom = qtySource.uom.ifBlank { "NOS" },
+                        netWeightKg = StoreCatalog.round3(scrapQty * (matchedItem?.weightKg ?: 0.0)),
+                        status = "OPEN",
+                        remark = "Auto-logged from Store Inspection ${updatedTxn.docNo}${if (remark.isNotBlank()) " • $remark" else ""}"
+                    )
+                    repository.saveDocument("gate_and_audit_records", null, { u, m -> scrapRec.toCreateMap(u, m) })
+                }
                 syncItemOperationalCounters(storeTxnsOverride = nextTxns)
                 showMessage(
                     if (wasQuarantined) {
@@ -2453,40 +2581,149 @@ class ErpViewModel(
     fun savePrc(prc: PrcRecord) {
         if (!requireModuleAction("Production", if (prc.id.isBlank()) 'W' else 'M')) return
         viewModelScope.launch {
-            val updates = mapOf(
-                "prcNo" to prc.prcNo,
-                "prcDate" to prc.prcDate,
-                "targetDate" to prc.targetDate,
-                "customerName" to prc.customerName,
-                "soNo" to prc.soNo,
-                "soDate" to prc.soDate,
-                "custPoNo" to prc.custPoNo,
-                "productName" to prc.productName,
-                "valveCategory" to prc.valveCategory,
-                "mfgRoute" to prc.mfgRoute,
-                "prcType" to prc.prcType,
-                "batchNo" to prc.batchNo,
-                "heatNo" to prc.heatNo,
-                "qty" to prc.qty,
-                "completedQty" to prc.completedQty,
-                "rejectedQty" to prc.rejectedQty,
-                "currentStage" to prc.currentStage,
-                "pendingQcQty" to prc.pendingQcQty,
-                "stageStockQty" to prc.stageStockQty,
-                "status" to prc.status,
-                "revisionNo" to prc.revisionNo,
-                "instruction" to prc.instruction,
-                "remark" to prc.remark,
-                "orderValue" to prc.orderValue
+            val isNew = prc.id.isBlank()
+            val hydratedMaterialsJson = if (prc.requiredMaterialsJson.isNotBlank()) {
+                prc.requiredMaterialsJson
+            } else if (isNew) {
+                ProductionCatalog.serializePrcRequiredMaterials(
+                    ProductionCatalog.buildDefaultPrcMaterials(prc, items.value, bomDefinitions.value)
+                )
+            } else prc.requiredMaterialsJson
+
+            val hydratedRouteJson = if (prc.processRouteJson.isNotBlank()) {
+                prc.processRouteJson
+            } else if (isNew) {
+                ProductionCatalog.serializePrcProcessRoute(
+                    ProductionCatalog.buildDefaultPrcRoute(prc, items.value, bomDefinitions.value, configMasters.value)
+                )
+            } else prc.processRouteJson
+
+            val toSave = prc.copy(
+                requiredMaterialsJson = hydratedMaterialsJson,
+                processRouteJson = hydratedRouteJson
             )
-            repository.saveDocument("prcs", prc.id.ifBlank { null }, { u, m -> prc.toCreateMap(u, m) }, updates)
+            val updates = mapOf(
+                "prcNo" to toSave.prcNo,
+                "prcDate" to toSave.prcDate,
+                "targetDate" to toSave.targetDate,
+                "customerName" to toSave.customerName,
+                "soNo" to toSave.soNo,
+                "soDate" to toSave.soDate,
+                "custPoNo" to toSave.custPoNo,
+                "productName" to toSave.productName,
+                "valveCategory" to toSave.valveCategory,
+                "mfgRoute" to toSave.mfgRoute,
+                "prcType" to toSave.prcType,
+                "batchNo" to toSave.batchNo,
+                "heatNo" to toSave.heatNo,
+                "qty" to toSave.qty,
+                "completedQty" to toSave.completedQty,
+                "rejectedQty" to toSave.rejectedQty,
+                "currentStage" to toSave.currentStage,
+                "pendingQcQty" to toSave.pendingQcQty,
+                "stageStockQty" to toSave.stageStockQty,
+                "status" to toSave.status,
+                "revisionNo" to toSave.revisionNo,
+                "instruction" to toSave.instruction,
+                "remark" to toSave.remark,
+                "orderValue" to toSave.orderValue,
+                "requiredMaterialsJson" to toSave.requiredMaterialsJson.take(24000),
+                "processRouteJson" to toSave.processRouteJson.take(12000),
+                "issuedQty" to toSave.issuedQty
+            )
+            repository.saveDocument("prcs", toSave.id.ifBlank { null }, { u, m -> toSave.toCreateMap(u, m) }, updates)
                 .fold(
                     onSuccess = { savedId ->
-                        val nextPrcs = upsertOptimistic(allPrcs.value, savedId, prc.copy(id = savedId)) { it.id }
+                        val nextPrcs = upsertOptimistic(allPrcs.value, savedId, toSave.copy(id = savedId)) { it.id }
                         syncItemOperationalCounters(prcsOverride = nextPrcs)
-                        showMessage("Saved PRC ${prc.prcNo}")
+                        showMessage("Saved PRC ${toSave.prcNo}")
                     },
                     onFailure = { showMessage("PRC save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun savePrcRequiredMaterials(
+        prc: PrcRecord,
+        materials: List<ProductionCatalog.PrcRequiredMaterialLine>
+    ) {
+        if (!requireModuleAction("Production", 'M')) return
+        val json = ProductionCatalog.serializePrcRequiredMaterials(materials).take(24000)
+        val totalIssued = StoreCatalog.round3(materials.sumOf { it.issuedQty })
+        savePrc(prc.copy(requiredMaterialsJson = json, issuedQty = totalIssued))
+    }
+
+    fun savePrcProcessRoute(
+        prc: PrcRecord,
+        steps: List<ProductionCatalog.PrcProcessStep>
+    ) {
+        if (!requireModuleAction("Production", 'M')) return
+        val normalized = steps.mapIndexed { idx, s -> s.copy(seq = idx + 1) }
+        val initialStage = normalized.firstOrNull { it.isInitial }?.processName
+            ?: normalized.firstOrNull()?.processName
+            ?: prc.currentStage
+        val json = ProductionCatalog.serializePrcProcessRoute(normalized).take(12000)
+        savePrc(prc.copy(processRouteJson = json, currentStage = initialStage))
+    }
+
+    fun startPrcWithGate(
+        prc: PrcRecord,
+        materials: List<ProductionCatalog.PrcRequiredMaterialLine>,
+        steps: List<ProductionCatalog.PrcProcessStep>
+    ) {
+        if (!requireModuleAction("Production", 'M')) return
+        viewModelScope.launch {
+            val matJson = ProductionCatalog.serializePrcRequiredMaterials(materials).take(24000)
+            val normalizedSteps = steps.mapIndexed { idx, s -> s.copy(seq = idx + 1) }
+            val routeJson = ProductionCatalog.serializePrcProcessRoute(normalizedSteps).take(12000)
+            val initialStage = normalizedSteps.firstOrNull { it.isInitial }?.processName
+                ?: normalizedSteps.firstOrNull()?.processName
+                ?: prc.currentStage.ifBlank { "Cutting" }
+            val totalIssued = StoreCatalog.round3(materials.sumOf { it.issuedQty })
+            val stageStock = if (prc.stageStockQty > 0.0) prc.stageStockQty else prc.qty
+            val updated = prc.copy(
+                status = "IN_PROGRESS",
+                currentStage = initialStage,
+                stageStockQty = stageStock,
+                requiredMaterialsJson = matJson,
+                processRouteJson = routeJson,
+                issuedQty = totalIssued
+            )
+            val updates = mapOf(
+                "status" to "IN_PROGRESS",
+                "currentStage" to initialStage,
+                "stageStockQty" to stageStock,
+                "requiredMaterialsJson" to updated.requiredMaterialsJson,
+                "processRouteJson" to updated.processRouteJson,
+                "issuedQty" to totalIssued
+            )
+            repository.saveDocument("prcs", prc.id, { u, m -> updated.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = { savedId ->
+                        val startLog = ProcessLogRecord(
+                            prcId = savedId,
+                            prcNo = prc.prcNo,
+                            productName = prc.productName,
+                            batchNo = prc.batchNo,
+                            stageName = initialStage,
+                            processFrom = initialStage,
+                            nextStage = initialStage,
+                            actionType = "LOG",
+                            logDate = todayStr(),
+                            acceptedQty = stageStock,
+                            rejectedQty = 0.0,
+                            pendingQty = stageStock,
+                            operatorName = session.value.member?.displayName ?: "Supervisor",
+                            machineName = "",
+                            shiftName = "DAY SHIFT",
+                            remark = "PRC Started at $initialStage (${materials.size} BOM items)"
+                        )
+                        repository.saveDocument("process_logs", null, { u, m -> startLog.toCreateMap(u, m) })
+                        val nextPrcs = upsertOptimistic(allPrcs.value, savedId, updated) { it.id }
+                        syncItemOperationalCounters(prcsOverride = nextPrcs)
+                        showMessage("Started ${prc.prcNo} at stage $initialStage")
+                    },
+                    onFailure = { showMessage("Failed to start PRC: ${it.localizedMessage}") }
                 )
         }
     }
@@ -2824,6 +3061,205 @@ class ErpViewModel(
                     },
                     onFailure = { showMessage("Quality save failed: ${it.localizedMessage}") }
                 )
+        }
+    }
+
+    fun saveRejectionReviewWithConsequence(
+        qc: QcRecord,
+        sourceType: String,
+        sourceDocId: String = "",
+        partyNameHint: String = ""
+    ) {
+        if (!requireModuleAction("Quality & NDT", if (qc.id.isBlank()) 'W' else 'M')) return
+        viewModelScope.launch {
+            val res = repository.saveDocument("qc_records", qc.id.ifBlank { null }, { u, m -> qc.toCreateMap(u, m) })
+            if (res.isFailure) {
+                showMessage("Rejection Review save failed: ${res.exceptionOrNull()?.localizedMessage}")
+                return@launch
+            }
+            val savedId = res.getOrNull().orEmpty()
+            val nextQc = upsertOptimistic(allQcRecords.value, savedId, qc.copy(id = savedId)) { it.id }
+
+            val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+            val today = qc.inspectionDate.ifBlank { todayStr() }
+            val matchedItem = items.value.firstOrNull { it.itemName.equals(qc.productName.trim(), true) }
+            val decisionNorm = qc.decision.trim().lowercase()
+            var actionNote = "Saved ${qc.reportNo}"
+            var nextPrcsOverride: List<PrcRecord>? = null
+
+            when {
+                decisionNorm.startsWith("accept") -> {
+                    val prcRef = qc.prcNo.ifBlank { if (sourceType == "MANUFACTURING") qc.refDocNo else "" }
+                    val matchedPrc = allPrcs.value.firstOrNull { it.prcNo.equals(prcRef.trim(), true) }
+                    val canWriteProd = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'W')
+                    if (prcRef.isNotBlank() && canWriteProd) {
+                        val acceptStage = qc.processName.ifBlank { matchedPrc?.currentStage ?: "Quality Deviation" }
+                        val log = ProcessLogRecord(
+                            prcId = matchedPrc?.id.orEmpty(),
+                            prcNo = prcRef.trim(),
+                            productName = qc.productName.trim(),
+                            batchNo = matchedPrc?.batchNo.orEmpty(),
+                            stageName = acceptStage,
+                            processFrom = "Rejection Review",
+                            nextStage = acceptStage,
+                            actionType = "ACCEPT",
+                            logDate = today,
+                            acceptedQty = qc.inspectedQty,
+                            rejectedQty = 0.0,
+                            pendingQty = StoreCatalog.round3((matchedPrc?.stageStockQty ?: 0.0) + qc.inspectedQty),
+                            operatorName = qc.operatorName.ifBlank { qc.inspectorName },
+                            machineName = qc.machineName,
+                            remark = "Accepted under deviation via ${qc.reportNo}: ${qc.remarks}".take(390)
+                        )
+                        repository.saveDocument("process_logs", null, { u, m -> log.toCreateMap(u, m) })
+                        if (matchedPrc != null) {
+                            val updatedPrc = matchedPrc.copy(
+                                stageStockQty = StoreCatalog.round3(matchedPrc.stageStockQty + qc.inspectedQty),
+                                rejectedQty = StoreCatalog.round3((matchedPrc.rejectedQty - qc.inspectedQty).coerceAtLeast(0.0))
+                            )
+                            repository.saveDocument(
+                                "prcs",
+                                updatedPrc.id,
+                                { u, m -> updatedPrc.toCreateMap(u, m) },
+                                mapOf("stageStockQty" to updatedPrc.stageStockQty, "rejectedQty" to updatedPrc.rejectedQty)
+                            )
+                            nextPrcsOverride = upsertOptimistic(allPrcs.value, updatedPrc.id, updatedPrc) { it.id }
+                        }
+                        actionNote = "${qc.reportNo} accepted under deviation & restored to ${prcRef.trim()}"
+                    }
+                }
+                decisionNorm.contains("rework") -> {
+                    val canWriteProd = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'W')
+                    if (!canWriteProd) {
+                        actionNote = "${qc.reportNo} saved (Production write access required to spawn Rework PRC)"
+                    } else {
+                        val parentPrc = allPrcs.value.firstOrNull {
+                            it.prcNo.equals(qc.prcNo.ifBlank { qc.refDocNo }.trim(), true)
+                        }
+                        val rwPrcNo = ProductionCatalog.nextPrcNumber(allPrcs.value, fy)
+                        val vCat = parentPrc?.valveCategory?.takeIf { it == "FORGED" || it == "CAST" }
+                            ?: if (matchedItem?.category?.contains("CAST", true) == true) "CAST" else "FORGED"
+                        val rwStage = qc.processName.ifBlank { parentPrc?.currentStage ?: "Cutting" }
+                        val baseRw = PrcRecord(
+                            prcNo = rwPrcNo,
+                            prcDate = today,
+                            targetDate = today,
+                            customerName = parentPrc?.customerName?.ifBlank { partyNameHint.ifBlank { "GVPL Internal Rework" } }
+                                ?: partyNameHint.ifBlank { "GVPL Internal Rework" },
+                            soNo = parentPrc?.soNo.orEmpty(),
+                            soDate = parentPrc?.soDate.orEmpty(),
+                            custPoNo = parentPrc?.custPoNo.orEmpty(),
+                            productName = qc.productName.trim(),
+                            valveCategory = vCat,
+                            mfgRoute = "REWORK",
+                            prcType = "REWORK",
+                            batchNo = qc.batchNo.ifBlank { "RW-${rwPrcNo.substringAfterLast('/')}" },
+                            qty = qc.inspectedQty,
+                            currentStage = rwStage,
+                            stageStockQty = qc.inspectedQty,
+                            status = "PLANNING",
+                            instruction = "Rework PRC from Rejection Review ${qc.reportNo} (Ref ${qc.refDocNo})".take(480),
+                            remark = qc.remarks.trim().take(480)
+                        )
+                        val hydratedRw = baseRw.copy(
+                            requiredMaterialsJson = ProductionCatalog.serializePrcRequiredMaterials(
+                                ProductionCatalog.buildDefaultPrcMaterials(baseRw, items.value, bomDefinitions.value)
+                            ),
+                            processRouteJson = ProductionCatalog.serializePrcProcessRoute(
+                                ProductionCatalog.buildDefaultPrcRoute(baseRw, items.value, bomDefinitions.value, configMasters.value)
+                            )
+                        )
+                        repository.saveDocument("prcs", null, { u, m -> hydratedRw.toCreateMap(u, m) })
+                            .fold(
+                                onSuccess = { rwId ->
+                                    nextPrcsOverride = upsertOptimistic(allPrcs.value, rwId, hydratedRw.copy(id = rwId)) { it.id }
+                                    actionNote = "${qc.reportNo} saved & spawned Rework PRC $rwPrcNo"
+                                },
+                                onFailure = {
+                                    actionNote = "${qc.reportNo} saved (Rework PRC failed: ${it.localizedMessage})"
+                                }
+                            )
+                    }
+                }
+                decisionNorm.contains("scrap") -> {
+                    val canScrap = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'W') ||
+                        GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Packing & Dispatch", 'W') ||
+                        GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'W')
+                    if (!canScrap) {
+                        actionNote = "${qc.reportNo} saved (Store write permission required for Scrap Register)"
+                    } else {
+                        val scrDocNo = FinancialYearHelper.nextFyScopedDocNo("SCR", fy, gateAndAuditRecords.value.map { it.docNo }, 3)
+                        val unitWt = matchedItem?.weightKg ?: 0.0
+                        val scrapRec = GateAndAuditRecord(
+                            recordType = "SCRAP_REGISTER",
+                            docNo = scrDocNo,
+                            entryDate = today,
+                            refDocNo = qc.refDocNo.ifBlank { qc.reportNo },
+                            itemName = qc.productName.trim(),
+                            alloyGrade = matchedItem?.materialGrade.orEmpty(),
+                            qty = qc.inspectedQty,
+                            uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
+                            netWeightKg = StoreCatalog.round3(unitWt * qc.inspectedQty),
+                            approvalStatus = "NA",
+                            status = "OPEN",
+                            remark = "Auto-Scrap from Rejection Review ${qc.reportNo} ($sourceType): ${qc.remarks}".take(490)
+                        )
+                        repository.saveDocument("gate_and_audit_records", null, { u, m -> scrapRec.toCreateMap(u, m) })
+                            .fold(
+                                onSuccess = { actionNote = "${qc.reportNo} saved & logged to Scrap Register $scrDocNo" },
+                                onFailure = { actionNote = "${qc.reportNo} saved (Scrap log failed: ${it.localizedMessage})" }
+                            )
+                    }
+                }
+                decisionNorm.contains("return") -> {
+                    val canStore = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'W')
+                    if (!canStore) {
+                        actionNote = "${qc.reportNo} saved (Store write access required to create Out Challan)"
+                    } else {
+                        val chNo = FinancialYearHelper.nextFyScopedDocNo("OUT", fy, allStoreTxns.value.map { it.docNo }, 3)
+                        val linkedGrn = allStoreTxns.value.firstOrNull {
+                            (sourceDocId.isNotBlank() && it.id == sourceDocId) || it.docNo.equals(qc.refDocNo.trim(), true)
+                        }
+                        val vendor = qc.partyName.ifBlank { partyNameHint }.ifBlank { linkedGrn?.partyName.orEmpty() }.ifBlank { "Vendor Return" }
+                        val lineJson = StoreCatalog.serializeStoreLineItems(
+                            listOf(
+                                StoreLineItem(
+                                    itemName = qc.productName.trim(),
+                                    uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
+                                    qty = qc.inspectedQty,
+                                    price = matchedItem?.price ?: 0.0,
+                                    heatBatchNo = linkedGrn?.heatBatchNo.orEmpty(),
+                                    remark = "Rejection Return (${qc.reportNo})"
+                                )
+                            )
+                        )
+                        val outTxn = StoreTxnRecord(
+                            txnType = "OUT_CHALLAN",
+                            docNo = chNo,
+                            txnDate = today,
+                            partyName = vendor,
+                            poNo = linkedGrn?.poNo?.ifBlank { qc.refDocNo } ?: qc.refDocNo,
+                            itemName = qc.productName.trim(),
+                            itemCategory = matchedItem?.category.orEmpty(),
+                            uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
+                            heatBatchNo = linkedGrn?.heatBatchNo.orEmpty(),
+                            qty = qc.inspectedQty,
+                            returnable = true,
+                            status = "PENDING",
+                            lineItemsText = lineJson,
+                            remark = "Return to Vendor from Rejection Review ${qc.reportNo}: ${qc.remarks}".take(390)
+                        )
+                        repository.saveDocument("store_transactions", null, { u, m -> outTxn.toCreateMap(u, m) })
+                            .fold(
+                                onSuccess = { actionNote = "${qc.reportNo} saved & created Vendor Return Challan $chNo" },
+                                onFailure = { actionNote = "${qc.reportNo} saved (Return Challan failed: ${it.localizedMessage})" }
+                            )
+                    }
+                }
+            }
+            syncItemOperationalCounters(prcsOverride = nextPrcsOverride, qcRecordsOverride = nextQc)
+            showMessage(actionNote)
+            repository.recordAuditLog("Quality & NDT", "CREATE", qc.reportNo, actionNote)
         }
     }
 

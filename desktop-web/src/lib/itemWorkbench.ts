@@ -1,5 +1,6 @@
 import type { BomDefinitionRecord, ConfigMasterRecord, ItemRecord } from '../types/erp';
 import { parseBomLines, serializeBomLines, type BomLine } from './phase3Engines';
+import type { QcParameterRow } from './qualityHelpers';
 
 export interface WorkbenchProcessRow {
   seq: number;
@@ -279,4 +280,78 @@ export function extractProcessStagesFromConfig(configMasters: ConfigMasterRecord
     'Final QC & Packing',
   ];
   return Array.from(new Set([...custom, ...defaults]));
+}
+
+export function resolveWorkbenchForProduct(
+  productName: string,
+  allItems: ItemRecord[],
+  bomDefinitions: BomDefinitionRecord[],
+  configMasters: ConfigMasterRecord[] = []
+): ItemWorkbenchData | null {
+  const target = (productName || '').trim().toLowerCase();
+  if (!target) return null;
+  const item =
+    allItems.find((i) => i.itemName.trim().toLowerCase() === target) ||
+    allItems.find((i) => i.itemCode.trim().toLowerCase() === target) ||
+    null;
+  const bom =
+    (item ? findWorkbenchBomForItem(item, bomDefinitions) : null) ||
+    bomDefinitions.find((b) => b.parentItemName.trim().toLowerCase() === target) ||
+    null;
+  if (!item && !bom) return null;
+  return parseItemWorkbench(
+    bom?.workbenchJson,
+    item,
+    bom,
+    allItems,
+    extractProcessStagesFromConfig(configMasters)
+  );
+}
+
+export function workbenchParamsToQcRows(
+  params: WorkbenchInspectionParamRow[],
+  stageFilter = ''
+): QcParameterRow[] {
+  if (!params || params.length === 0) return [];
+  const sk = stageFilter.trim().toLowerCase();
+  const stageMatched = sk
+    ? params.filter((p) => {
+        const st = (p.stageName || '').trim().toLowerCase();
+        return st && (st === sk || st.includes(sk) || sk.includes(st));
+      })
+    : params;
+  const source = stageMatched.length > 0 ? stageMatched : params;
+  return source.map((ip) => {
+    const tolRaw = (ip.tolerance || '').trim();
+    let tolMin = '';
+    let tolMax = tolRaw;
+    if (tolRaw.startsWith('±') || tolRaw.startsWith('+/-')) {
+      const mag = tolRaw.replace(/^±|^\+\/-/g, '').trim();
+      tolMin = `-${mag}`;
+      tolMax = `+${mag}`;
+    } else if (tolRaw.includes('/')) {
+      const [a, b] = tolRaw.split('/', 2);
+      tolMin = (a || '').trim();
+      tolMax = (b || '').trim();
+    }
+    return {
+      parameter: ip.paramName || '',
+      specification: ip.specification || '',
+      tolMin,
+      tolMax,
+      usl: '',
+      lsl: '',
+      instrument: ip.checkMethod || '',
+      size: '',
+      frequency: ip.sampleFreq || '100%',
+      reading: '',
+      s1: '',
+      s2: '',
+      s3: '',
+      s4: '',
+      s5: '',
+      result: 'OK',
+      remark: ip.remark || '',
+    };
+  });
 }

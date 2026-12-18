@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.BomDefinitionRecord
 import com.example.data.ChallanBatchRow
 import com.example.data.ComponentAvailabilityRow
 import com.example.data.ConfigMasterRecord
@@ -42,6 +43,7 @@ import com.example.data.DispatchRecord
 import com.example.data.FinanceVoucherRecord
 import com.example.data.GvplSalesCatalog
 import com.example.data.ItemRecord
+import com.example.data.ItemWorkbenchCatalog
 import com.example.data.MachineDowntimeRecord
 import com.example.data.PackingBatchRow
 import com.example.data.PartyRecord
@@ -962,11 +964,14 @@ fun SalesPackingFormDialog(
     items: List<ItemRecord>,
     prcs: List<PrcRecord>,
     salesOrders: List<SalesDocRecord>,
+    bomDefinitions: List<BomDefinitionRecord> = emptyList(),
+    allConfigs: List<ConfigMasterRecord> = emptyList(),
     fyShort: String,
     onSave: (DispatchRecord) -> Unit,
     onDismiss: () -> Unit
 ) {
     val t = LocalGvplTheme.current
+    val isEditing = !initial?.id.isNullOrBlank()
     var packingNo by remember {
         mutableStateOf(
             initial?.dispatchNo?.ifBlank { GvplSalesCatalog.nextDispatchDocNo("PP", fyShort, allDispatches) }
@@ -979,11 +984,18 @@ fun SalesPackingFormDialog(
     var customerName by remember { mutableStateOf(initial?.customerName ?: "") }
     var packingMaterial by remember { mutableStateOf(initial?.packingMaterial?.ifBlank { "18*11*12 inch Box" } ?: "18*11*12 inch Box") }
     var packingStandard by remember { mutableStateOf(initial?.packingStandard?.ifBlank { "Standard Corrugated Box" } ?: "Standard Corrugated Box") }
-    var qtyPerBoxText by remember { mutableStateOf((initial?.qtyPerBox ?: 20.0).let { if (it <= 0.0) "20" else it.toInt().toString() }) }
+    var qtyPerBoxText by remember { mutableStateOf((initial?.qtyPerBox ?: 20.0).let { if (it <= 0.0) "20" else if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() }) }
     var totalBoxText by remember { mutableStateOf((initial?.boxCount ?: 1).toString()) }
-    var netWeightText by remember { mutableStateOf((initial?.netWeightKg ?: 0.0).let { if (it == 0.0) "" else it.toString() }) }
+    var netWeightText by remember { mutableStateOf((initial?.netWeightKg ?: 0.0).let { if (it == 0.0) "" else String.format(Locale.US, "%.2f", it) }) }
+    var grossWeightText by remember { mutableStateOf((initial?.grossWeightKg ?: 0.0).let { if (it == 0.0) "" else String.format(Locale.US, "%.2f", it) }) }
+    var unitNetWeight by remember { mutableStateOf(0.0) }
+    var tarePerBox by remember { mutableStateOf(1.2) }
     var batches by remember { mutableStateOf(GvplSalesCatalog.parsePackingBatches(initial?.batchDetailsJson)) }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
+
+    val resolvedWorkbench = remember(productName, items, bomDefinitions, allConfigs) {
+        ItemWorkbenchCatalog.resolveWorkbench(productName, items, bomDefinitions, allConfigs)
+    }
 
     val fgOptions = remember(items) {
         items.filter { it.itemType == "FINISH_GOODS" || it.stockQty > 0.0 }.map {
@@ -1006,12 +1018,62 @@ fun SalesPackingFormDialog(
     val batchTotal = batches.sumOf { it.packingQty }
     val computedTotalQty = if (batchTotal > 0.0) batchTotal else qtyPerBox * totalBox
 
+    fun recalcWeights(totalQ: Double, boxes: Int, uNet: Double, tare: Double) {
+        if (uNet > 0.0 && totalQ > 0.0) {
+            val net = uNet * totalQ
+            val gross = net + (tare.coerceAtLeast(0.0) * boxes.coerceAtLeast(1))
+            netWeightText = String.format(Locale.US, "%.2f", net)
+            grossWeightText = String.format(Locale.US, "%.2f", gross)
+        }
+    }
+
+    fun applyProductWorkbench(chosen: String) {
+        val wb = ItemWorkbenchCatalog.resolveWorkbench(chosen, items, bomDefinitions, allConfigs)
+        val item = items.firstOrNull { it.itemName.equals(chosen.trim(), true) }
+        val std = wb?.packingStandards?.firstOrNull()
+        if (std != null) {
+            if (std.packingType.isNotBlank()) packingStandard = std.packingType
+            if (std.boxDimensions.isNotBlank()) {
+                packingMaterial = "${std.packingType.ifBlank { "Box" }} (${std.boxDimensions})"
+            }
+            val nextQpb = if (std.qtyPerBox > 0.0) std.qtyPerBox else qtyPerBox
+            if (std.qtyPerBox > 0.0) {
+                qtyPerBoxText = if (std.qtyPerBox % 1.0 == 0.0) std.qtyPerBox.toInt().toString() else std.qtyPerBox.toString()
+            }
+            val uNet = when {
+                std.netWeightKg > 0.0 && std.qtyPerBox > 0.0 -> std.netWeightKg / std.qtyPerBox
+                (item?.weightKg ?: 0.0) > 0.0 -> item?.weightKg ?: 0.0
+                else -> 0.0
+            }
+            val tare = if (std.grossWeightKg > std.netWeightKg && std.netWeightKg > 0.0) {
+                std.grossWeightKg - std.netWeightKg
+            } else {
+                1.2
+            }
+            unitNetWeight = uNet
+            tarePerBox = tare
+            val bCount = if (batchTotal > 0.0 && nextQpb > 0.0) kotlin.math.ceil(batchTotal / nextQpb).toInt() else totalBox.coerceAtLeast(1)
+            if (batchTotal > 0.0 && nextQpb > 0.0) totalBoxText = bCount.toString()
+            val tQty = if (batchTotal > 0.0) batchTotal else nextQpb * bCount
+            recalcWeights(tQty, bCount, uNet, tare)
+        } else if (item != null) {
+            if (item.packingType.isNotBlank()) packingStandard = item.packingType
+            if (item.weightKg > 0.0) {
+                unitNetWeight = item.weightKg
+                tarePerBox = 1.2
+                recalcWeights(computedTotalQty, totalBox.coerceAtLeast(1), item.weightKg, 1.2)
+            }
+        }
+    }
+
     ErpFormDialog(
-        title = if (initial == null) "Add Packing" else "Edit Packing (${initial.dispatchNo})",
+        title = if (!isEditing) "Add Packing" else "Edit Packing (${initial?.dispatchNo})",
         confirmLabel = "Save Packing",
         onDismiss = onDismiss,
         confirmEnabled = productName.isNotBlank() && computedTotalQty > 0.0,
         onConfirm = {
+            val netWt = netWeightText.toDoubleOrNull() ?: 0.0
+            val grossWt = grossWeightText.toDoubleOrNull() ?: if (netWt > 0.0) netWt * 1.05 else 0.0
             onSave(
                 (initial ?: DispatchRecord()).copy(
                     recordType = "PACKING",
@@ -1025,8 +1087,8 @@ fun SalesPackingFormDialog(
                     qtyPerBox = qtyPerBox,
                     boxCount = totalBox.coerceAtLeast(1),
                     totalQty = computedTotalQty,
-                    netWeightKg = netWeightText.toDoubleOrNull() ?: 0.0,
-                    grossWeightKg = (netWeightText.toDoubleOrNull() ?: 0.0) * 1.05,
+                    netWeightKg = netWt,
+                    grossWeightKg = grossWt,
                     batchDetailsJson = GvplSalesCatalog.serializePackingBatches(batches),
                     status = initial?.status?.ifBlank { "PACKED" } ?: "PACKED",
                     remark = remark.trim()
@@ -1045,14 +1107,38 @@ fun SalesPackingFormDialog(
             options = fgOptions,
             onSelect = { chosen ->
                 productName = chosen
-                items.firstOrNull { it.itemName.equals(chosen, true) }?.let { item ->
-                    if (item.packingType.isNotBlank()) packingStandard = item.packingType
-                }
+                applyProductWorkbench(chosen)
             },
             placeholder = "Search Finish Goods...",
             allowCustom = true,
             testTag = "packing_product_picker"
         )
+        if (resolvedWorkbench?.packingStandards?.isNotEmpty() == true) {
+            val std = resolvedWorkbench.packingStandards.first()
+            Surface(
+                color = t.accentContainer.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, t.accentPrimary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Workbench Std: ${std.packingType} (${std.boxDimensions.ifBlank { "Std" }})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = t.accentPrimary)
+                        Text("Std Qty/Box: ${ErpFormatters.qty(std.qtyPerBox)} | Net ${ErpFormatters.qty(std.netWeightKg)} kg", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                    }
+                    OutlinedButton(
+                        onClick = { applyProductWorkbench(productName) },
+                        modifier = Modifier.testTag("packing_apply_workbench_btn")
+                    ) {
+                        Text("Apply Std", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
         OutlinedButton(
             onClick = {
                 val matchedItem = items.firstOrNull { it.itemName.equals(productName.trim(), true) }
@@ -1091,11 +1177,14 @@ fun SalesPackingFormDialog(
                                 value = if (row.packingQty == 0.0) "" else row.packingQty.toInt().toString(),
                                 onValueChange = { v ->
                                     val q = v.toDoubleOrNull() ?: 0.0
-                                    batches = batches.mapIndexed { i, b -> if (i == idx) b.copy(packingQty = q) else b }
-                                    val sum = batches.sumOf { it.packingQty }
+                                    val nextBatches = batches.mapIndexed { i, b -> if (i == idx) b.copy(packingQty = q) else b }
+                                    batches = nextBatches
+                                    val sum = nextBatches.sumOf { it.packingQty }
+                                    val nextBoxes = if (qtyPerBox > 0.0 && sum > 0.0) kotlin.math.ceil(sum / qtyPerBox).toInt() else totalBox
                                     if (qtyPerBox > 0.0 && sum > 0.0) {
-                                        totalBoxText = kotlin.math.ceil(sum / qtyPerBox).toInt().toString()
+                                        totalBoxText = nextBoxes.toString()
                                     }
+                                    recalcWeights(if (sum > 0.0) sum else qtyPerBox * nextBoxes, nextBoxes, unitNetWeight, tarePerBox)
                                 },
                                 label = "Pack Qty",
                                 keyboardType = KeyboardType.Decimal,
@@ -1107,8 +1196,30 @@ fun SalesPackingFormDialog(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(qtyPerBoxText, { qtyPerBoxText = it }, "Qty Per Box *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
-            ErpTextField(totalBoxText, { totalBoxText = it }, "Total Box *", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+            ErpTextField(
+                value = qtyPerBoxText,
+                onValueChange = { v ->
+                    qtyPerBoxText = v
+                    val qpb = v.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    val nextTotal = if (batchTotal > 0.0) batchTotal else qpb * totalBox
+                    recalcWeights(nextTotal, totalBox, unitNetWeight, tarePerBox)
+                },
+                label = "Qty Per Box *",
+                keyboardType = KeyboardType.Decimal,
+                modifier = Modifier.weight(1f)
+            )
+            ErpTextField(
+                value = totalBoxText,
+                onValueChange = { v ->
+                    totalBoxText = v
+                    val boxes = v.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    val nextTotal = if (batchTotal > 0.0) batchTotal else qtyPerBox * boxes
+                    recalcWeights(nextTotal, boxes, unitNetWeight, tarePerBox)
+                },
+                label = "Total Box *",
+                keyboardType = KeyboardType.Number,
+                modifier = Modifier.weight(1f)
+            )
         }
         Surface(
             color = t.headerSurface,
@@ -1122,8 +1233,12 @@ fun SalesPackingFormDialog(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(packingMaterial, { packingMaterial = it }, "Packing Material", modifier = Modifier.weight(1.1f))
-            ErpTextField(netWeightText, { netWeightText = it }, "Packing Wt (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.9f))
+            ErpTextField(packingStandard, { packingStandard = it }, "Packing Standard", modifier = Modifier.weight(1f))
+            ErpTextField(packingMaterial, { packingMaterial = it }, "Packing Material", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(netWeightText, { netWeightText = it }, "Net Wt (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            ErpTextField(grossWeightText, { grossWeightText = it }, "Gross Wt (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
         }
         ErpSearchableDropdownField(
             label = "Link Sales Order (Optional)",
@@ -1133,6 +1248,11 @@ fun SalesPackingFormDialog(
                 soNo = chosen
                 salesOrders.firstOrNull { it.docNo.equals(chosen, true) }?.let { so ->
                     customerName = so.customerName
+                    val firstLine = GvplSalesCatalog.parseSalesLines(so.itemsJson).firstOrNull()
+                    if (firstLine != null && productName.isBlank()) {
+                        productName = firstLine.itemName
+                        applyProductWorkbench(firstLine.itemName)
+                    }
                 }
             },
             allowCustom = true,
@@ -1162,6 +1282,7 @@ fun DeliveryChallanFormDialog(
     onDismiss: () -> Unit
 ) {
     val t = LocalGvplTheme.current
+    val isEditing = !initial?.id.isNullOrBlank()
     var dcNo by remember {
         mutableStateOf(
             initial?.dispatchNo?.ifBlank { GvplSalesCatalog.nextDispatchDocNo("DC", fyShort, allDispatches) }
@@ -1178,6 +1299,8 @@ fun DeliveryChallanFormDialog(
     var vehicleNo by remember { mutableStateOf(initial?.vehicleNo ?: "") }
     var shipTo by remember { mutableStateOf(initial?.shipTo ?: "") }
     var boxCountText by remember { mutableStateOf((initial?.boxCount ?: 1).toString()) }
+    var netWeightText by remember { mutableStateOf((initial?.netWeightKg ?: 0.0).let { if (it == 0.0) "" else String.format(Locale.US, "%.2f", it) }) }
+    var grossWeightText by remember { mutableStateOf((initial?.grossWeightKg ?: 0.0).let { if (it == 0.0) "" else String.format(Locale.US, "%.2f", it) }) }
     var lines by remember { mutableStateOf(GvplSalesCatalog.parseSalesLines(initial?.itemsJson)) }
     var batchRows by remember { mutableStateOf(GvplSalesCatalog.parseChallanBatches(initial?.batchDetailsJson)) }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
@@ -1218,7 +1341,7 @@ fun DeliveryChallanFormDialog(
     }
 
     ErpFormDialog(
-        title = if (initial == null) "Add Delivery Challan" else "Edit Delivery Challan (${initial.dispatchNo})",
+        title = if (!isEditing) "Add Delivery Challan" else "Edit Delivery Challan (${initial?.dispatchNo})",
         confirmLabel = "Save Delivery Challan",
         onDismiss = onDismiss,
         confirmEnabled = customerName.isNotBlank() && lines.isNotEmpty(),
@@ -1253,6 +1376,8 @@ fun DeliveryChallanFormDialog(
                     productName = lines.firstOrNull()?.itemName ?: "",
                     boxCount = (boxCountText.toIntOrNull() ?: 1).coerceAtLeast(1),
                     totalQty = totalQty,
+                    netWeightKg = netWeightText.toDoubleOrNull() ?: (initial?.netWeightKg ?: 0.0),
+                    grossWeightKg = grossWeightText.toDoubleOrNull() ?: (initial?.grossWeightKg ?: 0.0),
                     itemsJson = GvplSalesCatalog.serializeSalesLines(lines),
                     batchDetailsJson = GvplSalesCatalog.serializeChallanBatches(batchRows),
                     status = finalStatus,
@@ -1262,7 +1387,7 @@ fun DeliveryChallanFormDialog(
             onDismiss()
         }
     ) {
-        if (openOrders.isNotEmpty() && initial == null) {
+        if (openOrders.isNotEmpty() && !isEditing) {
             OutlinedButton(
                 onClick = { showSoImportPicker = true },
                 modifier = Modifier.fillMaxWidth().testTag("dc_import_so_btn")
@@ -1322,6 +1447,10 @@ fun DeliveryChallanFormDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(vehicleNo, { vehicleNo = it }, "Vehicle / LR No.", modifier = Modifier.weight(1.2f))
             ErpTextField(boxCountText, { boxCountText = it }, "Total Boxes", keyboardType = KeyboardType.Number, modifier = Modifier.weight(0.8f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(netWeightText, { netWeightText = it }, "Net Wt (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            ErpTextField(grossWeightText, { grossWeightText = it }, "Gross Wt (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
         }
         ErpTextField(shipTo, { shipTo = it }, "Ship To Address", singleLine = false, minLines = 2)
 

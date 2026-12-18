@@ -54,6 +54,7 @@ import {
 } from '../lib/salesFeasibilityEngine';
 import { nextPrcNumber } from '../data/productionCatalog';
 import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
+import { resolveWorkbenchForProduct } from '../lib/itemWorkbench';
 import { evaluatePartyCreditStatus, fmtInr } from '../lib/phase4Engines';
 import { safeLower, safeStr } from '../lib/cloudSanitizer';
 import { FIRESTORE_COLLECTIONS, type DispatchRecord, type PurchaseDocRecord, type SalesDocRecord } from '../types/erp';
@@ -1497,7 +1498,9 @@ export const SalesPackingModal: React.FC<{
   onClose: () => void;
   onSave: (payload: DispatchPayload, existingId: string | null) => Promise<void>;
 }> = ({ open, initial, defaultNo, salesOrders, onClose, onSave }) => {
-  const { items, prcOrders: prcs } = useErp();
+  const { items, prcOrders: prcs, bomDefinitions, configMasters } = useErp();
+  const unitNetWeightRef = useRef<number>(0);
+  const tarePerBoxRef = useRef<number>(1.2);
 
   const [dispatchNo, setDispatchNo] = useState(defaultNo);
   const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
@@ -1653,9 +1656,62 @@ export const SalesPackingModal: React.FC<{
     baselineRef,
   });
 
+  const resolvedWorkbench = useMemo(
+    () => resolveWorkbenchForProduct(productName, items, bomDefinitions, configMasters),
+    [productName, items, bomDefinitions, configMasters]
+  );
+
   if (!open) return null;
 
-  const totalQty = (Number(qtyPerBox) || 0) * (Number(boxCount) || 0);
+  const batchPackTotal = batches.reduce((s, b) => s + (Number(b.packingQty) || 0), 0);
+  const totalQty = batchPackTotal > 0 ? batchPackTotal : (Number(qtyPerBox) || 0) * (Number(boxCount) || 0);
+
+  const recalcPackingWeights = (totalQ: number, boxes: number, uNet: number, tare: number) => {
+    if (uNet > 0 && totalQ > 0) {
+      const net = uNet * totalQ;
+      const gross = net + Math.max(0, tare) * Math.max(1, boxes);
+      setNetWeightKg(net.toFixed(2));
+      setGrossWeightKg(gross.toFixed(2));
+    }
+  };
+
+  const applyProductWorkbench = (chosenName: string) => {
+    setProductName(chosenName);
+    const wb = resolveWorkbenchForProduct(chosenName, items, bomDefinitions, configMasters);
+    const item = items.find((i) => safeLower(i.itemName) === safeLower(chosenName));
+    const std = wb?.packingStandards?.[0];
+    if (std) {
+      if (std.packingType) setPackingStandard(std.packingType);
+      if (std.boxDimensions && !packingMaterial) {
+        setPackingMaterial(`${std.packingType || 'Box'} (${std.boxDimensions})`);
+      }
+      const nextQpb = Number(std.qtyPerBox) > 0 ? Number(std.qtyPerBox) : Number(qtyPerBox) || 10;
+      if (Number(std.qtyPerBox) > 0) setQtyPerBox(String(std.qtyPerBox));
+      const uNet =
+        Number(std.netWeightKg) > 0 && Number(std.qtyPerBox) > 0
+          ? Number(std.netWeightKg) / Number(std.qtyPerBox)
+          : Number(item?.weightKg || 0);
+      const tare =
+        Number(std.grossWeightKg) > Number(std.netWeightKg) && Number(std.netWeightKg) > 0
+          ? Number(std.grossWeightKg) - Number(std.netWeightKg)
+          : 1.2;
+      unitNetWeightRef.current = uNet;
+      tarePerBoxRef.current = tare;
+      const curBoxes = Math.max(1, Number(boxCount) || 1);
+      const nextBoxes = batchPackTotal > 0 && nextQpb > 0 ? Math.ceil(batchPackTotal / nextQpb) : curBoxes;
+      if (batchPackTotal > 0 && nextQpb > 0) setBoxCount(String(nextBoxes));
+      const tQty = batchPackTotal > 0 ? batchPackTotal : nextQpb * nextBoxes;
+      recalcPackingWeights(tQty, nextBoxes, uNet, tare);
+    } else if (item) {
+      if (item.packingType && item.packingType !== 'No') setPackingStandard(item.packingType);
+      if (Number(item.weightKg || 0) > 0) {
+        unitNetWeightRef.current = Number(item.weightKg);
+        tarePerBoxRef.current = 1.2;
+        const tQty = batchPackTotal > 0 ? batchPackTotal : (Number(qtyPerBox) || 0) * Math.max(1, Number(boxCount) || 1);
+        recalcPackingWeights(tQty, Math.max(1, Number(boxCount) || 1), Number(item.weightKg), 1.2);
+      }
+    }
+  };
 
   const handleLoadBatchStock = () => {
     const prod = safeLower(productName);
@@ -1794,7 +1850,7 @@ export const SalesPackingModal: React.FC<{
                 if (so) {
                   setCustomerName(so.customerName);
                   const first = parseSalesLines(so.itemsJson)[0];
-                  if (first && !productName) setProductName(first.itemName);
+                  if (first && !productName) applyProductWorkbench(first.itemName);
                 }
               }}
               placeholder="Link Sales Order..."
@@ -1814,7 +1870,7 @@ export const SalesPackingModal: React.FC<{
                   sublabel: `Stock: ${i.stockQty} ${i.uom} • ${i.materialGrade || '-'}`,
                   badge: i.itemCode || 'FG',
                 }))}
-                onChange={setProductName}
+                onChange={applyProductWorkbench}
                 placeholder="Search Finish Goods..."
                 allowCustom
                 addNewLabel="+ Add Finish Goods"
@@ -1831,6 +1887,28 @@ export const SalesPackingModal: React.FC<{
               </button>
             </div>
           </div>
+
+          {resolvedWorkbench && resolvedWorkbench.packingStandards.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-300/60 bg-blue-50/70 dark:border-blue-800 dark:bg-blue-950/30 px-3 py-2 text-xs">
+              <div>
+                <span className="font-bold text-blue-800 dark:text-blue-200">
+                  Workbench Standard: {resolvedWorkbench.packingStandards[0].packingType}
+                </span>
+                <span className="mx-2 text-[var(--gvpl-text-sec)]">
+                  {resolvedWorkbench.packingStandards[0].boxDimensions || 'Std'} • Qty/Box:{' '}
+                  {resolvedWorkbench.packingStandards[0].qtyPerBox} • Net:{' '}
+                  {resolvedWorkbench.packingStandards[0].netWeightKg} kg
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => applyProductWorkbench(productName)}
+                className="px-2.5 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white hover:bg-blue-700"
+              >
+                Apply Standard
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Packing Standard" value={packingStandard} onChange={setPackingStandard} placeholder="Export Wooden Box / Carton" />
@@ -1851,8 +1929,29 @@ export const SalesPackingModal: React.FC<{
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-            <Field label="Qty Per Box *" value={qtyPerBox} onChange={setQtyPerBox} type="number" />
-            <Field label="Total Boxes *" value={boxCount} onChange={setBoxCount} type="number" />
+            <Field
+              label="Qty Per Box *"
+              value={qtyPerBox}
+              onChange={(val) => {
+                setQtyPerBox(val);
+                const qpb = Number(val) || 0;
+                const boxes = Math.max(1, Number(boxCount) || 1);
+                const tQty = batchPackTotal > 0 ? batchPackTotal : qpb * boxes;
+                recalcPackingWeights(tQty, boxes, unitNetWeightRef.current, tarePerBoxRef.current);
+              }}
+              type="number"
+            />
+            <Field
+              label="Total Boxes *"
+              value={boxCount}
+              onChange={(val) => {
+                setBoxCount(val);
+                const boxes = Math.max(1, Number(val) || 1);
+                const tQty = batchPackTotal > 0 ? batchPackTotal : (Number(qtyPerBox) || 0) * boxes;
+                recalcPackingWeights(tQty, boxes, unitNetWeightRef.current, tarePerBoxRef.current);
+              }}
+              type="number"
+            />
             <div>
               <label className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)] mb-1">Total Qty</label>
               <div className="h-[34px] px-2.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] flex items-center font-mono text-xs font-bold text-[var(--gvpl-accent)]">
@@ -1963,7 +2062,6 @@ export const DeliveryChallanModal: React.FC<{
   const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
   const initSessionRef = useRef<string | null>(null);
   const baselineRef = useRef<string | null>(null);
-  const challanSessionKey = `delivery_challan:${initial?.id || 'new'}`;
 
   const customers = useMemo(
     () => parties.filter((p) => p.partyType === 'CUSTOMER' || p.partyType === 'LEAD' || p.partyType === 'BOTH'),
@@ -2040,6 +2138,11 @@ export const DeliveryChallanModal: React.FC<{
     setRemark(v.remark);
   }, []);
 
+  const isPrefillFromPacking = Boolean(initial && !initial.id && (initial.itemsJson || initial.productName || initial.soNo));
+  const challanSessionKey = isPrefillFromPacking
+    ? `delivery_challan:from_packing:${initial?.productName || initial?.soNo || 'pack'}`
+    : `delivery_challan:${initial?.id || 'new'}`;
+
   useEffect(() => {
     if (!open) {
       initSessionRef.current = null;
@@ -2053,7 +2156,7 @@ export const DeliveryChallanModal: React.FC<{
     setCreditOverride(false);
     const clean = buildCleanChallanValues();
     baselineRef.current = JSON.stringify(clean);
-    const saved = loadLocalDraft<typeof clean>(challanSessionKey);
+    const saved = isPrefillFromPacking ? null : loadLocalDraft<typeof clean>(challanSessionKey);
     if (saved && saved.data && typeof saved.data === 'object') {
       const sd = saved.data;
       applyChallanValues({
@@ -2070,7 +2173,7 @@ export const DeliveryChallanModal: React.FC<{
       applyChallanValues(clean);
       setDraftRestoredAt(null);
     }
-  }, [open, challanSessionKey, buildCleanChallanValues, applyChallanValues]);
+  }, [open, challanSessionKey, isPrefillFromPacking, buildCleanChallanValues, applyChallanValues]);
 
   const challanDraftSnapshot = useMemo(
     () => ({

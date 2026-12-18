@@ -4,7 +4,7 @@ import { useErp } from '../context/ErpContext';
 import { DataGrid, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
 import { formatAuditStamp, parseBomLines, parseGroupNames } from '../lib/imageThumb';
-import { ItemConfigMasterModal, ItemInventoryModal } from './ItemMasterModals';
+import { ItemConfigMasterModal, ItemInventoryModal, MachineActivityModal } from './ItemMasterModals';
 import { ItemDetailWorkbenchModal } from './ItemDetailWorkbenchModal';
 import { ValveBomTab } from './ValveBomTab';
 import {
@@ -43,11 +43,13 @@ export const ItemMasterView: React.FC = () => {
     requestPurchaseIndentForItem,
     isAdmin,
     canWrite,
+    canWriteModule,
     deleteRecord,
     seedItemMasterDefaults,
     showSampleAndDefaultLoaders,
   } = useErp();
 
+  const canWriteMaintenance = canWriteModule('Maintenance');
   const [fgEnquiryTab, setFgEnquiryTab] = useState<'EXISTING' | 'NEW_ENQUIRY'>('EXISTING');
   const [seeding, setSeeding] = useState(false);
 
@@ -56,6 +58,7 @@ export const ItemMasterView: React.FC = () => {
   const [editingItem, setEditingItem] = useState<ItemRecord | null>(null);
   const [cfgModalOpen, setCfgModalOpen] = useState(false);
   const [editingCfg, setEditingCfg] = useState<ConfigMasterRecord | null>(null);
+  const [pmMachine, setPmMachine] = useState<ConfigMasterRecord | null>(null);
   const [previewItem, setPreviewItem] = useState<ItemRecord | null>(null);
   const [workbenchItem, setWorkbenchItem] = useState<ItemRecord | null>(null);
 
@@ -531,6 +534,16 @@ export const ItemMasterView: React.FC = () => {
                   <ClipboardCheck className="w-3.5 h-3.5" />
                 </span>
               )}
+              {itemSubSection === 'MACHINE' && canWriteMaintenance && (
+                <button
+                  type="button"
+                  title="Schedule Machine PM Activity"
+                  onClick={() => setPmMachine(row)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
+                >
+                  <Wrench className="w-3 h-3" /> Machine Activity
+                </button>
+              )}
               {canWrite && (
                 <button
                   type="button"
@@ -726,6 +739,12 @@ export const ItemMasterView: React.FC = () => {
         open={Boolean(workbenchItem)}
         item={workbenchItem}
         onClose={() => setWorkbenchItem(null)}
+      />
+
+      <MachineActivityModal
+        open={Boolean(pmMachine)}
+        machine={pmMachine}
+        onClose={() => setPmMachine(null)}
       />
     </div>
   );

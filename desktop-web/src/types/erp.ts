@@ -776,6 +776,9 @@ export interface PrcRecord {
   instruction: string;
   remark?: string;
   orderValue: number;
+  requiredMaterialsJson?: string;
+  processRouteJson?: string;
+  issuedQty?: number;
   memberUids: string[];
   createdBy: string;
 }

@@ -232,7 +232,7 @@ fun DriveAttachmentPickerField(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    StatusBadge(label = "Photo Scan Attached ✓", tone = BadgeTone.SUCCESS)
+                    StatusBadge(label = "Photo Scan Attached", tone = BadgeTone.SUCCESS)
                     IconButton(onClick = { onValueChange("") }) {
                         Icon(GvplIcons.TrashDelete, contentDescription = "Remove photo", tint = t.dangerInk, modifier = Modifier.size(16.dp))
                     }

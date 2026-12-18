@@ -27,10 +27,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.BomDefinitionRecord
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
 import com.example.data.GvplQualityCatalog
 import com.example.data.ItemRecord
+import com.example.data.ItemWorkbenchCatalog
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PartyRecord
 import com.example.data.PrcRecord
@@ -201,7 +203,9 @@ fun RejectionReviewDialog(
     employees: List<EmployeeRecord>,
     inspectorName: String,
     onDismiss: () -> Unit,
-    onSave: (QcRecord) -> Unit
+    onSave: (QcRecord) -> Unit,
+    sourceDocId: String = "",
+    partyNameInitial: String = ""
 ) {
     var refNo by remember { mutableStateOf(refNoInitial) }
     var productName by remember { mutableStateOf(productInitial) }
@@ -242,6 +246,7 @@ fun RejectionReviewDialog(
             val isPass = decision.startsWith("Accept", ignoreCase = true)
             val det = QualityDetails(
                 sourceType = sourceType,
+                sourceDocId = sourceDocId.trim(),
                 rejFound = rejFound.trim(),
                 rejBelongsTo = rejBelongsTo.trim()
             )
@@ -262,6 +267,7 @@ fun RejectionReviewDialog(
                     qcModule = "REJECTION_REVIEW",
                     subStatus = "REVIEWED",
                     refDocNo = refNo.trim().ifBlank { nextReportNo },
+                    partyName = partyNameInitial.trim(),
                     processName = processName.trim(),
                     machineName = machineName.trim(),
                     operatorName = operatorName.trim(),
@@ -300,6 +306,8 @@ fun SarIprInspectionDialog(
     employees: List<EmployeeRecord>,
     machines: List<ConfigMasterRecord>,
     gauges: List<ConfigMasterRecord>,
+    itemsList: List<ItemRecord> = emptyList(),
+    bomDefinitions: List<BomDefinitionRecord> = emptyList(),
     inspectorName: String,
     onDismiss: () -> Unit,
     onSave: (QcRecord) -> Unit
@@ -307,12 +315,23 @@ fun SarIprInspectionDialog(
     val t = LocalGvplTheme.current
     var inspDate by remember { mutableStateOf(today) }
     var inspTime by remember { mutableStateOf("10:00") }
+    var processName by remember { mutableStateOf(prc.currentStage.ifBlank { "Cutting" }) }
     var operatorName by remember { mutableStateOf("") }
     var machineName by remember { mutableStateOf("") }
-    var samplingQtyText by remember { mutableStateOf("5") }
+    var samplingQtyText by remember { mutableStateOf(if (inspectionType == "SAR") "1" else "5") }
     var result by remember { mutableStateOf("PASS") }
     var remarks by remember { mutableStateOf("") }
-    var paramRows by remember { mutableStateOf(listOf(QcParameterRow(parameter = "OD / Bore", specification = "As per Drg", tolMin = "-0.10", tolMax = "+0.10", result = "OK"))) }
+    val workbenchData = remember(prc.productName, itemsList, bomDefinitions) {
+        ItemWorkbenchCatalog.resolveWorkbench(prc.productName, itemsList, bomDefinitions)
+    }
+    var paramRows by remember(prc.id, prc.productName, prc.currentStage, itemsList, bomDefinitions) {
+        val wbRows = ItemWorkbenchCatalog.toQcParameterRows(workbenchData?.inspectionParams.orEmpty(), prc.currentStage)
+        mutableStateOf(
+            wbRows.ifEmpty {
+                listOf(QcParameterRow(parameter = "OD / Bore", specification = "As per Drg", tolMin = "-0.10", tolMax = "+0.10", result = "OK"))
+            }
+        )
+    }
 
     val empOptions = remember(employees) { employees.map { SearchableOption(it.name, it.name, "${it.empCode} • ${it.department}") } }
     val machineOptions = remember(machines) { machines.map { SearchableOption(it.name, it.name, it.code) } }
@@ -346,7 +365,7 @@ fun SarIprInspectionDialog(
                     qcModule = inspectionType,
                     subStatus = "COMPLETED",
                     refDocNo = prc.prcNo,
-                    processName = prc.currentStage,
+                    processName = processName.trim(),
                     machineName = machineName.trim(),
                     operatorName = operatorName.trim(),
                     inspectionTime = inspTime.trim(),
@@ -359,13 +378,26 @@ fun SarIprInspectionDialog(
         Surface(shape = RoundedCornerShape(6.dp), color = t.headerSurface, border = BorderStroke(1.dp, t.border), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("${prc.prcNo} • ${prc.productName}", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
-                Text("Process: ${prc.currentStage} | Batch: ${prc.batchNo.ifBlank { "-" }} | PRC Date: ${prc.prcDate}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                Text("Process: $processName | Batch: ${prc.batchNo.ifBlank { "-" }} | PRC Date: ${prc.prcDate}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(inspDate, { inspDate = it }, "Date *", modifier = Modifier.weight(1f))
             ErpTextField(inspTime, { inspTime = it }, "Time *", modifier = Modifier.weight(0.8f))
             ErpTextField(samplingQtyText, { samplingQtyText = it }, "Sample Qty", modifier = Modifier.weight(0.8f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ErpTextField(processName, { processName = it }, "Process Stage", modifier = Modifier.weight(1f))
+            if (workbenchData?.inspectionParams?.isNotEmpty() == true) {
+                OutlinedButton(
+                    onClick = {
+                        val refreshed = ItemWorkbenchCatalog.toQcParameterRows(workbenchData.inspectionParams, processName)
+                        if (refreshed.isNotEmpty()) paramRows = refreshed
+                    }
+                ) {
+                    Text("Sync Stage Specs")
+                }
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpSearchableDropdownField("Operator", operatorName, empOptions, { operatorName = it }, allowCustom = true, modifier = Modifier.weight(1f))
@@ -388,6 +420,8 @@ fun VendorInspectionDialog(
     nextReportNo: String,
     today: String,
     gauges: List<ConfigMasterRecord>,
+    itemsList: List<ItemRecord> = emptyList(),
+    bomDefinitions: List<BomDefinitionRecord> = emptyList(),
     inspectorName: String,
     onDismiss: () -> Unit,
     onSave: (QcRecord) -> Unit
@@ -397,7 +431,15 @@ fun VendorInspectionDialog(
     var samplingQtyText by remember { mutableStateOf("5") }
     var result by remember { mutableStateOf("PASS") }
     var remarks by remember { mutableStateOf("") }
-    var paramRows by remember { mutableStateOf(listOf(QcParameterRow(parameter = "Dimension Check", specification = "As per Drg", result = "OK"))) }
+    var paramRows by remember(challan.id, challan.productName, challan.processName, itemsList, bomDefinitions) {
+        val wb = ItemWorkbenchCatalog.resolveWorkbench(challan.productName, itemsList, bomDefinitions)
+        val wbRows = ItemWorkbenchCatalog.toQcParameterRows(wb?.inspectionParams.orEmpty(), challan.processName)
+        mutableStateOf(
+            wbRows.ifEmpty {
+                listOf(QcParameterRow(parameter = "Dimension Check", specification = "As per Drg", result = "OK"))
+            }
+        )
+    }
     val gaugeOptions = remember(gauges) { gauges.map { SearchableOption(it.name, it.name, it.code) } }
 
     ErpFormDialog(
@@ -467,6 +509,8 @@ fun PdiInspectionDialog(
     today: String,
     prcs: List<PrcRecord>,
     gauges: List<ConfigMasterRecord>,
+    itemsList: List<ItemRecord> = emptyList(),
+    bomDefinitions: List<BomDefinitionRecord> = emptyList(),
     inspectorName: String,
     onDismiss: () -> Unit,
     onSave: (QcRecord) -> Unit
@@ -479,7 +523,15 @@ fun PdiInspectionDialog(
     var samplingQtyText by remember { mutableStateOf("5") }
     var result by remember { mutableStateOf("PASS") }
     var remarks by remember { mutableStateOf("") }
-    var paramRows by remember { mutableStateOf(listOf(QcParameterRow(parameter = "End-to-End / Visual", specification = "ASME B16.10", result = "OK"))) }
+    var paramRows by remember(itemName, itemsList, bomDefinitions) {
+        val wb = ItemWorkbenchCatalog.resolveWorkbench(itemName, itemsList, bomDefinitions)
+        val wbRows = ItemWorkbenchCatalog.toQcParameterRows(wb?.inspectionParams.orEmpty())
+        mutableStateOf(
+            wbRows.ifEmpty {
+                listOf(QcParameterRow(parameter = "End-to-End / Visual", specification = "ASME B16.10", result = "OK"))
+            }
+        )
+    }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     val batchOptions = remember(prcs) {

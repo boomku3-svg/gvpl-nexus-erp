@@ -16,7 +16,12 @@ import {
   serializeStoreLineItems,
   type StoreLineItem,
 } from '../data/storeCatalog';
+import {
+  buildDefaultPrcMaterials,
+  serializePrcRequiredMaterials,
+} from '../data/productionCatalog';
 import { FIRESTORE_COLLECTIONS, type PrcRecord, type PurchaseDocRecord, type StoreTxnRecord } from '../types/erp';
+import { nextFyScopedDocNo } from '../lib/financialYear';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   clearLocalDraft,
@@ -629,7 +634,19 @@ export const StoreIssueFormModal: React.FC<{
   forPrc: PrcRecord | null;
   onClose: () => void;
 }> = ({ open, mode, forPrc, onClose }) => {
-  const { allStoreTxns, items, employees, members, financialYear, saveRecord, adjustItemStock, navigateToMasterCreator, notify } = useErp();
+  const {
+    allStoreTxns,
+    allPrcOrders,
+    bomDefinitions,
+    items,
+    employees,
+    members,
+    financialYear,
+    saveRecord,
+    adjustItemStock,
+    navigateToMasterCreator,
+    notify,
+  } = useErp();
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -638,6 +655,7 @@ export const StoreIssueFormModal: React.FC<{
   const [camScanOpen, setCamScanOpen] = useState(false);
   const [docNo, setDocNo] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
+  const [prcNo, setPrcNo] = useState('');
   const [itemName, setItemName] = useState('');
   const [issuedTo, setIssuedTo] = useState('');
   const [returnable, setReturnable] = useState(mode === 'TOOL_ISSUE');
@@ -650,21 +668,29 @@ export const StoreIssueFormModal: React.FC<{
   const baselineRef = useRef<string | null>(null);
   const issueSessionKey = `store_issue:${mode}:${forPrc?.id || 'new'}`;
 
-  const buildCleanIssueValues = useCallback(() => ({
-    docNo: nextStoreDocNo(allStoreTxns, mode, financialYear),
-    txnDate: todayIsoDate(),
-    itemName: forPrc?.productName || '',
-    issuedTo: '',
-    returnable: mode === 'TOOL_ISSUE',
-    remark: forPrc ? `Issued for ${forPrc.prcNo}` : '',
-    batchQtyMap: {} as Record<string, string>,
-    manualBatch: '',
-    manualQty: '',
-  }), [allStoreTxns, mode, financialYear, forPrc]);
+  const buildCleanIssueValues = useCallback(() => {
+    const initialMats =
+      forPrc && mode === 'RM_ISSUE' ? buildDefaultPrcMaterials(forPrc, items, bomDefinitions) : [];
+    const firstPending =
+      initialMats.find((m) => m.requiredQty - m.issuedQty > 0.001) || initialMats[0] || null;
+    return {
+      docNo: nextStoreDocNo(allStoreTxns, mode, financialYear),
+      txnDate: todayIsoDate(),
+      prcNo: forPrc?.prcNo || '',
+      itemName: firstPending ? firstPending.itemName : '',
+      issuedTo: '',
+      returnable: mode === 'TOOL_ISSUE',
+      remark: forPrc ? `Issued for ${forPrc.prcNo}` : '',
+      batchQtyMap: {} as Record<string, string>,
+      manualBatch: '',
+      manualQty: firstPending ? String(Math.max(1, Number((firstPending.requiredQty - firstPending.issuedQty).toFixed(3)))) : '',
+    };
+  }, [allStoreTxns, mode, financialYear, forPrc, items, bomDefinitions]);
 
   const applyIssueValues = useCallback((v: ReturnType<typeof buildCleanIssueValues>) => {
     setDocNo(v.docNo);
     setTxnDate(v.txnDate);
+    setPrcNo(v.prcNo || '');
     setItemName(v.itemName);
     setIssuedTo(v.issuedTo);
     setReturnable(v.returnable);
@@ -695,9 +721,21 @@ export const StoreIssueFormModal: React.FC<{
     }
   }, [open, issueSessionKey, buildCleanIssueValues, applyIssueValues]);
 
+  const selectedPrc = useMemo(() => {
+    if (mode !== 'RM_ISSUE') return null;
+    if (forPrc && (!prcNo || prcNo.trim().toLowerCase() === forPrc.prcNo.trim().toLowerCase())) return forPrc;
+    if (!prcNo.trim()) return null;
+    return allPrcOrders.find((p) => p.prcNo.trim().toLowerCase() === prcNo.trim().toLowerCase()) || null;
+  }, [mode, forPrc, prcNo, allPrcOrders]);
+
+  const prcBomLines = useMemo(
+    () => (selectedPrc ? buildDefaultPrcMaterials(selectedPrc, items, bomDefinitions) : []),
+    [selectedPrc, items, bomDefinitions]
+  );
+
   const issueDraftSnapshot = useMemo(
-    () => ({ docNo, txnDate, itemName, issuedTo, returnable, remark, batchQtyMap, manualBatch, manualQty }),
-    [docNo, txnDate, itemName, issuedTo, returnable, remark, batchQtyMap, manualBatch, manualQty]
+    () => ({ docNo, txnDate, prcNo, itemName, issuedTo, returnable, remark, batchQtyMap, manualBatch, manualQty }),
+    [docNo, txnDate, prcNo, itemName, issuedTo, returnable, remark, batchQtyMap, manualBatch, manualQty]
   );
 
   useDraftAutoSave({
@@ -815,7 +853,7 @@ export const StoreIssueFormModal: React.FC<{
             grnType: '',
             partyName: '',
             poNo: '',
-            prcNo: forPrc?.prcNo || '',
+            prcNo: selectedPrc?.prcNo || prcNo.trim(),
             challanInvNo: '',
             challanInvDate: '',
             itemName: itemName.trim(),
@@ -842,6 +880,43 @@ export const StoreIssueFormModal: React.FC<{
         );
       }
       await adjustItemStock(itemName.trim(), -totalIssued);
+      if (mode === 'RM_ISSUE' && selectedPrc && totalIssued > 0) {
+        const baseMats = [...buildDefaultPrcMaterials(selectedPrc, items, bomDefinitions)];
+        const mIdx = baseMats.findIndex((m) => m.itemName.trim().toLowerCase() === itemName.trim().toLowerCase());
+        const primaryHeat = entries.map((e) => e.heatBatchNo).filter(Boolean).join(', ');
+        if (mIdx >= 0) {
+          baseMats[mIdx] = {
+            ...baseMats[mIdx],
+            issuedQty: Math.round((baseMats[mIdx].issuedQty + totalIssued) * 1000) / 1000,
+            heatBatchNo: primaryHeat || baseMats[mIdx].heatBatchNo,
+          };
+        } else {
+          baseMats.push({
+            itemName: itemName.trim(),
+            itemCode: matchItem?.itemCode || '',
+            itemType: matchItem?.itemType || 'RAW_MATERIAL',
+            uom: matchItem?.uom || 'NOS',
+            qtyPerPc: selectedPrc.qty > 0 ? Math.round((totalIssued / selectedPrc.qty) * 1000) / 1000 : 1,
+            requiredQty: totalIssued,
+            issuedQty: totalIssued,
+            heatBatchNo: primaryHeat,
+            requiredInProcess: selectedPrc.currentStage || 'Cutting',
+            remark: '',
+          });
+        }
+        const totalPrcIssued = Math.round(baseMats.reduce((s, m) => s + Number(m.issuedQty || 0), 0) * 1000) / 1000;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.PRCS,
+          selectedPrc.id,
+          {
+            ...selectedPrc,
+            requiredMaterialsJson: serializePrcRequiredMaterials(baseMats).slice(0, 24000),
+            issuedQty: totalPrcIssued,
+          },
+          'Production',
+          `${selectedPrc.prcNo} RM Issued`
+        );
+      }
       clearLocalDraft(issueSessionKey);
       setDraftRestoredAt(null);
       onClose();
@@ -915,17 +990,105 @@ export const StoreIssueFormModal: React.FC<{
         </button>
       </div>
 
-      {forPrc && (
-        <div className="p-3 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-xs flex flex-wrap gap-4">
-          <div>
-            <span className="text-[var(--gvpl-text-meta)]">PRC:</span> <strong className="font-mono">{forPrc.prcNo}</strong>
-          </div>
-          <div>
-            <span className="text-[var(--gvpl-text-meta)]">Finish Good:</span> <strong>{forPrc.productName}</strong>
-          </div>
-          <div>
-            <span className="text-[var(--gvpl-text-meta)]">Required Qty:</span> <strong className="font-mono">{forPrc.qty}</strong>
-          </div>
+      {mode === 'RM_ISSUE' && (
+        <div className="space-y-2">
+          <SearchableSelect
+            label="Link to PRC (Auto-loads BOM Required Materials)"
+            value={prcNo}
+            options={allPrcOrders
+              .filter((p) => p.status !== 'SHORT_CLOSED')
+              .map((p) => ({
+                value: p.prcNo,
+                label: `${p.prcNo} — ${p.productName}`,
+                sublabel: `${p.customerName || 'SELF'} • Stage: ${p.currentStage} • ${p.status}`,
+                badge: `${p.qty} NOS`,
+              }))}
+            onChange={(val) => {
+              setPrcNo(val);
+              const rec = allPrcOrders.find((p) => p.prcNo.trim().toLowerCase() === val.trim().toLowerCase());
+              if (rec) {
+                const mats = buildDefaultPrcMaterials(rec, items, bomDefinitions);
+                const firstPend = mats.find((m) => m.requiredQty - m.issuedQty > 0.001) || mats[0];
+                if (firstPend) {
+                  setItemName(firstPend.itemName);
+                  setManualQty(String(Math.max(1, Number((firstPend.requiredQty - firstPend.issuedQty).toFixed(3)))));
+                }
+                if (!remark.trim()) setRemark(`Issued for ${rec.prcNo}`);
+              }
+            }}
+            allowCustom
+            placeholder="Select PRC No. (optional for direct issue)..."
+          />
+          {selectedPrc && (
+            <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-2.5 space-y-1.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong className="font-mono">{selectedPrc.prcNo}</strong> • Finish Good:{' '}
+                  <strong>{selectedPrc.productName}</strong> ({selectedPrc.qty} NOS)
+                </span>
+                <span className="text-[11px] font-semibold text-[var(--gvpl-accent)]">
+                  Click any BOM component row to select for Store Issue
+                </span>
+              </div>
+              {prcBomLines.length === 0 ? (
+                <div className="text-[11px] text-amber-600">
+                  No BOM components configured on this PRC. Select raw material or bar item below.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded bg-[var(--gvpl-card)]">
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)]">
+                      <tr>
+                        <th className="px-2 py-1 text-left">BOM Component</th>
+                        <th className="px-2 py-1 text-right">Req</th>
+                        <th className="px-2 py-1 text-right">Issued</th>
+                        <th className="px-2 py-1 text-right">Pending</th>
+                        <th className="px-2 py-1 text-right">Store Stk</th>
+                        <th className="px-2 py-1 text-center">Pick</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {prcBomLines.map((ln, idx) => {
+                        const pend = Math.max(0, Number((ln.requiredQty - ln.issuedQty).toFixed(3)));
+                        const stk = Number(
+                          items.find((i) => i.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase())?.stockQty || 0
+                        );
+                        const selected = itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase();
+                        return (
+                          <tr
+                            key={`${ln.itemName}_${idx}`}
+                            className={`border-t border-[var(--gvpl-border)] ${selected ? 'bg-[var(--gvpl-accent-soft)]' : ''}`}
+                          >
+                            <td className="px-2 py-1 font-semibold">{ln.itemName}</td>
+                            <td className="px-2 py-1 text-right font-mono">{ln.requiredQty}</td>
+                            <td className="px-2 py-1 text-right font-mono">{ln.issuedQty}</td>
+                            <td className={`px-2 py-1 text-right font-mono font-bold ${pend > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                              {pend}
+                            </td>
+                            <td className={`px-2 py-1 text-right font-mono ${stk < pend ? 'text-rose-600' : 'text-emerald-600'}`}>
+                              {stk}
+                            </td>
+                            <td className="px-2 py-1 text-center">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setItemName(ln.itemName);
+                                  setManualQty(String(pend > 0 ? pend : ln.requiredQty));
+                                }}
+                                className="px-2 py-0.5 rounded bg-[var(--gvpl-accent)] text-white text-[10px] font-semibold"
+                              >
+                                {selected ? 'Selected' : 'Select'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1178,7 +1341,17 @@ export const StoreInspectionModal: React.FC<{
   target: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ target, onClose }) => {
-  const { allStoreTxns, companyInfo, saveRecord, applyItemStockDeltas, syncItemOperationalCounters, notify } = useErp();
+  const {
+    allStoreTxns,
+    gateAndAuditRecords,
+    items,
+    financialYear,
+    companyInfo,
+    saveRecord,
+    applyItemStockDeltas,
+    syncItemOperationalCounters,
+    notify,
+  } = useErp();
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [okQty, setOkQty] = useState('0');
   const [missedQty, setMissedQty] = useState('0');
@@ -1332,6 +1505,51 @@ export const StoreInspectionModal: React.FC<{
 
       if (Object.keys(deltas).length > 0) {
         await applyItemStockDeltas(deltas);
+      }
+      if (scrap > 0 && target.itemName) {
+        const scrDocNo = nextFyScopedDocNo(
+          'SCR',
+          financialYear,
+          gateAndAuditRecords.filter((g) => g.recordType === 'SCRAP_REGISTER').map((g) => g.docNo),
+          3
+        );
+        const matchedItem = items.find((it) => it.itemName.trim().toLowerCase() === target.itemName.trim().toLowerCase());
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS,
+          null,
+          {
+            recordType: 'SCRAP_REGISTER',
+            docNo: scrDocNo,
+            entryDate: formattedDate,
+            entryTime: '',
+            partyName: target.partyName || '',
+            vehicleNo: '',
+            driverName: '',
+            driverPhone: '',
+            lrNo: '',
+            refDocNo: target.docNo,
+            itemName: target.itemName,
+            alloyGrade: matchedItem?.materialGrade || '',
+            qty: scrap,
+            uom: target.uom || 'NOS',
+            grossWeightKg: Number((scrap * (matchedItem?.weightKg || 0)).toFixed(3)),
+            tareWeightKg: 0,
+            netWeightKg: Number((scrap * (matchedItem?.weightKg || 0)).toFixed(3)),
+            ratePerUnit: 0,
+            totalValue: 0,
+            expectedReturnDate: '',
+            actualReturnDate: '',
+            systemQty: 0,
+            physicalQty: 0,
+            varianceQty: 0,
+            approvalStatus: 'NA',
+            approvedBy: '',
+            status: 'OPEN',
+            remark: `Auto-logged from Store Inspection ${target.docNo}${remark.trim() ? ` • ${remark.trim()}` : ''}`,
+          },
+          'Scrap Register',
+          scrDocNo
+        );
       }
       const inspIdx = optimisticList.findIndex((x) => x.id === target.id);
       if (inspIdx >= 0) optimisticList[inspIdx] = updatedInspection;

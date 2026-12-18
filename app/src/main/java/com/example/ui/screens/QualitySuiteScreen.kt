@@ -62,6 +62,16 @@ import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
 
+private data class RejReviewTarget(
+    val sourceType: String,
+    val sourceDocId: String,
+    val refNo: String,
+    val productName: String,
+    val processName: String,
+    val pendingQty: Double,
+    val partyName: String = ""
+)
+
 @Composable
 fun QualitySuiteScreen(viewModel: ErpViewModel) {
     val t = LocalGvplTheme.current
@@ -86,6 +96,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     val agentDraftAction by viewModel.agentDraftAction.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
     val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
+    val bomDefinitions by viewModel.bomDefinitions.collectAsStateWithLifecycle()
 
     val canWrite = remember(session) { viewModel.canCurrentUserWrite("Quality & NDT") }
     val canModify = remember(session) { viewModel.canCurrentUserModify("Quality & NDT") }
@@ -110,7 +121,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     // Dialog states
     var inspectingGrn by remember { mutableStateOf<StoreTxnRecord?>(null) }
     var showAddTpQc by remember { mutableStateOf(false) }
-    var reviewingRej by remember { mutableStateOf<Triple<String, String, Triple<String, String, Double>>?>(null) }
+    var reviewingRej by remember { mutableStateOf<RejReviewTarget?>(null) }
     var sarIprDraft by remember { mutableStateOf<Pair<String, PrcRecord>?>(null) }
     var inspectingVendorChallan by remember { mutableStateOf<OutsourceChallanRecord?>(null) }
     var inspectingPdiPrc by remember { mutableStateOf<PrcRecord?>(null) }
@@ -478,7 +489,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                 searchQuery = searchQuery,
                                 onSearchChange = { searchQuery = it },
                                 addButtonLabel = if (canWrite && rejSource == "MANUAL") "Add Manual Review" else null,
-                                onAddClick = if (canWrite && rejSource == "MANUAL") ({ reviewingRej = Triple("MANUAL", "", Triple("", "", 1.0)) }) else null,
+                                onAddClick = if (canWrite && rejSource == "MANUAL") ({ reviewingRej = RejReviewTarget("MANUAL", "", "", "", "", 1.0) }) else null,
                                 testTagPrefix = "rej_review"
                             )
                         }
@@ -495,7 +506,10 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text("Process: ${log.stageName} | Operator: ${log.operatorName} | Date: ${log.logDate}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
                                             if (canWrite) {
-                                                Button(onClick = { reviewingRej = Triple("MANUFACTURING", log.prcNo, Triple(log.productName, log.stageName, pendQty)) }) {
+                                                Button(
+                                                    onClick = { reviewingRej = RejReviewTarget("MANUFACTURING", log.id, log.prcNo, log.productName, log.stageName, pendQty) },
+                                                    modifier = Modifier.heightIn(min = 48.dp).testTag("rej_review_mfg_${log.id}")
+                                                ) {
                                                     Text("Review")
                                                 }
                                             }
@@ -520,7 +534,10 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text("Party: ${g.partyName} | Date: ${g.txnDate}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
                                             if (canWrite) {
-                                                Button(onClick = { reviewingRej = Triple("GRN", g.docNo, Triple(g.itemName, "Inward QC", pendQty)) }) {
+                                                Button(
+                                                    onClick = { reviewingRej = RejReviewTarget("GRN", g.id, g.docNo, g.itemName, "Inward QC", pendQty, g.partyName) },
+                                                    modifier = Modifier.heightIn(min = 48.dp).testTag("rej_review_grn_${g.id}")
+                                                ) {
                                                     Text("Review")
                                                 }
                                             }
@@ -545,7 +562,10 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text("Store: ${m.location.ifBlank { m.partyName.ifBlank { "Manual" } }} | Date: ${m.txnDate}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
                                             if (canWrite) {
-                                                Button(onClick = { reviewingRej = Triple("MANUAL", m.docNo, Triple(m.itemName, "Manual Rejection", pendQty)) }) {
+                                                Button(
+                                                    onClick = { reviewingRej = RejReviewTarget("MANUAL", m.id, m.docNo, m.itemName, "Manual Rejection", pendQty, m.partyName) },
+                                                    modifier = Modifier.heightIn(min = 48.dp).testTag("rej_review_manual_${m.id}")
+                                                ) {
                                                     Text("Review")
                                                 }
                                             }
@@ -1029,14 +1049,14 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
         )
     }
 
-    reviewingRej?.let { (src, ref, info) ->
+    reviewingRej?.let { tgt ->
         val nextNo = FinancialYearHelper.nextFyScopedDocNo("REJ", selectedFy, allQc.map { it.reportNo }, 3)
         RejectionReviewDialog(
-            sourceType = src,
-            refNoInitial = ref,
-            productInitial = info.first,
-            processInitial = info.second,
-            pendingQtyInitial = info.third,
+            sourceType = tgt.sourceType,
+            refNoInitial = tgt.refNo,
+            productInitial = tgt.productName,
+            processInitial = tgt.processName,
+            pendingQtyInitial = tgt.pendingQty,
             nextReportNo = nextNo,
             today = viewModel.todayStr(),
             itemsList = itemsList,
@@ -1044,7 +1064,17 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             employees = employees,
             inspectorName = inspectorName,
             onDismiss = { reviewingRej = null },
-            onSave = { viewModel.saveQcRecord(it); reviewingRej = null }
+            onSave = { rec ->
+                viewModel.saveRejectionReviewWithConsequence(
+                    qc = rec,
+                    sourceType = tgt.sourceType,
+                    sourceDocId = tgt.sourceDocId,
+                    partyNameHint = tgt.partyName
+                )
+                reviewingRej = null
+            },
+            sourceDocId = tgt.sourceDocId,
+            partyNameInitial = tgt.partyName
         )
     }
 
@@ -1058,6 +1088,8 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             employees = employees,
             machines = machines,
             gauges = gaugeMasters,
+            itemsList = itemsList,
+            bomDefinitions = bomDefinitions,
             inspectorName = inspectorName,
             onDismiss = { sarIprDraft = null },
             onSave = { viewModel.saveQcRecord(it); sarIprDraft = null }
@@ -1071,6 +1103,8 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             nextReportNo = nextNo,
             today = viewModel.todayStr(),
             gauges = gaugeMasters,
+            itemsList = itemsList,
+            bomDefinitions = bomDefinitions,
             inspectorName = inspectorName,
             onDismiss = { inspectingVendorChallan = null },
             onSave = { viewModel.saveQcRecord(it); inspectingVendorChallan = null }
@@ -1091,6 +1125,8 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             today = viewModel.todayStr(),
             prcs = prcs,
             gauges = gaugeMasters,
+            itemsList = itemsList,
+            bomDefinitions = bomDefinitions,
             inspectorName = inspectorName,
             onDismiss = { inspectingPdiPrc = null },
             onSave = { viewModel.saveQcRecord(it); inspectingPdiPrc = null }

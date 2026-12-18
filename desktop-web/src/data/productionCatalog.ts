@@ -1,14 +1,17 @@
 import type {
+  BomDefinitionRecord,
   ConfigMasterRecord,
   ItemRecord,
   OutsourceChallanRecord,
   PrcRecord,
+  ProcessLogRecord,
   PurchaseDocRecord,
   QcRecord,
   StoreTxnRecord,
 } from '../types/erp';
 import { nextFyScopedDocNo } from '../lib/financialYear';
 import { parseBomLines, parseGroupNames } from '../lib/imageThumb';
+import { findWorkbenchBomForItem, parseItemWorkbench } from '../lib/itemWorkbench';
 import { parsePurchaseLineItems } from './purchaseCatalog';
 
 export const GVPL_STAGE_ORDER: string[] = [
@@ -461,8 +464,31 @@ export interface MrpForecastRow {
   netShortage: number;
 }
 
+export interface PrcRequiredMaterialLine {
+  itemName: string;
+  itemCode: string;
+  itemType: string;
+  uom: string;
+  qtyPerPc: number;
+  requiredQty: number;
+  issuedQty: number;
+  heatBatchNo: string;
+  requiredInProcess: string;
+  remark: string;
+}
+
+export interface PrcProcessStep {
+  seq: number;
+  processName: string;
+  isInitial: boolean;
+  isOutsource: boolean;
+  completedQty: number;
+}
+
 export interface StageBoardCard {
   stageName: string;
+  inQty: number;
+  okQty: number;
   pendingQc: number;
   pending: number;
   stock: number;
@@ -606,10 +632,195 @@ export function computeMrpRows(
   });
 }
 
+export function parsePrcRequiredMaterials(rawJson?: string): PrcRequiredMaterialLine[] {
+  if (!rawJson || !rawJson.trim()) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((r: Record<string, unknown>) => ({
+        itemName: String(r?.itemName || '').trim(),
+        itemCode: String(r?.itemCode || '').trim(),
+        itemType: String(r?.itemType || 'RAW_MATERIAL').trim() || 'RAW_MATERIAL',
+        uom: String(r?.uom || 'NOS').trim() || 'NOS',
+        qtyPerPc: Math.max(0, Number(r?.qtyPerPc ?? 1) || 0),
+        requiredQty: Math.max(0, Number(r?.requiredQty ?? 0) || 0),
+        issuedQty: Math.max(0, Number(r?.issuedQty ?? 0) || 0),
+        heatBatchNo: String(r?.heatBatchNo || '').trim(),
+        requiredInProcess: String(r?.requiredInProcess || 'Cutting').trim() || 'Cutting',
+        remark: String(r?.remark || '').trim(),
+      }))
+      .filter((r) => Boolean(r.itemName));
+  } catch {
+    return [];
+  }
+}
+
+export function serializePrcRequiredMaterials(lines: PrcRequiredMaterialLine[]): string {
+  return JSON.stringify(
+    lines
+      .filter((l) => l.itemName.trim().length > 0)
+      .map((l) => ({
+        itemName: l.itemName.trim(),
+        itemCode: (l.itemCode || '').trim(),
+        itemType: l.itemType || 'RAW_MATERIAL',
+        uom: l.uom || 'NOS',
+        qtyPerPc: Math.round((Number(l.qtyPerPc) || 0) * 1000) / 1000,
+        requiredQty: Math.round((Number(l.requiredQty) || 0) * 1000) / 1000,
+        issuedQty: Math.round((Number(l.issuedQty) || 0) * 1000) / 1000,
+        heatBatchNo: (l.heatBatchNo || '').trim(),
+        requiredInProcess: (l.requiredInProcess || 'Cutting').trim(),
+        remark: (l.remark || '').trim(),
+      }))
+  );
+}
+
+export function parsePrcProcessRoute(rawJson?: string): PrcProcessStep[] {
+  if (!rawJson || !rawJson.trim()) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((r: Record<string, unknown>, idx: number) => ({
+        seq: Number(r?.seq || idx + 1) || idx + 1,
+        processName: String(r?.processName || '').trim(),
+        isInitial: Boolean(r?.isInitial),
+        isOutsource: Boolean(r?.isOutsource),
+        completedQty: Math.max(0, Number(r?.completedQty || 0) || 0),
+      }))
+      .filter((s) => Boolean(s.processName))
+      .sort((a, b) => a.seq - b.seq);
+  } catch {
+    return [];
+  }
+}
+
+export function serializePrcProcessRoute(steps: PrcProcessStep[]): string {
+  return JSON.stringify(
+    steps
+      .filter((s) => s.processName.trim().length > 0)
+      .map((s, idx) => ({
+        seq: s.seq > 0 ? s.seq : idx + 1,
+        processName: s.processName.trim(),
+        isInitial: Boolean(s.isInitial),
+        isOutsource: Boolean(s.isOutsource),
+        completedQty: Math.round((Number(s.completedQty) || 0) * 1000) / 1000,
+      }))
+  );
+}
+
+export function buildDefaultPrcMaterials(
+  prc: PrcRecord,
+  items: ItemRecord[],
+  bomDefinitions: BomDefinitionRecord[]
+): PrcRequiredMaterialLine[] {
+  const existing = parsePrcRequiredMaterials(prc.requiredMaterialsJson);
+  if (existing.length > 0) return existing;
+  const fgItem = items.find((i) => i.itemName.trim().toLowerCase() === prc.productName.trim().toLowerCase()) || null;
+  const bom = fgItem ? findWorkbenchBomForItem(fgItem, bomDefinitions) : null;
+  const qty = Math.max(1, Number(prc.qty || 1));
+  if (bom) {
+    const wb = parseItemWorkbench(bom.workbenchJson, fgItem, bom, items, []);
+    if (wb.bomMaterials.length > 0) {
+      return wb.bomMaterials
+        .filter((m) => m.componentName.trim().length > 0)
+        .map((m) => {
+          const comp = items.find((i) => i.itemName.trim().toLowerCase() === m.componentName.trim().toLowerCase());
+          const perPc = Math.max(0.001, Number(m.requiredQty || 1));
+          return {
+            itemName: m.componentName.trim(),
+            itemCode: m.partCode || comp?.itemCode || '',
+            itemType: comp?.itemType || 'RAW_MATERIAL',
+            uom: m.uom || comp?.uom || 'NOS',
+            qtyPerPc: perPc,
+            requiredQty: Math.round(perPc * qty * 1000) / 1000,
+            issuedQty: 0,
+            heatBatchNo: '',
+            requiredInProcess: m.requiredInProcess || 'Cutting',
+            remark: m.remark || '',
+          };
+        });
+    }
+  }
+  const direct = fgItem?.bomSummary ? parseBomLines(fgItem.bomSummary) : [];
+  const groupLines = fgItem?.groupName
+    ? parseGroupNames(fgItem.groupName).flatMap((grpName) => {
+        const grp = items.find(
+          (i) => i.itemType === 'PRODUCT_GROUP' && i.itemName.trim().toLowerCase() === grpName.trim().toLowerCase()
+        );
+        return grp?.bomSummary ? parseBomLines(grp.bomSummary) : [];
+      })
+    : [];
+  const seen = new Set<string>();
+  const combined = [...direct, ...groupLines].filter((ln) => {
+    const k = ln.itemName.trim().toLowerCase();
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  return combined.map((ln) => {
+    const comp = items.find((i) => i.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase());
+    const perPc = Math.max(0.001, Number(ln.qty || 1));
+    return {
+      itemName: ln.itemName.trim(),
+      itemCode: comp?.itemCode || '',
+      itemType: comp?.itemType || 'RAW_MATERIAL',
+      uom: comp?.uom || 'NOS',
+      qtyPerPc: perPc,
+      requiredQty: Math.round(perPc * qty * 1000) / 1000,
+      issuedQty: 0,
+      heatBatchNo: '',
+      requiredInProcess: prc.currentStage || 'Cutting',
+      remark: '',
+    };
+  });
+}
+
+export function buildDefaultPrcRoute(
+  prc: PrcRecord,
+  items: ItemRecord[],
+  bomDefinitions: BomDefinitionRecord[],
+  configMasters: ConfigMasterRecord[]
+): PrcProcessStep[] {
+  const existing = parsePrcProcessRoute(prc.processRouteJson);
+  if (existing.length > 0) return existing;
+  const fgItem = items.find((i) => i.itemName.trim().toLowerCase() === prc.productName.trim().toLowerCase()) || null;
+  const bom = fgItem ? findWorkbenchBomForItem(fgItem, bomDefinitions) : null;
+  const fromBom =
+    bom && bom.workbenchJson
+      ? parseItemWorkbench(bom.workbenchJson, fgItem, bom, items, [])
+          .processes.map((p) => p.processName.trim())
+          .filter(Boolean)
+      : [];
+  const stageList =
+    fromBom.length > 0
+      ? fromBom
+      : ['Cutting', 'Forging', 'Ruff Machining', 'Finish Machining', 'Assembly', 'Testing', 'Final Inspection'];
+  const preferredInitial = (prc.currentStage || '').trim().toLowerCase();
+  const hasPreferred = stageList.some((s) => s.toLowerCase() === preferredInitial);
+  const configByName = new Map(
+    configMasters.filter((c) => c.masterType === 'PROCESS_STAGE').map((c) => [c.name.trim().toLowerCase(), c])
+  );
+  return stageList.map((sName, idx) => {
+    const cfg = configByName.get(sName.toLowerCase());
+    return {
+      seq: idx + 1,
+      processName: sName,
+      isInitial: hasPreferred ? sName.toLowerCase() === preferredInitial : idx === 0,
+      isOutsource:
+        cfg?.category?.toLowerCase() === 'forging' ||
+        sName.toLowerCase().includes('heat') ||
+        sName.toLowerCase().includes('shot'),
+      completedQty: 0,
+    };
+  });
+}
+
 export function computeStageBoardCards(
   configMasters: ConfigMasterRecord[],
   prcs: PrcRecord[],
-  qcRecords: QcRecord[]
+  qcRecords: QcRecord[],
+  processLogs: ProcessLogRecord[] = []
 ): StageBoardCard[] {
   const customStages = configMasters
     .filter((c) => c.masterType === 'PROCESS_STAGE' && c.status === 'ACTIVE')
@@ -620,13 +831,28 @@ export function computeStageBoardCards(
   const stages = Array.from(stageSet);
 
   return stages.map((stage) => {
+    const stageLower = stage.toLowerCase();
     const stagePrcs = prcs.filter(
-      (p) => p.currentStage.trim().toLowerCase() === stage.toLowerCase() && (p.status === 'IN_PROGRESS' || p.status === 'PLANNING')
+      (p) => p.currentStage.trim().toLowerCase() === stageLower && (p.status === 'IN_PROGRESS' || p.status === 'PLANNING')
     );
     const pending = stagePrcs.reduce((acc, p) => acc + Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0)), 0);
     const stock = stagePrcs.reduce((acc, p) => acc + Number(p.stageStockQty || 0), 0);
+    const inLogs = processLogs
+      .filter(
+        (l) =>
+          (l.actionType === 'MOVEMENT' && (l.nextStage || '').trim().toLowerCase() === stageLower) ||
+          ((l.actionType === 'LOG' || l.actionType === 'ADD_LOG') && (l.stageName || '').trim().toLowerCase() === stageLower)
+      )
+      .reduce((acc, l) => acc + Number(l.acceptedQty || 0), 0);
+    const okLogs = processLogs
+      .filter(
+        (l) =>
+          (l.stageName || '').trim().toLowerCase() === stageLower &&
+          (l.actionType === 'ACCEPT' || l.actionType === 'MOVEMENT')
+      )
+      .reduce((acc, l) => acc + Number(l.acceptedQty || 0), 0);
     let pendingQc = stagePrcs.reduce((acc, p) => acc + Number(p.pendingQcQty || 0), 0);
-    if (stage.toLowerCase() === 'final inspection') {
+    if (stageLower === 'final inspection') {
       const qcPending = qcRecords
         .filter((q) => q.testCategory === 'FINAL_INSPECTION' && q.result !== 'PASS')
         .reduce((acc, q) => acc + Math.max(0, Number(q.inspectedQty || 0) - Number(q.acceptedQty || 0)), 0);
@@ -634,6 +860,8 @@ export function computeStageBoardCards(
     }
     return {
       stageName: stage,
+      inQty: Math.max(inLogs, stock),
+      okQty: okLogs,
       pendingQc,
       pending,
       stock,

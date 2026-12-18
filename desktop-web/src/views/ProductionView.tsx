@@ -8,6 +8,8 @@ import {
   Factory,
   FileSpreadsheet,
   Flame,
+  Layers,
+  Package,
   PauseCircle,
   PlayCircle,
   Plus,
@@ -53,6 +55,11 @@ import {
   type PrcModalPrefill,
   type ReasonCategoryKey,
 } from './ProductionModals';
+import {
+  PrcRequiredMaterialModal,
+  PrcSetProcessesModal,
+  PrcStartGateModal,
+} from './PrcGateModals';
 import { VendorRateContractsModal } from './VendorRatesAndAvlComponents';
 import { ProductionScheduleTab, ProductionToolingAndDiesTab } from './ProductionPhase4Tabs';
 import {
@@ -132,6 +139,9 @@ export const ProductionView: React.FC = () => {
   const [reasonTab, setReasonTab] = useState<ReasonCategoryKey>('REJECTION_REASON');
   const [thermalLabels, setThermalLabels] = useState<ThermalLabelPayload[] | null>(null);
   const [vendorRatesOpen, setVendorRatesOpen] = useState(false);
+  const [reqMaterialPrc, setReqMaterialPrc] = useState<PrcRecord | null>(null);
+  const [routePrc, setRoutePrc] = useState<PrcRecord | null>(null);
+  const [startGatePrc, setStartGatePrc] = useState<PrcRecord | null>(null);
 
   // SOP Desk filters
   const [sopTab, setSopTab] = useState<SopStatusTab>('PLANNING');
@@ -208,8 +218,8 @@ export const ProductionView: React.FC = () => {
     [items, prcOrders, purchaseDocs, storeTxns, legacyFlags.legacySubstringMrpMatch]
   );
   const stageCards = useMemo(
-    () => computeStageBoardCards(configMasters, prcOrders, qcRecords),
-    [configMasters, prcOrders, qcRecords]
+    () => computeStageBoardCards(configMasters, prcOrders, qcRecords, processLogs),
+    [configMasters, prcOrders, qcRecords, processLogs]
   );
 
   const processList = useMemo(() => {
@@ -905,11 +915,31 @@ export const ProductionView: React.FC = () => {
             }
             renderActions={(row) => (
               <div className="flex items-center gap-1">
+                {canWrite && (row.status === 'PLANNING' || row.status === 'IN_PROGRESS' || row.status === 'ON_HOLD') && (
+                  <>
+                    <button
+                      type="button"
+                      title={`Required Materials (${row.prcNo})`}
+                      onClick={() => setReqMaterialPrc(row)}
+                      className="p-1.5 rounded-full bg-violet-500/15 text-violet-600 hover:bg-violet-500/25"
+                    >
+                      <Package className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title={`Set Process Route (${row.prcNo})`}
+                      onClick={() => setRoutePrc(row)}
+                      className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
                 {canWrite && row.status === 'PLANNING' && (
                   <button
                     type="button"
-                    title="Start PRC (Move to In Progress)"
-                    onClick={() => void handlePrcLifecycle(row, 'IN_PROGRESS')}
+                    title="Start PRC Gate (Verify BOM & Initial Stage)"
+                    onClick={() => setStartGatePrc(row)}
                     className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
                   >
                     <PlayCircle className="w-3.5 h-3.5" />
@@ -1090,22 +1120,24 @@ export const ProductionView: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <div className="grid grid-cols-3 gap-2 pt-1">
+                  <div className="grid grid-cols-4 gap-1.5 pt-1">
                     <div>
-                      <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">PENDING QC</div>
-                      <div className={`text-base font-mono font-bold ${card.pendingQc > 0 ? 'text-amber-600' : 'text-[var(--gvpl-text)]'}`}>
+                      <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">IN</div>
+                      <div className="text-sm font-mono font-bold text-sky-600">{card.inQty}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">OK</div>
+                      <div className="text-sm font-mono font-bold text-emerald-600">{card.okQty}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">PEND QC</div>
+                      <div className={`text-sm font-mono font-bold ${card.pendingQc > 0 ? 'text-amber-600' : 'text-[var(--gvpl-text)]'}`}>
                         {card.pendingQc}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">PENDING</div>
-                      <div className={`text-base font-mono font-bold ${card.pending > 0 ? 'text-rose-600' : 'text-[var(--gvpl-text)]'}`}>
-                        {card.pending}
-                      </div>
-                    </div>
-                    <div>
                       <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">STOCK</div>
-                      <div className="text-base font-mono font-bold text-emerald-600">{card.stock}</div>
+                      <div className="text-sm font-mono font-bold text-[var(--gvpl-text)]">{card.stock}</div>
                     </div>
                   </div>
                 </div>
@@ -1795,6 +1827,14 @@ export const ProductionView: React.FC = () => {
         onClose={() => setThermalLabels(null)}
       />
       <VendorRateContractsModal open={vendorRatesOpen} onClose={() => setVendorRatesOpen(false)} />
+      <PrcRequiredMaterialModal prc={reqMaterialPrc} onClose={() => setReqMaterialPrc(null)} />
+      <PrcSetProcessesModal prc={routePrc} onClose={() => setRoutePrc(null)} />
+      <PrcStartGateModal
+        prc={startGatePrc}
+        onOpenMaterials={(p) => setReqMaterialPrc(p)}
+        onOpenRoute={(p) => setRoutePrc(p)}
+        onClose={() => setStartGatePrc(null)}
+      />
     </div>
   );
 };
