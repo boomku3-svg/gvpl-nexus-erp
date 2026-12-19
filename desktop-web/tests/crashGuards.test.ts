@@ -60,6 +60,13 @@ import {
 } from '../src/lib/geminiAi';
 import { AI_POWER_COMMANDS } from '../src/data/aiKnowledgeCatalog';
 import {
+  buildRolePermissionPreset,
+  GENERAL_PERMISSION_MODULES,
+  hasPermission,
+  REPORT_PERMISSION_MODULES,
+} from '../src/data/userMasterCatalog';
+import {
+  ERP_CONSTANTS,
   FIRESTORE_COLLECTIONS,
   type BomDefinitionRecord,
   type ConfigMasterRecord,
@@ -71,6 +78,7 @@ import {
   type ProcessLogRecord,
   type SalesDocRecord,
   type StoreTxnRecord,
+  type WorkspaceMember,
 } from '../src/types/erp';
 
 test('Delivery Challan IBR match never throws on missing/null orderNo or clientName', () => {
@@ -730,4 +738,32 @@ test('GVPL Dost AI strict override enforces Boss Brief + Strict Humor + English 
   for (const cmd of AI_POWER_COMMANDS) {
     assert.ok(!`${cmd.slash} ${cmd.title} ${cmd.description} ${cmd.prompt}`.toLowerCase().includes('samjhao'));
   }
+});
+
+test('Admin role preset grants full RWMDA permissions and protects Primary Owner email', () => {
+  assert.equal(ERP_CONSTANTS.BOOTSTRAPPED_ADMIN_EMAIL, 'boomku3@gmail.com');
+  const adminPreset = buildRolePermissionPreset('admin');
+  const allPages = GENERAL_PERMISSION_MODULES.flatMap((m) => m.pages);
+  const allReports = REPORT_PERMISSION_MODULES.flatMap((m) => m.reports);
+  assert.ok(allPages.length > 0);
+  assert.ok(allReports.length > 0);
+  for (const page of allPages) {
+    const expected = page.hasApprove ? 'RWMDA' : 'RWMD';
+    assert.equal(adminPreset[page.key], expected, `Expected ${expected} on ${page.key}`);
+  }
+  for (const rpt of allReports) {
+    assert.equal(adminPreset[rpt.key], 'R', `Expected R on ${rpt.key}`);
+  }
+
+  const adminMember = {
+    id: 'adm-2',
+    uid: 'adm-2',
+    email: 'co-admin@gvpl.in',
+    displayName: 'Co Admin',
+    role: 'admin',
+    active: true,
+    permissions: { _mode: 'READ_ONLY' },
+  } as WorkspaceMember;
+  assert.equal(hasPermission(adminMember, true, 'gen:store:grn', 'D'), true);
+  assert.equal(hasPermission(adminMember, true, 'gen:purchase:purchase_order', 'A'), true);
 });

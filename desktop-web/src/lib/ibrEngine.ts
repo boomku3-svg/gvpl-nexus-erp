@@ -556,14 +556,20 @@ export function buildUnifiedIbrOrders(
       lines.forEach((line, idx) => {
         if (!evaluateSalesOrderLineIbr(so, line, lines, items)) return;
 
-        const consumedForLine = logs
-          .filter(
-            (l) =>
-              l.orderNo.trim().toLowerCase() === so.docNo.trim().toLowerCase() &&
-              l.clientName.trim().toLowerCase() === so.customerName.trim().toLowerCase() &&
-              (!l.srNo || l.srNo === `LINE-${idx + 1}` || lines.length === 1)
-          )
-          .reduce((sum, l) => sum + Number(l.qty || 0), 0);
+        const soDocNo = String(so.docNo || '').trim().toLowerCase();
+        const soCust = String(so.customerName || '').trim().toLowerCase();
+        const consumedForLine = !soDocNo || !soCust
+          ? 0
+          : logs
+              .filter(
+                (l) =>
+                  Boolean(String(l.orderNo || '').trim()) &&
+                  l.orderNo.trim().toLowerCase() === soDocNo &&
+                  Boolean(String(l.clientName || '').trim()) &&
+                  l.clientName.trim().toLowerCase() === soCust &&
+                  (!l.srNo || l.srNo === `LINE-${idx + 1}` || lines.length === 1)
+              )
+              .reduce((sum, l) => sum + Number(l.qty || 0), 0);
 
         const orderQty = Number(line.qty || 0);
         const pending = Math.max(0, orderQty - consumedForLine);

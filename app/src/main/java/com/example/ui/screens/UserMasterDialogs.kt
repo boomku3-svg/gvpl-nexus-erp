@@ -417,11 +417,29 @@ fun QuickMemberRoleDialog(
 
     ErpFormDialog(
         title = "Cloud Access: ${member.displayName.ifBlank { member.email }}",
-        confirmLabel = "Save Access",
+        confirmLabel = if (role == "admin") "Grant Full Admin" else "Save Access",
         onDismiss = onDismiss,
         onConfirm = { onSave(role, active) }
     ) {
-        ErpDropdownField("Workspace Role", role, listOf("admin", "manager", "staff", "operator", "qc", "viewer"), { role = it })
+        ErpDropdownField("Workspace Role", role, listOf("admin", "manager", "staff", "operator", "qc", "viewer"), { chosen ->
+            role = chosen
+            if (chosen == "admin") active = true
+        })
+        if (role == "admin") {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = t.accentContainer,
+                border = BorderStroke(1.dp, t.accentBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Full Admin Power: Grants complete RWMDA access across all 71 pages, 26 reports, user approvals, locked-record overrides, force deletes, backups, and promoting other Admins. Primary Owner remains protected.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.textPrimary,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

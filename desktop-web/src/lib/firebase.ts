@@ -1,6 +1,13 @@
 import { initializeApp, getApps, deleteApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, type Auth, type User } from 'firebase/auth';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import { ERP_CONSTANTS } from '../types/erp';
 
 export interface FirebaseWebConfig {
@@ -96,8 +103,34 @@ export async function initFirebaseHandles(config: FirebaseWebConfig): Promise<Fi
     appId: config.appId || undefined,
   });
 
+  const appCheckSiteKey = (import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY || '').trim();
+  if (appCheckSiteKey && typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
+    try {
+      initializeAppCheck(app, {
+        provider: new ReCaptchaV3Provider(appCheckSiteKey),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } catch {
+      // ignore duplicate or unsupported App Check init in offline/Electron contexts
+    }
+  }
+
   const auth = getAuth(app);
-  const db = config.databaseId ? getFirestore(app, config.databaseId) : getFirestore(app);
+  let db: Firestore;
+  const targetDbId = config.databaseId || undefined;
+  try {
+    db = initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      targetDbId
+    );
+  } catch {
+    db = targetDbId ? getFirestore(app, targetDbId) : getFirestore(app);
+  }
   activeHandles = { app, auth, db, config };
   return activeHandles;
 }
@@ -106,6 +139,8 @@ const DRIVE_TOKEN_KEY = 'gvpl_gdrive_token_v1';
 const DRIVE_LINK_KEY = 'gvpl_gdrive_link_v1';
 export const DRIVE_FOLDER_STORAGE_KEY = 'gvpl_gdrive_folder_id_v1';
 export const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+
+let inMemoryDriveToken: GoogleDriveTokenSession | null = null;
 
 export interface GoogleDriveTokenSession {
   accessToken: string;
@@ -161,19 +196,30 @@ export function saveGoogleDriveLink(patch: Partial<GoogleDriveLinkState>): Googl
 
 export function getStoredGoogleDriveToken(): GoogleDriveTokenSession | null {
   try {
-    const raw = localStorage.getItem(DRIVE_TOKEN_KEY);
+    // Purge any legacy persistent localStorage token immediately
+    if (localStorage.getItem(DRIVE_TOKEN_KEY)) {
+      localStorage.removeItem(DRIVE_TOKEN_KEY);
+    }
+    if (inMemoryDriveToken) {
+      if (Date.now() < inMemoryDriveToken.expiresAt - 30_000) {
+        return inMemoryDriveToken;
+      }
+      inMemoryDriveToken = null;
+    }
+    const raw = sessionStorage.getItem(DRIVE_TOKEN_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<GoogleDriveTokenSession>;
     if (!parsed.accessToken || typeof parsed.expiresAt !== 'number') return null;
     if (Date.now() >= parsed.expiresAt - 30_000) {
-      localStorage.removeItem(DRIVE_TOKEN_KEY);
+      sessionStorage.removeItem(DRIVE_TOKEN_KEY);
       return null;
     }
-    return {
+    inMemoryDriveToken = {
       accessToken: parsed.accessToken,
       expiresAt: parsed.expiresAt,
       email: parsed.email || '',
     };
+    return inMemoryDriveToken;
   } catch {
     return null;
   }
@@ -185,8 +231,10 @@ export function saveGoogleDriveToken(accessToken: string, email: string, expires
     expiresAt: Date.now() + expiresInSec * 1000,
     email,
   };
+  inMemoryDriveToken = session;
   try {
-    localStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify(session));
+    localStorage.removeItem(DRIVE_TOKEN_KEY);
+    sessionStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify(session));
     saveGoogleDriveLink({ linked: true, email: email || getSavedGoogleDriveLink()?.email || '', linkedAt: Date.now() });
   } catch {
     // ignore storage quota issues
@@ -195,6 +243,7 @@ export function saveGoogleDriveToken(accessToken: string, email: string, expires
 }
 
 export function clearGoogleDriveToken(keepLinkMetadata = false): void {
+  inMemoryDriveToken = null;
   try {
     localStorage.removeItem(DRIVE_TOKEN_KEY);
     sessionStorage.removeItem(DRIVE_TOKEN_KEY);

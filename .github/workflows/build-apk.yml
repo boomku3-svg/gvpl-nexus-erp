@@ -72,21 +72,50 @@ jobs:
             yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
           fi
 
-      - name: Build Debug APK
+      - name: Run Android unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build APK (Signed Release when secrets set, else Debug)
         id: build_apk
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           APP_VER_CODE=$((260 + GITHUB_RUN_NUMBER))
-          APP_VER_NAME="2.6.${GITHUB_RUN_NUMBER}"
+          APP_VER_NAME="2.11.${GITHUB_RUN_NUMBER}"
           echo "version_code=${APP_VER_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${APP_VER_NAME}" >> "$GITHUB_OUTPUT"
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon \
-            -PappVersionCode="${APP_VER_CODE}" \
-            -PappVersionName="${APP_VER_NAME}"
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Building signed Release APK..."
+            export KEYSTORE_PATH="$GITHUB_WORKSPACE/my-upload-key.jks"
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
+            REL_SHA1=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias upload 2>/dev/null | grep -m1 "SHA1:" | awk '{print $2}')
+            echo "build_mode=release" >> "$GITHUB_OUTPUT"
+            echo "active_sha1=${REL_SHA1:-unknown}" >> "$GITHUB_OUTPUT"
+            ./gradlew :app:assembleRelease --no-daemon \
+              -PappVersionCode="${APP_VER_CODE}" \
+              -PappVersionName="${APP_VER_NAME}"
+            rm -f "$KEYSTORE_PATH"
+          else
+            echo "::warning::RELEASE_KEYSTORE_BASE64/STORE_PASSWORD/KEY_PASSWORD not configured; building Debug APK with existing keystore."
+            echo "build_mode=debug" >> "$GITHUB_OUTPUT"
+            echo "active_sha1=${{ steps.keystore.outputs.sha1 }}" >> "$GITHUB_OUTPUT"
+            ./gradlew :app:assembleDebug --no-daemon \
+              -PappVersionCode="${APP_VER_CODE}" \
+              -PappVersionName="${APP_VER_NAME}"
+          fi
 
       - name: Prepare downloadable APK and Update Manifest
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk GVPL-Nexus-ERP.apk
+          if [ "${{ steps.build_apk.outputs.build_mode }}" = "release" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk GVPL-Nexus-ERP.apk
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk GVPL-Nexus-ERP.apk
+          fi
           APK_SIZE=$(stat -c%s GVPL-Nexus-ERP.apk 2>/dev/null || wc -c < GVPL-Nexus-ERP.apk)
           COMMIT_MSG=$(git log -1 --pretty=%s | sed 's/"/\\"/g')
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -97,7 +126,7 @@ jobs:
             "versionName": "${{ steps.build_apk.outputs.version_name }}",
             "apkUrl": "${APK_URL}",
             "sizeBytes": ${APK_SIZE},
-            "sha1": "${{ steps.keystore.outputs.sha1 }}",
+            "sha1": "${{ steps.build_apk.outputs.active_sha1 }}",
             "publishedAt": "${PUBLISHED_AT}",
             "releaseNotes": "${COMMIT_MSG}"
           }
@@ -117,7 +146,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           COMMIT_MSG=$(git log -1 --pretty=%s)
-          NOTES="GVPL Nexus ERP Android APK v${{ steps.build_apk.outputs.version_name }} (Build ${{ steps.build_apk.outputs.version_code }}) — ${COMMIT_MSG}. Signing SHA-1: ${{ steps.keystore.outputs.sha1 }} (${{ steps.keystore.outputs.status }}). Desktop/Web builds are on tag 'desktop-latest'."
+          NOTES="GVPL Nexus ERP Android APK v${{ steps.build_apk.outputs.version_name }} (Build ${{ steps.build_apk.outputs.version_code }}, ${{ steps.build_apk.outputs.build_mode }}) — ${COMMIT_MSG}. Signing SHA-1: ${{ steps.build_apk.outputs.active_sha1 }}. Desktop/Web builds are on tag 'desktop-latest'."
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest GVPL-Nexus-ERP.apk update-manifest.json --clobber
             gh release edit latest --title "GVPL Nexus ERP v${{ steps.build_apk.outputs.version_name }}" --notes "$NOTES"

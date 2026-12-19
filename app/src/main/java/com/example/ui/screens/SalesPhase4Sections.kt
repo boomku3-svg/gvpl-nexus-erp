@@ -342,7 +342,12 @@ private fun CrmAndWarrantyDialog(
         serials.map { SearchableOption(it.serialNo, it.serialNo, "${it.customerName} • ${it.productName}") }
     }
     val itemOpts = remember(items) {
-        items.filter { it.itemType in listOf("Finish Goods", "FINISHED_GOODS") || it.category.contains("VALVE", true) }
+        items.filter {
+            it.itemType.equals("FINISH_GOODS", true) ||
+                it.itemType.equals("FINISHED_GOODS", true) ||
+                it.itemType.equals("Finish Goods", true) ||
+                it.category.contains("VALVE", true)
+        }
             .ifEmpty { items }
             .map { SearchableOption(it.itemName, it.itemName, it.itemCode) }
     }

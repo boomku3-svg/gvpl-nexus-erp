@@ -254,7 +254,7 @@ fun PurchaseOrderFormDialog(
             ErpDropdownField(
                 label = "PO Status",
                 selectedValue = status,
-                options = listOf("PENDING", "APPROVED", "COMPLETED", "SHORT_CLOSE"),
+                options = if (status in listOf("APPROVED", "COMPLETED")) listOf("PENDING", "APPROVED", "COMPLETED", "SHORT_CLOSE") else listOf("PENDING", "SHORT_CLOSE"),
                 onSelect = { status = it },
                 modifier = Modifier.weight(1f)
             )
@@ -521,8 +521,12 @@ fun PurchaseLineItemDialog(
 
     val itemNames = remember(itemsList) { itemsList.map { it.itemName }.distinct().sorted() }
     val hsnOptions = remember(configMasters) {
-        configMasters.filter { it.masterType == "HSN" && it.name.isNotBlank() }.map { c ->
-            SearchableOption(c.name, c.name, c.subtitle.ifBlank { "GST ${c.numericA}%" }, "${c.numericA}%")
+        configMasters.filter { it.masterType == "HSN" && (it.code.isNotBlank() || it.name.isNotBlank()) }.map { c ->
+            val hsnVal = c.code.ifBlank { c.name }
+            val isInv = c.numericC > c.numericA && kotlin.math.abs((c.numericA + c.numericB) - c.numericC) < 0.01
+            val igst = if (isInv) c.numericC else c.numericA
+            val desc = c.details.ifBlank { c.name }
+            SearchableOption(hsnVal, if (desc.isNotBlank() && desc != hsnVal) "$hsnVal - $desc" else hsnVal, c.subtitle.ifBlank { "GST $igst%" }, "${igst.toInt()}%")
         }
     }
     val gradeOptions = remember(configMasters) {

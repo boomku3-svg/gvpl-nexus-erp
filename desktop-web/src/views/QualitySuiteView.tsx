@@ -97,6 +97,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     agentDraftAction,
     setAgentDraftAction,
     saveRecord,
+    logAdminAudit,
     deleteRecord,
     adjustItemStock,
     applyItemStockDeltas,
@@ -118,6 +119,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
 
   // Modal targets
   const [inspectGrn, setInspectGrn] = useState<StoreTxnRecord | null>(null);
+  const [overrideInwardQc, setOverrideInwardQc] = useState<QcRecord | null>(null);
   const [showTpModal, setShowTpModal] = useState(false);
   const [rejModalSource, setRejModalSource] = useState<{
     sourceType: 'MANUFACTURING' | 'GRN' | 'MANUAL';
@@ -128,6 +130,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     processName?: string;
     partyName?: string;
     qty: number;
+    existingQc?: QcRecord | null;
   } | null>(null);
   const [sarModalState, setSarModalState] = useState<{ mode: 'SAR' | 'IPR'; prc: PrcRecord } | null>(null);
   const [vendorInspectTarget, setVendorInspectTarget] = useState<OutsourceChallanRecord | null>(null);
@@ -398,7 +401,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
   );
 
   // Cross-module save handlers
-  const handleSaveQcDoc = async (id: string | null, payload: Partial<QcRecord>, label: string) => {
+  const handleSaveQcDocWithId = async (id: string | null, payload: Partial<QcRecord>, label: string): Promise<string> => {
     const fullPayload = {
       reportNo: payload.reportNo || nextNo('QC'),
       inspectionDate: payload.inspectionDate || todayIsoDate(),
@@ -433,16 +436,296 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       detailsJson: payload.detailsJson || '',
       reportImageThumb: payload.reportImageThumb || '',
     };
-    await saveRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, id, fullPayload, label, fullPayload.reportNo);
+    return await saveRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, id, fullPayload, label, fullPayload.reportNo);
   };
 
-  const handleSaveRejectionReviewWithConsequence = async (rec: Partial<QcRecord>) => {
+  const handleSaveQcDoc = async (id: string | null, payload: Partial<QcRecord>, label: string): Promise<void> => {
+    await handleSaveQcDocWithId(id, payload, label);
+  };
+
+  const executeRejectionDownstream = async (
+    rec: Partial<QcRecord>,
+    sourceCtx?: {
+      sourceType: 'MANUFACTURING' | 'GRN' | 'MANUAL';
+      sourceDocId?: string;
+      refDocNo: string;
+      prcNo?: string;
+      itemName: string;
+      processName?: string;
+      partyName?: string;
+      qty: number;
+    } | null
+  ) => {
+    const decision = (rec.decision || rec.testMethod || '').trim();
+    const qty = Math.max(0, Number(rec.inspectedQty || sourceCtx?.qty || 0));
+    const itemName = (rec.productName || sourceCtx?.itemName || '').trim();
+    const prcNo = (rec.prcNo || sourceCtx?.prcNo || '').trim();
+    const refNo = (rec.refDocNo || sourceCtx?.refDocNo || rec.reportNo || '').trim();
+    const partyName = (rec.partyName || sourceCtx?.partyName || '').trim();
+    const reportTag = (rec.reportNo || '').trim().toLowerCase();
+    const matchedItem = items.find((i) => i.itemName.trim().toLowerCase() === itemName.toLowerCase());
+    const matchedPrc = prcNo
+      ? allPrcOrders.find((p) => p.prcNo.trim().toLowerCase() === prcNo.toLowerCase())
+      : undefined;
+
+    if (decision.startsWith('Accept') && qty > 0) {
+      if (matchedPrc && canWriteModule('Production')) {
+        const alreadyAccepted = Boolean(
+          reportTag &&
+            processLogs.some(
+              (l) =>
+                l.prcNo.trim().toLowerCase() === matchedPrc.prcNo.trim().toLowerCase() &&
+                l.actionType === 'ACCEPT' &&
+                (l.remark || '').toLowerCase().includes(reportTag)
+            )
+        );
+        if (!alreadyAccepted) {
+          const nextStage = (rec.processName || sourceCtx?.processName || matchedPrc.currentStage || 'Final Inspection').trim();
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.PROCESS_LOGS,
+            null,
+            {
+              prcId: matchedPrc.id,
+              prcNo: matchedPrc.prcNo,
+              productName: matchedPrc.productName,
+              batchNo: matchedPrc.batchNo,
+              stageName: nextStage,
+              processFrom: nextStage,
+              nextStage,
+              actionType: 'ACCEPT',
+              logDate: todayIsoDate(),
+              acceptedQty: qty,
+              rejectedQty: 0,
+              pendingQty: Math.max(0, Number(matchedPrc.qty || 0) - Number(matchedPrc.completedQty || 0)),
+              operatorName: rec.operatorName || 'QC Deviation Approval',
+              machineName: rec.machineName || '',
+              remark: `Deviation accepted via ${rec.reportNo || 'REJ'}`,
+            },
+            'Deviation Accept Log',
+            matchedPrc.prcNo
+          );
+          const restoredRej = Math.max(0, Number(((matchedPrc.rejectedQty || 0) - qty).toFixed(3)));
+          const restoredStageStock = Number(((matchedPrc.stageStockQty || 0) + qty).toFixed(3));
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.PRCS,
+            matchedPrc.id,
+            {
+              ...matchedPrc,
+              rejectedQty: restoredRej,
+              stageStockQty: restoredStageStock,
+            },
+            'Production',
+            matchedPrc.prcNo
+          );
+          notify(`Deviation accepted for ${qty} ${matchedItem?.uom || 'NOS'} & restored to ${matchedPrc.prcNo}`, 'success');
+        }
+      }
+    } else if (decision === 'Rework' && qty > 0) {
+      const hasReworkPrc = Boolean(
+        reportTag &&
+          allPrcOrders.some(
+            (p) => p.prcType === 'REWORK' && (p.instruction || '').toLowerCase().includes(reportTag)
+          )
+      );
+      if (canWriteModule('Production') && itemName && !hasReworkPrc) {
+        const reworkPrcNo = nextPrcNumber(allPrcOrders, financialYear);
+        const valveCategory = (matchedItem?.category || matchedPrc?.valveCategory || '').toLowerCase().includes('cast')
+          ? 'CAST'
+          : 'FORGED';
+        const draftPrc: PrcRecord = {
+          id: '',
+          prcNo: reworkPrcNo,
+          prcDate: todayIsoDate(),
+          targetDate: todayIsoDate(),
+          customerName: matchedPrc?.customerName || 'SELF',
+          soNo: matchedPrc?.soNo || '',
+          soDate: matchedPrc?.soDate || '',
+          custPoNo: matchedPrc?.custPoNo || '',
+          productName: itemName,
+          valveCategory,
+          mfgRoute: 'REGULAR',
+          prcType: 'REWORK',
+          batchNo: matchedPrc?.batchNo || `RW-${reworkPrcNo.split('/').pop()}`,
+          heatNo: matchedPrc?.heatNo || '',
+          qty,
+          completedQty: 0,
+          rejectedQty: 0,
+          currentStage: (rec.processName || sourceCtx?.processName || 'Finish Machining').trim(),
+          pendingQcQty: 0,
+          stageStockQty: qty,
+          status: 'IN_PROGRESS',
+          revisionNo: 'R0',
+          instruction: `Rework from Rejection Review ${rec.reportNo || refNo}`,
+          remark: rec.remarks || '',
+          orderValue: qty * (matchedItem?.price || 0),
+          memberUids: [],
+          createdBy: '',
+        };
+        const reqMats = buildDefaultPrcMaterials(draftPrc, items, bomDefinitions);
+        const routeSteps = buildDefaultPrcRoute(draftPrc, items, bomDefinitions, configMasters);
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.PRCS,
+          null,
+          {
+            ...draftPrc,
+            requiredMaterialsJson: serializePrcRequiredMaterials(reqMats),
+            processRouteJson: serializePrcProcessRoute(routeSteps),
+            issuedQty: 0,
+          },
+          'Rework PRC',
+          reworkPrcNo
+        );
+        notify(`Created Rework PRC ${reworkPrcNo} for ${itemName} (Qty ${qty})`, 'success');
+      }
+    } else if (decision === 'Scrap' && qty > 0) {
+      const hasExistingScrap = gateAndAuditRecords.some(
+        (g) =>
+          g.recordType === 'SCRAP_REGISTER' &&
+          ((refNo && g.refDocNo.trim().toLowerCase() === refNo.toLowerCase()) ||
+            (reportTag && g.remark.toLowerCase().includes(reportTag)))
+      );
+      if (canWriteModule('Store') && itemName && !hasExistingScrap) {
+        const scrapDocNo = nextFyScopedDocNo(
+          'SCR',
+          financialYear,
+          gateAndAuditRecords.filter((g) => g.recordType === 'SCRAP_REGISTER').map((g) => g.docNo),
+          3
+        );
+        const unitWt = matchedItem?.weightKg || 0;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS,
+          null,
+          {
+            recordType: 'SCRAP_REGISTER',
+            docNo: scrapDocNo,
+            entryDate: todayIsoDate(),
+            entryTime: '',
+            partyName: partyName || 'Inhouse Rejection',
+            vehicleNo: '',
+            driverName: '',
+            driverPhone: '',
+            lrNo: '',
+            refDocNo: refNo,
+            itemName,
+            alloyGrade: matchedItem?.materialGrade || '',
+            qty,
+            uom: matchedItem?.uom || 'NOS',
+            grossWeightKg: Number((qty * unitWt).toFixed(2)),
+            tareWeightKg: 0,
+            netWeightKg: Number((qty * unitWt).toFixed(2)),
+            ratePerUnit: matchedItem?.price || 0,
+            totalValue: Number((qty * (matchedItem?.price || 0)).toFixed(2)),
+            expectedReturnDate: '',
+            actualReturnDate: '',
+            systemQty: qty,
+            physicalQty: qty,
+            varianceQty: 0,
+            approvalStatus: 'NA',
+            approvedBy: '',
+            status: 'OPEN',
+            remark: `Auto-logged from Rejection Review ${rec.reportNo || refNo}`,
+          },
+          'Scrap Register',
+          scrapDocNo
+        );
+        notify(`Logged ${qty} ${matchedItem?.uom || 'NOS'} into Scrap Register (${scrapDocNo})`, 'success');
+      }
+    } else if (decision === 'Return to Vendor' && qty > 0) {
+      const hasExistingChallan = Boolean(
+        reportTag &&
+          allStoreTxns.some(
+            (t) => t.txnType === 'OUT_CHALLAN' && (t.remark || '').toLowerCase().includes(reportTag)
+          )
+      );
+      if (canWriteModule('Store') && itemName && !hasExistingChallan) {
+        const challanDocNo = nextStoreDocNo(allStoreTxns, 'OUT_CHALLAN', financialYear);
+        const uom = matchedItem?.uom || 'NOS';
+        const rate = matchedItem?.price || 0;
+        const lines = serializeStoreLineItems([
+          {
+            id: 'ret_1',
+            poNo: '',
+            itemName,
+            itemCategory: matchedItem?.category || '',
+            uom,
+            qty,
+            price: rate,
+            heatBatchNo: '',
+            location: 'Rejection Bay',
+            rack: '',
+            returnable: false,
+            remark: `Vendor Return from ${rec.reportNo || refNo}`,
+          },
+        ]);
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+          null,
+          {
+            txnType: 'OUT_CHALLAN',
+            grnType: 'Rejection Return',
+            docNo: challanDocNo,
+            txnDate: todayIsoDate(),
+            partyName: partyName || 'Vendor',
+            poNo: '',
+            challanInvNo: refNo,
+            challanInvDate: todayIsoDate(),
+            itemName,
+            itemCategory: matchedItem?.category || '',
+            uom,
+            qty,
+            acceptedQty: 0,
+            rejectedQty: qty,
+            price: rate,
+            heatBatchNo: '',
+            location: 'Rejection Bay',
+            rack: '',
+            prcNo,
+            department: 'Quality',
+            issuedTo: partyName || 'Vendor',
+            returnable: false,
+            status: 'PENDING',
+            lineItemsText: lines,
+            remark: `Auto Out-Challan for Rejection Return (${rec.reportNo || refNo})`,
+          },
+          'Store Out Challan',
+          challanDocNo
+        );
+        notify(`Created Vendor Return Out Challan ${challanDocNo}`, 'success');
+      }
+    }
+  };
+
+  const handleRetryRejectionConsequence = async (row: QcRecord) => {
+    const lockKey = (row.id || row.reportNo || '').trim().toLowerCase();
+    if (lockKey && rejConsequenceLockRef.current.has(lockKey)) return;
+    if (lockKey) rejConsequenceLockRef.current.add(lockKey);
+    try {
+      await executeRejectionDownstream(row, undefined);
+      await handleSaveQcDoc(row.id, { ...row, subStatus: 'REVIEWED' }, 'Rejection Review');
+      notify(`Downstream action completed for ${row.reportNo}.`, 'success');
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? `Retry failed for ${row.reportNo}: ${err.message}`
+          : `Retry failed for ${row.reportNo}.`,
+        'error'
+      );
+    } finally {
+      if (lockKey) rejConsequenceLockRef.current.delete(lockKey);
+    }
+  };
+
+  const handleSaveRejectionReviewWithConsequence = async (rec: Partial<QcRecord>, adminOverride = false) => {
     const sourceCtx = rejModalSource;
     const parsedRecDetails = parseQualityDetails(rec.detailsJson);
     const sourceDocId = (sourceCtx?.sourceDocId || parsedRecDetails.sourceDocId || '').trim();
     const refNoCheck = (rec.refDocNo || sourceCtx?.refDocNo || rec.reportNo || '').trim();
-    const lockKey = (sourceDocId || rec.reportNo || refNoCheck || '').trim().toLowerCase();
-    const alreadyReviewed = Boolean(
+    const lockKey = (rec.id || sourceDocId || rec.reportNo || refNoCheck || '').trim().toLowerCase();
+    if (adminOverride && !isAdmin) {
+      notify('Only an active Admin can override reviewed rejections.', 'error');
+      return;
+    }
+    const alreadyReviewed = !adminOverride && Boolean(
       rec.id ||
         reviewedRejections.some(
           (r) =>
@@ -458,227 +741,34 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     if (lockKey) rejConsequenceLockRef.current.add(lockKey);
 
     try {
-      await handleSaveQcDoc(null, rec, 'Rejection Review');
-      const decision = (rec.decision || rec.testMethod || '').trim();
-      const qty = Math.max(0, Number(rec.inspectedQty || sourceCtx?.qty || 0));
-      const itemName = (rec.productName || sourceCtx?.itemName || '').trim();
-      const prcNo = (rec.prcNo || sourceCtx?.prcNo || '').trim();
-      const refNo = refNoCheck;
-      const partyName = (rec.partyName || sourceCtx?.partyName || '').trim();
-      const matchedItem = items.find((i) => i.itemName.trim().toLowerCase() === itemName.toLowerCase());
-      const matchedPrc = prcNo
-        ? allPrcOrders.find((p) => p.prcNo.trim().toLowerCase() === prcNo.toLowerCase())
-        : undefined;
+      const targetDocId = adminOverride ? rec.id || null : null;
+      const savedId = await handleSaveQcDocWithId(targetDocId, rec, 'Rejection Review');
+      if (adminOverride) {
+        await logAdminAudit(
+          'Quality & NDT',
+          'ADMIN_OVERRIDE',
+          rec.reportNo || refNoCheck,
+          `Admin overrode Rejection Review ${rec.reportNo || refNoCheck} (${rec.decision || rec.testMethod || 'Updated'})`
+        );
+      }
 
       try {
-        if (decision.startsWith('Accept') && qty > 0) {
-          if (matchedPrc && canWriteModule('Production')) {
-            const nextStage = (rec.processName || sourceCtx?.processName || matchedPrc.currentStage || 'Final Inspection').trim();
-            await saveRecord(
-              FIRESTORE_COLLECTIONS.PROCESS_LOGS,
-              null,
-              {
-                prcId: matchedPrc.id,
-                prcNo: matchedPrc.prcNo,
-                productName: matchedPrc.productName,
-                batchNo: matchedPrc.batchNo,
-                stageName: nextStage,
-                processFrom: nextStage,
-                nextStage,
-                actionType: 'ACCEPT',
-                logDate: todayIsoDate(),
-                acceptedQty: qty,
-                rejectedQty: 0,
-                pendingQty: Math.max(0, Number(matchedPrc.qty || 0) - Number(matchedPrc.completedQty || 0)),
-                operatorName: rec.operatorName || 'QC Deviation Approval',
-                machineName: rec.machineName || '',
-                remark: `Deviation accepted via ${rec.reportNo || 'REJ'}`,
-              },
-              'Deviation Accept Log',
-              matchedPrc.prcNo
-            );
-            const restoredRej = Math.max(0, Number(((matchedPrc.rejectedQty || 0) - qty).toFixed(3)));
-            const restoredStageStock = Number(((matchedPrc.stageStockQty || 0) + qty).toFixed(3));
-            await saveRecord(
-              FIRESTORE_COLLECTIONS.PRCS,
-              matchedPrc.id,
-              {
-                ...matchedPrc,
-                rejectedQty: restoredRej,
-                stageStockQty: restoredStageStock,
-              },
-              'Production',
-              matchedPrc.prcNo
-            );
-            notify(`Deviation accepted for ${qty} ${matchedItem?.uom || 'NOS'} & restored to ${matchedPrc.prcNo}`, 'success');
-          }
-        } else if (decision === 'Rework' && qty > 0) {
-          if (canWriteModule('Production') && itemName) {
-            const reworkPrcNo = nextPrcNumber(allPrcOrders, financialYear);
-            const valveCategory = (matchedItem?.category || matchedPrc?.valveCategory || '').toLowerCase().includes('cast')
-              ? 'CAST'
-              : 'FORGED';
-            const draftPrc: PrcRecord = {
-              id: '',
-              prcNo: reworkPrcNo,
-              prcDate: todayIsoDate(),
-              targetDate: todayIsoDate(),
-              customerName: matchedPrc?.customerName || 'SELF',
-              soNo: matchedPrc?.soNo || '',
-              soDate: matchedPrc?.soDate || '',
-              custPoNo: matchedPrc?.custPoNo || '',
-              productName: itemName,
-              valveCategory,
-              mfgRoute: 'REGULAR',
-              prcType: 'REWORK',
-              batchNo: matchedPrc?.batchNo || `RW-${reworkPrcNo.split('/').pop()}`,
-              heatNo: matchedPrc?.heatNo || '',
-              qty,
-              completedQty: 0,
-              rejectedQty: 0,
-              currentStage: (rec.processName || sourceCtx?.processName || 'Finish Machining').trim(),
-              pendingQcQty: 0,
-              stageStockQty: qty,
-              status: 'IN_PROGRESS',
-              revisionNo: 'R0',
-              instruction: `Rework from Rejection Review ${rec.reportNo || refNo}`,
-              remark: rec.remarks || '',
-              orderValue: qty * (matchedItem?.price || 0),
-              memberUids: [],
-              createdBy: '',
-            };
-            const reqMats = buildDefaultPrcMaterials(draftPrc, items, bomDefinitions);
-            const routeSteps = buildDefaultPrcRoute(draftPrc, items, bomDefinitions, configMasters);
-            await saveRecord(
-              FIRESTORE_COLLECTIONS.PRCS,
-              null,
-              {
-                ...draftPrc,
-                requiredMaterialsJson: serializePrcRequiredMaterials(reqMats),
-                processRouteJson: serializePrcProcessRoute(routeSteps),
-                issuedQty: 0,
-              },
-              'Rework PRC',
-              reworkPrcNo
-            );
-            notify(`Created Rework PRC ${reworkPrcNo} for ${itemName} (Qty ${qty})`, 'success');
-          }
-        } else if (decision === 'Scrap' && qty > 0) {
-          const hasExistingScrap = gateAndAuditRecords.some(
-            (g) =>
-              g.recordType === 'SCRAP_REGISTER' &&
-              ((refNo && g.refDocNo.trim().toLowerCase() === refNo.toLowerCase()) ||
-                (rec.reportNo && g.remark.toLowerCase().includes(rec.reportNo.trim().toLowerCase())))
-          );
-          if (canWriteModule('Store') && itemName && !hasExistingScrap) {
-            const scrapDocNo = nextFyScopedDocNo(
-              'SCR',
-              financialYear,
-              gateAndAuditRecords.filter((g) => g.recordType === 'SCRAP_REGISTER').map((g) => g.docNo),
-              3
-            );
-            const unitWt = matchedItem?.weightKg || 0;
-            await saveRecord(
-              FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS,
-              null,
-              {
-                recordType: 'SCRAP_REGISTER',
-                docNo: scrapDocNo,
-                entryDate: todayIsoDate(),
-                entryTime: '',
-                partyName: partyName || 'Inhouse Rejection',
-                vehicleNo: '',
-                driverName: '',
-                driverPhone: '',
-                lrNo: '',
-                refDocNo: refNo,
-                itemName,
-                alloyGrade: matchedItem?.materialGrade || '',
-                qty,
-                uom: matchedItem?.uom || 'NOS',
-                grossWeightKg: Number((qty * unitWt).toFixed(2)),
-                tareWeightKg: 0,
-                netWeightKg: Number((qty * unitWt).toFixed(2)),
-                ratePerUnit: matchedItem?.price || 0,
-                totalValue: Number((qty * (matchedItem?.price || 0)).toFixed(2)),
-                expectedReturnDate: '',
-                actualReturnDate: '',
-                systemQty: qty,
-                physicalQty: qty,
-                varianceQty: 0,
-                approvalStatus: 'NA',
-                approvedBy: '',
-                status: 'OPEN',
-                remark: `Auto-logged from Rejection Review ${rec.reportNo || refNo}`,
-              },
-              'Scrap Register',
-              scrapDocNo
-            );
-            notify(`Logged ${qty} ${matchedItem?.uom || 'NOS'} into Scrap Register (${scrapDocNo})`, 'success');
-          }
-      } else if (decision === 'Return to Vendor' && qty > 0) {
-        if (canWriteModule('Store') && itemName) {
-          const challanDocNo = nextStoreDocNo(allStoreTxns, 'OUT_CHALLAN', financialYear);
-          const uom = matchedItem?.uom || 'NOS';
-          const rate = matchedItem?.price || 0;
-          const lines = serializeStoreLineItems([
-            {
-              id: 'ret_1',
-              poNo: '',
-              itemName,
-              itemCategory: matchedItem?.category || '',
-              uom,
-              qty,
-              price: rate,
-              heatBatchNo: '',
-              location: 'Rejection Bay',
-              rack: '',
-              returnable: false,
-              remark: `Vendor Return from ${rec.reportNo || refNo}`,
-            },
-          ]);
-          await saveRecord(
-            FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
-            null,
-            {
-              txnType: 'OUT_CHALLAN',
-              grnType: 'Rejection Return',
-              docNo: challanDocNo,
-              txnDate: todayIsoDate(),
-              partyName: partyName || 'Vendor',
-              poNo: '',
-              challanInvNo: refNo,
-              challanInvDate: todayIsoDate(),
-              itemName,
-              itemCategory: matchedItem?.category || '',
-              uom,
-              qty,
-              acceptedQty: 0,
-              rejectedQty: qty,
-              price: rate,
-              heatBatchNo: '',
-              location: 'Rejection Bay',
-              rack: '',
-              prcNo,
-              department: 'Quality',
-              issuedTo: partyName || 'Vendor',
-              returnable: false,
-              status: 'PENDING',
-              lineItemsText: lines,
-              remark: `Auto Out-Challan for Rejection Return (${rec.reportNo || refNo})`,
-            },
-            'Store Out Challan',
-            challanDocNo
-          );
-          notify(`Created Vendor Return Out Challan ${challanDocNo}`, 'success');
-        }
-      }
+        await executeRejectionDownstream({ ...rec, id: savedId }, sourceCtx);
       } catch (conseqErr) {
+        try {
+          await handleSaveQcDoc(
+            savedId,
+            { ...rec, id: savedId, subStatus: 'PARTIAL_PENDING' },
+            'Rejection Review'
+          );
+        } catch {
+          // ignore secondary status flag error
+        }
         notify(
           conseqErr instanceof Error
-            ? `Review saved, but downstream update skipped: ${conseqErr.message}`
-            : 'Review saved, but downstream auto-action skipped.',
-          'info'
+            ? `Review saved, but downstream action failed (${conseqErr.message}). Marked PARTIAL PENDING — click Retry Action.`
+            : 'Review saved, but downstream action failed. Marked PARTIAL PENDING — click Retry Action.',
+          'error'
         );
       }
     } finally {
@@ -688,6 +778,8 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
 
   const handleCompleteInwardQc = async (input: {
     grn: StoreTxnRecord;
+    existingQcId?: string;
+    adminOverride?: boolean;
     reportNo: string;
     okQty: number;
     rejQty: number;
@@ -697,25 +789,44 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     parameters: ReturnType<typeof parseQualityDetails>['parameters'];
     reportImageThumb: string;
   }) => {
-    const { grn, reportNo, okQty, rejQty, shortQty, location, remark, parameters, reportImageThumb } = input;
+    const {
+      grn,
+      existingQcId,
+      adminOverride = false,
+      reportNo,
+      okQty,
+      rejQty,
+      shortQty,
+      location,
+      remark,
+      parameters,
+      reportImageThumb,
+    } = input;
     const liveGrn = storeTxns.find((s) => s.id === grn.id) || grn;
+    const existingQc = existingQcId ? allQcRecords.find((q) => q.id === existingQcId) : undefined;
     const alreadyDoneQc = allQcRecords.some(
       (q) =>
         effectiveQcModule(q) === 'INWARD_QC' &&
         (q.refDocNo || '').trim().toLowerCase() === (liveGrn.docNo || '').trim().toLowerCase()
     );
     if (
-      alreadyDoneQc ||
-      String(liveGrn.status || '').toUpperCase() === 'VERIFIED' ||
-      String(liveGrn.status || '').toUpperCase() === 'COMPLETED'
+      !adminOverride &&
+      (alreadyDoneQc ||
+        String(liveGrn.status || '').toUpperCase() === 'VERIFIED' ||
+        String(liveGrn.status || '').toUpperCase() === 'COMPLETED')
     ) {
       notify(`Inward QC for GRN ${liveGrn.docNo} is already completed and locked.`, 'info');
+      return;
+    }
+    if (adminOverride && !isAdmin) {
+      notify('Only an active Admin can override completed Inward QC records.', 'error');
       return;
     }
     if (inwardQcLockRef.current.has(liveGrn.id)) return;
     inwardQcLockRef.current.add(liveGrn.id);
     try {
       const details = serializeQualityDetails({
+        ...(existingQc ? parseQualityDetails(existingQc.detailsJson) : {}),
         grnId: liveGrn.id,
         grnType: liveGrn.grnType,
         poNo: liveGrn.poNo,
@@ -728,10 +839,11 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         parameters,
       });
       await handleSaveQcDoc(
-        null,
+        adminOverride && existingQcId ? existingQcId : null,
         {
+          ...(existingQc || {}),
           reportNo,
-          inspectionDate: todayIsoDate(),
+          inspectionDate: existingQc?.inspectionDate || todayIsoDate(),
           qcModule: 'INWARD_QC',
           subStatus: 'INWARD_DONE',
           testCategory: 'INWARD_QC',
@@ -750,9 +862,11 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         },
         'Inward QC'
       );
-      // Sync back to Store GRN (VERIFIED is Firestore-rules compliant) & release quarantined stock to usable Store
+      const prevOkQty = Number(existingQc?.acceptedQty ?? liveGrn.acceptedQty ?? 0);
       const wasQuarantined =
-        (liveGrn.status || '').toUpperCase() === 'PENDING' && Number(liveGrn.acceptedQty || 0) <= 0;
+        !adminOverride &&
+        (liveGrn.status || '').toUpperCase() === 'PENDING' &&
+        Number(liveGrn.acceptedQty || 0) <= 0;
       const updatedGrn: StoreTxnRecord = {
         ...liveGrn,
         acceptedQty: okQty,
@@ -761,15 +875,28 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         status: 'VERIFIED',
         remark: remark || liveGrn.remark,
       };
-      await saveRecord(
-        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
-        liveGrn.id,
-        { ...updatedGrn },
-        'Store GRN',
-        liveGrn.docNo
-      );
+      if (liveGrn.id) {
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+          liveGrn.id,
+          { ...updatedGrn },
+          'Store GRN',
+          liveGrn.docNo
+        );
+      }
 
-      if (wasQuarantined) {
+      if (adminOverride) {
+        const deltaOk = Number((okQty - prevOkQty).toFixed(3));
+        if (deltaOk !== 0 && liveGrn.itemName) {
+          await adjustItemStock(liveGrn.itemName, deltaOk);
+        }
+        await logAdminAudit(
+          'Quality & NDT',
+          'ADMIN_OVERRIDE',
+          reportNo,
+          `Admin overrode Inward QC ${reportNo} for GRN ${liveGrn.docNo} (OK: ${prevOkQty} -> ${okQty})`
+        );
+      } else if (wasQuarantined) {
         // Strict QC Quarantine release: credit approved OK qty to usable Store stock
         let creditedViaLines = false;
         if (liveGrn.lineItemsText && liveGrn.lineItemsText.trim().startsWith('[') && Math.abs(okQty - Number(liveGrn.qty || 0)) <= 0.001) {
@@ -804,7 +931,9 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       const nextStoreTxns = storeTxns.map((s) => (s.id === liveGrn.id ? updatedGrn : s));
       await syncItemOperationalCounters({ storeTxns: nextStoreTxns });
       notify(
-        wasQuarantined
+        adminOverride
+          ? `Admin Override saved for Inward QC ${reportNo} (Net Stock Delta: ${Number((okQty - prevOkQty).toFixed(3))}).`
+          : wasQuarantined
           ? `Inward QC ${reportNo} passed: Released +${okQty} ${liveGrn.uom} from QC Quarantine to usable Store stock.`
           : `Inward QC ${reportNo} completed & synced with Store GRN ${liveGrn.docNo}`,
         'success'
@@ -814,15 +943,27 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     }
   };
 
-  const handleCompleteFirLot = async (lot: QcRecord, okQty: number, rejQty: number, remarks: string) => {
+  const handleCompleteFirLot = async (
+    lot: QcRecord,
+    okQty: number,
+    rejQty: number,
+    remarks: string,
+    adminOverride = false
+  ) => {
     const liveLot = allQcRecords.find((q) => q.id === lot.id) || lot;
-    if (String(liveLot.subStatus || '').toUpperCase() === 'COMPLETED') {
+    const isAlreadyDone = String(liveLot.subStatus || '').toUpperCase() === 'COMPLETED';
+    if (isAlreadyDone && (!adminOverride || !isAdmin)) {
       notify(`Final Inspection ${liveLot.reportNo} is already completed and locked against duplicate stock credit.`, 'info');
       return;
     }
     if (liveLot.id && firCompletionLockRef.current.has(liveLot.id)) return;
     if (liveLot.id) firCompletionLockRef.current.add(liveLot.id);
     try {
+      const prevOk = isAlreadyDone ? Number(liveLot.acceptedQty || 0) : 0;
+      const prevRej = isAlreadyDone ? Number(liveLot.rejectedQty || 0) : 0;
+      const deltaOk = Number((okQty - prevOk).toFixed(3));
+      const deltaRej = Number((rejQty - prevRej).toFixed(3));
+
       const completedLotPatch: Partial<QcRecord> = {
         ...liveLot,
         qcModule: 'FINAL_INSPECTION',
@@ -836,19 +977,19 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       await handleSaveQcDoc(liveLot.id, completedLotPatch, 'Final Inspection');
 
       const nextQcs = allQcRecords.map((q) =>
-        q.id === liveLot.id ? { ...q, ...completedLotPatch } as QcRecord : q
+        q.id === liveLot.id ? ({ ...q, ...completedLotPatch } as QcRecord) : q
       );
       let nextPrcs = allPrcOrders;
 
       const matchedPrc = allPrcOrders.find((p) => p.prcNo.toLowerCase() === (liveLot.prcNo || '').toLowerCase());
       if (matchedPrc) {
-        const nextDone = Math.min(matchedPrc.qty, Number(((matchedPrc.completedQty || 0) + okQty).toFixed(3)));
-        const nextRej = Number(((matchedPrc.rejectedQty || 0) + rejQty).toFixed(3));
-        const nextPendingQc = Math.max(0, Number(((matchedPrc.pendingQcQty || 0) - okQty - rejQty).toFixed(3)));
+        const nextDone = Math.max(0, Math.min(matchedPrc.qty, Number(((matchedPrc.completedQty || 0) + deltaOk).toFixed(3))));
+        const nextRej = Math.max(0, Number(((matchedPrc.rejectedQty || 0) + deltaRej).toFixed(3)));
+        const nextPendingQc = Math.max(0, Number(((matchedPrc.pendingQcQty || 0) - deltaOk - deltaRej).toFixed(3)));
         const nextStatus: PrcRecord['status'] =
           nextDone + nextRej >= matchedPrc.qty && nextPendingQc <= 0
             ? 'COMPLETED'
-            : matchedPrc.status === 'PLANNING'
+            : matchedPrc.status === 'PLANNING' || isAlreadyDone
             ? 'IN_PROGRESS'
             : matchedPrc.status;
         await saveRecord(
@@ -876,12 +1017,22 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
             : p
         );
       }
-      if (okQty > 0 && liveLot.productName) {
-        await applyItemStockDeltas({ [liveLot.productName]: okQty });
+      if (deltaOk !== 0 && liveLot.productName) {
+        await applyItemStockDeltas({ [liveLot.productName]: deltaOk });
+      }
+      if (isAlreadyDone && adminOverride) {
+        await logAdminAudit(
+          'Quality & NDT',
+          'ADMIN_OVERRIDE',
+          liveLot.reportNo,
+          `Admin overrode Final Inspection ${liveLot.reportNo} (OK: ${prevOk} -> ${okQty}, Rej: ${prevRej} -> ${rejQty})`
+        );
       }
       await syncItemOperationalCounters({ qcRecords: nextQcs, prcOrders: nextPrcs });
       notify(
-        okQty > 0
+        isAlreadyDone && adminOverride
+          ? `Admin Override saved for ${liveLot.reportNo}. Net FG stock delta: ${deltaOk >= 0 ? '+' : ''}${deltaOk}.`
+          : okQty > 0
           ? `Final Inspection ${liveLot.reportNo} completed. Credited +${okQty} Finish Goods stock.`
           : `Final Inspection ${liveLot.reportNo} completed (${rejQty} rejected).`,
         'success'
@@ -1069,7 +1220,17 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     { key: 'refDocNo', label: 'Source Ref', mono: true, accessor: (r) => r.refDocNo || r.prcNo || '-' },
     { key: 'productName', label: 'Item', accessor: (r) => r.productName },
     { key: 'qty', label: 'Qty', align: 'right', mono: true, accessor: (r) => String(r.inspectedQty) },
-    { key: 'decision', label: 'Decision', accessor: (r) => r.decision || '-', render: (r) => <StatusBadge label={r.decision || r.result} /> },
+    {
+      key: 'decision',
+      label: 'Decision',
+      accessor: (r) => `${r.decision || '-'}${r.subStatus === 'PARTIAL_PENDING' ? ' (PARTIAL PENDING)' : ''}`,
+      render: (r) => (
+        <div className="flex flex-wrap items-center gap-1">
+          <StatusBadge label={r.decision || r.result} />
+          {r.subStatus === 'PARTIAL_PENDING' && <StatusBadge label="PARTIAL PENDING" />}
+        </div>
+      ),
+    },
     { key: 'machine', label: 'Machine / Operator', accessor: (r) => [r.machineName, r.operatorName].filter(Boolean).join(' / ') || '-' },
   ];
 
@@ -1247,27 +1408,71 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               renderActions={(row) =>
                 qcRowActions(
                   row,
-                  canWrite && isStoreOrQcIbr(row.productName, row.remarks, items, row.refDocNo) ? (
-                    <button
-                      type="button"
-                      title="Log inspected material into Quality -> IBR MTC Vault"
-                      onClick={() =>
-                        navigateToIbr({
-                          targetTab: 'INTAKE',
-                          certDate: row.inspectionDate,
-                          heatNo: row.batchNo || row.heatNo || '',
-                          invoiceNo: row.refDocNo || row.reportNo,
-                          qty: Number(row.acceptedQty || row.inspectedQty || 0),
-                          description: row.productName,
-                          sourceModule: 'INWARD_QC',
-                          docUrl: row.photoProofDataUrl || row.reportImageThumb || '',
-                        })
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
-                    >
-                      <Flame className="w-3 h-3" /> Log IBR
-                    </button>
-                  ) : null
+                  <>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        title="Admin Override Inward QC"
+                        onClick={() => {
+                          const det = parseQualityDetails(row.detailsJson);
+                          const matchedGrn =
+                            allStoreTxns.find(
+                              (s) =>
+                                (det.grnId && s.id === det.grnId) ||
+                                (row.refDocNo && s.docNo.trim().toLowerCase() === row.refDocNo.trim().toLowerCase())
+                            ) ||
+                            ({
+                              id: det.grnId || '',
+                              txnType: 'GRN',
+                              grnType: det.grnType || 'Against PO',
+                              docNo: row.refDocNo || row.reportNo,
+                              txnDate: row.inspectionDate,
+                              partyName: row.partyName || '',
+                              poNo: det.poNo || '',
+                              challanInvNo: det.challanNo || '',
+                              challanInvDate: det.challanDate || '',
+                              itemName: row.productName,
+                              uom: det.uom || 'NOS',
+                              qty: row.inspectedQty,
+                              acceptedQty: row.acceptedQty,
+                              rejectedQty: row.rejectedQty,
+                              price: det.price || 0,
+                              heatBatchNo: row.batchNo || '',
+                              location: det.location || '',
+                              rack: det.location || '',
+                              status: 'VERIFIED',
+                              remark: row.remarks || '',
+                            } as StoreTxnRecord);
+                          setOverrideInwardQc(row);
+                          setInspectGrn(matchedGrn);
+                        }}
+                        className="px-2 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                      >
+                        Override
+                      </button>
+                    )}
+                    {canWrite && isStoreOrQcIbr(row.productName, row.remarks, items, row.refDocNo) && (
+                      <button
+                        type="button"
+                        title="Log inspected material into Quality -> IBR MTC Vault"
+                        onClick={() =>
+                          navigateToIbr({
+                            targetTab: 'INTAKE',
+                            certDate: row.inspectionDate,
+                            heatNo: row.batchNo || row.heatNo || '',
+                            invoiceNo: row.refDocNo || row.reportNo,
+                            qty: Number(row.acceptedQty || row.inspectedQty || 0),
+                            description: row.productName,
+                            sourceModule: 'INWARD_QC',
+                            docUrl: row.photoProofDataUrl || row.reportImageThumb || '',
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
+                      >
+                        <Flame className="w-3 h-3" /> Log IBR
+                      </button>
+                    )}
+                  </>
                 )
               }
             />
@@ -1411,7 +1616,46 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               rows={reviewedRejections}
               columns={reviewedRejCols}
               onExport={(f) => exportToCsv('GVPL_Rejection_Review.csv', reviewedRejCols.map((c) => c.label), f.map((r) => reviewedRejCols.map((c) => c.accessor(r))))}
-              renderActions={(row) => qcRowActions(row)}
+              renderActions={(row) =>
+                qcRowActions(
+                  row,
+                  <>
+                    {canWrite && row.subStatus === 'PARTIAL_PENDING' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRetryRejectionConsequence(row)}
+                        title="Retry pending downstream Rework/Scrap/Challan update"
+                        className="px-2 py-1 rounded text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
+                      >
+                        Retry Action
+                      </button>
+                    )}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const det = parseQualityDetails(row.detailsJson);
+                          setRejModalSource({
+                            sourceType: (det.sourceType as 'MANUFACTURING' | 'GRN' | 'MANUAL') || 'MANUAL',
+                            sourceDocId: det.sourceDocId,
+                            refDocNo: row.refDocNo || row.reportNo,
+                            prcNo: row.prcNo,
+                            itemName: row.productName,
+                            processName: row.processName,
+                            partyName: row.partyName,
+                            qty: row.inspectedQty,
+                            existingQc: row,
+                          });
+                        }}
+                        title="Admin Override Rejection Review"
+                        className="px-2 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                      >
+                        Override
+                      </button>
+                    )}
+                  </>
+                )
+              }
             />
           )}
         </div>
@@ -1719,7 +1963,21 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'qty', label: 'OK / Rej', align: 'right', mono: true, accessor: (r) => `${r.acceptedQty} / ${r.rejectedQty}` },
                 { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
               ]}
-              renderActions={(row) => qcRowActions(row)}
+              renderActions={(row) =>
+                qcRowActions(
+                  row,
+                  isAdmin ? (
+                    <button
+                      type="button"
+                      onClick={() => setFirCompleteTarget(row)}
+                      title="Admin Override Final Inspection Lot"
+                      className="px-2 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                    >
+                      Override
+                    </button>
+                  ) : null
+                )
+              }
             />
           )}
         </div>
@@ -1868,9 +2126,14 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       {/* MODALS */}
       <InwardQcInspectModal
         grn={inspectGrn}
+        existingQc={overrideInwardQc}
+        isAdmin={isAdmin}
         reportNo={nextNo('IIR')}
         gaugeOptions={gaugeOptions}
-        onClose={() => setInspectGrn(null)}
+        onClose={() => {
+          setInspectGrn(null);
+          setOverrideInwardQc(null);
+        }}
         onSave={handleCompleteInwardQc}
       />
 
@@ -1887,6 +2150,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         <RejectionReviewModal
           open={Boolean(rejModalSource)}
           source={rejModalSource}
+          isAdmin={isAdmin}
           reportNo={nextNo('REJ')}
           items={items}
           employees={employees}
@@ -1941,6 +2205,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
 
       <FinalInspectionCompleteModal
         lot={firCompleteTarget}
+        isAdmin={isAdmin}
         onClose={() => setFirCompleteTarget(null)}
         onComplete={handleCompleteFirLot}
       />

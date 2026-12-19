@@ -1431,6 +1431,8 @@ private fun AdaptiveErpShell(
     if (activeBlocker != null) {
         LinkedRecordsBlockerDialog(
             state = activeBlocker,
+            isAdmin = session.isAdmin,
+            onForceDelete = if (session.isAdmin) ({ viewModel.forceDeleteBlockedRecord() }) else null,
             onJumpToRecord = { link ->
                 viewModel.dismissDeleteBlocker()
                 viewModel.navigateTo(link.targetDestination, link.targetSubSection)

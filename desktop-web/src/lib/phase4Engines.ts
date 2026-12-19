@@ -71,7 +71,16 @@ function esc(raw: string | undefined | null): string {
 
 function csvCell(raw: string | number | undefined | null): string {
   const s = String(raw ?? '').replace(/\r|\n/g, ' ').trim();
-  return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
+  const isNum = typeof raw === 'number' || /^-?\d+(\.\d+)?$/.test(s);
+  const safe = !isNum && /^[=+\-@\t]/.test(s) ? `'${s}` : s;
+  return safe.includes(',') || safe.includes('"') ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+function normalizeMonthKey(raw: string | undefined): string {
+  const s = String(raw ?? '').trim();
+  if (/^\d{4}-\d{2}$/.test(s)) return s;
+  const m = s.match(/^(\d{2})[-/](\d{4})$/);
+  return m ? `${m[2]}-${m[1]}` : s;
 }
 
 export function fmtInr(v: number): string {
@@ -381,14 +390,15 @@ export function calculateMonthlyPayrollBatch(
   existingPayroll: PayrollRecord[],
   defaultMonthlyBasic = 18000
 ): Array<Omit<PayrollRecord, 'id' | 'memberUids' | 'createdBy'>> {
+  const normMonth = normalizeMonthKey(monthKey);
   const activeEmps = employees.filter((e) => e.active);
   const today = todayDisplayDate();
 
   const monthAtt = attendance.filter((a) => {
     const d = (a.attendanceDate || '').trim();
-    if (d.startsWith(monthKey)) return true;
+    if (d.startsWith(normMonth)) return true;
     const m = d.match(/^(\d{2})-(\d{2})-(\d{4})$/);
-    return m ? `${m[3]}-${m[2]}` === monthKey : false;
+    return m ? `${m[3]}-${m[2]}` === normMonth : false;
   });
 
   const openUpadMap = new Map<string, number>();
@@ -401,8 +411,10 @@ export function calculateMonthlyPayrollBatch(
     });
 
   const monthLeaves = existingPayroll.filter(
-    (p) => p.recordType === 'LEAVE_ENTRY' && p.status === 'APPROVED' && p.monthKey === monthKey
+    (p) => p.recordType === 'LEAVE_ENTRY' && p.status === 'APPROVED' && normalizeMonthKey(p.monthKey) === normMonth
   );
+
+  const baseRegex = /Base INR\s*([0-9]+(?:\.[0-9]+)?)/i;
 
   return activeEmps.map((emp, idx) => {
     const empKey = (emp.empCode || emp.name).trim().toLowerCase();
@@ -414,34 +426,42 @@ export function calculateMonthlyPayrollBatch(
     const fullDays = empAtt.filter((a) => ['PRESENT', 'LATE', 'OVERTIME'].includes(a.status)).length;
     const halfDays = empAtt.filter((a) => a.status === 'HALF_DAY').length * 0.5;
     const absentDays = empAtt.filter((a) => a.status === 'ABSENT').length;
-    const leaveDays = monthLeaves
-      .filter(
-        (l) =>
-          (emp.empCode && l.empCode.toLowerCase() === emp.empCode.toLowerCase()) ||
-          l.employeeName.toLowerCase() === emp.name.toLowerCase()
-      )
+    const empLeaves = monthLeaves.filter(
+      (l) =>
+        (emp.empCode && l.empCode.toLowerCase() === emp.empCode.toLowerCase()) ||
+        l.employeeName.toLowerCase() === emp.name.toLowerCase()
+    );
+    const totalLeaveDays = empLeaves.reduce((s, l) => s + Number(l.leaveDays || 0), 0);
+    const paidLeaveDays = empLeaves
+      .filter((l) => !/unpaid|lop|lwp/i.test(l.leaveType || ''))
       .reduce((s, l) => s + Number(l.leaveDays || 0), 0);
-    const presentDays = fullDays + halfDays === 0 && empAtt.length === 0 ? 26 : fullDays + halfDays;
+
+    // Confirmed rule: require explicit present + paid leave days (no silent 26-day fallback)
+    const presentDays = Math.max(0, fullDays + halfDays);
+    const payableDays = Math.min(31, presentDays + paidLeaveDays);
     const otHours = empAtt.reduce((s, a) => s + Number(a.overtimeHours || 0), 0);
 
     const prevSlip = existingPayroll.find(
       (p) =>
         p.recordType === 'PAYROLL_SLIP' &&
-        (p.empCode.toLowerCase() === emp.empCode.toLowerCase() || p.employeeName.toLowerCase() === emp.name.toLowerCase()) &&
-        Number(p.basicSalary || 0) > 0
+        ((emp.empCode && p.empCode.toLowerCase() === emp.empCode.toLowerCase()) ||
+          p.employeeName.toLowerCase() === emp.name.toLowerCase())
     );
+    const baseMatch = prevSlip?.remark?.match(baseRegex);
+    const savedBase = baseMatch ? Number(baseMatch[1]) : 0;
     const desig = (emp.designation || '').toLowerCase();
     const monthlyBase =
-      prevSlip?.basicSalary ||
-      (desig.includes('manager') || desig.includes('director')
-        ? 42000
-        : desig.includes('engineer') || desig.includes('supervisor')
-          ? 26000
-          : desig.includes('cnc') || desig.includes('vmc') || desig.includes('inspector')
-            ? 21000
-            : defaultMonthlyBasic);
+      savedBase > 0
+        ? savedBase
+        : desig.includes('manager') || desig.includes('director')
+          ? 42000
+          : desig.includes('engineer') || desig.includes('supervisor')
+            ? 26000
+            : desig.includes('cnc') || desig.includes('vmc') || desig.includes('inspector')
+              ? 21000
+              : defaultMonthlyBasic;
 
-    const earnedBasic = Math.round((monthlyBase / 26) * Math.min(31, presentDays));
+    const earnedBasic = Math.round((monthlyBase / 26) * payableDays);
     const hourlyRate = monthlyBase / (26 * 8);
     const otAmount = Math.round(otHours * hourlyRate * 1.5);
     const allowances = Math.round(earnedBasic * 0.1);
@@ -456,17 +476,22 @@ export function calculateMonthlyPayrollBatch(
     const advanceDeducted = Math.round(Math.min(pendingUpad, maxDed * 0.4));
     const netPayable = Math.max(0, grossSalary - pfAmount - esicAmount - ptAmount - advanceDeducted);
 
+    const remark =
+      empAtt.length === 0 && paidLeaveDays <= 0
+        ? `No attendance/paid leave logged for ${normMonth} — enter explicit payable days (Base INR ${monthlyBase})`
+        : `Auto-generated for ${normMonth} | Present:${presentDays} PaidLeave:${paidLeaveDays} (Base INR ${monthlyBase})`;
+
     return {
       recordType: 'PAYROLL_SLIP',
-      docNo: `SAL/${monthKey}/${String(idx + 1).padStart(3, '0')}`,
-      monthKey,
+      docNo: `SAL/${normMonth}/${String(idx + 1).padStart(3, '0')}`,
+      monthKey: normMonth,
       recordDate: today,
       empCode: emp.empCode || `EMP-${idx + 1}`,
       employeeName: emp.name,
       department: emp.department || 'Production',
       presentDays,
       absentDays,
-      leaveDays,
+      leaveDays: totalLeaveDays,
       otHours,
       basicSalary: earnedBasic,
       otAmount,
@@ -485,7 +510,7 @@ export function calculateMonthlyPayrollBatch(
       fromDate: '',
       toDate: '',
       status: 'GENERATED',
-      remark: `Auto-generated for ${monthKey} (Base INR ${monthlyBase})`,
+      remark,
     };
   });
 }
@@ -494,25 +519,39 @@ export function calculateMonthlyPayrollBatch(
 // 5. MIRACLE SALARY & TDS/TCS JOURNAL CSV EXPORTERS
 // ---------------------------------------------------------------------------
 export function buildMiracleSalaryJournalCsv(slips: PayrollRecord[], monthKey = ''): string {
+  const normMonth = normalizeMonthKey(monthKey);
   const rows = ['VoucherType,VoucherNo,Date,EmpCode,AccountLedger,DrAmount,CrAmount,Narration'];
   slips
-    .filter((s) => s.recordType === 'PAYROLL_SLIP' && (!monthKey || s.monthKey === monthKey))
+    .filter((s) => s.recordType === 'PAYROLL_SLIP' && (!normMonth || normalizeMonthKey(s.monthKey) === normMonth))
     .forEach((s) => {
-      const narr = `Salary ${s.monthKey} - ${s.employeeName} (${s.empCode}) Days:${s.presentDays} OT:${s.otHours}h`;
+      const narr = `Salary ${s.monthKey} - ${s.employeeName} (${s.empCode}) Days:${s.presentDays} Leave:${s.leaveDays} OT:${s.otHours}h`;
       const push = (ledger: string, dr: number, cr: number) =>
         rows.push(
           ['Journal', s.docNo, s.recordDate, s.empCode, ledger, dr.toFixed(2), cr.toFixed(2), narr]
             .map(csvCell)
             .join(',')
         );
+      const totalCredits =
+        Number(s.pfAmount || 0) +
+        Number(s.esicAmount || 0) +
+        Number(s.ptAmount || 0) +
+        Number(s.advanceDeducted || 0) +
+        Number(s.otherDeductions || 0) +
+        Number(s.netPayable || 0);
+      const delta = Math.round((Number(s.grossSalary || 0) - totalCredits) * 100) / 100;
       push('Factory Wages & Salary A/c', s.grossSalary, 0);
       if (s.pfAmount > 0) push('EPF Payable A/c', 0, s.pfAmount);
       if (s.esicAmount > 0) push('ESIC Payable A/c', 0, s.esicAmount);
       if (s.ptAmount > 0) push('Professional Tax Payable A/c', 0, s.ptAmount);
       if (s.advanceDeducted > 0) push('Staff Advance / Upad A/c', 0, s.advanceDeducted);
+      if (s.otherDeductions > 0) push('Other Deductions A/c', 0, s.otherDeductions);
       push(`Salary Payable - ${s.employeeName}`, 0, s.netPayable);
+      if (Math.abs(delta) >= 0.01) {
+        if (delta > 0) push('Rounding Off A/c', 0, delta);
+        else push('Rounding Off A/c', -delta, 0);
+      }
     });
-  return rows.join('\n');
+  return '\uFEFF' + rows.join('\n');
 }
 
 export function buildMiracleTdsJournalCsv(entries: BankingComplianceRecord[]): string {
@@ -539,7 +578,7 @@ export function buildMiracleTdsJournalCsv(entries: BankingComplianceRecord[]): s
           .join(',')
       );
     });
-  return rows.join('\n');
+  return '\uFEFF' + rows.join('\n');
 }
 
 // ---------------------------------------------------------------------------

@@ -117,6 +117,21 @@ service cloud.firestore {
       );
     }
 
+    function isHrOrAdmin(workspaceId) {
+      return isWorkspaceAdmin(workspaceId) ||
+        canAnyModuleAction3(workspaceId, 'User Master', 'Account Master', 'Configuration', 'R');
+    }
+
+    function isPurchaseVoucherType(data) {
+      return data.get('voucherType', '') in [
+        'PURCHASE_BILL',
+        'DEBIT_NOTE',
+        'PAYMENT',
+        'EXPENSE',
+        'PURCHASE_ORDER_BILL'
+      ];
+    }
+
     function memberDocAllowsIbr(m, actionChar) {
       let perms = m.get('permissions', {});
       let isGranular = perms is map && perms.get('_granular', '') == '1';
@@ -271,6 +286,10 @@ service cloud.firestore {
 
     function optNumber(data, key) {
       return data.get(key, 0) is number;
+    }
+
+    function isNonNegNumber(val) {
+      return val is number && val >= 0;
     }
 
     function optInt(data, key) {
@@ -1119,7 +1138,7 @@ service cloud.firestore {
         reqString(data, 'actorEmail', 3, 180) &&
         optString(data, 'actorName', 120) &&
         reqString(data, 'module', 1, 80) &&
-        data.action in ['CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'REJECT', 'SCHEDULE', 'TRANSFER', 'RESTORE', 'EXPORT', 'SETTINGS'] &&
+        data.action in ['CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'REJECT', 'SCHEDULE', 'TRANSFER', 'RESTORE', 'EXPORT', 'SETTINGS', 'CLEAR', 'ADMIN_FORCE_DELETE', 'ADMIN_OVERRIDE'] &&
         optString(data, 'docRef', 120) &&
         reqString(data, 'summary', 1, 500) &&
         isValidMemberUids(data.memberUids) &&
@@ -1176,11 +1195,17 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isProtectedOwnerMember(workspaceId, memberUid, memData) {
+      let wsPath = /databases/$(database)/documents/workspaces/$(workspaceId);
+      return (memData.email is string && memData.email.lower() == 'boomku3@gmail.com') ||
+        (exists(wsPath) && get(wsPath).data.ownerUid == memberUid);
+    }
+
     // --- WORKSPACE ROOT ---
     match /workspaces/{workspaceId} {
       allow get: if isSignedIn() && isValidId(workspaceId) &&
-        (isBootstrappedAdmin() || isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-      allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        (isBootstrappedAdmin() || isActiveMember(workspaceId));
+      allow list: if isSignedIn() && (isActiveMember(workspaceId));
       allow create: if isSignedIn() && isValidId(workspaceId) &&
         isBootstrappedAdmin() &&
         incoming().keys().hasAll(['name', 'companyCode', 'financialYear', 'ownerUid', 'memberUids', 'seeded', 'createdAt', 'updatedAt']) &&
@@ -1191,6 +1216,7 @@ service cloud.firestore {
         isValidWorkspaceMeta(incoming()) &&
         isWorkspaceAdmin(workspaceId) &&
         incoming().ownerUid == existing().ownerUid &&
+        existing().ownerUid in incoming().memberUids &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'companyCode', 'financialYear', 'memberUids', 'seeded', 'updatedAt']);
       allow delete: if false;
@@ -1200,7 +1226,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(memberUid) &&
           (request.auth.uid == memberUid || isWorkspaceAdmin(workspaceId) || isActiveMember(workspaceId));
         allow list: if isSignedIn() &&
-          (isWorkspaceAdmin(workspaceId) || isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+          (isWorkspaceAdmin(workspaceId) || isActiveMember(workspaceId));
 
         allow create: if isSignedIn() && isValidId(memberUid) &&
           incoming().keys().hasAll(['uid', 'displayName', 'email', 'role', 'active', 'memberUids', 'createdAt', 'updatedAt']) &&
@@ -1217,6 +1243,16 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt && (
             (
               isWorkspaceAdmin(workspaceId) &&
+              (
+                !isProtectedOwnerMember(workspaceId, memberUid, existing()) ||
+                isBootstrappedAdmin() ||
+                (
+                  request.auth.uid == memberUid &&
+                  incoming().role == existing().role &&
+                  incoming().active == existing().active &&
+                  incoming().permissions == existing().permissions
+                )
+              ) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['empCode', 'displayName', 'email', 'role', 'department', 'designation', 'active', 'online', 'lastSeenText', 'permissions', 'memberUids', 'updatedAt'])
             ) || (
               request.auth.uid == memberUid &&
@@ -1226,13 +1262,15 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isSignedIn() && isValidId(memberUid) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(memberUid) &&
+          isWorkspaceAdmin(workspaceId) &&
+          !isProtectedOwnerMember(workspaceId, memberUid, existing());
       }
 
       // --- COMPANY INFO ---
       match /company_info/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           isWorkspaceAdmin(workspaceId) &&
           request.resource.data.createdBy == request.auth.uid &&
@@ -1250,8 +1288,8 @@ service cloud.firestore {
 
       // --- CONFIG MASTERS ---
       match /config_masters/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           canConfigMasterAction(workspaceId, incoming().masterType, 'W') &&
           incoming().createdBy == request.auth.uid &&
@@ -1270,8 +1308,8 @@ service cloud.firestore {
 
       // --- EMPLOYEES ---
       match /employees/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['empCode', 'name', 'department', 'designation', 'active', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1289,8 +1327,8 @@ service cloud.firestore {
 
       // --- PARTIES (CUSTOMERS / LEADS / SUPPLIERS / VENDORS) ---
       match /parties/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['partyType', 'companyName', 'currency', 'active', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1308,8 +1346,8 @@ service cloud.firestore {
 
       // --- ITEMS & BOMS ---
       match /items/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['itemType', 'itemName', 'uom', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1327,8 +1365,8 @@ service cloud.firestore {
 
       // --- PURCHASE DOCUMENTS ---
       match /purchase_orders/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['docType', 'docNo', 'docDate', 'itemName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1347,8 +1385,8 @@ service cloud.firestore {
 
       // --- STORE TRANSACTIONS ---
       match /store_transactions/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['txnType', 'docNo', 'txnDate', 'itemName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1366,8 +1404,8 @@ service cloud.firestore {
 
       // --- PRCS (PROCESS ROUTE CARDS) ---
       match /prcs/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['prcNo', 'prcDate', 'targetDate', 'customerName', 'productName', 'valveCategory', 'currentStage', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1386,8 +1424,8 @@ service cloud.firestore {
 
       // --- PROCESS LOGS ---
       match /process_logs/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['prcNo', 'productName', 'stageName', 'actionType', 'logDate', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1405,8 +1443,8 @@ service cloud.firestore {
 
       // --- OUTSOURCE CHALLANS ---
       match /outsource_challans/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           canModuleAction(workspaceId, 'Production', 'W') &&
           incoming().createdBy == request.auth.uid &&
@@ -1424,8 +1462,8 @@ service cloud.firestore {
 
       // --- QUALITY SUITE (INWARD QC, REJECTION REVIEW, SAR/IPR, VENDOR, PDI, FINAL, GAUGES, CHALLAN, HYDRO/NDT) ---
       match /qc_records/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['reportNo', 'inspectionDate', 'productName', 'testCategory', 'testMethod', 'result', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1443,8 +1481,8 @@ service cloud.firestore {
 
       // --- SALES SUITE (ENQUIRY, QUOTATION, SALES ORDER) ---
       match /sales_docs/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['docType', 'docNo', 'docDate', 'customerName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1462,8 +1500,8 @@ service cloud.firestore {
 
       // --- PACKING & DISPATCH / DELIVERY CHALLAN ---
       match /dispatches/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['dispatchNo', 'dispatchDate', 'customerName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1481,8 +1519,8 @@ service cloud.firestore {
 
       // --- SHIFT ATTENDANCE ---
       match /shift_attendance/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['attendanceDate', 'empCode', 'employeeName', 'shift', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1500,8 +1538,8 @@ service cloud.firestore {
 
       // --- MACHINE DOWNTIME & MAINTENANCE ---
       match /machine_downtime/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['logNo', 'logDate', 'machineName', 'category', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1519,8 +1557,8 @@ service cloud.firestore {
 
       // --- ERP AUDIT TRAIL ---
       match /audit_logs/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['logTime', 'actorEmail', 'module', 'action', 'summary', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1528,7 +1566,7 @@ service cloud.firestore {
           isValidAuditLog(incoming()) &&
           isActiveMember(workspaceId);
         allow update: if false;
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if false;
       }
 
       // --- LIVE ONLINE TEAM MESSAGING ---
@@ -1549,8 +1587,10 @@ service cloud.firestore {
 
       // --- WORKSPACE SHARED AI CONFIG & LEGACY FEATURE FLAGS ---
       match /ai_config/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && isActiveMember(workspaceId);
-        allow list: if isSignedIn() && isActiveMember(workspaceId);
+        allow get: if isSignedIn() && isValidId(docId) &&
+          (isWorkspaceAdmin(workspaceId) || (isActiveMember(workspaceId) && existing().get('sharedApiKey', '') == ''));
+        allow list: if isSignedIn() &&
+          (isWorkspaceAdmin(workspaceId) || (isActiveMember(workspaceId) && resource.data.get('sharedApiKey', '') == ''));
         allow create: if isSignedIn() && isValidId(docId) &&
           isWorkspaceAdmin(workspaceId) &&
           incoming().createdBy == request.auth.uid &&
@@ -1568,8 +1608,8 @@ service cloud.firestore {
 
       // --- WORKSPACE TRAIN MY AI LEARNING MEMORY & FEEDBACK ---
       match /ai_learning_memory/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           isActiveMember(workspaceId) &&
           incoming().createdBy == request.auth.uid &&
@@ -1588,27 +1628,36 @@ service cloud.firestore {
 
       // --- ACCOUNTS, GST BILLING, EXPORT INVOICE & PARTY LEDGER VOUCHERS ---
       match /finance_vouchers/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['voucherType', 'voucherNo', 'voucherDate', 'partyName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['voucherType', 'voucherNo', 'voucherDate', 'dueDate', 'partyName', 'partyGstin', 'partyType', 'gstType', 'refDocNo', 'soOrPoNo', 'ewayBillNo', 'vehicleNo', 'transportName', 'itemsJson', 'subTotal', 'freightAmount', 'packingAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'tcsAmount', 'tdsAmount', 'roundOffAmount', 'netAmount', 'paidAmount', 'balanceAmount', 'paymentMode', 'paymentRef', 'isExport', 'currency', 'exchangeRate', 'incoterms', 'portOfLoading', 'portOfDischarge', 'shippingBillNo', 'lutOrIgstType', 'packingCratesJson', 'irnNo', 'ackNo', 'ackDate', 'signedQrText', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidFinanceVoucher(incoming()) &&
-          canAnyModuleAction3(workspaceId, 'Account Master', 'Packing & Dispatch', 'Purchase', 'W');
+          (
+            canAnyModuleAction3(workspaceId, 'Account Master', 'Packing & Dispatch', 'Account Master', 'W') ||
+            (canModuleAction(workspaceId, 'Purchase', 'W') && isPurchaseVoucherType(incoming()))
+          );
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidFinanceVoucher(incoming()) &&
-          canAnyModuleAction3(workspaceId, 'Account Master', 'Packing & Dispatch', 'Purchase', 'M') &&
+          (
+            canAnyModuleAction3(workspaceId, 'Account Master', 'Packing & Dispatch', 'Account Master', 'M') ||
+            (canModuleAction(workspaceId, 'Purchase', 'M') && isPurchaseVoucherType(existing()) && isPurchaseVoucherType(incoming()))
+          ) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['voucherType', 'voucherNo', 'voucherDate', 'dueDate', 'partyName', 'partyGstin', 'partyType', 'gstType', 'refDocNo', 'soOrPoNo', 'ewayBillNo', 'vehicleNo', 'transportName', 'itemsJson', 'subTotal', 'freightAmount', 'packingAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'tcsAmount', 'tdsAmount', 'roundOffAmount', 'netAmount', 'paidAmount', 'balanceAmount', 'paymentMode', 'paymentRef', 'isExport', 'currency', 'exchangeRate', 'incoterms', 'portOfLoading', 'portOfDischarge', 'shippingBillNo', 'lutOrIgstType', 'packingCratesJson', 'irnNo', 'ackNo', 'ackDate', 'signedQrText', 'status', 'remark', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Account Master', 'Packing & Dispatch', 'Purchase', 'D');
+        allow delete: if isSignedIn() && isValidId(docId) && (
+          canAnyModuleAction3(workspaceId, 'Account Master', 'Packing & Dispatch', 'Account Master', 'D') ||
+          (canModuleAction(workspaceId, 'Purchase', 'D') && isPurchaseVoucherType(existing()))
+        );
       }
 
       // --- VALVE SERIAL TRACEABILITY & EN 10204 3.1 MTC ---
       match /valve_serials/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['serialNo', 'prcNo', 'productName', 'hydroResult', 'finalResult', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1626,8 +1675,8 @@ service cloud.firestore {
 
       // --- STRUCTURED MULTI-LEVEL VALVE BOM & DRAWING REVISIONS ---
       match /bom_definitions/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['parentItemName', 'drawingNo', 'drawingRev', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1645,8 +1694,8 @@ service cloud.firestore {
 
       // --- CUSTOMER COMPLAINTS, SALES RETURNS & ISO/API 8D CAPA ---
       match /capa_records/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['capaNo', 'complaintDate', 'customerName', 'productName', 'severity', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1664,8 +1713,8 @@ service cloud.firestore {
 
       // --- SUB-CONTRACTOR / JOB-WORK VENDOR RATE CONTRACTS ---
       match /vendor_rates/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['vendorName', 'processName', 'contractRate', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1683,8 +1732,8 @@ service cloud.firestore {
 
       // --- DAILY FACTORY EXPENSES & PETTY CASH (MIRACLE SYNC) ---
       match /factory_expenses/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['expenseNo', 'expenseDate', 'category', 'totalAmount', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1702,8 +1751,14 @@ service cloud.firestore {
 
       // --- PHASE 4: HR PAYROLL, OT, UPAD, LEAVES & HOLIDAYS ---
       match /payroll_records/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (
+          isHrOrAdmin(workspaceId) ||
+          (isActiveMember(workspaceId) && existing().get('createdBy', '') == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (
+          isHrOrAdmin(workspaceId) ||
+          (isActiveMember(workspaceId) && resource.data.get('createdBy', '') == request.auth.uid)
+        );
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['recordType', 'docNo', 'recordDate', 'employeeName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1721,8 +1776,8 @@ service cloud.firestore {
 
       // --- PHASE 4: SECURITY GATE, RGP/NRGP, ADMIN-APPROVED STOCK AUDIT & SCRAP REGISTER ---
       match /gate_and_audit_records/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['recordType', 'docNo', 'entryDate', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1742,8 +1797,8 @@ service cloud.firestore {
 
       // --- PHASE 4: FOUNDRY PATTERNS, FORGING DIES, FIXTURES & TOOL ROOM CONSUMPTION ---
       match /tooling_assets/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['assetType', 'assetCode', 'assetName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1761,8 +1816,8 @@ service cloud.firestore {
 
       // --- PHASE 4: NABL CALIBRATION, TPI INSPECTIONS & CONTROLLED ENGINEERING DOC VAULT ---
       match /qa_compliance_records/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['recordType', 'docNo', 'title', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1780,8 +1835,8 @@ service cloud.firestore {
 
       // --- PHASE 4: SALES CRM FOLLOW-UP PIPELINE & SERIAL WARRANTY / AMC SERVICE ---
       match /crm_and_service_records/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['recordType', 'docNo', 'customerName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1799,8 +1854,8 @@ service cloud.firestore {
 
       // --- PHASE 4: PDC CHEQUES, BANK RECONCILIATION & TDS/TCS REGISTER ---
       match /banking_compliance_records/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['recordType', 'docNo', 'entryDate', 'partyName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1818,8 +1873,8 @@ service cloud.firestore {
 
       // --- IBR MTC STOCK VAULT ---
       match /ibr_mtcs/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['no', 'certDate', 'material', 'description', 'custodyLocation', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1837,8 +1892,8 @@ service cloud.firestore {
 
       // --- IBR CONSUMPTION & QC INSPECTION LOGS ---
       match /ibr_logs/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['mtcId', 'mtcNo', 'logDate', 'clientName', 'qty', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1856,8 +1911,8 @@ service cloud.firestore {
 
       // --- IBR PHYSICAL MTC CUSTODY & LOGISTICS DISPATCH ---
       match /ibr_moves/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['mtcId', 'mtcNo', 'clientName', 'dispatchDate', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -1875,8 +1930,8 @@ service cloud.firestore {
 
       // --- IBR SALES ORDERS & AUTO-SIZE MATCHING ---
       match /ibr_orders/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
-        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['orderNo', 'orderDate', 'clientName', 'description', 'qty', 'pending', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&

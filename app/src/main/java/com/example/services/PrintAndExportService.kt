@@ -727,6 +727,10 @@ object PrintAndExportService {
         val lines = com.example.data.StoreCatalog.parseStoreLineItems(grn)
         val totalQty = lines.sumOf { it.qty }
         val rowsHtml = lines.mapIndexed { idx, ln ->
+            val rawHb = ln.heatBatchNo.trim()
+            val hbParts = rawHb.split('/', '|', ',').map { it.trim() }.filter { it.isNotBlank() }
+            val batchVal = if (hbParts.size >= 2) hbParts[0] else "-"
+            val heatVal = if (hbParts.size >= 2) hbParts.drop(1).joinToString(" / ") else rawHb.ifBlank { "-" }
             """
             <tr>
               <td class="c">${idx + 1}</td>
@@ -734,8 +738,8 @@ object PrintAndExportService {
               <td class="c">${escapeHtml(ln.itemCategory.replace('_', ' '))}</td>
               <td class="c mono">${escapeHtml(ln.poNo.ifBlank { grn.poNo.ifBlank { "-" } })}</td>
               <td class="c">${escapeHtml(ln.rack.ifBlank { ln.location.ifBlank { "-" } })}</td>
-              <td class="c mono">${escapeHtml(ln.heatBatchNo.ifBlank { "-" })}</td>
-              <td class="c mono">${escapeHtml(ln.heatBatchNo.ifBlank { "-" })}</td>
+              <td class="c mono">${escapeHtml(batchVal)}</td>
+              <td class="c mono">${escapeHtml(heatVal)}</td>
               <td class="r mono">${numFmt.format(ln.price)}</td>
               <td class="r b mono">${String.format(java.util.Locale.US, "%.3f", ln.qty)}</td>
             </tr>

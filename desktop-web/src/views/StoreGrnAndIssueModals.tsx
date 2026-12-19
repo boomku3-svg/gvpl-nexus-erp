@@ -1349,7 +1349,9 @@ export const StoreInspectionModal: React.FC<{
     items,
     financialYear,
     companyInfo,
+    isAdmin,
     saveRecord,
+    logAdminAudit,
     applyItemStockDeltas,
     syncItemOperationalCounters,
     notify,
@@ -1402,10 +1404,11 @@ export const StoreInspectionModal: React.FC<{
   }, [target]);
 
   if (!target) return null;
+  const isCompleted = String(target.status || '').toUpperCase() === 'COMPLETED';
 
   const handleInspect = async (andPrintTag: boolean) => {
     if (saving) return;
-    if (String(target.status || '').toUpperCase() === 'COMPLETED') {
+    if (isCompleted && !isAdmin) {
       setError(`Inspection ${target.docNo} is already completed and locked against duplicate updates.`);
       return;
     }
@@ -1420,6 +1423,18 @@ export const StoreInspectionModal: React.FC<{
     }
     if ((target.qty || 0) > 0 && sum > (target.qty || 0) + 0.001) {
       setError(`Split total (${sum}) exceeds Received Qty (${target.qty}).`);
+      return;
+    }
+    const prevOk = Number(target.acceptedQty || 0);
+    const prevNonStore = Number(
+      ((target.rejectedQty || 0) + (target.missedQty || 0) + (target.scrapQty || 0)).toFixed(3)
+    );
+    if (
+      isCompleted &&
+      !window.confirm(
+        `Admin Override: Inspection ${target.docNo} is already COMPLETED. Save net differential stock change (Accepted: ${prevOk} -> ${ok}) and log ADMIN_OVERRIDE?`
+      )
+    ) {
       return;
     }
     setSaving(true);
@@ -1447,7 +1462,7 @@ export const StoreInspectionModal: React.FC<{
         target.docNo
       );
 
-      // Reconcile matching GRN Quarantine status & Item Master stock atomically
+      // Reconcile matching GRN Quarantine status & Item Master stock atomically (or net delta on Admin Override)
       const linkedGrn = allStoreTxns.find(
         (g) =>
           g.txnType === 'GRN' &&
@@ -1469,7 +1484,45 @@ export const StoreInspectionModal: React.FC<{
       };
 
       const optimisticList = [...allStoreTxns];
-      if (linkedGrn) {
+      if (isCompleted) {
+        if (linkedGrn) {
+          const updatedGrn: StoreTxnRecord = {
+            ...linkedGrn,
+            acceptedQty: ok,
+            missedQty: missed,
+            rejectedQty: rej,
+            scrapQty: scrap,
+            location: cleanLoc,
+            rack: cleanRack,
+            status: 'COMPLETED',
+          };
+          if (linkedGrn.id !== target.id) {
+            await saveRecord(
+              FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+              linkedGrn.id,
+              updatedGrn as unknown as Record<string, unknown>,
+              'Store GRN QC Release',
+              linkedGrn.docNo
+            );
+          }
+          const idx = optimisticList.findIndex((x) => x.id === linkedGrn.id);
+          if (idx >= 0) optimisticList[idx] = updatedGrn;
+          const deltaOk = Number((ok - prevOk).toFixed(3));
+          if (deltaOk !== 0 && linkedGrn.itemName) {
+            deltas[linkedGrn.itemName] = (deltas[linkedGrn.itemName] || 0) + deltaOk;
+          }
+        } else if (target.txnType === 'GRN') {
+          const deltaOk = Number((ok - prevOk).toFixed(3));
+          if (deltaOk !== 0 && target.itemName) {
+            deltas[target.itemName] = (deltas[target.itemName] || 0) + deltaOk;
+          }
+        } else {
+          const netRestoreOrDeduct = Number((prevNonStore - nonStoreDeduct).toFixed(3));
+          if (netRestoreOrDeduct !== 0 && target.itemName) {
+            deltas[target.itemName] = (deltas[target.itemName] || 0) + netRestoreOrDeduct;
+          }
+        }
+      } else if (linkedGrn) {
         const wasQuarantined =
           String(linkedGrn.status || '').toUpperCase() === 'PENDING' && (Number(linkedGrn.acceptedQty) || 0) <= 0;
         const updatedGrn: StoreTxnRecord = {
@@ -1560,12 +1613,20 @@ export const StoreInspectionModal: React.FC<{
           scrDocNo
         );
       }
+      if (isCompleted) {
+        await logAdminAudit(
+          'Store Inspection',
+          'ADMIN_OVERRIDE',
+          target.docNo,
+          `Admin overrode completed Store Inspection ${target.docNo} (Accepted: ${prevOk} -> ${ok})`
+        );
+      }
       const inspIdx = optimisticList.findIndex((x) => x.id === target.id);
       if (inspIdx >= 0) optimisticList[inspIdx] = updatedInspection;
       await syncItemOperationalCounters({ storeTxns: optimisticList });
 
       notify(
-        `Inspection completed for ${target.docNo} (Accepted: ${ok}, Missed: ${missed}, Return: ${rej}, Scrap: ${scrap}).`,
+        `${isCompleted ? 'Admin Override saved' : 'Inspection completed'} for ${target.docNo} (Accepted: ${ok}, Missed: ${missed}, Return: ${rej}, Scrap: ${scrap}).`,
         'success'
       );
       if (andPrintTag) {
@@ -1600,11 +1661,20 @@ export const StoreInspectionModal: React.FC<{
             <Printer className="w-3.5 h-3.5" />
             Save &amp; Print QC Ok Tag
           </button>
-          <SaveActionButton saving={saving} label="Complete Inspection" onClick={() => void handleInspect(false)} />
+          <SaveActionButton
+            saving={saving}
+            label={isCompleted && isAdmin ? 'Admin Override' : 'Complete Inspection'}
+            onClick={() => void handleInspect(false)}
+          />
         </>
       }
     >
       <InlineFormError message={error} />
+      {isCompleted && isAdmin && (
+        <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/40 text-xs text-amber-700 dark:text-amber-300">
+          <strong>Admin Override Mode:</strong> This inspection is already completed. Saving will ask for confirmation, apply only the net stock difference, and log <code className="font-mono font-bold">ADMIN_OVERRIDE</code>.
+        </div>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Trans. Date *" value={txnDate} onChange={setTxnDate} type="date" />
         <SearchableSelect

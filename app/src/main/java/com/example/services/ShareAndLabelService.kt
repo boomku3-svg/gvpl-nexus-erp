@@ -249,7 +249,7 @@ object ShareAndLabelService {
             <div>
               <div class="title">${esc(company?.companyName ?: "GHANSHYAM VALVES PRIVATE LIMITED")}</div>
               <div>${esc(company?.address ?: "Survey No. 707, Plot No. 1, Padavala, Shapar, Rajkot - 360024, Gujarat")}</div>
-              <div><b>GSTIN:</b> ${esc(company?.gstin ?: "24AABCG0000A1Z5")} | <b>Email:</b> ${esc(company?.email ?: "sales@gevalves.in")}</div>
+              <div><b>GSTIN:</b> ${esc(company?.gstin?.takeIf { it.isNotBlank() } ?: "-")} | <b>Email:</b> ${esc(company?.email?.takeIf { it.isNotBlank() } ?: "-")}</div>
             </div>
             <div style="text-align:right">
               <div class="title">$docHeading</div>

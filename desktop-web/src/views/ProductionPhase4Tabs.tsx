@@ -15,6 +15,7 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
     configMasters,
     prcOrders,
     canWrite,
+    canModifyModule,
     canDeleteModule,
     saveRecord,
     deleteRecord,
@@ -112,7 +113,11 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
     try {
       const shots = Number(currentShots) || 0;
       const max = Math.max(1, Number(maxLifeShots) || 5000);
-      const code = assetCode.trim() || `TL-${String(toolingAssets.length + 1).padStart(3, '0')}`;
+      const maxSeq = toolingAssets.reduce((max, a) => {
+        const m = (a.assetCode || '').match(/(\d+)$/);
+        return Math.max(max, m ? Number(m[1]) : 0);
+      }, 0);
+      const code = assetCode.trim() || `TL-${String(maxSeq + 1).padStart(3, '0')}`;
       await saveRecord(
         FIRESTORE_COLLECTIONS.TOOLING_ASSETS,
         editing?.id || null,
@@ -318,7 +323,7 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
                         )}
                       </>
                     )}
-                    {canWrite && (
+                    {canModifyModule('Production') && (
                       <button
                         type="button"
                         onClick={() => openModal(a)}
@@ -453,7 +458,7 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
 };
 
 export const ProductionScheduleTab: React.FC = () => {
-  const { prcOrders, processLogs, machineDowntime, canWrite, saveRecord } = useErp();
+  const { prcOrders, processLogs, machineDowntime, canModifyModule, saveRecord } = useErp();
   const [search, setSearch] = useState('');
   const [editingPrc, setEditingPrc] = useState<PrcRecord | null>(null);
   const [nextStage, setNextStage] = useState('');
@@ -589,7 +594,7 @@ export const ProductionScheduleTab: React.FC = () => {
                     <StatusBadge label={p.status} />
                   </td>
                   <td className="px-3 py-2 text-right">
-                    {canWrite && (
+                    {canModifyModule('Production') && (
                       <button
                         type="button"
                         onClick={() => openReschedule(p)}

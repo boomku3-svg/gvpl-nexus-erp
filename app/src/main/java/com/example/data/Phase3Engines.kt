@@ -133,8 +133,10 @@ object Phase3Engines {
     )
 
     private fun csvCell(raw: Any?): String {
-        val s = raw?.toString()?.replace("\r\n", " ")?.replace("\n", " ") ?: ""
-        return if (s.contains(',') || s.contains('"')) "\"${s.replace("\"", "\"\"")}\"" else s
+        val s = (raw?.toString()?.replace("\r\n", " ")?.replace("\n", " ") ?: "").trim()
+        val isNum = raw is Number || Regex("^-?\\d+(\\.\\d+)?$").matches(s)
+        val safe = if (!isNum && s.isNotEmpty() && s[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) "'$s" else s
+        return if (safe.contains(',') || safe.contains('"')) "\"${safe.replace("\"", "\"\"")}\"" else safe
     }
 
     private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)

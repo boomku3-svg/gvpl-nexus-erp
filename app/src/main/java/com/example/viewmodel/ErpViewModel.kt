@@ -122,6 +122,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -325,7 +328,30 @@ class ErpViewModel(
     val allCapaRecords: StateFlow<List<CapaRecord>> = repository.observeCapaRecords().safeListState().filterNotPending("capa_records") { it.id }
     val vendorRates: StateFlow<List<VendorRateRecord>> = repository.observeVendorRates().safeListState().filterNotPending("vendor_rates") { it.id }
     val allFactoryExpenses: StateFlow<List<FactoryExpenseRecord>> = repository.observeFactoryExpenses().safeListState().filterNotPending("factory_expenses") { it.id }
-    val payrollRecords: StateFlow<List<PayrollRecord>> = repository.observePayrollRecords().safeListState().filterNotPending("payroll_records") { it.id }
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val payrollRecords: StateFlow<List<PayrollRecord>> = _session
+        .map { s ->
+            val canReadAll = s.status == AccessStatus.AUTHORIZED && (
+                s.isAdmin ||
+                    GvplUserCatalog.canPerformModuleAction(s.member, false, "User Master", 'R') ||
+                    GvplUserCatalog.canPerformModuleAction(s.member, false, "Account Master", 'R') ||
+                    GvplUserCatalog.canPerformModuleAction(s.member, false, "Configuration", 'R')
+                )
+            if (s.status != AccessStatus.AUTHORIZED) "NONE"
+            else if (canReadAll) "ALL"
+            else s.member?.uid.orEmpty()
+        }
+        .distinctUntilChanged()
+        .flatMapLatest { scope ->
+            when {
+                scope == "NONE" -> flowOf(emptyList())
+                scope == "ALL" -> repository.observePayrollRecords(null)
+                scope.isNotBlank() -> repository.observePayrollRecords(scope)
+                else -> flowOf(emptyList())
+            }
+        }
+        .safeListState()
+        .filterNotPending("payroll_records") { it.id }
     val gateAndAuditRecords: StateFlow<List<GateAndAuditRecord>> = repository.observeGateAndAuditRecords().safeListState().filterNotPending("gate_and_audit_records") { it.id }
     val toolingAssets: StateFlow<List<ToolingAssetRecord>> = repository.observeToolingAssets().safeListState().filterNotPending("tooling_assets") { it.id }
     val qaComplianceRecords: StateFlow<List<QaComplianceRecord>> = repository.observeQaComplianceRecords().safeListState().filterNotPending("qa_compliance_records") { it.id }
@@ -1484,43 +1510,54 @@ class ErpViewModel(
                     (emp.email.isNotBlank() && m.email.equals(emp.email.trim(), ignoreCase = true))
             }
             val resolvedUid = emp.linkedUid.ifBlank { linkedMember?.uid.orEmpty() }
+            val resolvedPerms = if (emp.role.equals("admin", ignoreCase = true) && emp.active) {
+                GvplUserCatalog.buildRolePreset("admin")
+            } else {
+                emp.permissions
+            }
+            val finalEmp = emp.copy(linkedUid = resolvedUid, permissions = resolvedPerms)
             val updates = mapOf(
-                "empCode" to emp.empCode,
-                "name" to emp.name,
-                "category" to emp.category,
-                "department" to emp.department,
-                "designation" to emp.designation,
-                "shift" to emp.shift,
-                "phone" to emp.phone,
-                "emergencyContact" to emp.emergencyContact,
-                "email" to emp.email,
-                "joiningDate" to emp.joiningDate,
-                "gender" to emp.gender,
-                "address" to emp.address,
-                "active" to emp.active,
+                "empCode" to finalEmp.empCode,
+                "name" to finalEmp.name,
+                "category" to finalEmp.category,
+                "department" to finalEmp.department,
+                "designation" to finalEmp.designation,
+                "shift" to finalEmp.shift,
+                "phone" to finalEmp.phone,
+                "emergencyContact" to finalEmp.emergencyContact,
+                "email" to finalEmp.email,
+                "joiningDate" to finalEmp.joiningDate,
+                "gender" to finalEmp.gender,
+                "address" to finalEmp.address,
+                "active" to finalEmp.active,
                 "linkedUid" to resolvedUid,
-                "role" to emp.role,
-                "permissions" to emp.permissions
+                "role" to finalEmp.role,
+                "permissions" to resolvedPerms
             )
-            repository.saveDocument("employees", emp.id.ifBlank { null }, { u, m -> emp.copy(linkedUid = resolvedUid).toCreateMap(u, m) }, updates)
+            repository.saveDocument("employees", finalEmp.id.ifBlank { null }, { u, m -> finalEmp.toCreateMap(u, m) }, updates)
                 .fold(
                     onSuccess = {
-                        // Sync role & active state to linked Google Sign-In member (never demote bootstrapped admin)
-                        if (linkedMember != null && !linkedMember.email.equals(ErpConstants.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)) {
-                            val syncedRole = emp.role.ifBlank { linkedMember.role.ifBlank { "staff" } }
-                            val syncedPerms = if (emp.permissions.isNotEmpty()) emp.permissions else linkedMember.permissions
+                        // Sync role & active state to linked Google Sign-In member (never demote Primary Owner)
+                        if (linkedMember != null && !isProtectedOwnerMember(linkedMember)) {
+                            val syncedRole = finalEmp.role.ifBlank { linkedMember.role.ifBlank { "staff" } }
+                            val syncedPerms = when {
+                                syncedRole.equals("admin", ignoreCase = true) && finalEmp.active ->
+                                    GvplUserCatalog.buildRolePreset("admin")
+                                finalEmp.permissions.isNotEmpty() -> finalEmp.permissions
+                                else -> linkedMember.permissions
+                            }
                             repository.approveOrUpdateMember(
                                 targetUid = linkedMember.uid.ifBlank { linkedMember.id },
                                 role = syncedRole,
-                                active = emp.active,
+                                active = finalEmp.active,
                                 permissions = syncedPerms,
-                                empCode = emp.empCode.ifBlank { linkedMember.empCode },
-                                department = emp.department.ifBlank { linkedMember.department },
-                                designation = emp.designation.ifBlank { linkedMember.designation }
+                                empCode = finalEmp.empCode.ifBlank { linkedMember.empCode },
+                                department = finalEmp.department.ifBlank { linkedMember.department },
+                                designation = finalEmp.designation.ifBlank { linkedMember.designation }
                             )
                         }
-                        showMessage("Saved employee ${emp.empCode} — ${emp.name}")
-                        repository.recordAuditLog("User Master", if (emp.id.isBlank()) "CREATE" else "UPDATE", emp.empCode, "Saved employee ${emp.name}")
+                        showMessage("Saved employee ${finalEmp.empCode} — ${finalEmp.name}")
+                        repository.recordAuditLog("User Master", if (finalEmp.id.isBlank()) "CREATE" else "UPDATE", finalEmp.empCode, "Saved employee ${finalEmp.name}")
                     },
                     onFailure = { showMessage("Employee save failed: ${it.localizedMessage}") }
                 )
@@ -1597,30 +1634,88 @@ class ErpViewModel(
         return GvplUserCatalog.hasPermission(s.member, s.isAdmin, permKey, action)
     }
 
+    fun isProtectedOwnerMember(member: WorkspaceMember): Boolean {
+        val ownerUid = _session.value.workspace?.ownerUid.orEmpty()
+        return member.email.equals(ErpConstants.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true) ||
+            (ownerUid.isNotBlank() && (member.uid == ownerUid || member.id == ownerUid))
+    }
+
     fun updateMemberAccess(
         member: WorkspaceMember,
         role: String,
         active: Boolean,
         permissions: Map<String, String>
     ) {
+        if (!_session.value.isAdmin) {
+            showMessage("Access Denied: Only Workspace Administrators can update member roles.")
+            return
+        }
+        val currentIsBootstrap = _session.value.member?.email.equals(ErpConstants.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
+        if (isProtectedOwnerMember(member) && !currentIsBootstrap) {
+            showMessage("Primary Workspace Owner is protected and cannot be modified.")
+            return
+        }
+        val normalizedRole = role.trim().lowercase().ifBlank { "staff" }
+        val resolvedPerms = when {
+            normalizedRole == "admin" && active -> GvplUserCatalog.buildRolePreset("admin")
+            member.role.equals("admin", ignoreCase = true) && normalizedRole != "admin" ->
+                GvplUserCatalog.buildRolePreset(if (normalizedRole == "pending") "clear" else normalizedRole)
+            permissions.isEmpty() && normalizedRole != "pending" ->
+                GvplUserCatalog.buildRolePreset(normalizedRole)
+            else -> permissions
+        }
         viewModelScope.launch {
+            val targetUid = member.uid.ifBlank { member.id }
+            val resolvedEmpCode = member.empCode.takeIf { it.isNotBlank() && it != "PENDING" } ?: "GVPL-USR"
+            val resolvedDept = member.department.takeIf { it.isNotBlank() && it != "Unassigned" } ?: "Production"
+            val resolvedDesig = member.designation.takeIf { it.isNotBlank() && it != "Pending Approval" }
+                ?: normalizedRole.replaceFirstChar { it.uppercase() }
+
             repository.approveOrUpdateMember(
-                targetUid = member.uid,
-                role = role,
+                targetUid = targetUid,
+                role = normalizedRole,
                 active = active,
-                permissions = permissions,
-                empCode = member.empCode.ifBlank { "GVPL-USR" },
-                department = member.department.ifBlank { "Production" },
-                designation = member.designation.ifBlank { role.replaceFirstChar { it.uppercase() } }
+                permissions = resolvedPerms,
+                empCode = resolvedEmpCode,
+                department = resolvedDept,
+                designation = resolvedDesig
             ).fold(
                 onSuccess = {
-                    val label = if (active) "Approved ${member.displayName} as ${role.uppercase()}" else "Updated access for ${member.displayName}"
+                    val linkedEmp = employees.value.firstOrNull { e ->
+                        (e.linkedUid.isNotBlank() && (e.linkedUid == targetUid || e.linkedUid == member.id)) ||
+                            (member.email.isNotBlank() && e.email.equals(member.email.trim(), ignoreCase = true))
+                    }
+                    if (linkedEmp != null) {
+                        val empUpdates = mapOf(
+                            "role" to normalizedRole,
+                            "active" to active,
+                            "permissions" to resolvedPerms,
+                            "linkedUid" to targetUid
+                        )
+                        repository.saveDocument("employees", linkedEmp.id, { u, m -> linkedEmp.copy(role = normalizedRole, active = active, permissions = resolvedPerms, linkedUid = targetUid).toCreateMap(u, m) }, empUpdates)
+                    }
+                    val label = when {
+                        normalizedRole == "admin" && active -> "Granted FULL ADMIN access to ${member.displayName.ifBlank { member.email }}"
+                        active -> "Updated ${member.displayName.ifBlank { member.email }} to ${normalizedRole.uppercase()}"
+                        else -> "Suspended cloud access for ${member.displayName.ifBlank { member.email }}"
+                    }
                     showMessage(label)
                     repository.recordAuditLog("User RBAC", "APPROVE", member.email, label)
                 },
                 onFailure = { showMessage("RBAC update failed: ${it.localizedMessage}") }
             )
         }
+    }
+
+    fun promoteOrDemoteAdmin(member: WorkspaceMember, makeAdmin: Boolean) {
+        val targetRole = if (makeAdmin) "admin" else "staff"
+        val targetPerms = GvplUserCatalog.buildRolePreset(targetRole)
+        updateMemberAccess(
+            member = member,
+            role = targetRole,
+            active = true,
+            permissions = targetPerms
+        )
     }
 
     fun quickApproveMember(member: WorkspaceMember, role: String = "staff") {
@@ -1638,8 +1733,16 @@ class ErpViewModel(
     }
 
     fun rejectMemberRequest(member: WorkspaceMember) {
+        if (!_session.value.isAdmin) {
+            showMessage("Access Denied: Only Workspace Administrators can remove access requests.")
+            return
+        }
+        if (isProtectedOwnerMember(member)) {
+            showMessage("Primary Workspace Owner cannot be removed.")
+            return
+        }
         viewModelScope.launch {
-            repository.rejectMemberRequest(member.uid).fold(
+            repository.rejectMemberRequest(member.uid.ifBlank { member.id }).fold(
                 onSuccess = {
                     showMessage("Removed access request for ${member.displayName.ifBlank { member.email }}")
                     repository.recordAuditLog("User RBAC", "DELETE", member.email, "Rejected pending access request")
@@ -2378,10 +2481,12 @@ class ErpViewModel(
         missedQty: Double = 0.0,
         scrapQty: Double = 0.0,
         transDate: String = "",
-        location: String = ""
+        location: String = "",
+        adminOverride: Boolean = false
     ) {
         if (!requireModuleAction("Store", 'M')) return
-        if (txn.status.equals("COMPLETED", ignoreCase = true)) {
+        val wasCompleted = txn.status.equals("COMPLETED", ignoreCase = true)
+        if (wasCompleted && !(adminOverride && _session.value.isAdmin)) {
             showMessage("Store inspection ${txn.docNo} is already completed (consequences locked).")
             return
         }
@@ -2458,7 +2563,18 @@ class ErpViewModel(
                 }
                 val nonStoreDeduct = (rejectedQty + missedQty + scrapQty).coerceAtLeast(0.0)
                 val qtySource = linkedGrn ?: txn
-                if (wasQuarantined) {
+                if (wasCompleted && adminOverride) {
+                    val netAccDelta = StoreCatalog.round3(acceptedQty - txn.acceptedQty)
+                    if (kotlin.math.abs(netAccDelta) > 0.0001 && qtySource.itemName.isNotBlank()) {
+                        applyItemStockDeltas(mapOf(qtySource.itemName.trim().lowercase() to netAccDelta))
+                    }
+                    repository.recordAuditLog(
+                        "Store",
+                        "ADMIN_OVERRIDE",
+                        updatedTxn.docNo,
+                        "Admin override updated completed inspection ${updatedTxn.docNo} (Accepted ${txn.acceptedQty} -> $acceptedQty)"
+                    )
+                } else if (wasQuarantined) {
                     val lines = StoreCatalog.parseStoreLineItems(qtySource)
                     val deltas = mutableMapOf<String, Double>()
                     if (lines.size > 1 && kotlin.math.abs(acceptedQty - qtySource.qty) <= 0.001) {
@@ -2507,10 +2623,10 @@ class ErpViewModel(
                 }
                 syncItemOperationalCounters(storeTxnsOverride = nextTxns)
                 showMessage(
-                    if (wasQuarantined) {
-                        "Inward QC passed: Released +${StoreCatalog.round3(acceptedQty)} ${qtySource.uom} from QC Quarantine to ${updatedTxn.location.ifBlank { "Store" }} / ${updatedTxn.rack}"
-                    } else {
-                        "Verified ${updatedTxn.txnType.replace('_', ' ')} ${updatedTxn.docNo}"
+                    when {
+                        wasCompleted && adminOverride -> "Admin Override: Updated ${updatedTxn.docNo} (Acc: ${StoreCatalog.round3(acceptedQty)})."
+                        wasQuarantined -> "Inward QC passed: Released +${StoreCatalog.round3(acceptedQty)} ${qtySource.uom} from QC Quarantine to ${updatedTxn.location.ifBlank { "Store" }} / ${updatedTxn.rack}"
+                        else -> "Verified ${updatedTxn.txnType.replace('_', ' ')} ${updatedTxn.docNo}"
                     }
                 )
             }.onFailure {
@@ -3128,220 +3244,322 @@ class ErpViewModel(
         }
     }
 
+    private suspend fun executeRejectionDownstream(
+        qc: QcRecord,
+        sourceType: String,
+        sourceDocId: String,
+        partyNameHint: String
+    ): Pair<String, List<PrcRecord>?> {
+        val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+        val today = qc.inspectionDate.ifBlank { todayStr() }
+        val matchedItem = items.value.firstOrNull { it.itemName.equals(qc.productName.trim(), true) }
+        val decisionNorm = qc.decision.trim().lowercase()
+        var nextPrcsOverride: List<PrcRecord>? = null
+
+        when {
+            decisionNorm.startsWith("accept") -> {
+                val prcRef = qc.prcNo.ifBlank { if (sourceType == "MANUFACTURING") qc.refDocNo else "" }
+                val matchedPrc = allPrcs.value.firstOrNull { it.prcNo.equals(prcRef.trim(), true) }
+                val canWriteProd = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'W')
+                val hasAcceptLog = allProcessLogs.value.any {
+                    it.actionType == "ACCEPT" && qc.reportNo.isNotBlank() && it.remark.contains(qc.reportNo, ignoreCase = true)
+                }
+                if (hasAcceptLog) {
+                    return "ACCEPT_ALREADY_APPLIED" to null
+                }
+                if (prcRef.isNotBlank() && !canWriteProd) {
+                    return "FAILED:Production write access required to restore ${prcRef.trim()}" to null
+                }
+                if (prcRef.isNotBlank() && canWriteProd) {
+                    val acceptStage = qc.processName.ifBlank { matchedPrc?.currentStage ?: "Quality Deviation" }
+                    val log = ProcessLogRecord(
+                        prcId = matchedPrc?.id.orEmpty(),
+                        prcNo = prcRef.trim(),
+                        productName = qc.productName.trim(),
+                        batchNo = matchedPrc?.batchNo.orEmpty(),
+                        stageName = acceptStage,
+                        processFrom = "Rejection Review",
+                        nextStage = acceptStage,
+                        actionType = "ACCEPT",
+                        logDate = today,
+                        acceptedQty = qc.inspectedQty,
+                        rejectedQty = 0.0,
+                        pendingQty = StoreCatalog.round3((matchedPrc?.stageStockQty ?: 0.0) + qc.inspectedQty),
+                        operatorName = qc.operatorName.ifBlank { qc.inspectorName },
+                        machineName = qc.machineName,
+                        remark = "Accepted under deviation via ${qc.reportNo}: ${qc.remarks}".take(390)
+                    )
+                    val logRes = repository.saveDocument("process_logs", null, { u, m -> log.toCreateMap(u, m) })
+                    if (logRes.isFailure) {
+                        return "FAILED:Process log failed (${logRes.exceptionOrNull()?.localizedMessage ?: "error"})" to null
+                    }
+                    if (matchedPrc != null) {
+                        val updatedPrc = matchedPrc.copy(
+                            stageStockQty = StoreCatalog.round3(matchedPrc.stageStockQty + qc.inspectedQty),
+                            rejectedQty = StoreCatalog.round3((matchedPrc.rejectedQty - qc.inspectedQty).coerceAtLeast(0.0))
+                        )
+                        val prcRes = repository.saveDocument(
+                            "prcs",
+                            updatedPrc.id,
+                            { u, m -> updatedPrc.toCreateMap(u, m) },
+                            mapOf("stageStockQty" to updatedPrc.stageStockQty, "rejectedQty" to updatedPrc.rejectedQty)
+                        )
+                        if (prcRes.isFailure) {
+                            return "FAILED:PRC restore failed (${prcRes.exceptionOrNull()?.localizedMessage ?: "error"})" to null
+                        }
+                        nextPrcsOverride = upsertOptimistic(allPrcs.value, updatedPrc.id, updatedPrc) { it.id }
+                    }
+                    return "${qc.reportNo} accepted under deviation & restored to ${prcRef.trim()}" to nextPrcsOverride
+                }
+            }
+            decisionNorm.contains("rework") -> {
+                val hasReworkPrc = allPrcs.value.any {
+                    it.prcType == "REWORK" && qc.reportNo.isNotBlank() && it.instruction.contains(qc.reportNo, ignoreCase = true)
+                }
+                if (hasReworkPrc) return "REWORK_ALREADY_CREATED" to null
+                val canWriteProd = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'W')
+                if (!canWriteProd) {
+                    return "FAILED:Production write access required to spawn Rework PRC" to null
+                }
+                val parentPrc = allPrcs.value.firstOrNull {
+                    it.prcNo.equals(qc.prcNo.ifBlank { qc.refDocNo }.trim(), true)
+                }
+                val rwPrcNo = ProductionCatalog.nextPrcNumber(allPrcs.value, fy)
+                val vCat = parentPrc?.valveCategory?.takeIf { it == "FORGED" || it == "CAST" }
+                    ?: if (matchedItem?.category?.contains("CAST", true) == true) "CAST" else "FORGED"
+                val rwStage = qc.processName.ifBlank { parentPrc?.currentStage ?: "Cutting" }
+                val baseRw = PrcRecord(
+                    prcNo = rwPrcNo,
+                    prcDate = today,
+                    targetDate = today,
+                    customerName = parentPrc?.customerName?.ifBlank { partyNameHint.ifBlank { "GVPL Internal Rework" } }
+                        ?: partyNameHint.ifBlank { "GVPL Internal Rework" },
+                    soNo = parentPrc?.soNo.orEmpty(),
+                    soDate = parentPrc?.soDate.orEmpty(),
+                    custPoNo = parentPrc?.custPoNo.orEmpty(),
+                    productName = qc.productName.trim(),
+                    valveCategory = vCat,
+                    mfgRoute = "REWORK",
+                    prcType = "REWORK",
+                    batchNo = qc.batchNo.ifBlank { "RW-${rwPrcNo.substringAfterLast('/')}" },
+                    qty = qc.inspectedQty,
+                    currentStage = rwStage,
+                    stageStockQty = qc.inspectedQty,
+                    status = "PLANNING",
+                    instruction = "Rework PRC from Rejection Review ${qc.reportNo} (Ref ${qc.refDocNo})".take(480),
+                    remark = qc.remarks.trim().take(480)
+                )
+                val hydratedRw = baseRw.copy(
+                    requiredMaterialsJson = ProductionCatalog.serializePrcRequiredMaterials(
+                        ProductionCatalog.buildDefaultPrcMaterials(baseRw, items.value, bomDefinitions.value)
+                    ),
+                    processRouteJson = ProductionCatalog.serializePrcProcessRoute(
+                        ProductionCatalog.buildDefaultPrcRoute(baseRw, items.value, bomDefinitions.value, configMasters.value)
+                    )
+                )
+                repository.saveDocument("prcs", null, { u, m -> hydratedRw.toCreateMap(u, m) }).fold(
+                    onSuccess = { rwId ->
+                        nextPrcsOverride = upsertOptimistic(allPrcs.value, rwId, hydratedRw.copy(id = rwId)) { it.id }
+                        return "${qc.reportNo} saved & spawned Rework PRC $rwPrcNo" to nextPrcsOverride
+                    },
+                    onFailure = {
+                        return "FAILED:Rework PRC failed (${it.localizedMessage ?: "error"})" to null
+                    }
+                )
+            }
+            decisionNorm.contains("scrap") -> {
+                val canScrap = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'W') ||
+                    GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Packing & Dispatch", 'W') ||
+                    GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'W')
+                val refCheck = qc.refDocNo.ifBlank { qc.reportNo }
+                val hasExistingScrap = gateAndAuditRecords.value.any {
+                    it.recordType == "SCRAP_REGISTER" &&
+                        (it.refDocNo.equals(refCheck, ignoreCase = true) ||
+                            (qc.reportNo.isNotBlank() && it.remark.contains(qc.reportNo, ignoreCase = true)))
+                }
+                if (hasExistingScrap) {
+                    return "${qc.reportNo} saved (Scrap already logged for $refCheck)" to null
+                }
+                if (!canScrap) {
+                    return "FAILED:Store write permission required for Scrap Register" to null
+                }
+                val scrDocNo = FinancialYearHelper.nextFyScopedDocNo("SCR", fy, gateAndAuditRecords.value.map { it.docNo }, 3)
+                val unitWt = matchedItem?.weightKg ?: 0.0
+                val scrapRec = GateAndAuditRecord(
+                    recordType = "SCRAP_REGISTER",
+                    docNo = scrDocNo,
+                    entryDate = today,
+                    refDocNo = refCheck,
+                    itemName = qc.productName.trim(),
+                    alloyGrade = matchedItem?.materialGrade.orEmpty(),
+                    qty = qc.inspectedQty,
+                    uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
+                    netWeightKg = StoreCatalog.round3(unitWt * qc.inspectedQty),
+                    approvalStatus = "NA",
+                    status = "OPEN",
+                    remark = "Auto-Scrap from Rejection Review ${qc.reportNo} ($sourceType): ${qc.remarks}".take(490)
+                )
+                repository.saveDocument("gate_and_audit_records", null, { u, m -> scrapRec.toCreateMap(u, m) }).fold(
+                    onSuccess = { return "${qc.reportNo} saved & logged to Scrap Register $scrDocNo" to null },
+                    onFailure = { return "FAILED:Scrap log failed (${it.localizedMessage ?: "error"})" to null }
+                )
+            }
+            decisionNorm.contains("return") -> {
+                val hasReturnChallan = allStoreTxns.value.any {
+                    it.txnType == "OUT_CHALLAN" && qc.reportNo.isNotBlank() && it.remark.contains(qc.reportNo, ignoreCase = true)
+                }
+                if (hasReturnChallan) return "${qc.reportNo} saved (Vendor Return Challan already exists)" to null
+                val canStore = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'W')
+                if (!canStore) {
+                    return "FAILED:Store write access required to create Out Challan" to null
+                }
+                val chNo = StoreCatalog.nextStoreDocNo(allStoreTxns.value, "OUT_CHALLAN", fy)
+                val linkedGrn = allStoreTxns.value.firstOrNull {
+                    (sourceDocId.isNotBlank() && it.id == sourceDocId) || it.docNo.equals(qc.refDocNo.trim(), true)
+                }
+                val vendor = qc.partyName.ifBlank { partyNameHint }.ifBlank { linkedGrn?.partyName.orEmpty() }.ifBlank { "Vendor Return" }
+                val lineJson = StoreCatalog.serializeStoreLineItems(
+                    listOf(
+                        StoreLineItem(
+                            itemName = qc.productName.trim(),
+                            uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
+                            qty = qc.inspectedQty,
+                            price = matchedItem?.price ?: 0.0,
+                            heatBatchNo = linkedGrn?.heatBatchNo.orEmpty(),
+                            remark = "Rejection Return (${qc.reportNo})"
+                        )
+                    )
+                )
+                val outTxn = StoreTxnRecord(
+                    txnType = "OUT_CHALLAN",
+                    docNo = chNo,
+                    txnDate = today,
+                    partyName = vendor,
+                    poNo = linkedGrn?.poNo?.ifBlank { qc.refDocNo } ?: qc.refDocNo,
+                    itemName = qc.productName.trim(),
+                    itemCategory = matchedItem?.category.orEmpty(),
+                    uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
+                    heatBatchNo = linkedGrn?.heatBatchNo.orEmpty(),
+                    qty = qc.inspectedQty,
+                    returnable = true,
+                    status = "PENDING",
+                    lineItemsText = lineJson,
+                    remark = "Return to Vendor from Rejection Review ${qc.reportNo}: ${qc.remarks}".take(390)
+                )
+                repository.saveDocument("store_transactions", null, { u, m -> outTxn.toCreateMap(u, m) }).fold(
+                    onSuccess = { return "${qc.reportNo} saved & created Vendor Return Challan $chNo" to null },
+                    onFailure = { return "FAILED:Return Challan failed (${it.localizedMessage ?: "error"})" to null }
+                )
+            }
+        }
+        return "Saved ${qc.reportNo}" to null
+    }
+
     fun saveRejectionReviewWithConsequence(
         qc: QcRecord,
         sourceType: String,
         sourceDocId: String = "",
-        partyNameHint: String = ""
+        partyNameHint: String = "",
+        adminOverride: Boolean = false
     ) {
         if (!requireModuleAction("Quality & NDT", if (qc.id.isBlank()) 'W' else 'M')) return
-        val alreadyReviewed = qc.id.isNotBlank() || allQcRecords.value.any { existing ->
+        val existingMatch = allQcRecords.value.firstOrNull { existing ->
             existing.qcModule.equals("REJECTION_REVIEW", ignoreCase = true) && (
-                (sourceDocId.isNotBlank() && com.example.data.GvplQualityCatalog.parseDetails(existing.detailsJson).sourceDocId == sourceDocId) ||
+                (qc.id.isNotBlank() && existing.id == qc.id) ||
+                    (sourceDocId.isNotBlank() && com.example.data.GvplQualityCatalog.parseDetails(existing.detailsJson).sourceDocId == sourceDocId) ||
                     (qc.reportNo.isNotBlank() && existing.reportNo.equals(qc.reportNo, ignoreCase = true))
                 )
         }
-        if (alreadyReviewed) {
+        val alreadyReviewed = existingMatch != null
+        if (alreadyReviewed && !(adminOverride && _session.value.isAdmin)) {
             showMessage("Rejection Review ${qc.reportNo} is already completed (consequences locked).")
             return
         }
         viewModelScope.launch {
-            val res = repository.saveDocument("qc_records", qc.id.ifBlank { null }, { u, m -> qc.toCreateMap(u, m) })
+            val targetDocId = existingMatch?.id?.ifBlank { null } ?: qc.id.ifBlank { null }
+            val recordToSave = if (alreadyReviewed && adminOverride) {
+                qc.copy(
+                    id = targetDocId.orEmpty(),
+                    subStatus = existingMatch?.subStatus?.ifBlank { "REVIEWED" } ?: "REVIEWED"
+                )
+            } else {
+                qc.copy(subStatus = "REVIEWED")
+            }
+            val updates = mapOf(
+                "productName" to recordToSave.productName,
+                "inspectedQty" to recordToSave.inspectedQty,
+                "acceptedQty" to recordToSave.acceptedQty,
+                "rejectedQty" to recordToSave.rejectedQty,
+                "result" to recordToSave.result,
+                "decision" to recordToSave.decision,
+                "processName" to recordToSave.processName,
+                "machineName" to recordToSave.machineName,
+                "operatorName" to recordToSave.operatorName,
+                "remarks" to recordToSave.remarks,
+                "subStatus" to recordToSave.subStatus,
+                "detailsJson" to recordToSave.detailsJson
+            )
+            val res = repository.saveDocument("qc_records", targetDocId, { u, m -> recordToSave.toCreateMap(u, m) }, if (targetDocId != null) updates else emptyMap())
             if (res.isFailure) {
                 showMessage("Rejection Review save failed: ${res.exceptionOrNull()?.localizedMessage}")
                 return@launch
             }
             val savedId = res.getOrNull().orEmpty()
-            val nextQc = upsertOptimistic(allQcRecords.value, savedId, qc.copy(id = savedId)) { it.id }
+            var nextQc = upsertOptimistic(allQcRecords.value, savedId, recordToSave.copy(id = savedId)) { it.id }
 
-            val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
-            val today = qc.inspectionDate.ifBlank { todayStr() }
-            val matchedItem = items.value.firstOrNull { it.itemName.equals(qc.productName.trim(), true) }
-            val decisionNorm = qc.decision.trim().lowercase()
-            var actionNote = "Saved ${qc.reportNo}"
-            var nextPrcsOverride: List<PrcRecord>? = null
-
-            when {
-                decisionNorm.startsWith("accept") -> {
-                    val prcRef = qc.prcNo.ifBlank { if (sourceType == "MANUFACTURING") qc.refDocNo else "" }
-                    val matchedPrc = allPrcs.value.firstOrNull { it.prcNo.equals(prcRef.trim(), true) }
-                    val canWriteProd = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'W')
-                    if (prcRef.isNotBlank() && canWriteProd) {
-                        val acceptStage = qc.processName.ifBlank { matchedPrc?.currentStage ?: "Quality Deviation" }
-                        val log = ProcessLogRecord(
-                            prcId = matchedPrc?.id.orEmpty(),
-                            prcNo = prcRef.trim(),
-                            productName = qc.productName.trim(),
-                            batchNo = matchedPrc?.batchNo.orEmpty(),
-                            stageName = acceptStage,
-                            processFrom = "Rejection Review",
-                            nextStage = acceptStage,
-                            actionType = "ACCEPT",
-                            logDate = today,
-                            acceptedQty = qc.inspectedQty,
-                            rejectedQty = 0.0,
-                            pendingQty = StoreCatalog.round3((matchedPrc?.stageStockQty ?: 0.0) + qc.inspectedQty),
-                            operatorName = qc.operatorName.ifBlank { qc.inspectorName },
-                            machineName = qc.machineName,
-                            remark = "Accepted under deviation via ${qc.reportNo}: ${qc.remarks}".take(390)
-                        )
-                        repository.saveDocument("process_logs", null, { u, m -> log.toCreateMap(u, m) })
-                        if (matchedPrc != null) {
-                            val updatedPrc = matchedPrc.copy(
-                                stageStockQty = StoreCatalog.round3(matchedPrc.stageStockQty + qc.inspectedQty),
-                                rejectedQty = StoreCatalog.round3((matchedPrc.rejectedQty - qc.inspectedQty).coerceAtLeast(0.0))
-                            )
-                            repository.saveDocument(
-                                "prcs",
-                                updatedPrc.id,
-                                { u, m -> updatedPrc.toCreateMap(u, m) },
-                                mapOf("stageStockQty" to updatedPrc.stageStockQty, "rejectedQty" to updatedPrc.rejectedQty)
-                            )
-                            nextPrcsOverride = upsertOptimistic(allPrcs.value, updatedPrc.id, updatedPrc) { it.id }
-                        }
-                        actionNote = "${qc.reportNo} accepted under deviation & restored to ${prcRef.trim()}"
-                    }
-                }
-                decisionNorm.contains("rework") -> {
-                    val canWriteProd = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'W')
-                    if (!canWriteProd) {
-                        actionNote = "${qc.reportNo} saved (Production write access required to spawn Rework PRC)"
-                    } else {
-                        val parentPrc = allPrcs.value.firstOrNull {
-                            it.prcNo.equals(qc.prcNo.ifBlank { qc.refDocNo }.trim(), true)
-                        }
-                        val rwPrcNo = ProductionCatalog.nextPrcNumber(allPrcs.value, fy)
-                        val vCat = parentPrc?.valveCategory?.takeIf { it == "FORGED" || it == "CAST" }
-                            ?: if (matchedItem?.category?.contains("CAST", true) == true) "CAST" else "FORGED"
-                        val rwStage = qc.processName.ifBlank { parentPrc?.currentStage ?: "Cutting" }
-                        val baseRw = PrcRecord(
-                            prcNo = rwPrcNo,
-                            prcDate = today,
-                            targetDate = today,
-                            customerName = parentPrc?.customerName?.ifBlank { partyNameHint.ifBlank { "GVPL Internal Rework" } }
-                                ?: partyNameHint.ifBlank { "GVPL Internal Rework" },
-                            soNo = parentPrc?.soNo.orEmpty(),
-                            soDate = parentPrc?.soDate.orEmpty(),
-                            custPoNo = parentPrc?.custPoNo.orEmpty(),
-                            productName = qc.productName.trim(),
-                            valveCategory = vCat,
-                            mfgRoute = "REWORK",
-                            prcType = "REWORK",
-                            batchNo = qc.batchNo.ifBlank { "RW-${rwPrcNo.substringAfterLast('/')}" },
-                            qty = qc.inspectedQty,
-                            currentStage = rwStage,
-                            stageStockQty = qc.inspectedQty,
-                            status = "PLANNING",
-                            instruction = "Rework PRC from Rejection Review ${qc.reportNo} (Ref ${qc.refDocNo})".take(480),
-                            remark = qc.remarks.trim().take(480)
-                        )
-                        val hydratedRw = baseRw.copy(
-                            requiredMaterialsJson = ProductionCatalog.serializePrcRequiredMaterials(
-                                ProductionCatalog.buildDefaultPrcMaterials(baseRw, items.value, bomDefinitions.value)
-                            ),
-                            processRouteJson = ProductionCatalog.serializePrcProcessRoute(
-                                ProductionCatalog.buildDefaultPrcRoute(baseRw, items.value, bomDefinitions.value, configMasters.value)
-                            )
-                        )
-                        repository.saveDocument("prcs", null, { u, m -> hydratedRw.toCreateMap(u, m) })
-                            .fold(
-                                onSuccess = { rwId ->
-                                    nextPrcsOverride = upsertOptimistic(allPrcs.value, rwId, hydratedRw.copy(id = rwId)) { it.id }
-                                    actionNote = "${qc.reportNo} saved & spawned Rework PRC $rwPrcNo"
-                                },
-                                onFailure = {
-                                    actionNote = "${qc.reportNo} saved (Rework PRC failed: ${it.localizedMessage})"
-                                }
-                            )
-                    }
-                }
-                decisionNorm.contains("scrap") -> {
-                    val canScrap = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'W') ||
-                        GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Packing & Dispatch", 'W') ||
-                        GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'W')
-                    val refCheck = qc.refDocNo.ifBlank { qc.reportNo }
-                    val hasExistingScrap = gateAndAuditRecords.value.any {
-                        it.recordType == "SCRAP_REGISTER" &&
-                            (it.refDocNo.equals(refCheck, ignoreCase = true) ||
-                                (qc.reportNo.isNotBlank() && it.remark.contains(qc.reportNo, ignoreCase = true)))
-                    }
-                    if (!canScrap) {
-                        actionNote = "${qc.reportNo} saved (Store write permission required for Scrap Register)"
-                    } else if (hasExistingScrap) {
-                        actionNote = "${qc.reportNo} saved (Scrap already logged for $refCheck)"
-                    } else {
-                        val scrDocNo = FinancialYearHelper.nextFyScopedDocNo("SCR", fy, gateAndAuditRecords.value.map { it.docNo }, 3)
-                        val unitWt = matchedItem?.weightKg ?: 0.0
-                        val scrapRec = GateAndAuditRecord(
-                            recordType = "SCRAP_REGISTER",
-                            docNo = scrDocNo,
-                            entryDate = today,
-                            refDocNo = refCheck,
-                            itemName = qc.productName.trim(),
-                            alloyGrade = matchedItem?.materialGrade.orEmpty(),
-                            qty = qc.inspectedQty,
-                            uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
-                            netWeightKg = StoreCatalog.round3(unitWt * qc.inspectedQty),
-                            approvalStatus = "NA",
-                            status = "OPEN",
-                            remark = "Auto-Scrap from Rejection Review ${qc.reportNo} ($sourceType): ${qc.remarks}".take(490)
-                        )
-                        repository.saveDocument("gate_and_audit_records", null, { u, m -> scrapRec.toCreateMap(u, m) })
-                            .fold(
-                                onSuccess = { actionNote = "${qc.reportNo} saved & logged to Scrap Register $scrDocNo" },
-                                onFailure = { actionNote = "${qc.reportNo} saved (Scrap log failed: ${it.localizedMessage})" }
-                            )
-                    }
-                }
-                decisionNorm.contains("return") -> {
-                    val canStore = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'W')
-                    if (!canStore) {
-                        actionNote = "${qc.reportNo} saved (Store write access required to create Out Challan)"
-                    } else {
-                        val chNo = StoreCatalog.nextStoreDocNo(allStoreTxns.value, "OUT_CHALLAN", fy)
-                        val linkedGrn = allStoreTxns.value.firstOrNull {
-                            (sourceDocId.isNotBlank() && it.id == sourceDocId) || it.docNo.equals(qc.refDocNo.trim(), true)
-                        }
-                        val vendor = qc.partyName.ifBlank { partyNameHint }.ifBlank { linkedGrn?.partyName.orEmpty() }.ifBlank { "Vendor Return" }
-                        val lineJson = StoreCatalog.serializeStoreLineItems(
-                            listOf(
-                                StoreLineItem(
-                                    itemName = qc.productName.trim(),
-                                    uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
-                                    qty = qc.inspectedQty,
-                                    price = matchedItem?.price ?: 0.0,
-                                    heatBatchNo = linkedGrn?.heatBatchNo.orEmpty(),
-                                    remark = "Rejection Return (${qc.reportNo})"
-                                )
-                            )
-                        )
-                        val outTxn = StoreTxnRecord(
-                            txnType = "OUT_CHALLAN",
-                            docNo = chNo,
-                            txnDate = today,
-                            partyName = vendor,
-                            poNo = linkedGrn?.poNo?.ifBlank { qc.refDocNo } ?: qc.refDocNo,
-                            itemName = qc.productName.trim(),
-                            itemCategory = matchedItem?.category.orEmpty(),
-                            uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
-                            heatBatchNo = linkedGrn?.heatBatchNo.orEmpty(),
-                            qty = qc.inspectedQty,
-                            returnable = true,
-                            status = "PENDING",
-                            lineItemsText = lineJson,
-                            remark = "Return to Vendor from Rejection Review ${qc.reportNo}: ${qc.remarks}".take(390)
-                        )
-                        repository.saveDocument("store_transactions", null, { u, m -> outTxn.toCreateMap(u, m) })
-                            .fold(
-                                onSuccess = { actionNote = "${qc.reportNo} saved & created Vendor Return Challan $chNo" },
-                                onFailure = { actionNote = "${qc.reportNo} saved (Return Challan failed: ${it.localizedMessage})" }
-                            )
-                    }
-                }
+            if (alreadyReviewed && adminOverride) {
+                syncItemOperationalCounters(qcRecordsOverride = nextQc)
+                val msg = "Admin Override: Updated Rejection Review ${recordToSave.reportNo} metadata."
+                showMessage(msg)
+                repository.recordAuditLog("Quality & NDT", "ADMIN_OVERRIDE", recordToSave.reportNo, msg)
+                return@launch
             }
-            syncItemOperationalCounters(prcsOverride = nextPrcsOverride, qcRecordsOverride = nextQc)
-            showMessage(actionNote)
-            repository.recordAuditLog("Quality & NDT", "CREATE", qc.reportNo, actionNote)
+
+            val (actionNote, nextPrcsOverride) = executeRejectionDownstream(
+                qc = recordToSave.copy(id = savedId),
+                sourceType = sourceType,
+                sourceDocId = sourceDocId,
+                partyNameHint = partyNameHint
+            )
+            if (actionNote.startsWith("FAILED:")) {
+                val reason = actionNote.removePrefix("FAILED:")
+                repository.updateFields("qc_records", savedId, mapOf("subStatus" to "PARTIAL_PENDING"))
+                nextQc = upsertOptimistic(nextQc, savedId, recordToSave.copy(id = savedId, subStatus = "PARTIAL_PENDING")) { it.id }
+                syncItemOperationalCounters(qcRecordsOverride = nextQc)
+                val warnMsg = "${recordToSave.reportNo} saved, but $reason. Tap Retry Downstream in Reviewed list."
+                showMessage(warnMsg)
+                repository.recordAuditLog("Quality & NDT", "UPDATE", recordToSave.reportNo, warnMsg)
+            } else {
+                syncItemOperationalCounters(prcsOverride = nextPrcsOverride, qcRecordsOverride = nextQc)
+                showMessage(actionNote)
+                repository.recordAuditLog("Quality & NDT", "CREATE", recordToSave.reportNo, actionNote)
+            }
+        }
+    }
+
+    fun retryRejectionReviewConsequence(qc: QcRecord) {
+        if (!requireModuleAction("Quality & NDT", 'M')) return
+        if (qc.id.isBlank()) return
+        val det = com.example.data.GvplQualityCatalog.parseDetails(qc.detailsJson)
+        viewModelScope.launch {
+            val (note, nextPrcsOverride) = executeRejectionDownstream(
+                qc = qc,
+                sourceType = det.sourceType.ifBlank { qc.testMethod.ifBlank { "MANUAL" } },
+                sourceDocId = det.sourceDocId,
+                partyNameHint = qc.partyName
+            )
+            if (note.startsWith("FAILED:")) {
+                showMessage("Retry failed: ${note.removePrefix("FAILED:")}")
+            } else {
+                repository.updateFields("qc_records", qc.id, mapOf("subStatus" to "REVIEWED"))
+                val nextQc = upsertOptimistic(allQcRecords.value, qc.id, qc.copy(subStatus = "REVIEWED")) { it.id }
+                syncItemOperationalCounters(prcsOverride = nextPrcsOverride, qcRecordsOverride = nextQc)
+                val cleanMsg = if (note == "ACCEPT_ALREADY_APPLIED" || note == "REWORK_ALREADY_CREATED") {
+                    "${qc.reportNo} downstream link verified and marked REVIEWED."
+                } else note
+                showMessage(cleanMsg)
+                repository.recordAuditLog("Quality & NDT", "UPDATE", qc.reportNo, "Retried downstream rejection action: $cleanMsg")
+            }
         }
     }
 
@@ -3357,20 +3575,25 @@ class ErpViewModel(
         rejectQty: Double,
         shortQty: Double,
         location: String,
-        remark: String
+        remark: String,
+        adminOverride: Boolean = false
     ) {
         if (!requireModuleAction("Quality & NDT", 'W')) return
         val liveGrn = allStoreTxns.value.firstOrNull { it.id == grn.id } ?: grn
-        val alreadyDoneQc = allQcRecords.value.any {
+        val existingQc = allQcRecords.value.firstOrNull {
             it.qcModule.equals("INWARD_QC", ignoreCase = true) &&
                 it.refDocNo.equals(liveGrn.docNo, ignoreCase = true)
         }
-        if (alreadyDoneQc || liveGrn.status.equals("VERIFIED", ignoreCase = true) || liveGrn.status.equals("COMPLETED", ignoreCase = true)) {
+        val alreadyDoneQc = existingQc != null ||
+            liveGrn.status.equals("VERIFIED", ignoreCase = true) ||
+            liveGrn.status.equals("COMPLETED", ignoreCase = true)
+        if (alreadyDoneQc && !(adminOverride && _session.value.isAdmin)) {
             showMessage("Inward QC for GRN ${liveGrn.docNo} is already completed (locked).")
             return
         }
         val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
-        val reportNo = FinancialYearHelper.nextFyScopedDocNo("IQC", fy, allQcRecords.value.map { it.reportNo }, 3)
+        val reportNo = existingQc?.reportNo?.ifBlank { null }
+            ?: FinancialYearHelper.nextFyScopedDocNo("IQC", fy, allQcRecords.value.map { it.reportNo }, 3)
         val details = com.example.data.QualityDetails(
             grnId = liveGrn.id,
             grnType = liveGrn.grnType.ifBlank { "Purchase" },
@@ -3383,8 +3606,9 @@ class ErpViewModel(
             shortQty = shortQty
         )
         val qcRecord = QcRecord(
+            id = existingQc?.id.orEmpty(),
             reportNo = reportNo,
-            inspectionDate = todayStr(),
+            inspectionDate = existingQc?.inspectionDate?.ifBlank { todayStr() } ?: todayStr(),
             prcNo = liveGrn.prcNo,
             batchNo = liveGrn.heatBatchNo,
             heatNo = liveGrn.heatBatchNo,
@@ -3410,9 +3634,8 @@ class ErpViewModel(
             detailsJson = com.example.data.GvplQualityCatalog.serializeDetails(details)
         )
         saveQcRecord(qcRecord)
-        // Sync back into Store GRN & stock
         val deduction = (rejectQty + shortQty).coerceAtLeast(0.0)
-        completeStoreInspection(liveGrn, okQty, deduction, location, remark)
+        completeStoreInspection(liveGrn, okQty, deduction, location, remark, adminOverride = alreadyDoneQc && adminOverride)
     }
 
     /**
@@ -3423,17 +3646,18 @@ class ErpViewModel(
         lot: QcRecord,
         acceptedQty: Double,
         rejectedQty: Double,
-        remark: String
+        remark: String,
+        adminOverride: Boolean = false
     ) {
         if (!requireModuleAction("Quality & NDT", 'M')) return
         val liveLot = allQcRecords.value.firstOrNull { it.id == lot.id } ?: lot
-        if (liveLot.subStatus.equals("COMPLETED", ignoreCase = true)) {
+        val wasCompleted = liveLot.subStatus.equals("COMPLETED", ignoreCase = true)
+        if (wasCompleted && !(adminOverride && _session.value.isAdmin)) {
             showMessage("Final Inspection ${liveLot.reportNo} is already completed (stock & PRC updates locked).")
             return
         }
         val existingDetails = com.example.data.GvplQualityCatalog.parseDetails(liveLot.detailsJson)
         val updatedDetails = existingDetails.copy(movementQty = acceptedQty)
-        val wasCompleted = liveLot.subStatus.equals("COMPLETED", ignoreCase = true)
         val completedLot = liveLot.copy(
             acceptedQty = acceptedQty,
             rejectedQty = rejectedQty,
@@ -3457,18 +3681,22 @@ class ErpViewModel(
                 .fold(
                     onSuccess = { savedQcId ->
                         var nextPrcsOverride: List<PrcRecord>? = null
-                        if (!wasCompleted && (acceptedQty > 0.0 || rejectedQty > 0.0)) {
+                        val deltaAcc = if (wasCompleted) StoreCatalog.round3(acceptedQty - liveLot.acceptedQty) else acceptedQty
+                        val deltaRej = if (wasCompleted) StoreCatalog.round3(rejectedQty - liveLot.rejectedQty) else rejectedQty
+                        if (kotlin.math.abs(deltaAcc) > 0.0001 || kotlin.math.abs(deltaRej) > 0.0001) {
                             val matchedPrc = allPrcs.value.firstOrNull { it.prcNo.equals(lot.prcNo, ignoreCase = true) }
                             if (matchedPrc != null) {
                                 val nextCompleted = if (matchedPrc.qty > 0.0) {
-                                    StoreCatalog.round3((matchedPrc.completedQty + acceptedQty).coerceIn(0.0, matchedPrc.qty))
+                                    StoreCatalog.round3((matchedPrc.completedQty + deltaAcc).coerceIn(0.0, matchedPrc.qty))
                                 } else {
-                                    StoreCatalog.round3((matchedPrc.completedQty + acceptedQty).coerceAtLeast(0.0))
+                                    StoreCatalog.round3((matchedPrc.completedQty + deltaAcc).coerceAtLeast(0.0))
                                 }
-                                val nextPendingQc = StoreCatalog.round3((matchedPrc.pendingQcQty - acceptedQty - rejectedQty).coerceAtLeast(0.0))
-                                val nextRej = StoreCatalog.round3(matchedPrc.rejectedQty + rejectedQty)
+                                val nextPendingQc = StoreCatalog.round3((matchedPrc.pendingQcQty - deltaAcc - deltaRej).coerceAtLeast(0.0))
+                                val nextRej = StoreCatalog.round3((matchedPrc.rejectedQty + deltaRej).coerceAtLeast(0.0))
                                 val nextStatus = if (matchedPrc.qty > 0.0 && (nextCompleted + nextRej) >= matchedPrc.qty && nextPendingQc <= 0.001) {
                                     "COMPLETED"
+                                } else if (matchedPrc.status == "COMPLETED") {
+                                    "IN_PROGRESS"
                                 } else {
                                     matchedPrc.status
                                 }
@@ -3491,13 +3719,21 @@ class ErpViewModel(
                                 )
                                 nextPrcsOverride = upsertOptimistic(allPrcs.value, updatedPrc.id, updatedPrc) { it.id }
                             }
-                            if (acceptedQty > 0.0 && lot.productName.isNotBlank()) {
-                                applyItemStockDeltas(mapOf(lot.productName to acceptedQty))
+                            if (kotlin.math.abs(deltaAcc) > 0.0001 && lot.productName.isNotBlank()) {
+                                applyItemStockDeltas(mapOf(lot.productName to deltaAcc))
                             }
                         }
                         val nextQc = upsertOptimistic(allQcRecords.value, savedQcId, completedLot.copy(id = savedQcId)) { it.id }
                         syncItemOperationalCounters(prcsOverride = nextPrcsOverride, qcRecordsOverride = nextQc)
-                        showMessage("Completed Final Inspection ${completedLot.reportNo} (${acceptedQty.toInt()} OK, ${rejectedQty.toInt()} Rej)")
+                        val msg = if (wasCompleted && adminOverride) {
+                            "Admin Override: Updated Final Inspection ${completedLot.reportNo} (Acc ${liveLot.acceptedQty} -> $acceptedQty)"
+                        } else {
+                            "Completed Final Inspection ${completedLot.reportNo} (${acceptedQty.toInt()} OK, ${rejectedQty.toInt()} Rej)"
+                        }
+                        showMessage(msg)
+                        if (wasCompleted && adminOverride) {
+                            repository.recordAuditLog("Quality & NDT", "ADMIN_OVERRIDE", completedLot.reportNo, msg)
+                        }
                     },
                     onFailure = { showMessage("Final inspection save failed: ${it.localizedMessage}") }
                 )
@@ -4207,11 +4443,32 @@ class ErpViewModel(
                     collectionName = collectionName,
                     recordId = docId,
                     targetLabel = resolvedLabel.ifBlank { label },
-                    links = links
+                    links = links,
+                    docRefLabel = label
                 )
                 return
             }
         }
+        executeDeleteRecord(collectionName, docId, label, isAdminForceOverride = false)
+    }
+
+    fun forceDeleteBlockedRecord() {
+        val blocker = _deleteBlockerState.value ?: return
+        if (!_session.value.isAdmin) {
+            showMessage("Only GVPL Admin can force-delete linked records.")
+            return
+        }
+        _deleteBlockerState.value = null
+        val label = blocker.docRefLabel.ifBlank { blocker.targetLabel }
+        executeDeleteRecord(blocker.collectionName, blocker.recordId, label, isAdminForceOverride = true)
+    }
+
+    private fun executeDeleteRecord(
+        collectionName: String,
+        docId: String,
+        label: String,
+        isAdminForceOverride: Boolean
+    ) {
         scheduleDeferredDelete(collectionName, docId, label) {
             repository.deleteDocument(collectionName, docId).fold(
                 onSuccess = {
@@ -4223,8 +4480,13 @@ class ErpViewModel(
                         "dispatches" -> syncItemOperationalCounters(dispatchesOverride = allDispatches.value.filter { it.id != docId })
                         "store_transactions" -> syncItemOperationalCounters(storeTxnsOverride = allStoreTxns.value.filter { it.id != docId })
                     }
-                    showMessage("Deleted $label")
-                    repository.recordAuditLog(collectionName, "DELETE", label, "Deleted $label")
+                    showMessage(if (isAdminForceOverride) "Admin Force Deleted $label" else "Deleted $label")
+                    repository.recordAuditLog(
+                        collectionName,
+                        if (isAdminForceOverride) "ADMIN_FORCE_DELETE" else "DELETE",
+                        label,
+                        if (isAdminForceOverride) "Admin force-deleted linked record $label" else "Deleted $label"
+                    )
                 },
                 onFailure = { showMessage("Delete failed (Admin required): ${it.localizedMessage}") }
             )
@@ -6158,8 +6420,18 @@ class ErpViewModel(
     }
 
     fun recordVoucherSettlement(voucher: FinanceVoucherRecord, amountNow: Double, mode: String, ref: String) {
+        if (!requireModuleAction("Account Master", 'M')) return
         if (amountNow <= 0.0 || voucher.id.isBlank()) return
-        val newPaid = (voucher.paidAmount + amountNow).coerceAtMost(voucher.netAmount)
+        val currentBal = voucher.balanceAmount.coerceAtLeast(0.0)
+        if (currentBal <= 0.01) {
+            showMessage("Voucher ${voucher.voucherNo} is already settled.")
+            return
+        }
+        val cappedAmt = amountNow.coerceAtMost(currentBal)
+        if (amountNow > currentBal + 0.01) {
+            showMessage("Settlement capped at remaining balance INR ${Phase4Engines.fmtInr(currentBal)}.")
+        }
+        val newPaid = (voucher.paidAmount + cappedAmt).coerceAtMost(voucher.netAmount)
         saveFinanceVoucher(
             voucher.copy(
                 paidAmount = newPaid,
@@ -6181,9 +6453,9 @@ class ErpViewModel(
                 partyType = voucher.partyType,
                 refDocNo = voucher.voucherNo,
                 soOrPoNo = voucher.soOrPoNo,
-                subTotal = amountNow,
-                netAmount = amountNow,
-                paidAmount = amountNow,
+                subTotal = cappedAmt,
+                netAmount = cappedAmt,
+                paidAmount = cappedAmt,
                 balanceAmount = 0.0,
                 paymentMode = mode.ifBlank { "NEFT / RTGS" },
                 paymentRef = ref,
@@ -6194,22 +6466,31 @@ class ErpViewModel(
     }
 
     fun createSalesInvoiceFromChallan(dc: DispatchRecord) {
+        if (!requireModuleAction("Account Master", 'W')) return
         val fy = selectedFinancialYear.value
         val party = parties.value.firstOrNull { it.companyName.equals(dc.customerName, true) }
         val linkedSo = salesDocs.value.firstOrNull { it.docNo.equals(dc.soNo, true) }
         val companyGstin = companyInfo.value.gstin.ifBlank { "24" }
         val custGstin = dc.customerGstin.ifBlank { party?.gstin.orEmpty() }
         val isInter = custGstin.length >= 2 && companyGstin.length >= 2 && custGstin.take(2) != companyGstin.take(2)
-        val unitRate = items.value.firstOrNull { it.itemName.equals(dc.productName, true) }?.price
+        val matchedItem = items.value.firstOrNull { it.itemName.equals(dc.productName, true) }
+        val hsnCode = matchedItem?.hsnCode?.ifBlank { "84818030" } ?: "84818030"
+        val hsnRec = configMasters.value.firstOrNull { it.masterType == "HSN" && it.code.equals(hsnCode, true) }
+        val hsnGst = hsnRec?.let {
+            val inv = it.numericC > it.numericA && kotlin.math.abs((it.numericA + it.numericB) - it.numericC) < 0.01
+            if (inv) it.numericC else it.numericA
+        }?.takeIf { it > 0.0 }
+        val effectiveGst = matchedItem?.gstPercent?.takeIf { it > 0.0 } ?: hsnGst ?: 18.0
+        val unitRate = matchedItem?.price
             ?.takeIf { it > 0.0 }
             ?: if (linkedSo != null && dc.totalQty > 0) linkedSo.subTotal / dc.totalQty else 1250.0
         val line = EnterpriseEngines.VoucherLineItem(
             itemName = dc.productName.ifBlank { "Industrial Valves (${dc.prcNo})" },
-            hsnCode = items.value.firstOrNull { it.itemName.equals(dc.productName, true) }?.hsnCode?.ifBlank { "84818030" } ?: "84818030",
-            uom = "NOS",
+            hsnCode = hsnCode,
+            uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
             qty = dc.totalQty.coerceAtLeast(1.0),
             rate = unitRate,
-            gstPercent = 18.0,
+            gstPercent = effectiveGst,
             batchOrHeatNo = dc.prcNo
         )
         val sub = line.taxableValue
@@ -6751,21 +7032,29 @@ class ErpViewModel(
     }
 
     fun savePayrollRecord(rec: PayrollRecord) {
+        val action = if (rec.id.isBlank()) 'W' else 'M'
+        if (!requireModuleAction("User Master", action) && !requireModuleAction("Account Master", action)) return
         viewModelScope.launch {
             val today = Phase4Engines.todayStr()
+            val resolvedMonth = rec.monthKey.ifBlank { Phase4Engines.currentMonthKey() }
+            val pref = when (rec.recordType) {
+                "ADVANCE_UPAD" -> "UPD"
+                "LEAVE_ENTRY" -> "LV"
+                "HOLIDAY" -> "HOL"
+                else -> "SAL"
+            }
+            val nextSeq = payrollRecords.value
+                .filter { it.recordType == rec.recordType && it.docNo.startsWith("$pref/$resolvedMonth/") }
+                .mapNotNull { it.docNo.substringAfterLast('/').toIntOrNull() }
+                .maxOrNull() ?: 0
             val normalized = rec.copy(
                 docNo = rec.docNo.ifBlank {
-                    val pref = when (rec.recordType) {
-                        "ADVANCE_UPAD" -> "UPD"
-                        "LEAVE_ENTRY" -> "LV"
-                        "HOLIDAY" -> "HOL"
-                        else -> "SAL"
-                    }
-                    "$pref/${rec.monthKey.ifBlank { Phase4Engines.currentMonthKey() }}/${(payrollRecords.value.size + 1).toString().padStart(3, '0')}"
+                    "$pref/$resolvedMonth/${(nextSeq + 1).toString().padStart(3, '0')}"
                 },
-                monthKey = rec.monthKey.ifBlank { Phase4Engines.currentMonthKey() },
+                monthKey = resolvedMonth,
                 recordDate = rec.recordDate.ifBlank { today }
             )
+            val prevStatus = payrollRecords.value.firstOrNull { it.id == normalized.id }?.status
             val updates = mapOf(
                 "recordType" to normalized.recordType,
                 "docNo" to normalized.docNo,
@@ -6802,6 +7091,34 @@ class ErpViewModel(
                     onSuccess = {
                         showMessage("Saved ${normalized.recordType.replace('_', ' ')}: ${normalized.docNo}")
                         repository.recordAuditLog("HR & Payroll", if (normalized.id.isBlank()) "CREATE" else "UPDATE", normalized.docNo, "${normalized.employeeName} — Net INR ${Phase4Engines.fmtInr(normalized.netPayable)}")
+                        // Auto-post balanced PAYMENT voucher when salary slip transitions to PAID
+                        if (normalized.recordType == "PAYROLL_SLIP" &&
+                            normalized.status == "PAID" &&
+                            prevStatus != "PAID" &&
+                            normalized.netPayable > 0.0 &&
+                            allFinanceVouchers.value.none { it.voucherType == "PAYMENT" && it.refDocNo.equals(normalized.docNo, true) }
+                        ) {
+                            val payNo = EnterpriseEngines.nextVoucherNo(allFinanceVouchers.value, "PAYMENT", selectedFinancialYear.value)
+                            saveFinanceVoucher(
+                                FinanceVoucherRecord(
+                                    voucherType = "PAYMENT",
+                                    voucherNo = payNo,
+                                    voucherDate = today,
+                                    partyName = "Salary Payable - ${normalized.employeeName}",
+                                    partyType = "EMPLOYEE",
+                                    gstType = "EXEMPT",
+                                    refDocNo = normalized.docNo,
+                                    subTotal = normalized.netPayable,
+                                    netAmount = normalized.netPayable,
+                                    paidAmount = normalized.netPayable,
+                                    balanceAmount = 0.0,
+                                    paymentMode = normalized.paymentMode.ifBlank { "BANK" },
+                                    paymentRef = normalized.paymentRef,
+                                    status = "PAID",
+                                    remark = "Auto-posted on Salary Mark Paid (${normalized.monthKey})"
+                                )
+                            )
+                        }
                     },
                     onFailure = { showMessage("Payroll save failed: ${it.localizedMessage}") }
                 )
@@ -6809,6 +7126,7 @@ class ErpViewModel(
     }
 
     fun deletePayrollRecord(rec: PayrollRecord) {
+        if (!requireModuleAction("User Master", 'D') && !requireModuleAction("Account Master", 'D')) return
         if (rec.id.isBlank()) return
         scheduleDeferredDelete("payroll_records", rec.id, rec.docNo.ifBlank { rec.employeeName }) {
             repository.deleteDocument("payroll_records", rec.id).fold(
@@ -6819,6 +7137,7 @@ class ErpViewModel(
     }
 
     fun autoGenerateMonthlyPayroll(monthKey: String) {
+        if (!requireModuleAction("User Master", 'W') && !requireModuleAction("Account Master", 'W')) return
         viewModelScope.launch {
             val generated = Phase4Engines.calculateMonthlyPayrollBatch(
                 monthKey = monthKey,
@@ -7289,7 +7608,7 @@ class ErpViewModel(
         return s.isAdmin || roleLower == "admin" || roleLower == "manager"
     }
 
-    fun saveIbrMtc(mtc: IbrMtcRecord, onSuccess: () -> Unit = {}) {
+    fun saveIbrMtc(mtc: IbrMtcRecord, onSuccess: () -> Unit = {}, adminOverride: Boolean = false) {
         val isNew = mtc.id.isBlank()
         if (isNew && !canCurrentUserAccessIbrWrite()) {
             showMessage("Read-Only / Access Denied: You cannot add IBR MTC certificates.")
@@ -7310,13 +7629,18 @@ class ErpViewModel(
             showMessage("Certification Date cannot be in the future.")
             return
         }
+        var didOverrideLock = false
         if (!isNew) {
             val existing = ibrMtcs.value.firstOrNull { it.id == mtc.id }
             if (existing != null) {
                 val guard = IbrEngine.canEditMtc(existing, ibrLogs.value, isIbrAdminOrManager())
                 if (!guard.allowed) {
-                    showMessage(guard.reason ?: "MTC record is locked.")
-                    return
+                    if (adminOverride && _session.value.isAdmin) {
+                        didOverrideLock = true
+                    } else {
+                        showMessage(guard.reason ?: "MTC record is locked.")
+                        return
+                    }
                 }
                 if (mtc.qty < existing.used) {
                     showMessage("Inward quantity cannot be less than already used quantity (${IbrEngine.fmtQty(existing.used)}).")
@@ -7338,8 +7662,23 @@ class ErpViewModel(
             repository.saveDocument("ibr_mtcs", clean.id.ifBlank { null }, { u, m -> clean.toCreateMap(u, m) }, clean.toUpdateMap())
                 .fold(
                     onSuccess = {
-                        showMessage(if (isNew) "MTC ${clean.no} logged in IBR Vault." else "Updated MTC ${clean.no}.")
-                        repository.recordAuditLog("Quality -> IBR", if (isNew) "CREATE" else "UPDATE", clean.no, "MTC ${clean.no} (${clean.material}, ${IbrEngine.fmtQty(clean.qty)} sets)")
+                        showMessage(
+                            when {
+                                isNew -> "MTC ${clean.no} logged in IBR Vault."
+                                didOverrideLock -> "Admin Override: Updated locked MTC ${clean.no}."
+                                else -> "Updated MTC ${clean.no}."
+                            }
+                        )
+                        repository.recordAuditLog(
+                            "Quality -> IBR",
+                            when {
+                                isNew -> "CREATE"
+                                didOverrideLock -> "ADMIN_OVERRIDE"
+                                else -> "UPDATE"
+                            },
+                            clean.no,
+                            "MTC ${clean.no} (${clean.material}, ${IbrEngine.fmtQty(clean.qty)} sets)"
+                        )
                         onSuccess()
                     },
                     onFailure = { showMessage("Failed to save MTC: ${it.localizedMessage}") }

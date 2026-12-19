@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -60,10 +61,13 @@ import com.example.ui.theme.MonoCodeStyle
 @Composable
 fun LinkedRecordsBlockerDialog(
     state: DeleteBlockerState,
+    isAdmin: Boolean = false,
+    onForceDelete: (() -> Unit)? = null,
     onJumpToRecord: (LinkedRecordRef) -> Unit,
     onDismiss: () -> Unit
 ) {
     val t = LocalGvplTheme.current
+    var showForceConfirm by remember(state.recordId) { mutableStateOf(false) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -219,8 +223,22 @@ fun LinkedRecordsBlockerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = if (isAdmin && onForceDelete != null) Arrangement.SpaceBetween else Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isAdmin && onForceDelete != null) {
+                            OutlinedButton(
+                                onClick = { showForceConfirm = true },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("delete_blocker_force_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.dangerInk),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = t.dangerInk)
+                            ) {
+                                Text("Force Delete Anyway")
+                            }
+                        }
                         Button(
                             onClick = onDismiss,
                             modifier = Modifier
@@ -235,6 +253,46 @@ fun LinkedRecordsBlockerDialog(
                 }
             }
         }
+    }
+    if (showForceConfirm && isAdmin && onForceDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showForceConfirm = false },
+            title = {
+                Text(
+                    "Force Delete Linked Record?",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    "\"${state.targetLabel}\" is referenced by ${state.links.size} linked ERP record(s). " +
+                        "Admin Force Delete bypasses the referential integrity guard and records an ADMIN_FORCE_DELETE entry in the Audit Trail.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showForceConfirm = false
+                        onForceDelete()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_force_delete_btn"),
+                    colors = ButtonDefaults.buttonColors(containerColor = t.dangerInk)
+                ) {
+                    Text("Confirm Force Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showForceConfirm = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

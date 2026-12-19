@@ -1,7 +1,9 @@
 package com.example
 
 import com.example.data.DispatchRecord
+import com.example.data.ErpConstants
 import com.example.data.GvplSalesCatalog
+import com.example.data.GvplUserCatalog
 import com.example.data.IbrEngine
 import com.example.data.IbrLogRecord
 import com.example.data.IbrMoveRecord
@@ -11,6 +13,7 @@ import com.example.data.PrcRecord
 import com.example.data.SalesDocRecord
 import com.example.data.SalesLineItem
 import com.example.data.SnapshotCoercion
+import com.example.data.WorkspaceMember
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -172,6 +175,33 @@ class CrashGuardsAndIbrTest {
         assertFalse(IbrEngine.isPrcIbr(PrcRecord(prcNo = "PRC-1", productName = "15mm Gate Valve 800# A105 FB"), items))
         assertTrue(IbrEngine.isPrcIbr(PrcRecord(prcNo = "PRC-2", productName = "25mm Globe Valve 800#"), items))
         assertTrue(IbrEngine.isPrcIbr(PrcRecord(prcNo = "PRC-3", productName = "15mm Valve", remark = "IBR Form III-C"), items))
+    }
+
+    @Test
+    fun `Admin preset grants full RWMDA permissions and protects bootstrapped owner email`() {
+        assertEquals("boomku3@gmail.com", ErpConstants.BOOTSTRAPPED_ADMIN_EMAIL)
+        val adminPreset = GvplUserCatalog.buildRolePreset("admin")
+        val allPages = GvplUserCatalog.GENERAL_PERMISSION_MODULES.flatMap { it.pages }
+        val allReports = GvplUserCatalog.REPORT_PERMISSION_MODULES.flatMap { it.reports }
+        assertTrue(allPages.isNotEmpty())
+        assertTrue(allReports.isNotEmpty())
+        allPages.forEach { page ->
+            val expected = if (page.hasApprove) "RWMDA" else "RWMD"
+            assertEquals("Page ${page.key} must have full $expected access for admin", expected, adminPreset[page.key])
+        }
+        allReports.forEach { rpt ->
+            assertEquals("Report ${rpt.key} must have R access for admin", "R", adminPreset[rpt.key])
+        }
+
+        val restrictedMember = WorkspaceMember(
+            uid = "u-admin",
+            email = "admin2@gvpl.in",
+            role = "admin",
+            active = true,
+            permissions = mapOf("_mode" to "READ_ONLY")
+        )
+        assertTrue(GvplUserCatalog.hasPermission(restrictedMember, true, "gen:store:grn", 'D'))
+        assertTrue(GvplUserCatalog.hasPermission(restrictedMember, true, "gen:purchase:purchase_order", 'A'))
     }
 }
 

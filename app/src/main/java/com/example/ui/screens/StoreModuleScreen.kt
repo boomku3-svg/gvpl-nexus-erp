@@ -543,6 +543,8 @@ fun StoreModuleScreen(
                             if (ins.status != "COMPLETED") inspectTarget = ins
                             else PrintAndExportService.printHtmlDocument(context, "IIR_TAG_${ins.docNo}", PrintAndExportService.buildOfficialIirQrTagHtml(company, ins))
                         },
+                        secondaryActionLabel = if (ins.status == "COMPLETED" && session.isAdmin) "Override" else null,
+                        onSecondaryAction = { inspectTarget = ins },
                         onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(ins) }) else null
                     )
                 }
@@ -765,8 +767,9 @@ fun StoreModuleScreen(
             target = target,
             txns = allTxns,
             company = company,
+            isAdmin = session.isAdmin,
             onDismiss = { inspectTarget = null },
-            onComplete = { ok, rej, rk, rem, miss, scr, dt, loc, andPrintTag ->
+            onComplete = { ok, rej, rk, rem, miss, scr, dt, loc, andPrintTag, adminOverride ->
                 viewModel.completeStoreInspection(
                     txn = target,
                     acceptedQty = ok,
@@ -776,7 +779,8 @@ fun StoreModuleScreen(
                     missedQty = miss,
                     scrapQty = scr,
                     transDate = dt,
-                    location = loc
+                    location = loc,
+                    adminOverride = adminOverride
                 )
                 if (andPrintTag) {
                     val printRec = target.copy(

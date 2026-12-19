@@ -147,6 +147,7 @@ const ErpWorkspaceShell: React.FC = () => {
     setAutoFixOpen,
     deleteBlocker,
     closeDeleteBlocker,
+    forceDeleteBlockedRecord,
     themeMode,
     setThemeMode,
     signOutUser,
@@ -846,6 +847,8 @@ const ErpWorkspaceShell: React.FC = () => {
         open={deleteBlocker.open}
         targetLabel={deleteBlocker.targetLabel}
         links={deleteBlocker.links}
+        isAdmin={isAdmin}
+        onForceDelete={isAdmin ? () => void forceDeleteBlockedRecord() : undefined}
         onClose={closeDeleteBlocker}
         onJumpToLink={(dest, sub) => {
           setDestination(dest);

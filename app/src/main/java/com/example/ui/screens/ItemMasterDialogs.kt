@@ -209,9 +209,11 @@ fun ItemInventoryFormDialog(
     val hsnOptions = remember(hsnRecords) {
         hsnRecords.filter { it.code.isNotBlank() }
             .map {
+                val isInv = it.numericC > it.numericA && kotlin.math.abs((it.numericA + it.numericB) - it.numericC) < 0.01
+                val igst = if (isInv) it.numericC else it.numericA
                 val desc = it.details.ifBlank { it.name }
                 val label = if (desc.isNotBlank()) "${it.code} - $desc" else it.code
-                SearchableOption(it.code, label, desc, "${it.numericA.toInt()}% GST")
+                SearchableOption(it.code, label, desc, "${igst.toInt()}% GST")
             }
             .distinctBy { it.value.lowercase() }
             .sortedBy { it.value }
@@ -727,7 +729,8 @@ fun ItemInventoryFormDialog(
                     onSelect = { chosen ->
                         hsnCode = chosen
                         hsnRecords.firstOrNull { it.code.equals(chosen, true) }?.let {
-                            val g = it.numericA
+                            val isInv = it.numericC > it.numericA && kotlin.math.abs((it.numericA + it.numericB) - it.numericC) < 0.01
+                            val g = if (isInv) it.numericC else it.numericA
                             gstPercent = if (g == g.toLong().toDouble()) g.toLong().toString() else g.toString()
                         }
                     },

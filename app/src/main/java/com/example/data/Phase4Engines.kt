@@ -62,7 +62,17 @@ object Phase4Engines {
 
     private fun csvCell(raw: String): String {
         val clean = raw.replace("\r", " ").replace("\n", " ").trim()
-        return if (clean.contains(',') || clean.contains('"')) "\"${clean.replace("\"", "\"\"")}\"" else clean
+        val isNum = clean.matches(Regex("^-?\\d+(\\.\\d+)?$"))
+        val safe = if (!isNum && clean.isNotEmpty() && clean[0] in listOf('=', '+', '-', '@', '\t')) "'$clean" else clean
+        return if (safe.contains(',') || safe.contains('"')) "\"${safe.replace("\"", "\"\"")}\"" else safe
+    }
+
+    private fun normalizeMonthKey(raw: String): String {
+        val s = raw.trim()
+        if (s.matches(Regex("^\\d{4}-\\d{2}$"))) return s
+        val dmy = Regex("^(\\d{2})[-/](\\d{4})$").find(s)
+        if (dmy != null) return "${dmy.groupValues[2]}-${dmy.groupValues[1]}"
+        return s
     }
 
     private fun esc(raw: String): String = raw
@@ -372,29 +382,32 @@ object Phase4Engines {
         existingPayroll: List<PayrollRecord>,
         defaultMonthlyBasic: Double = 18000.0
     ): List<PayrollRecord> {
+        val normMonth = normalizeMonthKey(monthKey)
         val activeEmps = employees.filter { it.active }
         val today = todayStr()
 
-        // Filter attendance belonging to monthKey (YYYY-MM)
+        // Filter attendance belonging to normMonth (YYYY-MM)
         val monthAtt = attendance.filter { rec ->
             val d = rec.attendanceDate.trim()
-            if (d.startsWith(monthKey)) true
+            if (d.startsWith(normMonth)) true
             else if (d.length >= 10 && d[2] == '-' && d[5] == '-') {
                 val yyyyMm = "${d.substring(6, 10)}-${d.substring(3, 5)}"
-                yyyyMm == monthKey
+                yyyyMm == normMonth
             } else false
         }
 
-        // Open advances/upads per employee
+        // Open advances/upads per employee (deduct only unpaid balances)
         val openUpadMap = existingPayroll
             .filter { it.recordType == "ADVANCE_UPAD" && it.status in listOf("OPEN", "APPROVED", "GENERATED") }
             .groupBy { it.empCode.ifBlank { it.employeeName }.trim().lowercase() }
             .mapValues { (_, list) -> list.sumOf { (it.advanceAmount - it.advanceDeducted).coerceAtLeast(0.0) } }
 
-        // Approved leaves in month
+        // Approved leaves in normalized month
         val monthLeaves = existingPayroll.filter {
-            it.recordType == "LEAVE_ENTRY" && it.status == "APPROVED" && it.monthKey == monthKey
+            it.recordType == "LEAVE_ENTRY" && it.status == "APPROVED" && normalizeMonthKey(it.monthKey) == normMonth
         }
+
+        val baseTagRegex = Regex("Base INR\\s*([0-9]+(?:\\.[0-9]+)?)", RegexOption.IGNORE_CASE)
 
         return activeEmps.mapIndexed { idx, emp ->
             val empKey = emp.empCode.ifBlank { emp.name }.trim().lowercase()
@@ -405,25 +418,34 @@ object Phase4Engines {
             val presentFull = empAtt.count { it.status in listOf("PRESENT", "LATE", "OVERTIME") }.toDouble()
             val halfDays = empAtt.count { it.status == "HALF_DAY" } * 0.5
             val absentDays = empAtt.count { it.status == "ABSENT" }.toDouble()
-            val leaveDays = monthLeaves.filter {
-                it.empCode.equals(emp.empCode, true) || it.employeeName.equals(emp.name, true)
-            }.sumOf { it.leaveDays }
-            val presentDays = (presentFull + halfDays).let { if (it <= 0.0 && empAtt.isEmpty()) 26.0 else it }
+            val empLeaves = monthLeaves.filter {
+                (emp.empCode.isNotBlank() && it.empCode.equals(emp.empCode, true)) ||
+                    it.employeeName.equals(emp.name, true)
+            }
+            val totalLeaveDays = empLeaves.sumOf { it.leaveDays }
+            val paidLeaveDays = empLeaves
+                .filter { !it.leaveType.contains("UNPAID", true) && !it.leaveType.contains("LOP", true) && !it.leaveType.contains("LWP", true) }
+                .sumOf { it.leaveDays }
+
+            // Confirmed rule: require explicit present + paid leave days (no silent 26-day fallback)
+            val presentDays = (presentFull + halfDays).coerceAtLeast(0.0)
+            val payableDays = (presentDays + paidLeaveDays).coerceAtMost(31.0)
             val otHours = empAtt.sumOf { it.overtimeHours }
 
-            // Base salary from designation heuristic if not explicitly configured in previous slip
+            // Derive true monthly base without compounding previous pro-rated earnedBasic
             val prevSlip = existingPayroll.firstOrNull {
                 it.recordType == "PAYROLL_SLIP" &&
-                    (it.empCode.equals(emp.empCode, true) || it.employeeName.equals(emp.name, true)) &&
-                    it.basicSalary > 0.0
+                    ((emp.empCode.isNotBlank() && it.empCode.equals(emp.empCode, true)) || it.employeeName.equals(emp.name, true))
             }
-            val monthlyBase = prevSlip?.basicSalary ?: when {
+            val savedBaseFromRemark = prevSlip?.remark?.let { baseTagRegex.find(it)?.groupValues?.getOrNull(1)?.toDoubleOrNull() }
+                ?.takeIf { it > 0.0 }
+            val monthlyBase = savedBaseFromRemark ?: when {
                 emp.designation.contains("Manager", true) || emp.designation.contains("Director", true) -> 42000.0
                 emp.designation.contains("Engineer", true) || emp.designation.contains("Supervisor", true) -> 26000.0
                 emp.designation.contains("CNC", true) || emp.designation.contains("VMC", true) || emp.designation.contains("Inspector", true) -> 21000.0
                 else -> defaultMonthlyBasic
             }
-            val earnedBasic = ((monthlyBase / 26.0) * presentDays.coerceAtMost(31.0)).roundToInt().toDouble()
+            val earnedBasic = ((monthlyBase / 26.0) * payableDays).roundToInt().toDouble()
             val hourlyRate = monthlyBase / (26.0 * 8.0)
             val otAmount = (otHours * hourlyRate * 1.5).roundToInt().toDouble()
             val allowances = (earnedBasic * 0.10).roundToInt().toDouble()
@@ -440,17 +462,23 @@ object Phase4Engines {
             val advanceDeducted = pendingUpad.coerceAtMost(maxDeductible * 0.40).roundToInt().toDouble()
             val netPayable = max(0.0, grossSalary - pfAmount - esicAmount - ptAmount - advanceDeducted)
 
+            val note = if (empAtt.isEmpty() && paidLeaveDays <= 0.0) {
+                "No attendance/paid leave logged for $normMonth — enter explicit payable days (Base INR ${monthlyBase.toInt()})"
+            } else {
+                "Auto-generated for $normMonth | Present:$presentDays PaidLeave:$paidLeaveDays (Base INR ${monthlyBase.toInt()})"
+            }
+
             PayrollRecord(
                 recordType = "PAYROLL_SLIP",
-                docNo = "SAL/$monthKey/${(idx + 1).toString().padStart(3, '0')}",
-                monthKey = monthKey,
+                docNo = "SAL/$normMonth/${(idx + 1).toString().padStart(3, '0')}",
+                monthKey = normMonth,
                 recordDate = today,
                 empCode = emp.empCode.ifBlank { "EMP-${idx + 1}" },
                 employeeName = emp.name,
                 department = emp.department.ifBlank { "Production" },
                 presentDays = presentDays,
                 absentDays = absentDays,
-                leaveDays = leaveDays,
+                leaveDays = totalLeaveDays,
                 otHours = otHours,
                 basicSalary = earnedBasic,
                 otAmount = otAmount,
@@ -465,7 +493,7 @@ object Phase4Engines {
                 netPayable = netPayable,
                 paymentMode = "BANK",
                 status = "GENERATED",
-                remark = "Auto-generated for $monthKey (Base INR ${monthlyBase.toInt()})"
+                remark = note
             )
         }
     }
@@ -474,23 +502,34 @@ object Phase4Engines {
     // 5. MIRACLE ACCOUNTING SALARY & TDS/TCS JOURNAL CSV EXPORTERS
     // -------------------------------------------------------------------------
     fun buildMiracleSalaryJournalCsv(slips: List<PayrollRecord>, monthKey: String): String {
-        val sb = StringBuilder()
+        val normMonth = normalizeMonthKey(monthKey)
+        val sb = StringBuilder("\uFEFF")
         sb.appendLine("VoucherType,VoucherNo,Date,EmpCode,AccountLedger,DrAmount,CrAmount,Narration")
-        slips.filter { it.recordType == "PAYROLL_SLIP" && (monthKey.isBlank() || it.monthKey == monthKey) }
+        slips.filter { it.recordType == "PAYROLL_SLIP" && (normMonth.isBlank() || normalizeMonthKey(it.monthKey) == normMonth) }
             .forEach { s ->
-                val narr = "Salary ${s.monthKey} - ${s.employeeName} (${s.empCode}) Days:${s.presentDays} OT:${s.otHours}h"
+                val narr = "Salary ${s.monthKey} - ${s.employeeName} (${s.empCode}) Days:${s.presentDays} Leave:${s.leaveDays} OT:${s.otHours}h"
+                val totalCredits = s.pfAmount + s.esicAmount + s.ptAmount + s.advanceDeducted + s.otherDeductions + s.netPayable
+                val delta = kotlin.math.round((s.grossSalary - totalCredits) * 100.0) / 100.0
                 sb.appendLine(listOf("Journal", s.docNo, s.recordDate, s.empCode, "Factory Wages & Salary A/c", fmtCsvNum(s.grossSalary), "0.00", narr).joinToString(",") { csvCell(it) })
                 if (s.pfAmount > 0.0) sb.appendLine(listOf("Journal", s.docNo, s.recordDate, s.empCode, "EPF Payable A/c", "0.00", fmtCsvNum(s.pfAmount), narr).joinToString(",") { csvCell(it) })
                 if (s.esicAmount > 0.0) sb.appendLine(listOf("Journal", s.docNo, s.recordDate, s.empCode, "ESIC Payable A/c", "0.00", fmtCsvNum(s.esicAmount), narr).joinToString(",") { csvCell(it) })
                 if (s.ptAmount > 0.0) sb.appendLine(listOf("Journal", s.docNo, s.recordDate, s.empCode, "Professional Tax Payable A/c", "0.00", fmtCsvNum(s.ptAmount), narr).joinToString(",") { csvCell(it) })
                 if (s.advanceDeducted > 0.0) sb.appendLine(listOf("Journal", s.docNo, s.recordDate, s.empCode, "Staff Advance / Upad A/c", "0.00", fmtCsvNum(s.advanceDeducted), narr).joinToString(",") { csvCell(it) })
+                if (s.otherDeductions > 0.0) sb.appendLine(listOf("Journal", s.docNo, s.recordDate, s.empCode, "Other Deductions A/c", "0.00", fmtCsvNum(s.otherDeductions), narr).joinToString(",") { csvCell(it) })
                 sb.appendLine(listOf("Journal", s.docNo, s.recordDate, s.empCode, "Salary Payable - ${s.employeeName}", "0.00", fmtCsvNum(s.netPayable), narr).joinToString(",") { csvCell(it) })
+                if (kotlin.math.abs(delta) >= 0.01) {
+                    if (delta > 0.0) {
+                        sb.appendLine(listOf("Journal", s.docNo, s.recordDate, s.empCode, "Rounding Off A/c", "0.00", fmtCsvNum(delta), narr).joinToString(",") { csvCell(it) })
+                    } else {
+                        sb.appendLine(listOf("Journal", s.docNo, s.recordDate, s.empCode, "Rounding Off A/c", fmtCsvNum(-delta), "0.00", narr).joinToString(",") { csvCell(it) })
+                    }
+                }
             }
         return sb.toString()
     }
 
     fun buildMiracleTdsJournalCsv(entries: List<BankingComplianceRecord>): String {
-        val sb = StringBuilder()
+        val sb = StringBuilder("\uFEFF")
         sb.appendLine("VoucherType,DocNo,Date,Section,PartyName,PAN,RefBillNo,TaxableBase,RatePct,TdsTcsAmount,ChallanNo,Status")
         entries.filter { it.recordType == "TDS_ENTRY" }.forEach { e ->
             sb.appendLine(

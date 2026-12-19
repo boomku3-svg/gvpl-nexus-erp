@@ -50,6 +50,7 @@ export const AccountsBillingView: React.FC = () => {
     storeTxns,
     parties,
     items,
+    configMasters,
     salesDocs,
     companyInfo,
     financialYear,
@@ -246,6 +247,18 @@ export const AccountsBillingView: React.FC = () => {
     const custGstin = dc.customerGstin || party?.gstin || '';
     const isInter = custGstin.length >= 2 && custGstin.slice(0, 2) !== compState;
     const itemRec = items.find((i) => i.itemName.toUpperCase() === (dc.productName || '').toUpperCase());
+    const hsnCode = itemRec?.hsnCode || '84818030';
+    const hsnRec = configMasters.find((c) => c.masterType === 'HSN' && c.code.toUpperCase() === hsnCode.toUpperCase());
+    const hsnGst = hsnRec
+      ? (() => {
+          const a = Number(hsnRec.numericA || 0);
+          const b = Number(hsnRec.numericB || 0);
+          const c = Number(hsnRec.numericC || 0);
+          const inv = c > a && Math.abs(a + b - c) < 0.01;
+          return inv ? c : a;
+        })()
+      : 0;
+    const effectiveGst = Number(itemRec?.gstPercent || 0) > 0 ? Number(itemRec!.gstPercent) : hsnGst > 0 ? hsnGst : 18;
     const unitRate =
       itemRec && itemRec.price > 0
         ? itemRec.price
@@ -254,7 +267,7 @@ export const AccountsBillingView: React.FC = () => {
           : 1250;
     const lineQty = Math.max(1, Number(dc.totalQty || 1));
     const sub = lineQty * unitRate;
-    const tax = sub * 0.18;
+    const tax = (sub * effectiveGst) / 100;
     const net = sub + tax;
     const today = formatDmy(new Date());
     const invNo = nextVoucherNo(allFinanceVouchers, 'SALES_INVOICE', financialYear);
@@ -278,11 +291,11 @@ export const AccountsBillingView: React.FC = () => {
         itemsJson: JSON.stringify([
           {
             itemName: dc.productName || `Industrial Valves (${dc.prcNo})`,
-            hsnCode: itemRec?.hsnCode || '84818030',
-            uom: 'NOS',
+            hsnCode,
+            uom: itemRec?.uom || 'NOS',
             qty: lineQty,
             rate: unitRate,
-            gstPercent: 18,
+            gstPercent: effectiveGst,
             batchOrHeatNo: dc.prcNo,
           },
         ]),
@@ -375,8 +388,18 @@ export const AccountsBillingView: React.FC = () => {
 
   const handleSettle = async () => {
     if (!settleTarget) return;
-    const amt = Number(settleAmt || 0);
-    if (amt <= 0) return;
+    const rawAmt = Number(settleAmt || 0);
+    if (rawAmt <= 0) return;
+    const currentBal = Math.max(0, Number(settleTarget.balanceAmount || 0));
+    if (currentBal <= 0.01) {
+      notify(`Voucher ${settleTarget.voucherNo} is already settled.`, 'info');
+      setSettleTarget(null);
+      return;
+    }
+    const amt = Math.min(rawAmt, currentBal);
+    if (rawAmt > currentBal + 0.01) {
+      notify(`Settlement capped at remaining balance INR ${fmt(currentBal)}.`, 'info');
+    }
     const newPaid = Math.min(settleTarget.netAmount, Number(settleTarget.paidAmount || 0) + amt);
     const newBal = Math.max(0, Number(settleTarget.netAmount || 0) - newPaid);
     const newStatus = newBal <= 0.5 ? 'PAID' : 'PARTIAL';

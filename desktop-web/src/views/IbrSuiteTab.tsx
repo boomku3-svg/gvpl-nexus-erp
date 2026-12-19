@@ -89,6 +89,7 @@ export const IbrSuiteTab: React.FC = () => {
     pendingIbrPrefill,
     setPendingIbrPrefill,
     saveRecord,
+    logAdminAudit,
     deleteRecord,
     notify,
   } = useErp();
@@ -134,6 +135,7 @@ export const IbrSuiteTab: React.FC = () => {
   const [ledgerSort, setLedgerSort] = useState<'NO' | 'MAT' | 'AVAIL' | 'LOC'>('NO');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingMtc, setEditingMtc] = useState<IbrMtcRecord | null>(null);
+  const [editOverrideUnlocked, setEditOverrideUnlocked] = useState(false);
   const [editNo, setEditNo] = useState('');
   const [editDate, setEditDate] = useState('');
   const [editHeat, setEditHeat] = useState('');
@@ -414,10 +416,20 @@ export const IbrSuiteTab: React.FC = () => {
 
   const handleOpenEditMtc = (mtc: IbrMtcRecord) => {
     const check = canEditIbrMtc(mtc, ibrLogs, isAdminOrMgr);
+    let overrideUnlocked = false;
     if (!check.allowed) {
-      notify(check.reason || 'Edit blocked.', 'error');
-      return;
+      if (isAdmin) {
+        const confirmed = window.confirm(
+          `${check.reason || 'MTC is locked.'}\n\nAdmin Override: Unlock ${mtc.no} for editing? Consumed floor (${mtc.used} sets) remains enforced and ADMIN_OVERRIDE will be logged.`
+        );
+        if (!confirmed) return;
+        overrideUnlocked = true;
+      } else {
+        notify(check.reason || 'Edit blocked.', 'error');
+        return;
+      }
     }
+    setEditOverrideUnlocked(overrideUnlocked);
     setEditingMtc(mtc);
     setEditNo(mtc.no);
     setEditDate(mtc.certDate || todayIsoDate());
@@ -460,7 +472,16 @@ export const IbrSuiteTab: React.FC = () => {
       'Quality → IBR',
       editNo.trim()
     );
+    if (editOverrideUnlocked) {
+      await logAdminAudit(
+        'Quality -> IBR',
+        'ADMIN_OVERRIDE',
+        editNo.trim(),
+        `Admin unlocked & updated locked IBR MTC ${editNo.trim()} (Used: ${editingMtc.used}, Qty: ${editingMtc.qty} -> ${newQty})`
+      );
+    }
     setEditingMtc(null);
+    setEditOverrideUnlocked(false);
   };
 
   const handleDeleteMtc = (mtc: IbrMtcRecord) => {

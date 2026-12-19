@@ -422,7 +422,47 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
     fun observeCapaRecords(): Flow<List<CapaRecord>> = observeScopedCollection("capa_records", CapaRecord::class.java)
     fun observeVendorRates(): Flow<List<VendorRateRecord>> = observeScopedCollection("vendor_rates", VendorRateRecord::class.java)
     fun observeFactoryExpenses(): Flow<List<FactoryExpenseRecord>> = observeScopedCollection("factory_expenses", FactoryExpenseRecord::class.java)
-    fun observePayrollRecords(): Flow<List<PayrollRecord>> = observeScopedCollection("payroll_records", PayrollRecord::class.java)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observePayrollRecords(uidFilter: String? = null): Flow<List<PayrollRecord>> =
+        if (uidFilter.isNullOrBlank()) {
+            observeScopedCollection("payroll_records", PayrollRecord::class.java)
+        } else {
+            activeDbFlow.flatMapLatest { currentDb ->
+                flow {
+                    val uid = requireUserId()
+                    emitAll(
+                        currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                            .collection("payroll_records")
+                            .whereEqualTo("createdBy", uidFilter)
+                            .snapshots()
+                            .map { snap ->
+                                snap.documents.mapNotNull { doc ->
+                                    try {
+                                        doc.toObject(PayrollRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                    } catch (_: RuntimeException) {
+                                        null
+                                    }
+                                }
+                            }
+                            .catch { error ->
+                                val fsError = generateSequence(error) { it.cause }
+                                    .filterIsInstance<FirebaseFirestoreException>()
+                                    .firstOrNull()
+                                if (fsError == null && error is CancellationException) throw error
+                                if (fsError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED && auth.currentUser?.uid == uid) {
+                                    emit(emptyList())
+                                } else {
+                                    val toLog = fsError ?: (error as? Exception)
+                                    if (toLog != null && auth.currentUser?.uid == uid) {
+                                        handleFirestoreError(toLog, OperationType.LIST, "workspaces/${ErpConstants.WORKSPACE_ID}/payroll_records")
+                                    }
+                                    emit(emptyList())
+                                }
+                            }
+                    )
+                }
+            }
+        }
     fun observeGateAndAuditRecords(): Flow<List<GateAndAuditRecord>> = observeScopedCollection("gate_and_audit_records", GateAndAuditRecord::class.java)
     fun observeToolingAssets(): Flow<List<ToolingAssetRecord>> = observeScopedCollection("tooling_assets", ToolingAssetRecord::class.java)
     fun observeQaComplianceRecords(): Flow<List<QaComplianceRecord>> = observeScopedCollection("qa_compliance_records", QaComplianceRecord::class.java)
@@ -599,7 +639,19 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
 
     suspend fun deleteTeamMessage(docId: String): Result<Unit> = deleteDocument("team_messages", docId)
 
-    suspend fun rejectMemberRequest(targetUid: String): Result<Unit> = deleteDocument("members", targetUid)
+    suspend fun rejectMemberRequest(targetUid: String): Result<Unit> {
+        val wsSnap = runCatching { workspaceRef.get().await() }.getOrNull()
+        val ownerUid = wsSnap?.getString("ownerUid").orEmpty()
+        if (targetUid == ownerUid) {
+            return Result.failure(IllegalStateException("Primary Workspace Owner cannot be removed."))
+        }
+        val targetSnap = runCatching { workspaceRef.collection("members").document(targetUid).get().await() }.getOrNull()
+        val targetEmail = targetSnap?.getString("email").orEmpty()
+        if (targetEmail.equals(ErpConstants.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)) {
+            return Result.failure(IllegalStateException("Primary Workspace Owner cannot be removed."))
+        }
+        return deleteDocument("members", targetUid)
+    }
 
     suspend fun recordAuditLog(module: String, action: String, docRef: String, summary: String) {
         try {
@@ -840,7 +892,28 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}/members/$targetUid"
         return try {
             val adminUid = requireUserId()
-            val members = if (active) (getActiveMemberUids() + targetUid).distinct() else getActiveMemberUids().filter { it != targetUid || it == adminUid }
+            val wsSnap = runCatching { workspaceRef.get().await() }.getOrNull()
+            val ownerUid = wsSnap?.getString("ownerUid").orEmpty()
+            val targetSnap = runCatching { workspaceRef.collection("members").document(targetUid).get().await() }.getOrNull()
+            val targetEmail = targetSnap?.getString("email").orEmpty()
+            val isTargetOwner = (ownerUid.isNotBlank() && targetUid == ownerUid) ||
+                targetEmail.equals(ErpConstants.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
+            if (isTargetOwner && !isBootstrappedAdmin() && targetUid != adminUid) {
+                return Result.failure(IllegalStateException("Primary Workspace Owner cannot be modified by another Admin."))
+            }
+            val safeRole = if (isTargetOwner) "admin" else role
+            val safeActive = if (isTargetOwner) true else active
+            val resolvedPerms = when {
+                safeRole.equals("admin", ignoreCase = true) && safeActive ->
+                    GvplUserCatalog.buildRolePreset("admin")
+                else -> permissions
+            }
+            val currentMembers = getActiveMemberUids()
+            val members = if (safeActive) {
+                (currentMembers + targetUid + listOfNotNull(ownerUid.takeIf { it.isNotBlank() })).distinct()
+            } else {
+                currentMembers.filter { it != targetUid || it == adminUid || it == ownerUid }
+            }
             workspaceRef.update(
                 mapOf(
                     "memberUids" to members,
@@ -849,9 +922,9 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
             ).await()
             workspaceRef.collection("members").document(targetUid).update(
                 mapOf(
-                    "role" to role,
-                    "active" to active,
-                    "permissions" to permissions,
+                    "role" to safeRole,
+                    "active" to safeActive,
+                    "permissions" to resolvedPerms,
                     "empCode" to empCode,
                     "department" to department,
                     "designation" to designation,

@@ -324,7 +324,8 @@ fun QuickAddMasterDialog(
                     val gstVal = gstText.toDoubleOrNull() ?: 18.0
                     val existing = hsnList.firstOrNull { it.code.equals(cleanCode, true) }
                     if (existing != null) {
-                        onCreated(existing.code, existing.numericA)
+                        val isInv = existing.numericC > existing.numericA && kotlin.math.abs((existing.numericA + existing.numericB) - existing.numericC) < 0.01
+                        onCreated(existing.code, if (isInv) existing.numericC else existing.numericA)
                     } else {
                         onSaveConfig(
                             ConfigMasterRecord(
@@ -518,10 +519,17 @@ fun QuickAddMasterDialog(
                 ErpSearchableDropdownField(
                     label = "HSN Code",
                     selectedValue = extraC,
-                    options = hsnList.map { SearchableOption(it.code, "${it.code} - ${it.name}", it.details, "${it.numericA.toInt()}%") },
+                    options = hsnList.map {
+                        val isInv = it.numericC > it.numericA && kotlin.math.abs((it.numericA + it.numericB) - it.numericC) < 0.01
+                        val igst = if (isInv) it.numericC else it.numericA
+                        SearchableOption(it.code, "${it.code} - ${it.name}", it.details, "${igst.toInt()}%")
+                    },
                     onSelect = { chosen ->
                         extraC = chosen
-                        hsnList.firstOrNull { it.code.equals(chosen, true) }?.let { gstText = it.numericA.toString() }
+                        hsnList.firstOrNull { it.code.equals(chosen, true) }?.let {
+                            val isInv = it.numericC > it.numericA && kotlin.math.abs((it.numericA + it.numericB) - it.numericC) < 0.01
+                            gstText = (if (isInv) it.numericC else it.numericA).toString()
+                        }
                     },
                     allowCustom = true,
                     testTag = "quick_sub_hsn"

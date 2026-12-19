@@ -242,7 +242,13 @@ private fun HsnMasterFormDialog(
 ) {
     val isEdit = initial.id.isNotBlank()
     var hsnCode by remember { mutableStateOf(initial.code.ifBlank { initial.name }) }
-    val initialIgst = if (initial.numericC > 0.0 || isEdit) initial.numericC else 18.0
+    val legacyInverted = initial.numericC > initial.numericA &&
+        kotlin.math.abs((initial.numericA + initial.numericB) - initial.numericC) < 0.01
+    val initialIgst = when {
+        legacyInverted -> initial.numericC
+        initial.numericA > 0.0 || isEdit -> initial.numericA
+        else -> 18.0
+    }
     var gstPct by remember { mutableStateOf(initialIgst) }
     var description by remember { mutableStateOf(initial.details.ifBlank { if (initial.name != initial.code) initial.name else "" }) }
 
@@ -261,9 +267,9 @@ private fun HsnMasterFormDialog(
                     masterType = "HSN",
                     code = hsnCode.trim(),
                     name = hsnCode.trim(),
-                    numericA = cgst,
-                    numericB = sgst,
-                    numericC = igst,
+                    numericA = igst,
+                    numericB = cgst,
+                    numericC = sgst,
                     refCode = "${formatCleanNum(igst)}% GST",
                     details = description.trim(),
                     status = "ACTIVE"

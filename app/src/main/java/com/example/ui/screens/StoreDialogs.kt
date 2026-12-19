@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -722,10 +723,13 @@ fun StoreInspectionDialog(
     target: StoreTxnRecord,
     txns: List<StoreTxnRecord> = emptyList(),
     @Suppress("UNUSED_PARAMETER") company: CompanyInfo = CompanyInfo(),
+    isAdmin: Boolean = false,
     onDismiss: () -> Unit,
-    onComplete: (accepted: Double, rejected: Double, rack: String, remark: String, missed: Double, scrap: Double, transDate: String, location: String, andPrintTag: Boolean) -> Unit
+    onComplete: (accepted: Double, rejected: Double, rack: String, remark: String, missed: Double, scrap: Double, transDate: String, location: String, andPrintTag: Boolean, adminOverride: Boolean) -> Unit
 ) {
     val t = LocalGvplTheme.current
+    val isLockedCompleted = target.status.equals("COMPLETED", ignoreCase = true)
+    var pendingPrintTagConfirm by remember(target.id) { mutableStateOf<Boolean?>(null) }
     var transDate by remember { mutableStateOf(IbrEngine.todayIso()) }
     var okQty by remember { mutableStateOf(target.acceptedQty.takeIf { it > 0.0 }?.toString() ?: target.qty.toString()) }
     var missedQty by remember { mutableStateOf(target.missedQty.takeIf { it > 0.0 }?.toString() ?: "0") }
@@ -760,15 +764,37 @@ fun StoreInspectionDialog(
     val isValid = totalChecked > 0.0 && (target.qty <= 0.0 || totalChecked <= target.qty + 0.001)
 
     ErpFormDialog(
-        title = "Store Inspection — ${target.docNo}",
-        confirmLabel = "Save Inspection",
+        title = if (isLockedCompleted) "Admin Override Inspection — ${target.docNo}" else "Store Inspection — ${target.docNo}",
+        confirmLabel = if (isLockedCompleted) "Override Inspection" else "Save Inspection",
         onDismiss = onDismiss,
-        confirmEnabled = isValid,
+        confirmEnabled = isValid && (!isLockedCompleted || isAdmin),
         onConfirm = {
-            onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, false)
+            if (isLockedCompleted) {
+                pendingPrintTagConfirm = false
+            } else {
+                onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, false, false)
+            }
         }
     ) {
-        if (target.status.equals("PENDING", true) && target.acceptedQty <= 0.0) {
+        if (isLockedCompleted) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerBg,
+                border = BorderStroke(1.dp, t.dangerBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (isAdmin) {
+                        "Completed Record Locked: Saving will apply Admin Override (net accepted delta only) and log ADMIN_OVERRIDE."
+                    } else {
+                        "This Store Inspection is completed and locked. Only GVPL Admin can override."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
+        } else if (target.status.equals("PENDING", true) && target.acceptedQty <= 0.0) {
             Surface(
                 shape = RoundedCornerShape(6.dp),
                 color = t.warningBg,
@@ -816,8 +842,14 @@ fun StoreInspectionDialog(
             )
         }
         OutlinedButton(
-            onClick = { onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, true) },
-            enabled = isValid,
+            onClick = {
+                if (isLockedCompleted) {
+                    pendingPrintTagConfirm = true
+                } else {
+                    onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, true, false)
+                }
+            },
+            enabled = isValid && (!isLockedCompleted || isAdmin),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("insp_save_and_print_tag_btn"),
             shape = RoundedCornerShape(8.dp),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = ForestGreen),
@@ -827,6 +859,38 @@ fun StoreInspectionDialog(
             Spacer(Modifier.size(8.dp))
             Text("Save & Print QC Ok Tag")
         }
+    }
+    pendingPrintTagConfirm?.let { printTag ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingPrintTagConfirm = null },
+            title = { Text("Confirm Admin Override?") },
+            text = {
+                Text(
+                    "Store inspection ${target.docNo} is already COMPLETED. " +
+                        "Admin Override will adjust net Accepted Qty delta without duplicating prior stock movements and record ADMIN_OVERRIDE in the Audit Trail."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingPrintTagConfirm = null
+                        onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, printTag, true)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = t.dangerInk)
+                ) {
+                    Text("Confirm Override")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { pendingPrintTagConfirm = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

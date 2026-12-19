@@ -415,6 +415,7 @@ object ReferentialIntegrity {
                     }
                     return "Store Location: ${st.location} (${st.rack})" to links
                 }
+                return "Store Transaction: ${st.docNo}" to links
             }
 
             "ibr_mtcs" -> {

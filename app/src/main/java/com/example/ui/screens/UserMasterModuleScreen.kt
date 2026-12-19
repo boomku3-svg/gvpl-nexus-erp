@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -23,6 +24,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,6 +82,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
     var showAddEmp by remember { mutableStateOf(false) }
     var editingEmp by remember { mutableStateOf<EmployeeRecord?>(null) }
     var editingMember by remember { mutableStateOf<WorkspaceMember?>(null) }
+    var adminConfirmTarget by remember { mutableStateOf<Pair<WorkspaceMember, Boolean>?>(null) }
     var showAddHrConfig by remember { mutableStateOf(false) }
     var editingHrConfig by remember { mutableStateOf<ConfigMasterRecord?>(null) }
 
@@ -290,9 +293,16 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
             if (showCloudPanel) {
                 if (pendingMembers.isNotEmpty()) {
                     items(pendingMembers, key = { "pending_${it.uid.ifBlank { it.id }}" }) { m ->
+                        val preAssignedAdmin = remember(m, employees) {
+                            employees.any { e ->
+                                (e.linkedUid == m.uid || (m.email.isNotBlank() && e.email.equals(m.email, ignoreCase = true))) &&
+                                    e.role.equals("admin", ignoreCase = true)
+                            }
+                        }
                         GvplCard(backgroundColor = t.warningBg, borderColor = t.warningInk, contentPadding = PaddingValues(14.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 StatusBadge("APPROVAL REQUESTED", BadgeTone.WARNING)
+                                if (preAssignedAdmin) StatusBadge("PRE-ASSIGNED ADMIN", BadgeTone.INFO)
                                 if (m.online) StatusBadge("ONLINE", BadgeTone.SUCCESS)
                             }
                             Spacer(Modifier.height(6.dp))
@@ -300,22 +310,28 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                             Text(m.email, style = MonoCodeStyle, color = t.textSecondary)
                             if (session.isAdmin) {
                                 Spacer(Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Button(
                                         onClick = { viewModel.quickApproveMember(m, "staff") },
-                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("approve_staff_${m.uid}"),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("approve_staff_${m.uid}"),
                                         shape = RoundedCornerShape(6.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
-                                    ) { Text("Approve Staff", color = Color.White) }
+                                    ) { Text("Approve Staff", color = Color.White, maxLines = 1) }
+                                    Button(
+                                        onClick = { adminConfirmTarget = m to true },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("approve_admin_${m.uid}"),
+                                        shape = RoundedCornerShape(6.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                                    ) { Text("Make Admin", color = Color.White, maxLines = 1) }
                                     OutlinedButton(
                                         onClick = { editingMember = m },
-                                        modifier = Modifier.heightIn(min = 44.dp).testTag("role_member_${m.uid}"),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("role_member_${m.uid}"),
                                         shape = RoundedCornerShape(6.dp),
                                         border = BorderStroke(1.dp, t.accentPrimary)
                                     ) { Text("Role", color = t.accentPrimary) }
                                     OutlinedButton(
                                         onClick = { viewModel.rejectMemberRequest(m) },
-                                        modifier = Modifier.heightIn(min = 44.dp).testTag("reject_member_${m.uid}"),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("reject_member_${m.uid}"),
                                         shape = RoundedCornerShape(6.dp),
                                         border = BorderStroke(1.dp, t.dangerInk)
                                     ) { Text("Reject", color = t.dangerInk) }
@@ -328,7 +344,9 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                     val effMode = remember(m.permissions, m.role) {
                         GvplUserCatalog.effectiveAccessMode(m.permissions, m.role)
                     }
-                    val isBootstrap = m.email.equals(com.example.data.ErpConstants.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
+                    val isProtectedOwner = remember(m, session.workspace?.ownerUid) {
+                        viewModel.isProtectedOwnerMember(m)
+                    }
                     GvplCard(contentPadding = PaddingValues(14.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
@@ -340,7 +358,9 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         StatusBadge(if (m.online) "ONLINE" else "OFFLINE", if (m.online) BadgeTone.SUCCESS else BadgeTone.NEUTRAL)
                                         StatusBadge(m.role.uppercase(), BadgeTone.INFO)
-                                        if (!isBootstrap) {
+                                        if (isProtectedOwner) {
+                                            StatusBadge("PRIMARY OWNER", BadgeTone.INFO)
+                                        } else {
                                             StatusBadge(
                                                 label = effMode,
                                                 tone = when (effMode) {
@@ -361,15 +381,30 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                 if (m.uid != session.member?.uid) {
                                     OutlinedButton(
                                         onClick = { viewModel.navigateTo(ErpDestination.TEAM_CHAT) },
-                                        modifier = Modifier.heightIn(min = 44.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
                                         shape = RoundedCornerShape(6.dp),
                                         border = BorderStroke(1.dp, t.successInk)
                                     ) { Text("Chat", color = t.successInk) }
                                 }
-                                if (session.isAdmin && !isBootstrap) {
+                                if (session.isAdmin && !isProtectedOwner) {
+                                    val targetIsAdmin = m.role.equals("admin", ignoreCase = true)
+                                    Button(
+                                        onClick = { adminConfirmTarget = m to !targetIsAdmin },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("toggle_admin_${m.uid}"),
+                                        shape = RoundedCornerShape(6.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (targetIsAdmin) t.warningBg else t.accentPrimary
+                                        )
+                                    ) {
+                                        Text(
+                                            text = if (targetIsAdmin) "Remove Admin" else "Make Admin",
+                                            color = if (targetIsAdmin) t.warningInk else Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
                                     OutlinedButton(
                                         onClick = { editingMember = m },
-                                        modifier = Modifier.heightIn(min = 44.dp).testTag("edit_role_${m.uid}"),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("edit_role_${m.uid}"),
                                         shape = RoundedCornerShape(6.dp),
                                         border = BorderStroke(1.dp, t.border)
                                     ) { Text("Role", color = t.textPrimary) }
@@ -381,10 +416,16 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                             permTargetKey = if (linkedEmp != null) "emp:${linkedEmp.id}" else "mem:${m.id.ifBlank { m.uid }}"
                                             selectedSection = UserMasterSection.USER_PERMISSION
                                         },
-                                        modifier = Modifier.heightIn(min = 44.dp).testTag("open_perms_${m.uid}"),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("open_perms_${m.uid}"),
                                         shape = RoundedCornerShape(6.dp),
                                         border = BorderStroke(1.dp, t.accentPrimary)
                                     ) { Text("Perms", color = t.accentPrimary) }
+                                } else if (isProtectedOwner) {
+                                    Text(
+                                        text = "Protected Primary Owner account — cannot be demoted or deleted.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = t.accentPrimary
+                                    )
                                 }
                             }
                         }
@@ -678,6 +719,52 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
             onSave = { role, active ->
                 viewModel.updateMemberAccess(editingMember!!, role, active, editingMember!!.permissions)
                 editingMember = null
+            }
+        )
+    }
+
+    if (adminConfirmTarget != null) {
+        val (targetMember, makeAdmin) = adminConfirmTarget!!
+        val targetLabel = targetMember.displayName.ifBlank { targetMember.email }
+        AlertDialog(
+            onDismissRequest = { adminConfirmTarget = null },
+            title = {
+                Text(
+                    text = if (makeAdmin) "Grant Full Admin Access?" else "Remove Admin Role?",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    text = if (makeAdmin) {
+                        "$targetLabel (${targetMember.email}) will receive full unrestricted Admin powers across all 71 pages, 26 reports, user approvals, locked-record overrides, force deletes, backups, and promoting other Admins. The Primary Owner remains protected."
+                    } else {
+                        "Remove Admin privileges from $targetLabel (${targetMember.email}) and switch their role to Standard Staff?"
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.promoteOrDemoteAdmin(targetMember, makeAdmin)
+                        adminConfirmTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (makeAdmin) t.accentPrimary else t.warningInk
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_admin_toggle_btn")
+                ) {
+                    Text(if (makeAdmin) "Confirm Make Admin" else "Confirm Remove Admin", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { adminConfirmTarget = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
             }
         )
     }

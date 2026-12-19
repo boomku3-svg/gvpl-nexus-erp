@@ -318,9 +318,9 @@ object GvplConfigCatalog {
                 masterType = "HSN",
                 code = code,
                 name = code,
-                numericA = 9.0,
+                numericA = 18.0,
                 numericB = 9.0,
-                numericC = 18.0,
+                numericC = 9.0,
                 refCode = "18% GST",
                 details = desc
             )

@@ -1,7 +1,7 @@
-// Lightweight network-first service worker enabling PWA installation on Windows, macOS, and Linux browsers
-const CACHE_NAME = 'gvpl-nexus-erp-v2.4.0';
+// Network-first service worker with runtime caching for offline PWA boot on Windows, macOS, and Linux
+const CACHE_NAME = 'gvpl-nexus-erp-v2.11.1';
 
-self.addEventListener('install', (event) => {
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
@@ -18,7 +18,24 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.includes('/__/') || url.pathname.endsWith('sw.js')) return;
+
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.ok && (response.type === 'basic' || response.type === 'cors')) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cached = await caches.match(event.request);
+        if (cached) return cached;
+        if (event.request.mode === 'navigate') {
+          return (await caches.match('./')) || (await caches.match('index.html')) || Response.error();
+        }
+        return Response.error();
+      })
   );
 });

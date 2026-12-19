@@ -22,12 +22,14 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
     employees,
     items,
     canWrite,
+    canModifyModule,
     canDeleteModule,
     saveRecord,
     deleteRecord,
   } = useErp();
 
-  const canDelete = canDeleteModule('Packing & Dispatch');
+  const canModify = canModifyModule('Sales Suite');
+  const canDelete = canDeleteModule('Sales Suite');
   const [stageFilter, setStageFilter] = useState('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CrmServiceRecord | null>(null);
@@ -107,7 +109,11 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
     setSaving(true);
     try {
       const pref = mode === 'WARRANTY_SERVICE' ? 'WRN' : 'CRM';
-      const docNo = editing?.docNo || `${pref}/${String(modeRecords.length + 1).padStart(3, '0')}`;
+      const maxSeq = modeRecords.reduce((max, r) => {
+        const m = (r.docNo || '').match(/(\d+)$/);
+        return Math.max(max, m ? Number(m[1]) : 0);
+      }, 0);
+      const docNo = editing?.docNo || `${pref}/${String(maxSeq + 1).padStart(3, '0')}`;
       await saveRecord(
         FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS,
         editing?.id || null,
@@ -339,7 +345,7 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
                             <CheckCircle2 className="w-3 h-3" /> Resolve
                           </button>
                         )}
-                        {canWrite && (
+                        {canModify && (
                           <button
                             type="button"
                             onClick={() => openModal(rec)}

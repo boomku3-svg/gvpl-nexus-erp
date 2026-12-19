@@ -55,7 +55,7 @@ private val FIREBASE_MODEL_CHAIN = listOf(
 private const val PRIMARY_TIMEOUT_MS = 22_000L
 private const val FALLBACK_TIMEOUT_MS = 28_000L
 
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|500|503|504)\\b")
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:404|429|500|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
 private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "unavailable",
@@ -70,7 +70,10 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "timeout",
     "timed out",
     "network",
-    "try again later"
+    "try again later",
+    "not found",
+    "model_not_found",
+    "not supported"
 )
 
 private val Context.aiSettingsDataStore: DataStore<Preferences> by preferencesDataStore(

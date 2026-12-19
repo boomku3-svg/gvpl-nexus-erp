@@ -291,9 +291,75 @@ object GitHubUpdater {
         }
     }
 
+    private fun certSha256Hex(bytes: ByteArray): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return md.digest(bytes).joinToString("") { "%02X".format(it) }
+    }
+
+    private fun extractPackageCertDigests(pkgInfo: android.content.pm.PackageInfo?): Set<String> {
+        if (pkgInfo == null) return emptySet()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = pkgInfo.signingInfo ?: return emptySet()
+            val sigs = if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+            sigs?.map { certSha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.signatures?.map { certSha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+        }
+    }
+
+    fun verifyApkSignatureMatchesInstalled(context: Context, apkFile: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+            val installedPkg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, flags)
+            }
+            val archivePkg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            }
+            if (archivePkg == null || archivePkg.packageName != context.packageName) {
+                Log.e("Updater", "APK package mismatch: ${archivePkg?.packageName} != ${context.packageName}")
+                return false
+            }
+            val installedDigests = extractPackageCertDigests(installedPkg)
+            val archiveDigests = extractPackageCertDigests(archivePkg)
+            if (installedDigests.isEmpty() || archiveDigests.isEmpty()) {
+                Log.e("Updater", "Missing signing certificates during APK verification")
+                return false
+            }
+            val matched = installedDigests.intersect(archiveDigests).isNotEmpty()
+            if (!matched) {
+                Log.e("Updater", "APK signing certificate mismatch — refusing install")
+            }
+            matched
+        } catch (e: Exception) {
+            Log.e("Updater", "APK signature verification failed", e)
+            false
+        }
+    }
+
     fun installDownloadedApk(context: Context, apkFile: File): ApkInstallResult {
         return try {
-            if (!apkFile.exists()) return ApkInstallResult.FAILED
+            if (!apkFile.exists() || apkFile.length() <= 0L) return ApkInstallResult.FAILED
+            if (!verifyApkSignatureMatchesInstalled(context, apkFile)) {
+                return ApkInstallResult.FAILED
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
                 val permIntent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,

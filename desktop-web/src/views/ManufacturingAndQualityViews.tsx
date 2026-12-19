@@ -34,12 +34,16 @@ const HydroNdtSubView: React.FC = () => {
     companyInfo,
     isAdmin,
     canWrite,
+    canModifyModule,
+    canDeleteModule,
     saveRecord,
     deleteRecord,
     adjustItemStock,
     navigateToMasterCreator,
     notify,
   } = useErp();
+  const canModifyQc = canModifyModule('Quality & NDT');
+  const canDeleteQc = canDeleteModule('Quality & NDT');
 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<QcRecord | null>(null);
@@ -176,13 +180,44 @@ const HydroNdtSubView: React.FC = () => {
             >
               <Printer className="w-3.5 h-3.5" />
             </button>
-            {canWrite && (
+            {canModifyQc && (
               <button type="button" onClick={() => openModal(row)} className="p-1.5 rounded-full bg-amber-500/15 text-amber-600">
                 <Edit2 className="w-3.5 h-3.5" />
               </button>
             )}
-            {isAdmin && (
-              <button type="button" onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality & NDT', row.reportNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
+            {(canDeleteQc || isAdmin) && (
+              <button
+                type="button"
+                onClick={() =>
+                  void deleteRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality & NDT', row.reportNo, {
+                    onCommit: async () => {
+                      if (row.testCategory === 'FINAL_INSPECTION' && row.result === 'PASS' && Number(row.acceptedQty || 0) > 0) {
+                        const qty = Number(row.acceptedQty || 0);
+                        const matchedPrc = prcOrders.find(
+                          (p) => p.prcNo.toLowerCase() === (row.prcNo || '').trim().toLowerCase()
+                        );
+                        if (matchedPrc) {
+                          await saveRecord(
+                            FIRESTORE_COLLECTIONS.PRCS,
+                            matchedPrc.id,
+                            {
+                              ...matchedPrc,
+                              pendingQcQty: Math.max(0, Number(matchedPrc.pendingQcQty || 0) + qty),
+                              status: matchedPrc.status === 'COMPLETED' ? 'IN_PROGRESS' : matchedPrc.status,
+                            },
+                            'Production',
+                            matchedPrc.prcNo
+                          );
+                        }
+                        if (row.productName?.trim()) {
+                          await adjustItemStock(row.productName.trim(), -qty);
+                        }
+                      }
+                    },
+                  })
+                }
+                className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
+              >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
@@ -360,12 +395,16 @@ export const DispatchView: React.FC = () => {
     companyInfo,
     isAdmin,
     canWrite,
+    canModifyModule,
+    canDeleteModule,
     saveRecord,
     deleteRecord,
     adjustItemStock,
     setDestination,
     notify,
   } = useErp();
+  const canModifyDisp = canModifyModule('Sales Suite');
+  const canDeleteDisp = canDeleteModule('Sales Suite');
 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<DispatchRecord | null>(null);
@@ -509,13 +548,33 @@ export const DispatchView: React.FC = () => {
             >
               <Printer className="w-3.5 h-3.5" />
             </button>
-            {canWrite && (
+            {canModifyDisp && (
               <button type="button" onClick={() => openModal(row)} className="p-1.5 rounded-full bg-amber-500/15 text-amber-600">
                 <Edit2 className="w-3.5 h-3.5" />
               </button>
             )}
-            {isAdmin && (
-              <button type="button" onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, row.id, 'Dispatch', row.dispatchNo)} className="p-1.5 rounded-full bg-rose-500/15 text-rose-600">
+            {(canDeleteDisp || isAdmin) && (
+              <button
+                type="button"
+                onClick={() =>
+                  void deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, row.id, 'Dispatch', row.dispatchNo, {
+                    onCommit: async () => {
+                      const prevQty = Number(row.totalQty || 0);
+                      const wasDeducted = row.status === 'DISPATCHED';
+                      if (wasDeducted && prevQty > 0) {
+                        const matchedPrc = prcOrders.find(
+                          (p) => p.prcNo.toLowerCase() === (row.prcNo || '').trim().toLowerCase()
+                        );
+                        const targetItemName = matchedPrc?.productName || row.boxDetailsText || '';
+                        if (targetItemName.trim()) {
+                          await adjustItemStock(targetItemName.trim(), prevQty);
+                        }
+                      }
+                    },
+                  })
+                }
+                className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
+              >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}

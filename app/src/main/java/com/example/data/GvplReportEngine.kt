@@ -1851,7 +1851,7 @@ object GvplReportEngine {
             // ==================== MAINTENANCE (3) ====================
             "rpt:maintenance:machine_report" -> {
                 val machines = configMasters.filter { it.masterType == "MACHINE" }
-                val activities = configMasters.filter { it.masterType == "PM_ACTIVITY" }
+                val activities = configMasters.filter { it.masterType == "MAINTENANCE_ACTIVITY" || it.masterType == "PM_ACTIVITY" }
                 val summaries = GvplMaintenanceCatalog.buildMachineReportSummaries(machines, activities, machineDowntimes)
                 val rows = mutableListOf<ReportTableRow>()
                 var totalDownMins = 0

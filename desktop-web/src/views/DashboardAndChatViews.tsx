@@ -611,7 +611,7 @@ export const TeamChatView: React.FC = () => {
 };
 
 export const SmartAlertsView: React.FC = () => {
-  const { smartAlerts, items, purchaseDocs, isAdmin, setDestination, requestPurchaseIndentForItem, approvePurchaseOrder } = useErp();
+  const { smartAlerts, items, purchaseDocs, isAdmin, canWriteModule, setDestination, requestPurchaseIndentForItem, approvePurchaseOrder } = useErp();
 
   return (
     <div className="space-y-3">
@@ -665,7 +665,7 @@ export const SmartAlertsView: React.FC = () => {
                   >
                     Open <ArrowRight className="w-3.5 h-3.5" />
                   </button>
-                  {matchedLowStock && (
+                  {matchedLowStock && canWriteModule('Purchase') && (
                     <button
                       type="button"
                       onClick={() => requestPurchaseIndentForItem(matchedLowStock, undefined, 'Low Stock Alert')}

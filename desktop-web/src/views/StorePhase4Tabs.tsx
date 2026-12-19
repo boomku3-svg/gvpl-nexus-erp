@@ -116,7 +116,13 @@ export const StorePhase4Tab: React.FC<{
                   : recordType === 'SCRAP_REGISTER'
                     ? 'SCR'
                     : 'RGP';
-      const docNo = `${pref}/${financialYear}/${String(gateAndAuditRecords.length + 1).padStart(3, '0')}`;
+      const prefixTag = `${pref}/${financialYear}/`;
+      const maxSeq = gateAndAuditRecords.reduce((max, r) => {
+        if (!r.docNo?.startsWith(prefixTag)) return max;
+        const m = r.docNo.match(/(\d+)$/);
+        return Math.max(max, m ? Number(m[1]) : 0);
+      }, 0);
+      const docNo = `${prefixTag}${String(maxSeq + 1).padStart(3, '0')}`;
       const g = Number(grossWt) || 0;
       const tr = Number(tareWt) || 0;
       const net = Math.max(0, g - tr);

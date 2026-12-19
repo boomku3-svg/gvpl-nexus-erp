@@ -173,6 +173,18 @@ export const GENERAL_PERMISSION_MODULES: PermissionModuleDef[] = [
       { key: 'gen:npd:sales_enquiry', label: 'Sales Enquiry', hasApprove: true },
     ],
   },
+  {
+    id: 'finance_payroll',
+    label: 'Finance & Payroll',
+    legacySummaryKey: 'Account Master',
+    pages: [
+      { key: 'gen:finance:vouchers', label: 'Accounts & Vouchers', hasApprove: true },
+      { key: 'gen:finance:banking_tds', label: 'Banking, PDC & TDS' },
+      { key: 'gen:hr:payroll', label: 'HR Payroll, OT & Upad', hasApprove: true },
+      { key: 'gen:store:gate_audit', label: 'Gate Pass, RGP & Stock Audit', hasApprove: true },
+      { key: 'gen:prod:tooling', label: 'Tooling, Patterns & Dies' },
+    ],
+  },
 ];
 
 export const REPORT_PERMISSION_MODULES: ReportModuleDef[] = [

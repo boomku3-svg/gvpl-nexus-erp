@@ -224,7 +224,7 @@ fun SmartAlertsScreen(
                                 modifier = Modifier.size(14.dp)
                             )
                         }
-                        if (matchedLowStockItem != null) {
+                        if (matchedLowStockItem != null && viewModel.canCurrentUserWrite("Purchase")) {
                             androidx.compose.material3.OutlinedButton(
                                 onClick = {
                                     viewModel.requestPurchaseIndentForItem(

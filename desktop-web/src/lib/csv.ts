@@ -1,6 +1,8 @@
 export function exportToCsv(filename: string, headers: string[], rows: Array<Array<string | number | boolean | null | undefined>>): void {
   const escapeCell = (val: string | number | boolean | null | undefined) => {
-    const str = val === null || val === undefined ? '' : String(val);
+    const raw = val === null || val === undefined ? '' : String(val);
+    const isNumeric = typeof val === 'number' || /^-?\d+(\.\d+)?$/.test(raw.trim());
+    const str = !isNumeric && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
     if (/[",\n\r]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }

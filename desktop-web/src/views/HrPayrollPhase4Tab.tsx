@@ -3,7 +3,7 @@ import { Calendar, CheckCircle2, Download, Plus, Printer, Trash2, Users } from '
 import { useErp } from '../context/ErpContext';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
-import { computeOperatorEfficiency } from '../lib/enterpriseEngines';
+import { computeOperatorEfficiency, nextVoucherNo } from '../lib/enterpriseEngines';
 import {
   buildMiracleSalaryJournalCsv,
   buildPayslipHtml,
@@ -23,6 +23,8 @@ export const HrPayrollPhase4Tab: React.FC = () => {
     payrollRecords,
     employees,
     allShiftAttendance,
+    allFinanceVouchers,
+    financialYear,
     processLogs,
     companyInfo,
     isAdmin,
@@ -406,15 +408,47 @@ export const HrPayrollPhase4Tab: React.FC = () => {
                             {canWrite && s.status !== 'PAID' && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  void saveRecord(
+                                onClick={async () => {
+                                  const ref = `NEFT-${todayDisplayDate()}`;
+                                  await saveRecord(
                                     FIRESTORE_COLLECTIONS.PAYROLL_RECORDS,
                                     s.id,
-                                    { ...s, status: 'PAID', paymentRef: `NEFT-${todayDisplayDate()}` },
+                                    { ...s, status: 'PAID', paymentRef: ref },
                                     'HR & Payroll',
                                     s.docNo
-                                  )
-                                }
+                                  );
+                                  if (
+                                    Number(s.netPayable || 0) > 0 &&
+                                    !allFinanceVouchers.some(
+                                      (v) => v.voucherType === 'PAYMENT' && (v.refDocNo || '').toUpperCase() === (s.docNo || '').toUpperCase()
+                                    )
+                                  ) {
+                                    const payNo = nextVoucherNo(allFinanceVouchers, 'PAYMENT', financialYear);
+                                    await saveRecord(
+                                      FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+                                      null,
+                                      {
+                                        voucherType: 'PAYMENT',
+                                        voucherNo: payNo,
+                                        voucherDate: todayDisplayDate(),
+                                        partyName: `Salary Payable - ${s.employeeName}`,
+                                        partyType: 'EMPLOYEE',
+                                        gstType: 'EXEMPT',
+                                        refDocNo: s.docNo,
+                                        subTotal: s.netPayable,
+                                        netAmount: s.netPayable,
+                                        paidAmount: s.netPayable,
+                                        balanceAmount: 0,
+                                        paymentMode: s.paymentMode || 'BANK',
+                                        paymentRef: ref,
+                                        status: 'PAID',
+                                        remark: `Auto-posted on Salary Mark Paid (${s.monthKey})`,
+                                      },
+                                      'Accounts & Billing',
+                                      payNo
+                                    );
+                                  }
+                                }}
                                 className="px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold"
                               >
                                 Paid

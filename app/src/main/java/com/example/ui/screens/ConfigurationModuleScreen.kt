@@ -807,9 +807,18 @@ private fun columnsForMasterType(masterType: String): List<ConfigColumnDef> = wh
 
     "HSN" -> listOf(
         ConfigColumnDef("hsn", "HSN", 130.dp, isMono = true) { it.code.ifBlank { it.name } },
-        ConfigColumnDef("cgst", "CGST", 80.dp, isMono = true) { formatCleanNum(it.numericA) },
-        ConfigColumnDef("sgst", "SGST", 80.dp, isMono = true) { formatCleanNum(it.numericB) },
-        ConfigColumnDef("igst", "IGST", 80.dp, isMono = true) { formatCleanNum(it.numericC) },
+        ConfigColumnDef("cgst", "CGST", 80.dp, isMono = true) {
+            val inv = it.numericC > it.numericA && kotlin.math.abs((it.numericA + it.numericB) - it.numericC) < 0.01
+            formatCleanNum(if (inv) it.numericA else it.numericB)
+        },
+        ConfigColumnDef("sgst", "SGST", 80.dp, isMono = true) {
+            val inv = it.numericC > it.numericA && kotlin.math.abs((it.numericA + it.numericB) - it.numericC) < 0.01
+            formatCleanNum(if (inv) it.numericB else it.numericC)
+        },
+        ConfigColumnDef("igst", "IGST", 80.dp, isMono = true) {
+            val inv = it.numericC > it.numericA && kotlin.math.abs((it.numericA + it.numericB) - it.numericC) < 0.01
+            formatCleanNum(if (inv) it.numericC else it.numericA)
+        },
         ConfigColumnDef("desc", "Description", 280.dp) { it.details.ifBlank { if (it.name != it.code) it.name else "-" } }
     )
 

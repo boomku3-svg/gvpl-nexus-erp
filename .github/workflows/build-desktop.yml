@@ -31,7 +31,7 @@ jobs:
       - name: Compute release version
         id: ver
         run: |
-          VER="2.6.${GITHUB_RUN_NUMBER}"
+          VER="2.11.${GITHUB_RUN_NUMBER}"
           CODE=$((260 + GITHUB_RUN_NUMBER))
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "build_code=${CODE}" >> "$GITHUB_OUTPUT"
@@ -89,10 +89,11 @@ jobs:
             fs.writeFileSync(".env", lines.join("\n") + "\n");
           '
 
-      - name: Install dependencies & build Web PWA
+      - name: Install dependencies, test & build Web PWA
         working-directory: desktop-web
         run: |
           npm install --no-audit --no-fund
+          npm test
           npm run build
           cd dist && zip -r ../GVPL-Nexus-ERP-Web.zip .
 
@@ -104,7 +105,6 @@ jobs:
           retention-days: 30
 
       - name: Upload GitHub Pages bundle
-        continue-on-error: true
         uses: actions/upload-pages-artifact@v3
         with:
           path: desktop-web/dist

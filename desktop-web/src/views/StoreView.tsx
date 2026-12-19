@@ -1328,13 +1328,25 @@ export const StoreView: React.FC = () => {
                               <CheckCircle2 className="w-3 h-3" /> Inspect
                             </button>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => openOfficialGvplIirTagPrint(ins, companyInfo)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white"
-                            >
-                              <QrCode className="w-3 h-3" /> QC Ok Tag
-                            </button>
+                            <>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectTarget(ins)}
+                                  title="Admin Override Completed Inspection"
+                                  className="px-2.5 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                                >
+                                  Override
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openOfficialGvplIirTagPrint(ins, companyInfo)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white"
+                              >
+                                <QrCode className="w-3 h-3" /> QC Ok Tag
+                              </button>
+                            </>
                           )}
                           <button
                             type="button"

@@ -897,11 +897,17 @@ object IbrEngine {
                 if (!evaluateSalesOrderLineIbr(so, line, lines, items)) return@forEachIndexed
 
                 val srKey = "LINE-${idx + 1}"
-                val consumedForLine = logs.filter { l ->
-                    l.orderNo.trim().equals(so.docNo.trim(), true) &&
-                        l.clientName.trim().equals(so.customerName.trim(), true) &&
-                        (l.srNo.isBlank() || l.srNo == srKey || lines.size == 1)
-                }.sumOf { it.qty }
+                val consumedForLine = if (so.docNo.isBlank() || so.customerName.isBlank()) {
+                    0.0
+                } else {
+                    logs.filter { l ->
+                        l.orderNo.isNotBlank() &&
+                            l.orderNo.trim().equals(so.docNo.trim(), true) &&
+                            l.clientName.isNotBlank() &&
+                            l.clientName.trim().equals(so.customerName.trim(), true) &&
+                            (l.srNo.isBlank() || l.srNo == srKey || lines.size == 1)
+                    }.sumOf { it.qty }
+                }
 
                 val pending = max(0.0, line.qty - consumedForLine)
                 val isFulfilled = pending <= 0.0 || so.status == "COMPLETED"

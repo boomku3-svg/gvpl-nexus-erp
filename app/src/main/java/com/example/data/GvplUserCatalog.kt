@@ -268,6 +268,18 @@ object GvplUserCatalog {
             pages = listOf(
                 PermissionPageDef("gen:npd:sales_enquiry", "Sales Enquiry", hasApprove = true)
             )
+        ),
+        PermissionModuleDef(
+            id = "finance_payroll",
+            label = "Finance & Payroll",
+            legacySummaryKey = "Account Master",
+            pages = listOf(
+                PermissionPageDef("gen:finance:vouchers", "Accounts & Vouchers", hasApprove = true),
+                PermissionPageDef("gen:finance:banking_tds", "Banking, PDC & TDS"),
+                PermissionPageDef("gen:hr:payroll", "HR Payroll, OT & Upad", hasApprove = true),
+                PermissionPageDef("gen:store:gate_audit", "Gate Pass, RGP & Stock Audit", hasApprove = true),
+                PermissionPageDef("gen:prod:tooling", "Tooling, Patterns & Dies")
+            )
         )
     )
 

@@ -105,7 +105,13 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
 
     val canWrite = remember(session) { viewModel.canCurrentUserAccessIbrWrite() }
     val canModify = remember(session) { viewModel.canCurrentUserAccessIbrModify() }
-    val canDelete = remember(session) { viewModel.canCurrentUserDelete("Quality & NDT") }
+    val canDelete = remember(session) {
+        session.isAdmin ||
+            viewModel.canCurrentUserDelete("Quality & NDT") ||
+            viewModel.canCurrentUserDelete("Store") ||
+            viewModel.canCurrentUserDelete("Production") ||
+            viewModel.canCurrentUserDelete("Packing & Dispatch")
+    }
     val isAdminOrMgr = remember(session) { viewModel.isIbrAdminOrManager() }
     val actorName = session.member?.displayName?.ifBlank { "GVPL User" } ?: "GVPL Admin"
 
@@ -138,6 +144,8 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
     var formRemark by remember { mutableStateOf("") }
     var formDocs by remember { mutableStateOf<List<String>>(emptyList()) }
     var draftDocSlot by remember { mutableStateOf("") }
+    var adminOverrideUnlocked by remember { mutableStateOf(false) }
+    var pendingUnlockMtc by remember { mutableStateOf<IbrMtcRecord?>(null) }
 
     // Modal Dialog States
     var showPendingQueueModal by remember { mutableStateOf(false) }
@@ -561,7 +569,7 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                         val editGuard = remember(editingMtc, logs, isAdminOrMgr) {
                             editingMtc?.let { IbrEngine.canEditMtc(it, logs, isAdminOrMgr) }
                         }
-                        val editLocked = editGuard != null && !editGuard.allowed
+                        val editLocked = editGuard != null && !editGuard.allowed && !(adminOverrideUnlocked && session.isAdmin)
 
                         GvplCard(contentPadding = PaddingValues(14.dp)) {
                             Row(
@@ -584,7 +592,10 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                                 }
                                 if (isEditing) {
                                     OutlinedButton(
-                                        onClick = { loadMtcIntoIntake(null, false) },
+                                        onClick = {
+                                            adminOverrideUnlocked = false
+                                            loadMtcIntoIntake(null, false)
+                                        },
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) { Text("New Entry") }
                                 }
@@ -598,12 +609,28 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                                     shape = RoundedCornerShape(6.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(
-                                        text = editGuard?.reason ?: "Locked for editing.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = t.dangerInk,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = editGuard?.reason ?: "Locked for editing.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = t.dangerInk,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (session.isAdmin && editingMtc != null) {
+                                            Spacer(Modifier.width(8.dp))
+                                            OutlinedButton(
+                                                onClick = { pendingUnlockMtc = editingMtc },
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                                border = BorderStroke(1.dp, t.dangerInk)
+                                            ) {
+                                                Text("Unlock", color = t.dangerInk)
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -783,10 +810,15 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                                             remarksJson = remarksJson,
                                             docsJson = IbrEngine.serializeDocs(formDocs)
                                         )
-                                        viewModel.saveIbrMtc(rec) {
-                                            loadMtcIntoIntake(null, false)
-                                            activeTab = IbrSubTab.STOCK
-                                        }
+                                        viewModel.saveIbrMtc(
+                                            mtc = rec,
+                                            onSuccess = {
+                                                adminOverrideUnlocked = false
+                                                loadMtcIntoIntake(null, false)
+                                                activeTab = IbrSubTab.STOCK
+                                            },
+                                            adminOverride = adminOverrideUnlocked && session.isAdmin
+                                        )
                                     },
                                     enabled = canWrite && !editLocked,
                                     modifier = Modifier.weight(1.4f).heightIn(min = 48.dp).testTag("ibr_intake_save_btn")
@@ -1041,11 +1073,25 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                                     if (canModify) {
                                         OutlinedButton(
                                             onClick = {
-                                                if (canEditCheck.allowed) loadMtcIntoIntake(m, false)
-                                                else viewModel.showMessage(canEditCheck.reason ?: "Edit locked.")
+                                                if (canEditCheck.allowed) {
+                                                    adminOverrideUnlocked = false
+                                                    loadMtcIntoIntake(m, false)
+                                                } else if (session.isAdmin) {
+                                                    pendingUnlockMtc = m
+                                                } else {
+                                                    viewModel.showMessage(canEditCheck.reason ?: "Edit locked.")
+                                                }
                                             },
                                             modifier = Modifier.heightIn(min = 48.dp)
-                                        ) { Text(if (canEditCheck.allowed) "Edit" else "Locked") }
+                                        ) {
+                                            Text(
+                                                when {
+                                                    canEditCheck.allowed -> "Edit"
+                                                    session.isAdmin -> "Unlock"
+                                                    else -> "Locked"
+                                                }
+                                            )
+                                        }
                                     }
                                     if (canWrite) {
                                         OutlinedButton(
@@ -1906,6 +1952,36 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
             ErpTextField(value = insNo, onValueChange = { insNo = it }, label = "Internal QC Inspection Report No. *")
             ErpTextField(value = insDate, onValueChange = { insDate = it }, label = "Inspection Date")
         }
+    }
+
+    pendingUnlockMtc?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingUnlockMtc = null },
+            title = { Text("Confirm Admin MTC Unlock?") },
+            text = {
+                Text(
+                    "IBR MTC ${target.no} has active consumption logs or external custody (${target.custodyLocation}). " +
+                        "Unlocking allows Admin Override edits (logged as ADMIN_OVERRIDE in Audit Trail). Quantity cannot drop below used sets (${IbrEngine.fmtQty(target.used)})."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingUnlockMtc = null
+                        adminOverrideUnlocked = true
+                        loadMtcIntoIntake(target, false)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = t.dangerInk)
+                ) { Text("Unlock for Admin Edit") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { pendingUnlockMtc = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Cancel") }
+            }
+        )
     }
 }
 

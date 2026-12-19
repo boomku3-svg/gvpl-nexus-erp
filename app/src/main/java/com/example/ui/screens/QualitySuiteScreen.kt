@@ -122,6 +122,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     var inspectingGrn by remember { mutableStateOf<StoreTxnRecord?>(null) }
     var showAddTpQc by remember { mutableStateOf(false) }
     var reviewingRej by remember { mutableStateOf<RejReviewTarget?>(null) }
+    var overridingRejQc by remember { mutableStateOf<QcRecord?>(null) }
     var sarIprDraft by remember { mutableStateOf<Pair<String, PrcRecord>?>(null) }
     var inspectingVendorChallan by remember { mutableStateOf<OutsourceChallanRecord?>(null) }
     var inspectingPdiPrc by remember { mutableStateOf<PrcRecord?>(null) }
@@ -431,8 +432,20 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                     }
                                                 }
                                                 if (canWrite && inwardTab == "PENDING") {
-                                                    Button(onClick = { inspectingGrn = grn }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                                                    Button(
+                                                        onClick = { inspectingGrn = grn },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.heightIn(min = 48.dp)
+                                                    ) {
                                                         Text("Inspect")
+                                                    }
+                                                } else if (session.isAdmin && inwardTab == "DONE") {
+                                                    OutlinedButton(
+                                                        onClick = { inspectingGrn = grn },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.heightIn(min = 48.dp)
+                                                    ) {
+                                                        Text("Override")
                                                     }
                                                 }
                                             }
@@ -593,13 +606,36 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                                     Text(r.refDocNo.ifBlank { r.reportNo }, style = MonoCodeStyle, color = t.accentPrimary)
                                                     StatusBadge(r.decision.ifBlank { r.result }, if (r.result == "PASS") BadgeTone.SUCCESS else BadgeTone.DANGER)
+                                                    if (r.subStatus.equals("PARTIAL_PENDING", ignoreCase = true)) {
+                                                        StatusBadge("PARTIAL PENDING", BadgeTone.WARNING)
+                                                    }
                                                 }
                                                 Text(r.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                                 Text("Date: ${r.inspectionDate} | Belongs To: ${det.rejBelongsTo} | Qty: ${ErpFormatters.qty(r.inspectedQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
-                                            if (canDelete) {
-                                                IconButton(onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }) {
-                                                    Icon(GvplIcons.TrashDelete, contentDescription = "Delete", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                if (canModify && r.subStatus.equals("PARTIAL_PENDING", ignoreCase = true)) {
+                                                    Button(
+                                                        onClick = { viewModel.retryRejectionReviewConsequence(r) },
+                                                        modifier = Modifier.heightIn(min = 48.dp),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = t.warningInk)
+                                                    ) {
+                                                        Text("Retry Action")
+                                                    }
+                                                }
+                                                if (session.isAdmin) {
+                                                    OutlinedButton(
+                                                        onClick = { overridingRejQc = r },
+                                                        modifier = Modifier.heightIn(min = 48.dp),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text("Override")
+                                                    }
+                                                }
+                                                if (canDelete) {
+                                                    IconButton(onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }) {
+                                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                                    }
                                                 }
                                             }
                                         }
@@ -879,10 +915,20 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text(lot.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                                 Text("FIR Date: ${lot.inspectionDate} | Lot Qty: ${ErpFormatters.qty(lot.inspectedQty)} | Ok: ${ErpFormatters.qty(lot.acceptedQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
-                                            Row {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 if (canModify && lot.subStatus == "INPROGRESS") {
-                                                    Button(onClick = { completingFinalLot = lot }) { Text("Complete") }
+                                                    Button(
+                                                        onClick = { completingFinalLot = lot },
+                                                        modifier = Modifier.heightIn(min = 48.dp)
+                                                    ) { Text("Complete") }
                                                 } else {
+                                                    if (session.isAdmin && lot.subStatus.equals("COMPLETED", ignoreCase = true)) {
+                                                        OutlinedButton(
+                                                            onClick = { completingFinalLot = lot },
+                                                            modifier = Modifier.heightIn(min = 48.dp),
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                        ) { Text("Override") }
+                                                    }
                                                     IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${lot.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, lot)) }) {
                                                         Icon(GvplIcons.PrintDoc, contentDescription = "Print FIR", tint = t.textPrimary, modifier = Modifier.size(18.dp))
                                                     }
@@ -1029,9 +1075,10 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     inspectingGrn?.let { grn ->
         InwardQcInspectDialog(
             grn = grn,
+            isAdmin = session.isAdmin,
             onDismiss = { inspectingGrn = null },
-            onComplete = { ok, rej, sh, loc, rem ->
-                viewModel.completeInwardQcFromGrn(grn, ok, rej, sh, loc, rem)
+            onComplete = { ok, rej, sh, loc, rem, adminOverride ->
+                viewModel.completeInwardQcFromGrn(grn, ok, rej, sh, loc, rem, adminOverride = adminOverride)
                 inspectingGrn = null
             }
         )
@@ -1064,17 +1111,51 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             employees = employees,
             inspectorName = inspectorName,
             onDismiss = { reviewingRej = null },
-            onSave = { rec ->
+            onSave = { rec, adminOverride ->
                 viewModel.saveRejectionReviewWithConsequence(
                     qc = rec,
                     sourceType = tgt.sourceType,
                     sourceDocId = tgt.sourceDocId,
-                    partyNameHint = tgt.partyName
+                    partyNameHint = tgt.partyName,
+                    adminOverride = adminOverride
                 )
                 reviewingRej = null
             },
             sourceDocId = tgt.sourceDocId,
-            partyNameInitial = tgt.partyName
+            partyNameInitial = tgt.partyName,
+            isAdmin = session.isAdmin
+        )
+    }
+
+    overridingRejQc?.let { existingQc ->
+        val det = GvplQualityCatalog.parseDetails(existingQc.detailsJson)
+        RejectionReviewDialog(
+            sourceType = det.sourceType.ifBlank { existingQc.testMethod.ifBlank { "MANUAL" } },
+            refNoInitial = existingQc.refDocNo,
+            productInitial = existingQc.productName,
+            processInitial = existingQc.processName,
+            pendingQtyInitial = existingQc.inspectedQty,
+            nextReportNo = existingQc.reportNo,
+            today = existingQc.inspectionDate.ifBlank { viewModel.todayStr() },
+            itemsList = itemsList,
+            machines = machines,
+            employees = employees,
+            inspectorName = inspectorName,
+            onDismiss = { overridingRejQc = null },
+            onSave = { rec, adminOverride ->
+                viewModel.saveRejectionReviewWithConsequence(
+                    qc = rec,
+                    sourceType = det.sourceType.ifBlank { existingQc.testMethod.ifBlank { "MANUAL" } },
+                    sourceDocId = det.sourceDocId,
+                    partyNameHint = existingQc.partyName,
+                    adminOverride = adminOverride
+                )
+                overridingRejQc = null
+            },
+            sourceDocId = det.sourceDocId,
+            partyNameInitial = existingQc.partyName,
+            existingQc = existingQc,
+            isAdmin = session.isAdmin
         )
     }
 
@@ -1149,9 +1230,10 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     completingFinalLot?.let { lot ->
         FinalInspectionCompleteDialog(
             lot = lot,
+            isAdmin = session.isAdmin,
             onDismiss = { completingFinalLot = null },
-            onComplete = { acc, rej, rem ->
-                viewModel.completeFinalInspectionLot(lot, acc, rej, rem)
+            onComplete = { acc, rej, rem, adminOverride ->
+                viewModel.completeFinalInspectionLot(lot, acc, rej, rem, adminOverride = adminOverride)
                 completingFinalLot = null
             }
         )

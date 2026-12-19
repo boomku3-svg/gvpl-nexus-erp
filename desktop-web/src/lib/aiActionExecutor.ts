@@ -24,7 +24,7 @@ export interface AiActionContextBridge {
     payload: T,
     moduleLabel: string,
     docRef: string
-  ) => Promise<void>;
+  ) => Promise<unknown>;
   sendTeamMessage: (
     channel: 'GENERAL' | 'PRODUCTION' | 'QUALITY' | 'DISPATCH' | 'DIRECT',
     text: string,
@@ -750,12 +750,16 @@ export async function executeConfirmedAgentAction(
             voucherType: strVal(p.voucherType, 'EXPENSE').toUpperCase(),
             partyName: strVal(p.partyName, 'Factory Expense'),
             paymentMode: strVal(p.paymentMode, 'BANK'),
-            referenceNo: 'AI-DOST',
-            taxableAmount: amount,
-            gstAmount: 0,
-            totalAmount: amount,
+            refDocNo: 'AI-DOST',
+            subTotal: amount,
+            cgstAmount: 0,
+            sgstAmount: 0,
+            igstAmount: 0,
+            netAmount: amount,
+            paidAmount: 0,
+            balanceAmount: amount,
             status: 'DRAFT',
-            narration: strVal(p.narration, 'Drafted via GVPL Dost AI'),
+            remark: strVal(p.narration, 'Drafted via GVPL Dost AI'),
           },
           'Accounts & Billing',
           voucherNo

@@ -39,6 +39,7 @@ export const UserMasterView: React.FC = () => {
     saveRecord,
     deleteRecord,
     approveOrUpdateMember,
+    isProtectedOwnerMember,
     seedUserMasterDefaults,
     showSampleAndDefaultLoaders,
     resyncAll,
@@ -48,6 +49,7 @@ export const UserMasterView: React.FC = () => {
   const [showCloudPanel, setShowCloudPanel] = useState(false);
   const [empModalOpen, setEmpModalOpen] = useState(false);
   const [editingEmp, setEditingEmp] = useState<EmployeeRecord | null>(null);
+  const [adminConfirm, setAdminConfirm] = useState<{ member: WorkspaceMember; makeAdmin: boolean } | null>(null);
 
   const [cfgModalOpen, setCfgModalOpen] = useState(false);
   const [editingCfg, setEditingCfg] = useState<ConfigMasterRecord | null>(null);
@@ -362,7 +364,16 @@ export const UserMasterView: React.FC = () => {
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {sortedMembers.map((m) => (
+                {sortedMembers.map((m) => {
+                  const isOwner = isProtectedOwnerMember(m);
+                  const preAssignedAdmin =
+                    !m.active &&
+                    employees.some(
+                      (e) =>
+                        (e.linkedUid === m.uid || (e.email && e.email.toLowerCase() === m.email.toLowerCase())) &&
+                        e.role === 'admin'
+                    );
+                  return (
                   <div
                     key={m.id}
                     className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5 space-y-2.5"
@@ -387,23 +398,33 @@ export const UserMasterView: React.FC = () => {
                       <div className="flex flex-col items-end gap-1">
                         <StatusBadge label={m.active ? 'ACTIVE' : 'PENDING'} />
                         <StatusBadge label={m.role} />
-                        {m.active && m.email.toLowerCase() !== 'boomku3@gmail.com' && (
-                          <StatusBadge label={effectiveAccessMode(m.permissions, m.role)} />
+                        {isOwner ? (
+                          <StatusBadge label="PRIMARY OWNER" />
+                        ) : (
+                          <>
+                            {preAssignedAdmin && <StatusBadge label="PRE-ASSIGNED ADMIN" />}
+                            {m.active && (
+                              <StatusBadge label={effectiveAccessMode(m.permissions, m.role)} />
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
 
-                    {isAdmin && m.email.toLowerCase() !== 'boomku3@gmail.com' ? (
+                    {isAdmin && !isOwner ? (
                       <div className="pt-2 border-t border-[var(--gvpl-border)] flex flex-wrap items-center gap-2">
                         <select
                           value={m.role}
-                          onChange={(e) =>
-                            void approveOrUpdateMember(
-                              m,
-                              e.target.value as WorkspaceMember['role'],
-                              e.target.value !== 'pending'
-                            )
-                          }
+                          onChange={(e) => {
+                            const nextRole = e.target.value as WorkspaceMember['role'];
+                            if (nextRole === 'admin' && m.role !== 'admin') {
+                              setAdminConfirm({ member: m, makeAdmin: true });
+                            } else if (m.role === 'admin' && nextRole !== 'admin') {
+                              setAdminConfirm({ member: m, makeAdmin: false });
+                            } else {
+                              void approveOrUpdateMember(m, nextRole, nextRole !== 'pending');
+                            }
+                          }}
                           className="px-2.5 py-1 text-xs rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
                         >
                           {['pending', 'viewer', 'operator', 'qc', 'staff', 'manager', 'admin'].map((r) => (
@@ -412,6 +433,18 @@ export const UserMasterView: React.FC = () => {
                             </option>
                           ))}
                         </select>
+                        <button
+                          type="button"
+                          onClick={() => setAdminConfirm({ member: m, makeAdmin: m.role !== 'admin' })}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold ${
+                            m.role === 'admin'
+                              ? 'border border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10'
+                              : 'bg-[var(--gvpl-accent)] text-white hover:opacity-90'
+                          }`}
+                        >
+                          <Shield className="w-3.5 h-3.5" />
+                          {m.role === 'admin' ? 'Remove Admin' : 'Make Admin'}
+                        </button>
                         {!m.active ? (
                           <button
                             type="button"
@@ -447,14 +480,15 @@ export const UserMasterView: React.FC = () => {
                         </button>
                       </div>
                     ) : (
-                      m.email.toLowerCase() === 'boomku3@gmail.com' && (
+                      isOwner && (
                         <div className="pt-2 border-t border-[var(--gvpl-border)] text-[11px] text-[var(--gvpl-accent)] font-medium flex items-center gap-1.5">
-                          <Shield className="w-3.5 h-3.5" /> Primary Bootstrapped Workspace Administrator
+                          <Shield className="w-3.5 h-3.5" /> Primary Protected Workspace Owner (Cannot be demoted or deleted)
                         </div>
                       )
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -625,6 +659,51 @@ export const UserMasterView: React.FC = () => {
           editing={editingCfg}
           onClose={() => setCfgModalOpen(false)}
         />
+      )}
+
+      {adminConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] flex items-center gap-2">
+              <Shield className="w-4 h-4 text-[var(--gvpl-accent)]" />
+              <h3 className="text-sm font-bold text-[var(--gvpl-text)]">
+                {adminConfirm.makeAdmin ? 'Grant Full Admin Access?' : 'Remove Admin Role?'}
+              </h3>
+            </div>
+            <div className="p-5 space-y-2 text-xs text-[var(--gvpl-text-sec)]">
+              <p className="font-semibold text-[var(--gvpl-text)]">
+                {adminConfirm.member.displayName} ({adminConfirm.member.email})
+              </p>
+              <p>
+                {adminConfirm.makeAdmin
+                  ? 'This user will receive full unrestricted Admin powers across all 71 pages, 26 reports, approvals, locked-record overrides, force deletes, backups, and promoting other Admins. Primary Owner remains protected.'
+                  : 'Admin privileges will be removed and this account will be switched to Standard Staff role.'}
+              </p>
+            </div>
+            <div className="px-5 py-3 border-t border-[var(--gvpl-border)] flex justify-end gap-2 bg-[var(--gvpl-header)]/50">
+              <button
+                type="button"
+                onClick={() => setAdminConfirm(null)}
+                className="px-3.5 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { member, makeAdmin } = adminConfirm;
+                  setAdminConfirm(null);
+                  void approveOrUpdateMember(member, makeAdmin ? 'admin' : 'staff', true);
+                }}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-semibold text-white ${
+                  adminConfirm.makeAdmin ? 'bg-[var(--gvpl-accent)]' : 'bg-amber-600'
+                }`}
+              >
+                {adminConfirm.makeAdmin ? 'Confirm Make Admin' : 'Confirm Remove Admin'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

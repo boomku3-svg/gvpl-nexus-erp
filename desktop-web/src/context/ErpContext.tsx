@@ -7,9 +7,11 @@ import {
   getDoc,
   getDocs,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
   type Firestore,
   type Unsubscribe,
@@ -99,6 +101,7 @@ import {
 import { authenticConfigDefaults, authenticGvplParties, authenticItemMasterDefaults, DEFAULT_COMPANY_INFO } from '../data/gvplCatalogs';
 import {
   authenticUserMasterDefaults,
+  buildRolePermissionPreset,
   canAccessDestination,
   canPerformModuleAction,
   collectionToModuleKey,
@@ -268,8 +271,18 @@ interface ErpContextValue {
   rejectNpdEnquiry: (enquiry: SalesDocRecord, reason: string, details?: string) => Promise<void>;
 
   // Delete Integrity Guard
-  deleteBlocker: { open: boolean; targetLabel: string; links: LinkedRecordRef[] };
+  deleteBlocker: {
+    open: boolean;
+    collectionName: string;
+    id: string;
+    moduleLabel: string;
+    docRefLabel: string;
+    targetLabel: string;
+    links: LinkedRecordRef[];
+    onCommit?: () => Promise<void>;
+  };
   closeDeleteBlocker: () => void;
+  forceDeleteBlockedRecord: () => Promise<boolean>;
 
   // Live Sync Diagnostics & Chat Unread State
   syncStatus: 'SYNCING' | 'LIVE' | 'ERROR';
@@ -354,6 +367,12 @@ interface ErpContextValue {
     payload: T,
     moduleLabel: string,
     docRef: string
+  ) => Promise<string>;
+  logAdminAudit: (
+    moduleLabel: string,
+    action: AuditLogRecord['action'],
+    docRef: string,
+    summary: string
   ) => Promise<void>;
   deleteRecord: (
     collectionName: string,
@@ -364,6 +383,7 @@ interface ErpContextValue {
   ) => Promise<boolean>;
   deleteStoreTxnWithReversal: (txn: StoreTxnRecord, moduleLabel?: string) => Promise<boolean>;
   approveOrUpdateMember: (member: WorkspaceMember, role: WorkspaceMember['role'], active: boolean, permissions?: Record<string, string>) => Promise<void>;
+  isProtectedOwnerMember: (member: WorkspaceMember) => boolean;
   saveUserPermissions: (
     target: { employee?: EmployeeRecord | null; member?: WorkspaceMember | null },
     permissions: Record<string, string>
@@ -763,7 +783,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     initialPrefs.showSampleAndDefaultLoaders
   );
   const [pendingDeletes, setPendingDeletes] = useState<PendingDeleteNotice[]>([]);
-  const pendingDeleteTimersRef = useRef<Map<string, { timerId: number; label: string }>>(new Map());
+  const pendingDeleteTimersRef = useRef<Map<string, { timerId: number; label: string; commitFn: () => Promise<void> }>>(new Map());
 
   const [personalAiKey, setPersonalAiKey] = useState<string>(initialAiPrefs.apiKey);
   const [personalAiModel, setPersonalAiModel] = useState<string>(initialAiPrefs.model);
@@ -783,8 +803,21 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [pendingIndentPrefill, setPendingIndentPrefill] = useState<IndentPrefillDraft | null>(null);
   const [pendingSalesPrefill, setPendingSalesPrefill] = useState<SalesPrefillDraft | null>(null);
   const [pendingPrcPrefill, setPendingPrcPrefill] = useState<PrcPrefillDraft | null>(null);
-  const [deleteBlocker, setDeleteBlocker] = useState<{ open: boolean; targetLabel: string; links: LinkedRecordRef[] }>({
+  const [deleteBlocker, setDeleteBlocker] = useState<{
+    open: boolean;
+    collectionName: string;
+    id: string;
+    moduleLabel: string;
+    docRefLabel: string;
+    targetLabel: string;
+    links: LinkedRecordRef[];
+    onCommit?: () => Promise<void>;
+  }>({
     open: false,
+    collectionName: '',
+    id: '',
+    moduleLabel: '',
+    docRefLabel: '',
     targetLabel: '',
     links: [],
   });
@@ -842,15 +875,24 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pushErpToast(text, tone);
   }, []);
 
-  const clearPendingDeleteTimers = useCallback(() => {
-    pendingDeleteTimersRef.current.forEach((entry) => {
-      window.clearTimeout(entry.timerId);
-    });
+  const flushPendingDeletes = useCallback(() => {
+    const entries = Array.from(pendingDeleteTimersRef.current.values());
     pendingDeleteTimersRef.current.clear();
+    entries.forEach((entry) => {
+      window.clearTimeout(entry.timerId);
+      void entry.commitFn();
+    });
     setPendingDeletes([]);
   }, []);
 
-  useEffect(() => clearPendingDeleteTimers, [clearPendingDeleteTimers]);
+  useEffect(() => {
+    const onBeforeUnload = () => flushPendingDeletes();
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      flushPendingDeletes();
+    };
+  }, [flushPendingDeletes]);
 
   // Persist & apply theme/palette/FY/prefs to root HTML element
   useEffect(() => {
@@ -1218,7 +1260,37 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bindCollection<CapaRecord>(FIRESTORE_COLLECTIONS.CAPA_RECORDS, setRawCapaRecords);
       bindCollection<VendorRateRecord>(FIRESTORE_COLLECTIONS.VENDOR_RATES, setRawVendorRates);
       bindCollection<FactoryExpenseRecord>(FIRESTORE_COLLECTIONS.FACTORY_EXPENSES, setRawFactoryExpenses);
-      bindCollection<PayrollRecord>(FIRESTORE_COLLECTIONS.PAYROLL_RECORDS, setRawPayrollRecords);
+      const mForPayroll = mySnap.exists() ? (mySnap.data() as WorkspaceMember) : null;
+      const canReadAllPayroll =
+        isBootAdmin ||
+        mForPayroll?.role === 'admin' ||
+        canPerformModuleAction(mForPayroll, false, 'User Master', 'R') ||
+        canPerformModuleAction(mForPayroll, false, 'Account Master', 'R') ||
+        canPerformModuleAction(mForPayroll, false, 'Configuration', 'R');
+      if (canReadAllPayroll) {
+        bindCollection<PayrollRecord>(FIRESTORE_COLLECTIONS.PAYROLL_RECORDS, setRawPayrollRecords);
+      } else {
+        unsubsRef.current.push(
+          onSnapshot(
+            query(wsCol(db, FIRESTORE_COLLECTIONS.PAYROLL_RECORDS), where('createdBy', '==', u.uid)),
+            (snap) => {
+              const normalized = snap.docs.map((d) => {
+                const rawData = (d.data() || {}) as Record<string, unknown>;
+                return sanitizeFirestoreDoc<PayrollRecord>(FIRESTORE_COLLECTIONS.PAYROLL_RECORDS, d.id, rawData).doc;
+              });
+              setRawPayrollRecords(normalized);
+              recordSyncOk(FIRESTORE_COLLECTIONS.PAYROLL_RECORDS);
+            },
+            (err) => {
+              if ((err as { code?: string })?.code === 'permission-denied') {
+                setRawPayrollRecords([]);
+              } else {
+                recordSyncErr(FIRESTORE_COLLECTIONS.PAYROLL_RECORDS, err);
+              }
+            }
+          )
+        );
+      }
       bindCollection<GateAndAuditRecord>(FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS, setRawGateAndAuditRecords);
       bindCollection<ToolingAssetRecord>(FIRESTORE_COLLECTIONS.TOOLING_ASSETS, setRawToolingAssets);
       bindCollection<QaComplianceRecord>(FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS, setRawQaComplianceRecords);
@@ -1357,6 +1429,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => isBootstrappedAdminUser(user) || (currentMember?.active === true && currentMember?.role === 'admin'),
     [user, currentMember]
   );
+  const isProtectedOwnerMember = useCallback(
+    (m: WorkspaceMember): boolean =>
+      m.email.toLowerCase() === ERP_CONSTANTS.BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() ||
+      Boolean(workspace?.ownerUid && (m.uid === workspace.ownerUid || m.id === workspace.ownerUid)),
+    [workspace?.ownerUid]
+  );
 
   const canWrite = useMemo(
     () => hasAnyWriteAccess(currentMember, isAdmin),
@@ -1434,7 +1512,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const signOutUser = async () => {
     if (!handles) return;
-    clearPendingDeleteTimers();
+    flushPendingDeletes();
     if (user) {
       try {
         await updateDoc(doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, user.uid), {
@@ -1723,26 +1801,31 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         void syncItemOperationalCounters({ storeTxns: nextTxns });
       }
 
-      // When saving an Employee, keep linked Cloud Member role & active status synchronized
+      // When saving an Employee, keep linked Cloud Member role, permissions & active status synchronized
       if (collectionName === FIRESTORE_COLLECTIONS.EMPLOYEES && isAdmin) {
         const linkedUid = typeof clean.linkedUid === 'string' ? clean.linkedUid.trim() : '';
         const empEmail = typeof clean.email === 'string' ? clean.email.trim().toLowerCase() : '';
         const matched =
           (linkedUid ? members.find((m) => m.uid === linkedUid || m.id === linkedUid) : undefined) ||
           (empEmail ? members.find((m) => m.email?.toLowerCase() === empEmail) : undefined);
-        if (matched && matched.email.toLowerCase() !== ERP_CONSTANTS.BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+        if (matched && !isProtectedOwnerMember(matched)) {
           const syncedRole =
             typeof clean.role === 'string' &&
             ['admin', 'manager', 'staff', 'operator', 'qc', 'viewer', 'pending'].includes(clean.role)
               ? (clean.role as WorkspaceMember['role'])
               : matched.role;
           const syncedActive = typeof clean.active === 'boolean' ? clean.active : matched.active;
+          const syncedPerms =
+            syncedRole === 'admin' && syncedActive
+              ? buildRolePermissionPreset('admin')
+              : (clean.permissions as Record<string, string> | undefined) || matched.permissions || {};
           try {
             await updateDoc(
               doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, matched.id),
               {
                 role: syncedRole,
                 active: syncedActive,
+                permissions: syncedPerms,
                 empCode: typeof clean.empCode === 'string' ? clean.empCode : matched.empCode,
                 department: typeof clean.department === 'string' ? clean.department : matched.department,
                 designation: typeof clean.designation === 'string' ? clean.designation : matched.designation,
@@ -1754,6 +1837,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
       }
+      return targetId;
     } catch (err) {
       const msg = formatCloudError(err, `Failed to save ${docRefLabel}.`);
       notify(msg, 'error');
@@ -2199,7 +2283,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPendingDeletes((prev) => prev.filter((p) => p.token !== token));
         void commitFn();
       }, 3000);
-      pendingDeleteTimersRef.current.set(token, { timerId, label });
+      pendingDeleteTimersRef.current.set(token, { timerId, label, commitFn });
       setPendingDeletes((prev) => [...prev, { token, collectionName, id, label, expiresAt }]);
       return true;
     },
@@ -2308,6 +2392,67 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  const logAdminAudit = async (
+    moduleLabel: string,
+    action: AuditLogRecord['action'],
+    docRef: string,
+    summary: string
+  ): Promise<void> => {
+    if (!handles || !user) return;
+    await writeAudit(handles.db, user, moduleLabel, action, docRef, summary);
+  };
+
+  const executeDeleteRecord = async (
+    collectionName: string,
+    id: string,
+    moduleLabel: string,
+    docRefLabel: string,
+    isAdminForceOverride: boolean,
+    onCommit?: () => Promise<void>
+  ): Promise<boolean> => {
+    if (!handles || !user) return false;
+    const db = handles.db;
+    const actor = user;
+    return scheduleDeferredDelete(collectionName, id, docRefLabel, async () => {
+      try {
+        await deleteDoc(doc(wsCol(db, collectionName), id));
+        await writeAudit(
+          db,
+          actor,
+          moduleLabel,
+          isAdminForceOverride ? 'ADMIN_FORCE_DELETE' : 'DELETE',
+          docRefLabel,
+          isAdminForceOverride
+            ? `Admin force deleted ${docRefLabel} from Desktop (bypassed linked-record guard)`
+            : `Deleted ${docRefLabel} from Desktop`
+        );
+        if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
+          void syncItemOperationalCounters({ purchaseDocs: rawPurchaseDocs.filter((x) => x.id !== id) });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.PRCS) {
+          void syncItemOperationalCounters({ prcOrders: rawPrcOrders.filter((x) => x.id !== id) });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
+          void syncItemOperationalCounters({ qcRecords: rawQcRecords.filter((x) => x.id !== id) });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS) {
+          void syncItemOperationalCounters({ salesDocs: rawSalesDocs.filter((x) => x.id !== id) });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
+          void syncItemOperationalCounters({ dispatchRecords: rawDispatchRecords.filter((x) => x.id !== id) });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS) {
+          void syncItemOperationalCounters({ storeTxns: rawStoreTxns.filter((x) => x.id !== id) });
+        }
+        if (onCommit) {
+          await onCommit();
+        }
+        notify(
+          isAdminForceOverride ? `Admin Force Deleted ${docRefLabel}.` : `${docRefLabel} deleted.`,
+          'info'
+        );
+      } catch (err) {
+        const msg = formatCloudError(err, `Failed to delete ${docRefLabel}.`);
+        notify(msg, 'error');
+      }
+    });
+  };
+
   const deleteRecord = async (
     collectionName: string,
     id: string,
@@ -2341,39 +2486,40 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ibrMoves: rawIbrMoves,
       });
       if (check.links.length > 0) {
-        setDeleteBlocker({ open: true, targetLabel: check.targetLabel || docRefLabel, links: check.links });
+        setDeleteBlocker({
+          open: true,
+          collectionName,
+          id,
+          moduleLabel,
+          docRefLabel,
+          targetLabel: check.targetLabel || docRefLabel,
+          links: check.links,
+          onCommit: options?.onCommit,
+        });
         notify(`Cannot delete ${docRefLabel}: used in ${check.links.length} record(s).`, 'error');
         return false;
       }
     }
-    const db = handles.db;
-    const actor = user;
-    return scheduleDeferredDelete(collectionName, id, docRefLabel, async () => {
-      try {
-        await deleteDoc(doc(wsCol(db, collectionName), id));
-        await writeAudit(db, actor, moduleLabel, 'DELETE', docRefLabel, `Deleted ${docRefLabel} from Desktop`);
-        if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
-          void syncItemOperationalCounters({ purchaseDocs: rawPurchaseDocs.filter((x) => x.id !== id) });
-        } else if (collectionName === FIRESTORE_COLLECTIONS.PRCS) {
-          void syncItemOperationalCounters({ prcOrders: rawPrcOrders.filter((x) => x.id !== id) });
-        } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
-          void syncItemOperationalCounters({ qcRecords: rawQcRecords.filter((x) => x.id !== id) });
-        } else if (collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS) {
-          void syncItemOperationalCounters({ salesDocs: rawSalesDocs.filter((x) => x.id !== id) });
-        } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
-          void syncItemOperationalCounters({ dispatchRecords: rawDispatchRecords.filter((x) => x.id !== id) });
-        } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS) {
-          void syncItemOperationalCounters({ storeTxns: rawStoreTxns.filter((x) => x.id !== id) });
-        }
-        if (options?.onCommit) {
-          await options.onCommit();
-        }
-        notify(`${docRefLabel} deleted.`, 'info');
-      } catch (err) {
-        const msg = formatCloudError(err, `Failed to delete ${docRefLabel}.`);
-        notify(msg, 'error');
-      }
+    return executeDeleteRecord(collectionName, id, moduleLabel, docRefLabel, false, options?.onCommit);
+  };
+
+  const forceDeleteBlockedRecord = async (): Promise<boolean> => {
+    if (!isAdmin) {
+      notify('Only an active Admin can force delete linked records.', 'error');
+      return false;
+    }
+    if (!deleteBlocker.collectionName || !deleteBlocker.id) return false;
+    const { collectionName, id, moduleLabel, docRefLabel, onCommit } = deleteBlocker;
+    setDeleteBlocker({
+      open: false,
+      collectionName: '',
+      id: '',
+      moduleLabel: '',
+      docRefLabel: '',
+      targetLabel: '',
+      links: [],
     });
+    return executeDeleteRecord(collectionName, id, moduleLabel, docRefLabel, true, onCommit);
   };
 
   const deleteStoreTxnWithReversal = async (txn: StoreTxnRecord, moduleLabel = 'Store'): Promise<boolean> => {
@@ -2515,21 +2661,51 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     permissions?: Record<string, string>
   ) => {
     if (!handles || !user || !isAdmin) return;
+    if (isProtectedOwnerMember(member) && !isBootstrappedAdminUser(user)) {
+      notify('Primary Workspace Owner is protected and cannot be modified.', 'error');
+      return;
+    }
     try {
-      const updatedUids = Array.from(new Set([...activeMemberUids, member.uid])).slice(0, 95);
+      const ownerUid = workspace?.ownerUid || '';
+      const updatedUids = active
+        ? Array.from(new Set([...activeMemberUids, member.uid, ...(ownerUid ? [ownerUid] : [])])).slice(0, 95)
+        : activeMemberUids.filter((u) => u !== member.uid || u === user.uid || u === ownerUid);
+      const resolvedPerms =
+        role === 'admin' && active
+          ? buildRolePermissionPreset('admin')
+          : member.role === 'admin' && role !== 'admin'
+            ? (permissions ?? buildRolePermissionPreset(role === 'pending' ? 'clear' : role))
+            : permissions ?? (Object.keys(member.permissions || {}).length ? member.permissions : role !== 'pending' ? buildRolePermissionPreset(role) : {});
+
       const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, member.id);
       await updateDoc(ref, {
         role,
         active,
-        permissions: permissions ?? member.permissions ?? {},
+        permissions: resolvedPerms,
         memberUids: updatedUids,
         updatedAt: serverTimestamp(),
       });
-      if (active) {
+      try {
+        await updateDoc(wsDoc(handles.db), { memberUids: updatedUids, updatedAt: serverTimestamp() });
+      } catch {
+        // ignore secondary workspace memberUids sync error
+      }
+      const linkedEmp = employees.find(
+        (e) =>
+          (e.linkedUid && (e.linkedUid === member.uid || e.linkedUid === member.id)) ||
+          (e.email && e.email.toLowerCase() === member.email.toLowerCase())
+      );
+      if (linkedEmp) {
         try {
-          await updateDoc(wsDoc(handles.db), { memberUids: updatedUids, updatedAt: serverTimestamp() });
+          await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.EMPLOYEES), linkedEmp.id), {
+            role,
+            active,
+            permissions: resolvedPerms,
+            linkedUid: member.uid,
+            updatedAt: serverTimestamp(),
+          });
         } catch {
-          // ignore
+          // ignore if employee doc update fails
         }
       }
       await writeAudit(
@@ -2538,9 +2714,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         'User Master',
         'APPROVE',
         member.email,
-        `Set ${member.displayName} (${member.email}) -> ${role.toUpperCase()} (${active ? 'ACTIVE' : 'INACTIVE'})`
+        role === 'admin' && active
+          ? `Granted FULL ADMIN access to ${member.displayName} (${member.email})`
+          : `Set ${member.displayName} (${member.email}) -> ${role.toUpperCase()} (${active ? 'ACTIVE' : 'INACTIVE'})`
       );
-      notify(`Updated access for ${member.displayName}.`, 'success');
+      notify(
+        role === 'admin' && active
+          ? `Granted FULL ADMIN access to ${member.displayName}.`
+          : `Updated access for ${member.displayName}.`,
+        'success'
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to update user permissions.';
       notify(msg, 'error');
@@ -3932,7 +4115,17 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     approveNpdEnquiry,
     rejectNpdEnquiry,
     deleteBlocker,
-    closeDeleteBlocker: () => setDeleteBlocker({ open: false, targetLabel: '', links: [] }),
+    closeDeleteBlocker: () =>
+      setDeleteBlocker({
+        open: false,
+        collectionName: '',
+        id: '',
+        moduleLabel: '',
+        docRefLabel: '',
+        targetLabel: '',
+        links: [],
+      }),
+    forceDeleteBlockedRecord,
     syncStatus,
     syncErrors,
     sanitizedRecordCount: Object.values(sanitizedCollections).reduce((sum, n) => sum + n, 0),
@@ -4002,9 +4195,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveCompanyInfo,
     saveDriveRelayConfig,
     saveRecord,
+    logAdminAudit,
     deleteRecord,
     deleteStoreTxnWithReversal,
     approveOrUpdateMember,
+    isProtectedOwnerMember,
     saveUserPermissions,
     sendTeamMessage,
     deleteTeamMessage,

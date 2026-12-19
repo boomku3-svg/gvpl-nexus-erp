@@ -64,6 +64,8 @@ export const ConfigurationView: React.FC = () => {
     configMasters,
     isAdmin,
     canWrite,
+    canModifyModule,
+    canDeleteModule,
     saveCompanyInfo,
     saveRecord,
     deleteRecord,
@@ -126,9 +128,11 @@ export const ConfigurationView: React.FC = () => {
     setSubtitle(rec?.subtitle || '');
     setCategory(rec?.category || (tab === 'HSN' ? 'Products' : tab === 'TAX' ? 'CGST' : ''));
     setStatus(rec?.status || 'ACTIVE');
-    setNumericA(String(rec?.numericA ?? (tab === 'HSN' ? 18 : 0)));
-    setNumericB(String(rec?.numericB ?? (tab === 'HSN' ? 9 : 0)));
-    setNumericC(String(rec?.numericC ?? (tab === 'HSN' ? 9 : 0)));
+    const isLegacyHsnInv =
+      tab === 'HSN' && rec != null && rec.numericC > rec.numericA && Math.abs(rec.numericA + rec.numericB - rec.numericC) < 0.01;
+    setNumericA(String(rec ? (isLegacyHsnInv ? rec.numericC : rec.numericA) : tab === 'HSN' ? 18 : 0));
+    setNumericB(String(rec ? (isLegacyHsnInv ? rec.numericA : rec.numericB) : tab === 'HSN' ? 9 : 0));
+    setNumericC(String(rec ? (isLegacyHsnInv ? rec.numericB : rec.numericC) : tab === 'HSN' ? 9 : 0));
     setRefCode(rec?.refCode || '');
     setDetails(rec?.details || '');
     setEntryType(rec?.entryType || 'Both');
@@ -226,15 +230,18 @@ export const ConfigurationView: React.FC = () => {
           { key: 'refCode', label: 'Transport ID / GSTIN', mono: true, accessor: (r) => r.refCode || '-' },
           { key: 'details', label: 'Address / Route', accessor: (r) => r.details || '-' },
         ];
-      case 'HSN':
+      case 'HSN': {
+        const isInv = (r: ConfigMasterRecord) =>
+          r.numericC > r.numericA && Math.abs(r.numericA + r.numericB - r.numericC) < 0.01;
         return [
           { key: 'code', label: 'HSN Code', mono: true, accessor: (r) => r.code || '-' },
           { key: 'category', label: 'Type', accessor: (r) => r.category || 'Products' },
-          { key: 'numericA', label: 'IGST %', align: 'right', accessor: (r) => `${r.numericA}%` },
-          { key: 'numericB', label: 'CGST %', align: 'right', accessor: (r) => `${r.numericB}%` },
-          { key: 'numericC', label: 'SGST %', align: 'right', accessor: (r) => `${r.numericC}%` },
+          { key: 'numericA', label: 'IGST %', align: 'right', accessor: (r) => `${isInv(r) ? r.numericC : r.numericA}%` },
+          { key: 'numericB', label: 'CGST %', align: 'right', accessor: (r) => `${isInv(r) ? r.numericA : r.numericB}%` },
+          { key: 'numericC', label: 'SGST %', align: 'right', accessor: (r) => `${isInv(r) ? r.numericB : r.numericC}%` },
           { key: 'name', label: 'Description', accessor: (r) => r.name },
         ];
+      }
       case 'TAX':
         return [
           { key: 'name', label: 'Tax Name', accessor: (r) => r.name },
@@ -656,7 +663,7 @@ export const ConfigurationView: React.FC = () => {
           }
           renderActions={(row) => (
             <div className="flex items-center gap-1">
-              {canWrite && (
+              {canModifyModule('Configuration') && (
                 <button
                   type="button"
                   title="Edit"
@@ -666,7 +673,7 @@ export const ConfigurationView: React.FC = () => {
                   <Edit2 className="w-3.5 h-3.5" />
                 </button>
               )}
-              {isAdmin && (
+              {(canDeleteModule('Configuration') || isAdmin) && (
                 <button
                   type="button"
                   title="Delete"

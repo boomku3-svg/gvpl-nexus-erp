@@ -2040,7 +2040,8 @@ data class DeleteBlockerState(
     val collectionName: String,
     val recordId: String,
     val targetLabel: String,
-    val links: List<LinkedRecordRef>
+    val links: List<LinkedRecordRef>,
+    val docRefLabel: String = ""
 )
 
 enum class DiagnosticSeverity { CRITICAL, WARNING, INFO }

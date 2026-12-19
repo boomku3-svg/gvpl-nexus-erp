@@ -3075,6 +3075,76 @@ test("AI Learning Memory (Train My AI) allows active members to add/update/delet
   );
 });
 
+test("Any Admin can promote other members to Admin and exercise full power, while Primary Owner cannot be demoted or deleted", async () => {
+  await seedMembers();
+  const now = new Date(Date.now() - 2000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(ADMIN_UID).set({
+      uid: ADMIN_UID,
+      empCode: "GVPL-ADMIN",
+      displayName: "Primary Owner",
+      email: "boomku3@gmail.com",
+      role: "admin",
+      department: "Administration",
+      designation: "Managing Director",
+      active: true,
+      permissions: { _granular: "1", _mode: "CUSTOM" },
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID],
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const ownerDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID, { email: "jaydip@gevalves.in", email_verified: true }).firestore();
+
+  // Primary owner promotes STAFF_UID to admin
+  await assertSucceeds(
+    ownerDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(STAFF_UID).update({
+      role: "admin",
+      active: true,
+      permissions: { _granular: "1", _mode: "CUSTOM" },
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Promoted co-admin can now promote VIEWER_UID to admin as well
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(VIEWER_UID).update({
+      role: "admin",
+      active: true,
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+
+  // Promoted co-admin CANNOT demote, suspend, or delete Primary Owner
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(ADMIN_UID).update({
+      role: "viewer",
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(ADMIN_UID).update({
+      active: false,
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(ADMIN_UID).delete()
+  );
+
+  // Promoted co-admin CANNOT remove ownerUid from workspace memberUids
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).update({
+      memberUids: [STAFF_UID, VIEWER_UID],
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+});
+
+
 
 
 

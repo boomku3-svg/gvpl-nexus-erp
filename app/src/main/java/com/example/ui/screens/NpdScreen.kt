@@ -707,24 +707,31 @@ private fun buildNpdFeasibilityPrintHtml(
     statusTitle: String,
     fy: String
 ): String {
+    fun esc(s: String): String = s
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&#39;")
+
     val rowsHtml = if (list.isEmpty()) {
-        "<tr><td colspan='7' style='text-align:center;color:#64748b;padding:16px;'>No enquiries in $statusTitle queue.</td></tr>"
+        "<tr><td colspan='7' style='text-align:center;color:#64748b;padding:16px;'>No enquiries in ${esc(statusTitle)} queue.</td></tr>"
     } else {
         list.mapIndexed { idx, se ->
             val lines = GvplSalesCatalog.parseSalesLines(se.itemsJson)
             val itemsSummary = lines.joinToString("<br/>") {
-                "${it.itemName} (${it.qty.toInt()} ${it.uom}, Drg: ${it.drawingReceipt})"
+                "${esc(it.itemName)} (${it.qty.toInt()} ${esc(it.uom)}, Drg: ${esc(it.drawingReceipt)})"
             }
             val totalQty = lines.sumOf { it.qty }.toInt()
             """
             <tr>
               <td>${idx + 1}</td>
-              <td><strong>${se.docNo}</strong><br/>${se.docDate}</td>
-              <td>${se.customerName}</td>
+              <td><strong>${esc(se.docNo)}</strong><br/>${esc(se.docDate)}</td>
+              <td>${esc(se.customerName)}</td>
               <td>$itemsSummary</td>
               <td style="text-align:right;font-weight:bold;">$totalQty</td>
-              <td><strong>${se.feasibleStatus}</strong><br/>${se.status}</td>
-              <td>${se.remark.ifBlank { "-" }}</td>
+              <td><strong>${esc(se.feasibleStatus)}</strong><br/>${esc(se.status)}</td>
+              <td>${esc(se.remark.ifBlank { "-" })}</td>
             </tr>
             """.trimIndent()
         }.joinToString("\n")
@@ -747,10 +754,10 @@ private fun buildNpdFeasibilityPrintHtml(
         </head>
         <body>
           <div class="wrap">
-            <div class="lh"><img src="__GVPL_LETTERHEAD_DATA_URI__" alt="${company.companyName}" /></div>
+            <div class="lh"><img src="__GVPL_LETTERHEAD_DATA_URI__" alt="${esc(company.companyName)}" /></div>
             <div class="hdr">
-              <div><strong>NPD SALES ENQUIRY FEASIBILITY REGISTER — ${statusTitle.uppercase()}</strong></div>
-              <div>FY $fy | ${company.companyName}</div>
+              <div><strong>NPD SALES ENQUIRY FEASIBILITY REGISTER — ${esc(statusTitle.uppercase())}</strong></div>
+              <div>FY ${esc(fy)} | ${esc(company.companyName)}</div>
             </div>
             <table>
               <thead>

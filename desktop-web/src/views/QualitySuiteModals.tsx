@@ -154,10 +154,14 @@ const ParameterRowsEditor: React.FC<{
 // ---------------- 1. INWARD QC INSPECT MODAL ----------------
 export const InwardQcInspectModal: React.FC<{
   grn: StoreTxnRecord | null;
+  existingQc?: QcRecord | null;
+  isAdmin?: boolean;
   reportNo: string;
   onClose: () => void;
   onSave: (payload: {
     grn: StoreTxnRecord;
+    existingQcId?: string;
+    adminOverride?: boolean;
     reportNo: string;
     okQty: number;
     rejQty: number;
@@ -168,14 +172,15 @@ export const InwardQcInspectModal: React.FC<{
     reportImageThumb: string;
   }) => Promise<void>;
   gaugeOptions: SearchableOption[];
-}> = ({ grn, reportNo, onClose, onSave, gaugeOptions }) => {
-  const [okQty, setOkQty] = useState(String(grn?.qty ?? 0));
-  const [rejQty, setRejQty] = useState('0');
+}> = ({ grn, existingQc = null, isAdmin = false, reportNo, onClose, onSave, gaugeOptions }) => {
+  const isOverride = Boolean(existingQc);
+  const [okQty, setOkQty] = useState(String(existingQc?.acceptedQty ?? grn?.qty ?? 0));
+  const [rejQty, setRejQty] = useState(String(existingQc?.rejectedQty ?? 0));
   const [shortQty, setShortQty] = useState('0');
   const [location, setLocation] = useState(grn?.rack || grn?.location || 'RM A-1');
-  const [remark, setRemark] = useState(grn?.remark || '');
+  const [remark, setRemark] = useState(existingQc?.remarks || grn?.remark || '');
   const [params, setParams] = useState<QcParameterRow[]>([emptyQcParameterRow()]);
-  const [thumb, setThumb] = useState('');
+  const [thumb, setThumb] = useState(existingQc?.reportImageThumb || '');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const initSessionRef = useRef<string | null>(null);
@@ -185,32 +190,35 @@ export const InwardQcInspectModal: React.FC<{
       initSessionRef.current = null;
       return;
     }
-    if (initSessionRef.current === grn.id) return;
-    initSessionRef.current = grn.id;
-    setOkQty(String(grn.qty ?? 0));
-    setRejQty('0');
-    setShortQty('0');
-    setLocation(grn.rack || grn.location || 'RM A-1');
-    setRemark(grn.remark || '');
-    setParams([emptyQcParameterRow()]);
-    setThumb('');
+    const sk = `${grn.id}:${existingQc?.id || 'new'}`;
+    if (initSessionRef.current === sk) return;
+    initSessionRef.current = sk;
+    const det = existingQc ? parseQualityDetails(existingQc.detailsJson) : null;
+    setOkQty(String(existingQc ? existingQc.acceptedQty : grn.qty ?? 0));
+    setRejQty(String(existingQc ? existingQc.rejectedQty : 0));
+    setShortQty(String(det?.shortQty ?? 0));
+    setLocation(det?.location || grn.rack || grn.location || 'RM A-1');
+    setRemark(existingQc?.remarks ?? grn.remark ?? '');
+    setParams(det?.parameters && det.parameters.length > 0 ? det.parameters : [emptyQcParameterRow()]);
+    setThumb(existingQc?.reportImageThumb || '');
     setErr(null);
-  }, [grn]);
+  }, [grn, existingQc]);
 
   if (!grn) return null;
+  const activeReportNo = existingQc?.reportNo || reportNo;
 
   return (
     <Modal
       open={Boolean(grn)}
       onClose={() => !saving && onClose()}
-      title={`Inward QC Inspection — ${grn.docNo}`}
+      title={`${isOverride ? 'Admin Override Inward QC' : 'Inward QC Inspection'} — ${grn.docNo}`}
       maxWidthClass="max-w-3xl"
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
           <SaveActionButton
             saving={saving}
-            label="Complete Inward QC"
+            label={isOverride ? 'Confirm Admin Override' : 'Complete Inward QC'}
             onClick={async () => {
               const ok = Math.max(0, Number(okQty) || 0);
               const rej = Math.max(0, Number(rejQty) || 0);
@@ -219,12 +227,27 @@ export const InwardQcInspectModal: React.FC<{
                 setErr('Enter Accepted, Rejected, or Short quantity.');
                 return;
               }
+              if (isOverride) {
+                if (!isAdmin) {
+                  setErr('Only an active Admin can override a completed Inward QC record.');
+                  return;
+                }
+                if (
+                  !window.confirm(
+                    `Confirm Admin Override for ${activeReportNo} (GRN ${grn.docNo})? Net stock difference (${existingQc?.acceptedQty ?? 0} -> ${ok}) will be adjusted and ADMIN_OVERRIDE logged.`
+                  )
+                ) {
+                  return;
+                }
+              }
               setErr(null);
               setSaving(true);
               try {
                 await onSave({
                   grn,
-                  reportNo,
+                  existingQcId: existingQc?.id,
+                  adminOverride: isOverride,
+                  reportNo: activeReportNo,
                   okQty: ok,
                   rejQty: rej,
                   shortQty: sh,
@@ -245,6 +268,11 @@ export const InwardQcInspectModal: React.FC<{
       }
     >
       <InlineFormError message={err} />
+      {isOverride && (
+        <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/40 text-xs text-amber-700 dark:text-amber-300">
+          <strong>Admin Override Mode ({activeReportNo}):</strong> Only the net difference from previously released OK qty ({existingQc?.acceptedQty ?? 0}) will be applied to Store stock.
+        </div>
+      )}
       <div className="p-2.5 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] text-xs grid grid-cols-2 sm:grid-cols-4 gap-2">
         <div><span className="text-[var(--gvpl-text-meta)]">Item:</span> <strong className="block truncate">{grn.itemName}</strong></div>
         <div><span className="text-[var(--gvpl-text-meta)]">Supplier:</span> <strong className="block truncate">{grn.partyName || '-'}</strong></div>
@@ -405,24 +433,28 @@ export const RejectionReviewModal: React.FC<{
     processName?: string;
     partyName?: string;
     qty: number;
+    existingQc?: QcRecord | null;
   } | null;
+  isAdmin?: boolean;
   reportNo: string;
   items: ItemRecord[];
   employees: EmployeeRecord[];
   configMasters: ConfigMasterRecord[];
   onClose: () => void;
-  onSave: (record: Partial<QcRecord>) => Promise<void>;
-}> = ({ open, source, reportNo, items, employees, configMasters, onClose, onSave }) => {
-  const [date, setDate] = useState(todayIsoDate());
-  const [itemName, setItemName] = useState(source?.itemName || '');
-  const [refDocNo, setRefDocNo] = useState(source?.refDocNo || '');
-  const [qty, setQty] = useState(String(source?.qty ?? 1));
-  const [decision, setDecision] = useState(REJECTION_DECISIONS[0]);
+  onSave: (record: Partial<QcRecord>, adminOverride?: boolean) => Promise<void>;
+}> = ({ open, source, isAdmin = false, reportNo, items, employees, configMasters, onClose, onSave }) => {
+  const existingQc = source?.existingQc || null;
+  const isOverride = Boolean(existingQc);
+  const [date, setDate] = useState(existingQc?.inspectionDate || todayIsoDate());
+  const [itemName, setItemName] = useState(existingQc?.productName || source?.itemName || '');
+  const [refDocNo, setRefDocNo] = useState(existingQc?.refDocNo || source?.refDocNo || '');
+  const [qty, setQty] = useState(String(existingQc?.inspectedQty ?? source?.qty ?? 1));
+  const [decision, setDecision] = useState(existingQc?.decision || REJECTION_DECISIONS[0]);
   const [belongsTo, setBelongsTo] = useState(REJECTION_BELONGS_TO[0]);
   const [reason, setReason] = useState('');
-  const [machineName, setMachineName] = useState('');
-  const [operatorName, setOperatorName] = useState('');
-  const [remarks, setRemarks] = useState('');
+  const [machineName, setMachineName] = useState(existingQc?.machineName || '');
+  const [operatorName, setOperatorName] = useState(existingQc?.operatorName || '');
+  const [remarks, setRemarks] = useState(existingQc?.remarks || '');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const initSessionRef = useRef<string | null>(null);
@@ -432,19 +464,21 @@ export const RejectionReviewModal: React.FC<{
       initSessionRef.current = null;
       return;
     }
-    const sk = `${source?.sourceType || 'MANUAL'}:${source?.sourceDocId || source?.refDocNo || 'new'}`;
+    const sk = `${source?.existingQc?.id || 'new'}:${source?.sourceType || 'MANUAL'}:${source?.sourceDocId || source?.refDocNo || 'new'}`;
     if (initSessionRef.current === sk) return;
     initSessionRef.current = sk;
-    setDate(todayIsoDate());
-    setItemName(source?.itemName || '');
-    setRefDocNo(source?.refDocNo || '');
-    setQty(String(source?.qty ?? 1));
-    setDecision(REJECTION_DECISIONS[0]);
-    setBelongsTo(REJECTION_BELONGS_TO[0]);
-    setReason('');
-    setMachineName('');
-    setOperatorName('');
-    setRemarks('');
+    const eq = source?.existingQc || null;
+    const det = eq ? parseQualityDetails(eq.detailsJson) : null;
+    setDate(eq?.inspectionDate || todayIsoDate());
+    setItemName(eq?.productName || source?.itemName || '');
+    setRefDocNo(eq?.refDocNo || source?.refDocNo || '');
+    setQty(String(eq?.inspectedQty ?? source?.qty ?? 1));
+    setDecision(eq?.decision || REJECTION_DECISIONS[0]);
+    setBelongsTo(det?.rejBelongsTo || REJECTION_BELONGS_TO[0]);
+    setReason(det?.rejFound || '');
+    setMachineName(eq?.machineName || '');
+    setOperatorName(eq?.operatorName || '');
+    setRemarks(eq?.remarks || '');
     setErr(null);
   }, [open, source]);
 
@@ -465,54 +499,76 @@ export const RejectionReviewModal: React.FC<{
     [employees]
   );
 
+  const activeReportNo = existingQc?.reportNo || reportNo;
+
   return (
     <Modal
       open={open}
       onClose={() => !saving && onClose()}
-      title={`Rejection Review — ${source?.sourceType || 'MANUAL'}`}
+      title={`${isOverride ? 'Admin Override Rejection Review' : 'Rejection Review'} — ${source?.sourceType || 'MANUAL'}`}
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
           <SaveActionButton
             saving={saving}
-            label="Save Review Decision"
+            label={isOverride ? 'Confirm Admin Override' : 'Save Review Decision'}
             onClick={async () => {
               if (!itemName.trim() || (Number(qty) || 0) <= 0) {
                 setErr('Item and Rejected Qty (> 0) are required.');
                 return;
               }
+              if (isOverride) {
+                if (!isAdmin) {
+                  setErr('Only an active Admin can override a reviewed Rejection decision.');
+                  return;
+                }
+                if (
+                  !window.confirm(
+                    `Confirm Admin Override for Rejection Review ${activeReportNo}? Changes will update this record and log ADMIN_OVERRIDE.`
+                  )
+                ) {
+                  return;
+                }
+              }
               setErr(null);
               setSaving(true);
               try {
                 const q = Number(qty) || 0;
+                const existingDetails = existingQc ? parseQualityDetails(existingQc.detailsJson) : null;
                 const details: QualityDetails = {
-                  sourceType: source?.sourceType || 'MANUAL',
-                  sourceDocId: source?.sourceDocId,
+                  ...(existingDetails || {}),
+                  sourceType: existingDetails?.sourceType || source?.sourceType || 'MANUAL',
+                  sourceDocId: existingDetails?.sourceDocId || source?.sourceDocId,
                   rejFound: reason.trim() || 'Dimensional / Visual Defect',
                   rejBelongsTo: belongsTo,
                 };
-                await onSave({
-                  reportNo,
-                  inspectionDate: date,
-                  qcModule: 'REJECTION_REVIEW',
-                  subStatus: 'REVIEWED',
-                  testCategory: 'REJECTION_REVIEW',
-                  testMethod: decision,
-                  refDocNo: refDocNo.trim(),
-                  prcNo: source?.prcNo || '',
-                  productName: itemName.trim(),
-                  partyName: source?.partyName || '',
-                  processName: source?.processName || '',
-                  machineName: machineName.trim(),
-                  operatorName: operatorName.trim(),
-                  inspectedQty: q,
-                  acceptedQty: decision.startsWith('Accept') ? q : 0,
-                  rejectedQty: decision.startsWith('Accept') ? 0 : q,
-                  decision,
-                  result: decision.startsWith('Accept') ? 'PASS' : 'FAIL',
-                  detailsJson: serializeQualityDetails(details),
-                  remarks: remarks.trim(),
-                });
+                await onSave(
+                  {
+                    ...(existingQc || {}),
+                    id: existingQc?.id,
+                    reportNo: activeReportNo,
+                    inspectionDate: date,
+                    qcModule: 'REJECTION_REVIEW',
+                    subStatus: 'REVIEWED',
+                    testCategory: 'REJECTION_REVIEW',
+                    testMethod: decision,
+                    refDocNo: refDocNo.trim(),
+                    prcNo: existingQc?.prcNo || source?.prcNo || '',
+                    productName: itemName.trim(),
+                    partyName: existingQc?.partyName || source?.partyName || '',
+                    processName: existingQc?.processName || source?.processName || '',
+                    machineName: machineName.trim(),
+                    operatorName: operatorName.trim(),
+                    inspectedQty: q,
+                    acceptedQty: decision.startsWith('Accept') ? q : 0,
+                    rejectedQty: decision.startsWith('Accept') ? 0 : q,
+                    decision,
+                    result: decision.startsWith('Accept') ? 'PASS' : 'FAIL',
+                    detailsJson: serializeQualityDetails(details),
+                    remarks: remarks.trim(),
+                  },
+                  isOverride
+                );
                 onClose();
               } catch (e) {
                 setErr(e instanceof Error ? e.message : 'Failed to save review');
@@ -525,8 +581,13 @@ export const RejectionReviewModal: React.FC<{
       }
     >
       <InlineFormError message={err} />
+      {isOverride && (
+        <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/40 text-xs text-amber-700 dark:text-amber-300">
+          <strong>Admin Override Mode ({activeReportNo}):</strong> Updating disposition details for an already-reviewed rejection. Idempotency checks guard against duplicate Rework/Scrap/Challan records.
+        </div>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="Review No." value={reportNo} onChange={() => {}} mono />
+        <Field label="Review No." value={activeReportNo} onChange={() => {}} mono />
         <Field label="Review Date" value={date} onChange={setDate} type="date" />
         <SearchableSelect label="Item *" value={itemName} options={itemOptions} onChange={setItemName} allowCustom />
         <Field label="Source Ref (PRC / GRN)" value={refDocNo} onChange={setRefDocNo} mono />
@@ -1063,11 +1124,13 @@ export const FinalInspectionLotModal: React.FC<{
 
 export const FinalInspectionCompleteModal: React.FC<{
   lot: QcRecord | null;
+  isAdmin?: boolean;
   onClose: () => void;
-  onComplete: (lot: QcRecord, okQty: number, rejQty: number, remarks: string) => Promise<void>;
-}> = ({ lot, onClose, onComplete }) => {
-  const [okQty, setOkQty] = useState(String(lot?.inspectedQty ?? 0));
-  const [rejQty, setRejQty] = useState('0');
+  onComplete: (lot: QcRecord, okQty: number, rejQty: number, remarks: string, adminOverride?: boolean) => Promise<void>;
+}> = ({ lot, isAdmin = false, onClose, onComplete }) => {
+  const isCompleted = String(lot?.subStatus || '').toUpperCase() === 'COMPLETED';
+  const [okQty, setOkQty] = useState(String(isCompleted ? lot?.acceptedQty ?? 0 : lot?.inspectedQty ?? 0));
+  const [rejQty, setRejQty] = useState(String(isCompleted ? lot?.rejectedQty ?? 0 : 0));
   const [remarks, setRemarks] = useState(lot?.remarks || '');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -1078,10 +1141,12 @@ export const FinalInspectionCompleteModal: React.FC<{
       initSessionRef.current = null;
       return;
     }
-    if (initSessionRef.current === lot.id) return;
-    initSessionRef.current = lot.id;
-    setOkQty(String(lot.inspectedQty ?? 0));
-    setRejQty('0');
+    const sk = `${lot.id}:${lot.subStatus || ''}`;
+    if (initSessionRef.current === sk) return;
+    initSessionRef.current = sk;
+    const completed = String(lot.subStatus || '').toUpperCase() === 'COMPLETED';
+    setOkQty(String(completed ? lot.acceptedQty ?? 0 : lot.inspectedQty ?? 0));
+    setRejQty(String(completed ? lot.rejectedQty ?? 0 : 0));
     setRemarks(lot.remarks || '');
     setErr(null);
   }, [lot]);
@@ -1092,15 +1157,15 @@ export const FinalInspectionCompleteModal: React.FC<{
     <Modal
       open={Boolean(lot)}
       onClose={() => !saving && onClose()}
-      title={`Complete Final Inspection — ${lot.reportNo}`}
+      title={`${isCompleted && isAdmin ? 'Admin Override Final Inspection' : 'Complete Final Inspection'} — ${lot.reportNo}`}
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
           <SaveActionButton
             saving={saving}
-            label="Complete & Credit FG Stock"
+            label={isCompleted && isAdmin ? 'Confirm Admin Override' : 'Complete & Credit FG Stock'}
             onClick={async () => {
-              if (String(lot.subStatus || '').toUpperCase() === 'COMPLETED') {
+              if (isCompleted && !isAdmin) {
                 setErr(`Final Inspection ${lot.reportNo} is already completed and locked.`);
                 return;
               }
@@ -1110,10 +1175,19 @@ export const FinalInspectionCompleteModal: React.FC<{
                 setErr('Enter OK or Rejected Qty.');
                 return;
               }
+              if (
+                isCompleted &&
+                isAdmin &&
+                !window.confirm(
+                  `Confirm Admin Override for ${lot.reportNo}? Net delta (OK: ${lot.acceptedQty} -> ${ok}, Rej: ${lot.rejectedQty} -> ${rej}) will adjust FG stock & PRC and log ADMIN_OVERRIDE.`
+                )
+              ) {
+                return;
+              }
               setErr(null);
               setSaving(true);
               try {
-                await onComplete(lot, ok, rej, remarks.trim());
+                await onComplete(lot, ok, rej, remarks.trim(), isCompleted && isAdmin);
                 onClose();
               } catch (e) {
                 setErr(e instanceof Error ? e.message : 'Failed to complete FIR');
@@ -1126,6 +1200,11 @@ export const FinalInspectionCompleteModal: React.FC<{
       }
     >
       <InlineFormError message={err} />
+      {isCompleted && isAdmin && (
+        <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/40 text-xs text-amber-700 dark:text-amber-300">
+          <strong>Admin Override Mode:</strong> Only the net difference from previously credited OK ({lot.acceptedQty}) and Rej ({lot.rejectedQty}) will be applied.
+        </div>
+      )}
       <div className="p-2.5 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] text-xs">
         <strong>{lot.productName}</strong> (PRC {lot.prcNo}) • Lot Qty: <span className="font-mono font-bold">{lot.inspectedQty}</span>
       </div>

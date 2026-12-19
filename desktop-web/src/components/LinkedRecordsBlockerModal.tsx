@@ -1,11 +1,13 @@
-import React from 'react';
-import { AlertTriangle, ExternalLink, Link2, ShieldAlert, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, ExternalLink, Link2, ShieldAlert, Trash2, X } from 'lucide-react';
 import type { ErpDestination, LinkedRecordRef } from '../types/erp';
 
 interface Props {
   open: boolean;
   targetLabel: string;
   links: LinkedRecordRef[];
+  isAdmin?: boolean;
+  onForceDelete?: () => void;
   onClose: () => void;
   onJumpToLink: (dest: ErpDestination, subSection?: string) => void;
 }
@@ -14,9 +16,17 @@ export const LinkedRecordsBlockerModal: React.FC<Props> = ({
   open,
   targetLabel,
   links,
+  isAdmin = false,
+  onForceDelete,
   onClose,
   onJumpToLink,
 }) => {
+  const [confirmForce, setConfirmForce] = useState(false);
+
+  useEffect(() => {
+    setConfirmForce(false);
+  }, [open, targetLabel]);
+
   if (!open) return null;
 
   return (
@@ -85,7 +95,48 @@ export const LinkedRecordsBlockerModal: React.FC<Props> = ({
           ))}
         </div>
 
-        <div className="flex items-center justify-end border-t border-slate-200 bg-slate-50 px-5 py-3 dark:border-slate-800 dark:bg-slate-900/60">
+        {confirmForce && isAdmin && onForceDelete && (
+          <div className="border-t border-rose-200 bg-rose-50/90 px-5 py-3 dark:border-rose-900/50 dark:bg-rose-950/30">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-rose-800 dark:text-rose-200">
+                <strong>Confirm Force Delete (Admin Override):</strong> Bypasses {links.length} link guard(s) and logs{' '}
+                <code className="font-mono font-bold">ADMIN_FORCE_DELETE</code> in Audit Trail.
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmForce(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmForce(false);
+                    onForceDelete();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Confirm Force Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3 dark:border-slate-800 dark:bg-slate-900/60">
+          <div>
+            {isAdmin && onForceDelete && !confirmForce && (
+              <button
+                type="button"
+                onClick={() => setConfirmForce(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-300 dark:hover:bg-rose-950/40"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Force Delete Anyway (Admin Override)
+              </button>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}

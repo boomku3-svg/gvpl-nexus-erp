@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,21 +54,26 @@ import com.example.ui.theme.MonoCodeStyle
 @Composable
 fun InwardQcInspectDialog(
     grn: StoreTxnRecord,
+    isAdmin: Boolean = false,
     onDismiss: () -> Unit,
-    onComplete: (okQty: Double, rejectQty: Double, shortQty: Double, location: String, remark: String) -> Unit
+    onComplete: (okQty: Double, rejectQty: Double, shortQty: Double, location: String, remark: String, adminOverride: Boolean) -> Unit
 ) {
     val t = LocalGvplTheme.current
-    var okQtyText by remember { mutableStateOf(grn.qty.toString()) }
-    var rejectQtyText by remember { mutableStateOf("0") }
-    var shortQtyText by remember { mutableStateOf("0") }
-    var location by remember { mutableStateOf(grn.rack.ifBlank { grn.location.ifBlank { "RM A-1" } }) }
-    var remark by remember { mutableStateOf(grn.remark) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    val stUpper = grn.status.uppercase()
+    val isLocked = stUpper == "VERIFIED" || stUpper == "COMPLETED" || stUpper == "QC_DONE" || stUpper == "INSPECTED"
+    var pendingOverrideValues by remember(grn.id) { mutableStateOf<List<Double>?>(null) }
+    var okQtyText by remember(grn.id) { mutableStateOf(grn.acceptedQty.takeIf { it > 0.0 }?.toString() ?: grn.qty.toString()) }
+    var rejectQtyText by remember(grn.id) { mutableStateOf(grn.rejectedQty.takeIf { it > 0.0 }?.toString() ?: "0") }
+    var shortQtyText by remember(grn.id) { mutableStateOf("0") }
+    var location by remember(grn.id) { mutableStateOf(grn.rack.ifBlank { grn.location.ifBlank { "RM A-1" } }) }
+    var remark by remember(grn.id) { mutableStateOf(grn.remark) }
+    var errorText by remember(grn.id) { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
-        title = "Inward QC Inspection — ${grn.docNo}",
-        confirmLabel = "Complete Inward QC",
+        title = if (isLocked) "Admin Override Inward QC — ${grn.docNo}" else "Inward QC Inspection — ${grn.docNo}",
+        confirmLabel = if (isLocked) "Override Inward QC" else "Complete Inward QC",
         onDismiss = onDismiss,
+        confirmEnabled = !isLocked || isAdmin,
         onConfirm = {
             val ok = okQtyText.toDoubleOrNull() ?: -1.0
             val rej = rejectQtyText.toDoubleOrNull() ?: 0.0
@@ -80,10 +86,33 @@ fun InwardQcInspectDialog(
                 errorText = "Enter Ok, Reject, or Short quantity."
                 return@ErpFormDialog
             }
-            onComplete(ok, rej, sh, location, remark)
+            if (isLocked) {
+                pendingOverrideValues = listOf(ok, rej, sh)
+            } else {
+                onComplete(ok, rej, sh, location, remark, false)
+            }
         }
     ) {
         QualityDialogErrorBanner(errorText)
+        if (isLocked) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerBg,
+                border = BorderStroke(1.dp, t.dangerBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (isAdmin) {
+                        "GRN ${grn.docNo} is already verified. Admin Override updates the IQC record and adjusts only net stock delta (logged as ADMIN_OVERRIDE)."
+                    } else {
+                        "Inward QC is completed and locked. Only GVPL Admin can override."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
+        }
         Surface(
             shape = RoundedCornerShape(6.dp),
             color = t.headerSurface,
@@ -106,6 +135,28 @@ fun InwardQcInspectDialog(
         }
         ErpTextField(location, { location = it }, "Store Location / Rack")
         ErpTextField(remark, { remark = it }, "QC Inspection Remark", singleLine = false, minLines = 2)
+    }
+    pendingOverrideValues?.let { vals ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingOverrideValues = null },
+            title = { Text("Confirm Admin Inward QC Override?") },
+            text = { Text("Update completed Inward QC for ${grn.docNo} with net stock delta only? This action is logged in the Audit Trail.") },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        pendingOverrideValues = null
+                        onComplete(vals[0], vals[1], vals[2], location, remark, true)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Confirm Override") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { pendingOverrideValues = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -203,21 +254,26 @@ fun RejectionReviewDialog(
     employees: List<EmployeeRecord>,
     inspectorName: String,
     onDismiss: () -> Unit,
-    onSave: (QcRecord) -> Unit,
+    onSave: (QcRecord, Boolean) -> Unit,
     sourceDocId: String = "",
-    partyNameInitial: String = ""
+    partyNameInitial: String = "",
+    existingQc: QcRecord? = null,
+    isAdmin: Boolean = false
 ) {
-    var refNo by remember { mutableStateOf(refNoInitial) }
-    var productName by remember { mutableStateOf(productInitial) }
-    var processName by remember { mutableStateOf(processInitial) }
-    var decision by remember { mutableStateOf(GvplQualityCatalog.REJECTION_DECISIONS.first()) }
-    var reviewedQtyText by remember { mutableStateOf(if (pendingQtyInitial > 0) pendingQtyInitial.toString() else "1") }
-    var rejFound by remember { mutableStateOf("Visual / Dimensional") }
-    var rejBelongsTo by remember { mutableStateOf(GvplQualityCatalog.REJECTION_BELONGS_TO.first()) }
-    var machineName by remember { mutableStateOf("") }
-    var operatorName by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    val initDet = remember(existingQc) { existingQc?.let { GvplQualityCatalog.parseDetails(it.detailsJson) } }
+    val isOverrideEdit = existingQc != null
+    var pendingOverrideRecord by remember(existingQc?.id) { mutableStateOf<QcRecord?>(null) }
+    var refNo by remember(existingQc?.id) { mutableStateOf(existingQc?.refDocNo?.ifBlank { refNoInitial } ?: refNoInitial) }
+    var productName by remember(existingQc?.id) { mutableStateOf(existingQc?.productName?.ifBlank { productInitial } ?: productInitial) }
+    var processName by remember(existingQc?.id) { mutableStateOf(existingQc?.processName?.ifBlank { processInitial } ?: processInitial) }
+    var decision by remember(existingQc?.id) { mutableStateOf(existingQc?.decision?.ifBlank { GvplQualityCatalog.REJECTION_DECISIONS.first() } ?: GvplQualityCatalog.REJECTION_DECISIONS.first()) }
+    var reviewedQtyText by remember(existingQc?.id) { mutableStateOf(existingQc?.inspectedQty?.toString() ?: if (pendingQtyInitial > 0) pendingQtyInitial.toString() else "1") }
+    var rejFound by remember(existingQc?.id) { mutableStateOf(initDet?.rejFound?.ifBlank { "Visual / Dimensional" } ?: "Visual / Dimensional") }
+    var rejBelongsTo by remember(existingQc?.id) { mutableStateOf(initDet?.rejBelongsTo?.ifBlank { GvplQualityCatalog.REJECTION_BELONGS_TO.first() } ?: GvplQualityCatalog.REJECTION_BELONGS_TO.first()) }
+    var machineName by remember(existingQc?.id) { mutableStateOf(existingQc?.machineName.orEmpty()) }
+    var operatorName by remember(existingQc?.id) { mutableStateOf(existingQc?.operatorName.orEmpty()) }
+    var note by remember(existingQc?.id) { mutableStateOf(existingQc?.remarks.orEmpty()) }
+    var errorText by remember(existingQc?.id) { mutableStateOf<String?>(null) }
 
     val itemOptions = remember(itemsList) {
         itemsList.sortedBy { it.itemName }.map { SearchableOption(it.itemName, it.itemName, it.itemCode, it.uom) }
@@ -230,9 +286,10 @@ fun RejectionReviewDialog(
     }
 
     ErpFormDialog(
-        title = "Rejection Review ($sourceType)",
-        confirmLabel = "Save Decision",
+        title = if (isOverrideEdit) "Admin Override Review — ${existingQc?.reportNo}" else "Rejection Review ($sourceType)",
+        confirmLabel = if (isOverrideEdit) "Override Review" else "Save Decision",
         onDismiss = onDismiss,
+        confirmEnabled = !isOverrideEdit || isAdmin,
         onConfirm = {
             if (productName.isBlank()) {
                 errorText = "Product / Item Name is required."
@@ -245,36 +302,41 @@ fun RejectionReviewDialog(
             }
             val isPass = decision.startsWith("Accept", ignoreCase = true)
             val det = QualityDetails(
-                sourceType = sourceType,
-                sourceDocId = sourceDocId.trim(),
+                sourceType = initDet?.sourceType?.ifBlank { sourceType } ?: sourceType,
+                sourceDocId = initDet?.sourceDocId?.ifBlank { sourceDocId.trim() } ?: sourceDocId.trim(),
                 rejFound = rejFound.trim(),
                 rejBelongsTo = rejBelongsTo.trim()
             )
-            onSave(
-                QcRecord(
-                    reportNo = nextReportNo,
-                    inspectionDate = today,
-                    prcNo = if (sourceType == "MANUFACTURING") refNo.trim() else "",
-                    productName = productName.trim(),
-                    testCategory = "REJECTION_REVIEW",
-                    testMethod = sourceType,
-                    inspectedQty = qty,
-                    acceptedQty = if (isPass) qty else 0.0,
-                    rejectedQty = if (isPass) 0.0 else qty,
-                    inspectorName = inspectorName,
-                    result = if (isPass) "PASS" else "FAIL",
-                    remarks = note.trim(),
-                    qcModule = "REJECTION_REVIEW",
-                    subStatus = "REVIEWED",
-                    refDocNo = refNo.trim().ifBlank { nextReportNo },
-                    partyName = partyNameInitial.trim(),
-                    processName = processName.trim(),
-                    machineName = machineName.trim(),
-                    operatorName = operatorName.trim(),
-                    decision = decision,
-                    detailsJson = GvplQualityCatalog.serializeDetails(det)
-                )
+            val built = QcRecord(
+                id = existingQc?.id.orEmpty(),
+                reportNo = existingQc?.reportNo?.ifBlank { nextReportNo } ?: nextReportNo,
+                inspectionDate = existingQc?.inspectionDate?.ifBlank { today } ?: today,
+                prcNo = existingQc?.prcNo?.ifBlank { if (sourceType == "MANUFACTURING") refNo.trim() else "" }
+                    ?: if (sourceType == "MANUFACTURING") refNo.trim() else "",
+                productName = productName.trim(),
+                testCategory = "REJECTION_REVIEW",
+                testMethod = existingQc?.testMethod?.ifBlank { sourceType } ?: sourceType,
+                inspectedQty = qty,
+                acceptedQty = if (isPass) qty else 0.0,
+                rejectedQty = if (isPass) 0.0 else qty,
+                inspectorName = inspectorName,
+                result = if (isPass) "PASS" else "FAIL",
+                remarks = note.trim(),
+                qcModule = "REJECTION_REVIEW",
+                subStatus = existingQc?.subStatus?.ifBlank { "REVIEWED" } ?: "REVIEWED",
+                refDocNo = refNo.trim().ifBlank { nextReportNo },
+                partyName = existingQc?.partyName?.ifBlank { partyNameInitial.trim() } ?: partyNameInitial.trim(),
+                processName = processName.trim(),
+                machineName = machineName.trim(),
+                operatorName = operatorName.trim(),
+                decision = decision,
+                detailsJson = GvplQualityCatalog.serializeDetails(det)
             )
+            if (isOverrideEdit) {
+                pendingOverrideRecord = built
+            } else {
+                onSave(built, false)
+            }
         }
     ) {
         QualityDialogErrorBanner(errorText)
@@ -294,6 +356,28 @@ fun RejectionReviewDialog(
         }
         ErpTextField(processName, { processName = it }, "Process / Stage")
         ErpTextField(note, { note = it }, "Review Note", singleLine = false, minLines = 2)
+    }
+    pendingOverrideRecord?.let { rec ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingOverrideRecord = null },
+            title = { Text("Confirm Admin Review Override?") },
+            text = { Text("Update completed Rejection Review ${rec.reportNo} metadata without duplicating downstream scrap/rework/return documents? Logged as ADMIN_OVERRIDE.") },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        pendingOverrideRecord = null
+                        onSave(rec, true)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Confirm Override") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { pendingOverrideRecord = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -677,18 +761,22 @@ fun FinalInspectionAddLotDialog(
 @Composable
 fun FinalInspectionCompleteDialog(
     lot: QcRecord,
+    isAdmin: Boolean = false,
     onDismiss: () -> Unit,
-    onComplete: (acceptedQty: Double, rejectedQty: Double, remark: String) -> Unit
+    onComplete: (acceptedQty: Double, rejectedQty: Double, remark: String, adminOverride: Boolean) -> Unit
 ) {
-    var accText by remember { mutableStateOf(lot.inspectedQty.toString()) }
-    var rejText by remember { mutableStateOf("0") }
-    var remark by remember { mutableStateOf(lot.remarks) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    val isLocked = lot.subStatus.equals("COMPLETED", ignoreCase = true)
+    var pendingOverridePair by remember(lot.id) { mutableStateOf<Pair<Double, Double>?>(null) }
+    var accText by remember(lot.id) { mutableStateOf(if (isLocked) lot.acceptedQty.toString() else lot.inspectedQty.toString()) }
+    var rejText by remember(lot.id) { mutableStateOf(if (isLocked) lot.rejectedQty.toString() else "0") }
+    var remark by remember(lot.id) { mutableStateOf(lot.remarks) }
+    var errorText by remember(lot.id) { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
-        title = "Complete Final Inspection — ${lot.reportNo}",
-        confirmLabel = "Complete & Credit Stock",
+        title = if (isLocked) "Admin Override FIR — ${lot.reportNo}" else "Complete Final Inspection — ${lot.reportNo}",
+        confirmLabel = if (isLocked) "Override FIR" else "Complete & Credit Stock",
         onDismiss = onDismiss,
+        confirmEnabled = !isLocked || isAdmin,
         onConfirm = {
             val acc = accText.toDoubleOrNull() ?: -1.0
             val rej = rejText.toDoubleOrNull() ?: 0.0
@@ -696,7 +784,11 @@ fun FinalInspectionCompleteDialog(
                 errorText = "Enter valid Accepted / Rejected quantities."
                 return@ErpFormDialog
             }
-            onComplete(acc, rej, remark)
+            if (isLocked) {
+                pendingOverridePair = acc to rej
+            } else {
+                onComplete(acc, rej, remark, false)
+            }
         }
     ) {
         QualityDialogErrorBanner(errorText)
@@ -706,6 +798,28 @@ fun FinalInspectionCompleteDialog(
             ErpTextField(rejText, { rejText = it; errorText = null }, "Rejected Qty", modifier = Modifier.weight(1f))
         }
         ErpTextField(remark, { remark = it }, "Final Inspection Remark", singleLine = false, minLines = 2)
+    }
+    pendingOverridePair?.let { (acc, rej) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingOverridePair = null },
+            title = { Text("Confirm Admin FIR Override?") },
+            text = { Text("Final Inspection ${lot.reportNo} is COMPLETED. Overriding will adjust FG stock & PRC by the net quantity difference only and log ADMIN_OVERRIDE.") },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        pendingOverridePair = null
+                        onComplete(acc, rej, remark, true)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Confirm Override") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { pendingOverridePair = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Cancel") }
+            }
+        )
     }
 }
 
