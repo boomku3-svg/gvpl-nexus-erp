@@ -8,6 +8,9 @@ import com.example.data.PrcRecord
 import com.example.data.ProcessLogRecord
 import com.example.data.ProductionCatalog
 import com.example.data.QcRecord
+import com.example.data.StoreCatalog
+import com.example.data.StoreLineItem
+import com.example.data.StoreTxnRecord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -156,5 +159,88 @@ class NbterpParityWorkflowTest {
         assertEquals(5.0, finishCard.pendingQc, 0.001)
         assertEquals(25.0, finishCard.stock, 0.001)
         assertEquals(1, finishCard.activePrcCount)
+    }
+
+    @Test
+    fun `StoreCatalog pro-rates multi-line returns, deducts 4-way inspection loss, sorts chronologically, and retains negative batches`() {
+        val txns = listOf(
+            StoreTxnRecord(
+                id = "ti-1",
+                txnType = "TOOL_ISSUE",
+                docNo = "TIS/00001",
+                txnDate = "02-05-2026",
+                itemName = "End Mill 10mm (+1 more)",
+                qty = 9.0,
+                returnQty = 6.0, // 5 returned on line 1, 1 returned on line 2
+                status = "PENDING_RETURN",
+                lineItemsText = StoreCatalog.serializeStoreLineItems(
+                    listOf(
+                        StoreLineItem(id = "1", itemName = "End Mill 10mm", location = "Tool Crib", rack = "TC-2", heatBatchNo = "H-EM", qty = 5.0),
+                        StoreLineItem(id = "2", itemName = "Carbide Insert CNMG", location = "Tool Crib", rack = "TC-1", heatBatchNo = "H-TC1", qty = 4.0)
+                    )
+                )
+            ),
+            StoreTxnRecord(
+                id = "ins-1",
+                txnType = "INSPECTION",
+                docNo = "IIR/26-27/001",
+                txnDate = "05-05-2026",
+                itemName = "Carbide Insert CNMG",
+                location = "Tool Crib",
+                rack = "TC-1",
+                heatBatchNo = "H-TC1",
+                qty = 3.0,
+                acceptedQty = 1.0,
+                rejectedQty = 0.0,
+                missedQty = 1.0,
+                scrapQty = 1.0,
+                status = "COMPLETED"
+            ),
+            // Placed out of chronological order with April date before May entries
+            StoreTxnRecord(
+                id = "op-1",
+                txnType = "OPENING_STOCK",
+                docNo = "OP/26-27/001",
+                txnDate = "28-04-2026",
+                itemName = "Carbide Insert CNMG",
+                location = "Tool Crib",
+                rack = "TC-1",
+                heatBatchNo = "H-TC1",
+                qty = 10.0,
+                status = "COMPLETED"
+            )
+        )
+
+        val batches = StoreCatalog.computeBatchStockForItem("Carbide Insert CNMG", txns)
+        assertEquals(1, batches.size)
+        assertEquals(5.0, batches[0].availableQty, 0.001)
+
+        val ledger = StoreCatalog.computeItemHistoryLedger("Carbide Insert CNMG", txns)
+        assertEquals(3, ledger.rows.size)
+        // Verify chronological order across month boundary (28-04 -> 02-05 -> 05-05)
+        assertEquals("28-04-2026", ledger.rows[0].txnDate)
+        assertEquals("02-05-2026", ledger.rows[1].txnDate)
+        assertEquals("05-05-2026", ledger.rows[2].txnDate)
+        assertEquals(5.0, ledger.closingStock, 0.001)
+
+        // Negative batch retention
+        val negBatches = StoreCatalog.computeBatchStockForItem(
+            "Brass Rod 12mm",
+            listOf(
+                StoreTxnRecord(
+                    id = "rm-over",
+                    txnType = "RM_ISSUE",
+                    docNo = "ISU/00002",
+                    txnDate = "07-05-2026",
+                    itemName = "Brass Rod 12mm",
+                    location = "Main Store",
+                    rack = "RM-B1",
+                    heatBatchNo = "H-BR",
+                    qty = 5.0
+                )
+            )
+        )
+        assertEquals(1, negBatches.size)
+        assertEquals(-5.0, negBatches[0].availableQty, 0.001)
     }
 }

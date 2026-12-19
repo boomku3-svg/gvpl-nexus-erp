@@ -235,10 +235,29 @@ object StoreCatalog {
             buckets[key] = BatchStockRow(l, r, b, next)
         }
         txns.forEach { t ->
-            if (t.txnType == "STORE_LOCATION" || t.txnType == "INSPECTION") return@forEach
+            if (t.txnType == "STORE_LOCATION") return@forEach
+            if (t.txnType == "INSPECTION") {
+                if (t.status.equals("COMPLETED", ignoreCase = true) && t.itemName.trim().equals(target, ignoreCase = true)) {
+                    val hasLinkedGrnWithAccepted = txns.any { g ->
+                        g.txnType == "GRN" &&
+                            (g.docNo.equals(t.challanInvNo, ignoreCase = true) || g.id == t.id) &&
+                            g.acceptedQty > 0.0
+                    }
+                    val nonOk = (t.rejectedQty + t.missedQty + t.scrapQty).coerceAtLeast(0.0)
+                    if (!hasLinkedGrnWithAccepted && nonOk > 0.0) {
+                        addDelta(t.location, t.rack, t.heatBatchNo, -nonOk)
+                    }
+                }
+                return@forEach
+            }
             val lines = parseStoreLineItems(t)
-            var remainingOutRet = if (t.txnType == "OUT_CHALLAN") t.returnQty else 0.0
+            var remainingRet = if (t.txnType == "OUT_CHALLAN" || t.txnType == "RM_ISSUE" || t.txnType == "TOOL_ISSUE") t.returnQty else 0.0
             lines.forEach { ln ->
+                val retHere = if (t.txnType == "OUT_CHALLAN" || t.txnType == "RM_ISSUE" || t.txnType == "TOOL_ISSUE") {
+                    minOf(ln.qty, remainingRet).also { used ->
+                        remainingRet = (remainingRet - used).coerceAtLeast(0.0)
+                    }
+                } else 0.0
                 if (!ln.itemName.trim().equals(target, ignoreCase = true)) return@forEach
                 when (t.txnType) {
                     "GRN" -> {
@@ -249,13 +268,7 @@ object StoreCatalog {
                         }
                     }
                     "OPENING_STOCK" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, ln.qty)
-                    "RM_ISSUE", "TOOL_ISSUE" -> {
-                        addDelta(ln.location, ln.rack, ln.heatBatchNo, -ln.qty)
-                        if (t.returnQty > 0.0) addDelta(ln.location, ln.rack, ln.heatBatchNo, t.returnQty)
-                    }
-                    "OUT_CHALLAN" -> {
-                        val retHere = minOf(ln.qty, remainingOutRet)
-                        remainingOutRet = (remainingOutRet - retHere).coerceAtLeast(0.0)
+                    "RM_ISSUE", "TOOL_ISSUE", "OUT_CHALLAN" -> {
                         val netOut = (ln.qty - retHere).coerceAtLeast(0.0)
                         addDelta(ln.location, ln.rack, ln.heatBatchNo, -netOut)
                     }
@@ -264,7 +277,7 @@ object StoreCatalog {
                 }
             }
         }
-        return buckets.values.filter { it.availableQty > 0.0001 }.sortedByDescending { it.availableQty }
+        return buckets.values.filter { abs(it.availableQty) > 0.0001 }.sortedByDescending { it.availableQty }
     }
 
     fun computeItemHistoryLedger(itemName: String, txns: List<StoreTxnRecord>): ItemHistoryLedger {
@@ -277,16 +290,50 @@ object StoreCatalog {
         var running = 0.0
         val rows = mutableListOf<ItemHistoryRow>()
 
-        val sorted = txns.filter { it.txnType != "STORE_LOCATION" && it.txnType != "INSPECTION" }
-            .sortedBy { it.txnDate }
+        val sorted = txns.filter { it.txnType != "STORE_LOCATION" }
+            .sortedBy { Phase4Engines.parseDateMillis(it.txnDate) ?: 0L }
 
         sorted.forEach { t ->
             if (t.txnType == "GRN" && t.status.equals("PENDING", ignoreCase = true) && t.acceptedQty <= 0.0) {
                 return@forEach
             }
+            if (t.txnType == "INSPECTION") {
+                if (t.status.equals("COMPLETED", ignoreCase = true) && t.itemName.trim().equals(target, ignoreCase = true)) {
+                    val hasLinkedGrnWithAccepted = txns.any { g ->
+                        g.txnType == "GRN" &&
+                            (g.docNo.equals(t.challanInvNo, ignoreCase = true) || g.id == t.id) &&
+                            g.acceptedQty > 0.0
+                    }
+                    val nonOk = (t.rejectedQty + t.missedQty + t.scrapQty).coerceAtLeast(0.0)
+                    if (!hasLinkedGrnWithAccepted && nonOk > 0.0) {
+                        totalOut = round3(totalOut + nonOk)
+                        running = round3(running - nonOk)
+                        rows.add(
+                            ItemHistoryRow(
+                                id = "${t.id}_ins",
+                                transTypeLabel = "Store Inspection (Rej/Miss/Scrap)",
+                                docNo = t.docNo,
+                                txnDate = t.txnDate,
+                                location = t.rack.ifBlank { t.location },
+                                heatBatchNo = t.heatBatchNo.ifBlank { "-" },
+                                inward = 0.0,
+                                outward = nonOk,
+                                balance = running,
+                                remark = t.remark
+                            )
+                        )
+                    }
+                }
+                return@forEach
+            }
             val lines = parseStoreLineItems(t)
-            var remainingOutRet = if (t.txnType == "OUT_CHALLAN") t.returnQty else 0.0
+            var remainingRet = if (t.txnType == "OUT_CHALLAN" || t.txnType == "RM_ISSUE" || t.txnType == "TOOL_ISSUE") t.returnQty else 0.0
             lines.forEachIndexed { idx, ln ->
+                val retHere = if (t.txnType == "OUT_CHALLAN" || t.txnType == "RM_ISSUE" || t.txnType == "TOOL_ISSUE") {
+                    minOf(ln.qty, remainingRet).also { used ->
+                        remainingRet = (remainingRet - used).coerceAtLeast(0.0)
+                    }
+                } else 0.0
                 if (!ln.itemName.trim().equals(target, ignoreCase = true)) return@forEachIndexed
                 var inward = 0.0
                 var outward = 0.0
@@ -302,12 +349,12 @@ object StoreCatalog {
                     }
                     "RM_ISSUE" -> {
                         outward = ln.qty
-                        if (t.returnQty > 0.0) inward = t.returnQty
+                        inward = retHere
                         "RM/SF Issue"
                     }
                     "TOOL_ISSUE" -> {
                         outward = ln.qty
-                        if (t.returnQty > 0.0) inward = t.returnQty
+                        inward = retHere
                         "Tool Issue"
                     }
                     "MANUAL_REJECTION" -> {
@@ -315,8 +362,6 @@ object StoreCatalog {
                         "Manual Rejection"
                     }
                     "OUT_CHALLAN" -> {
-                        val retHere = minOf(ln.qty, remainingOutRet)
-                        remainingOutRet = (remainingOutRet - retHere).coerceAtLeast(0.0)
                         outward = ln.qty
                         inward = retHere
                         "Out Challan"

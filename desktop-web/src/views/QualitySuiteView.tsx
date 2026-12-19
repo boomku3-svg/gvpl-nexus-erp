@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardCheck,
@@ -138,6 +138,9 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
   const [editingGauge, setEditingGauge] = useState<QcRecord | null>(null);
   const [sendGaugeTarget, setSendGaugeTarget] = useState<QcRecord | null>(null);
   const [completeChallanTarget, setCompleteChallanTarget] = useState<QcRecord | null>(null);
+  const rejConsequenceLockRef = useRef<Set<string>>(new Set());
+  const inwardQcLockRef = useRef<Set<string>>(new Set());
+  const firCompletionLockRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!agentDraftAction || agentDraftAction.type !== 'OPEN_QC') return;
@@ -435,158 +438,184 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
 
   const handleSaveRejectionReviewWithConsequence = async (rec: Partial<QcRecord>) => {
     const sourceCtx = rejModalSource;
-    await handleSaveQcDoc(null, rec, 'Rejection Review');
-    const decision = (rec.decision || rec.testMethod || '').trim();
-    const qty = Math.max(0, Number(rec.inspectedQty || sourceCtx?.qty || 0));
-    const itemName = (rec.productName || sourceCtx?.itemName || '').trim();
-    const prcNo = (rec.prcNo || sourceCtx?.prcNo || '').trim();
-    const refNo = (rec.refDocNo || sourceCtx?.refDocNo || rec.reportNo || '').trim();
-    const partyName = (rec.partyName || sourceCtx?.partyName || '').trim();
-    const matchedItem = items.find((i) => i.itemName.trim().toLowerCase() === itemName.toLowerCase());
-    const matchedPrc = prcNo
-      ? allPrcOrders.find((p) => p.prcNo.trim().toLowerCase() === prcNo.toLowerCase())
-      : undefined;
+    const parsedRecDetails = parseQualityDetails(rec.detailsJson);
+    const sourceDocId = (sourceCtx?.sourceDocId || parsedRecDetails.sourceDocId || '').trim();
+    const refNoCheck = (rec.refDocNo || sourceCtx?.refDocNo || rec.reportNo || '').trim();
+    const lockKey = (sourceDocId || rec.reportNo || refNoCheck || '').trim().toLowerCase();
+    const alreadyReviewed = Boolean(
+      rec.id ||
+        reviewedRejections.some(
+          (r) =>
+            (sourceDocId && parseQualityDetails(r.detailsJson).sourceDocId === sourceDocId) ||
+            (rec.reportNo && r.reportNo.trim().toLowerCase() === rec.reportNo.trim().toLowerCase())
+        )
+    );
+    if (alreadyReviewed) {
+      notify(`Rejection Review ${rec.reportNo || refNoCheck} is already completed and locked against duplicate consequences.`, 'info');
+      return;
+    }
+    if (lockKey && rejConsequenceLockRef.current.has(lockKey)) return;
+    if (lockKey) rejConsequenceLockRef.current.add(lockKey);
 
     try {
-      if (decision.startsWith('Accept') && qty > 0) {
-        if (matchedPrc && canWriteModule('Production')) {
-          const nextStage = (rec.processName || sourceCtx?.processName || matchedPrc.currentStage || 'Final Inspection').trim();
-          await saveRecord(
-            FIRESTORE_COLLECTIONS.PROCESS_LOGS,
-            null,
-            {
-              prcId: matchedPrc.id,
-              prcNo: matchedPrc.prcNo,
-              productName: matchedPrc.productName,
-              batchNo: matchedPrc.batchNo,
-              stageName: nextStage,
-              processFrom: nextStage,
-              nextStage,
-              actionType: 'ACCEPT',
-              logDate: todayIsoDate(),
-              acceptedQty: qty,
-              rejectedQty: 0,
-              pendingQty: Math.max(0, Number(matchedPrc.qty || 0) - Number(matchedPrc.completedQty || 0)),
-              operatorName: rec.operatorName || 'QC Deviation Approval',
-              machineName: rec.machineName || '',
-              remark: `Deviation accepted via ${rec.reportNo || 'REJ'}`,
-            },
-            'Deviation Accept Log',
-            matchedPrc.prcNo
-          );
-          const restoredRej = Math.max(0, Number(((matchedPrc.rejectedQty || 0) - qty).toFixed(3)));
-          const restoredStageStock = Number(((matchedPrc.stageStockQty || 0) + qty).toFixed(3));
-          await saveRecord(
-            FIRESTORE_COLLECTIONS.PRCS,
-            matchedPrc.id,
-            {
-              ...matchedPrc,
-              rejectedQty: restoredRej,
-              stageStockQty: restoredStageStock,
-            },
-            'Production',
-            matchedPrc.prcNo
-          );
-          notify(`Deviation accepted for ${qty} ${matchedItem?.uom || 'NOS'} & restored to ${matchedPrc.prcNo}`, 'success');
-        }
-      } else if (decision === 'Rework' && qty > 0) {
-        if (canWriteModule('Production') && itemName) {
-          const reworkPrcNo = nextPrcNumber(allPrcOrders, financialYear);
-          const valveCategory = (matchedItem?.category || matchedPrc?.valveCategory || '').toLowerCase().includes('cast')
-            ? 'CAST'
-            : 'FORGED';
-          const draftPrc: PrcRecord = {
-            id: '',
-            prcNo: reworkPrcNo,
-            prcDate: todayIsoDate(),
-            targetDate: todayIsoDate(),
-            customerName: matchedPrc?.customerName || 'SELF',
-            soNo: matchedPrc?.soNo || '',
-            soDate: matchedPrc?.soDate || '',
-            custPoNo: matchedPrc?.custPoNo || '',
-            productName: itemName,
-            valveCategory,
-            mfgRoute: 'REGULAR',
-            prcType: 'REWORK',
-            batchNo: matchedPrc?.batchNo || `RW-${reworkPrcNo.split('/').pop()}`,
-            heatNo: matchedPrc?.heatNo || '',
-            qty,
-            completedQty: 0,
-            rejectedQty: 0,
-            currentStage: (rec.processName || sourceCtx?.processName || 'Finish Machining').trim(),
-            pendingQcQty: 0,
-            stageStockQty: qty,
-            status: 'IN_PROGRESS',
-            revisionNo: 'R0',
-            instruction: `Rework from Rejection Review ${rec.reportNo || refNo}`,
-            remark: rec.remarks || '',
-            orderValue: qty * (matchedItem?.price || 0),
-            memberUids: [],
-            createdBy: '',
-          };
-          const reqMats = buildDefaultPrcMaterials(draftPrc, items, bomDefinitions);
-          const routeSteps = buildDefaultPrcRoute(draftPrc, items, bomDefinitions, configMasters);
-          await saveRecord(
-            FIRESTORE_COLLECTIONS.PRCS,
-            null,
-            {
-              ...draftPrc,
-              requiredMaterialsJson: serializePrcRequiredMaterials(reqMats),
-              processRouteJson: serializePrcProcessRoute(routeSteps),
-              issuedQty: 0,
-            },
-            'Rework PRC',
-            reworkPrcNo
-          );
-          notify(`Created Rework PRC ${reworkPrcNo} for ${itemName} (Qty ${qty})`, 'success');
-        }
-      } else if (decision === 'Scrap' && qty > 0) {
-        if (canWriteModule('Store') && itemName) {
-          const scrapDocNo = nextFyScopedDocNo(
-            'SCR',
-            financialYear,
-            gateAndAuditRecords.filter((g) => g.recordType === 'SCRAP_REGISTER').map((g) => g.docNo),
-            3
-          );
-          const unitWt = matchedItem?.weightKg || 0;
-          await saveRecord(
-            FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS,
-            null,
-            {
-              recordType: 'SCRAP_REGISTER',
-              docNo: scrapDocNo,
-              entryDate: todayIsoDate(),
-              entryTime: '',
-              partyName: partyName || 'Inhouse Rejection',
-              vehicleNo: '',
-              driverName: '',
-              driverPhone: '',
-              lrNo: '',
-              refDocNo: refNo,
-              itemName,
-              alloyGrade: matchedItem?.materialGrade || '',
+      await handleSaveQcDoc(null, rec, 'Rejection Review');
+      const decision = (rec.decision || rec.testMethod || '').trim();
+      const qty = Math.max(0, Number(rec.inspectedQty || sourceCtx?.qty || 0));
+      const itemName = (rec.productName || sourceCtx?.itemName || '').trim();
+      const prcNo = (rec.prcNo || sourceCtx?.prcNo || '').trim();
+      const refNo = refNoCheck;
+      const partyName = (rec.partyName || sourceCtx?.partyName || '').trim();
+      const matchedItem = items.find((i) => i.itemName.trim().toLowerCase() === itemName.toLowerCase());
+      const matchedPrc = prcNo
+        ? allPrcOrders.find((p) => p.prcNo.trim().toLowerCase() === prcNo.toLowerCase())
+        : undefined;
+
+      try {
+        if (decision.startsWith('Accept') && qty > 0) {
+          if (matchedPrc && canWriteModule('Production')) {
+            const nextStage = (rec.processName || sourceCtx?.processName || matchedPrc.currentStage || 'Final Inspection').trim();
+            await saveRecord(
+              FIRESTORE_COLLECTIONS.PROCESS_LOGS,
+              null,
+              {
+                prcId: matchedPrc.id,
+                prcNo: matchedPrc.prcNo,
+                productName: matchedPrc.productName,
+                batchNo: matchedPrc.batchNo,
+                stageName: nextStage,
+                processFrom: nextStage,
+                nextStage,
+                actionType: 'ACCEPT',
+                logDate: todayIsoDate(),
+                acceptedQty: qty,
+                rejectedQty: 0,
+                pendingQty: Math.max(0, Number(matchedPrc.qty || 0) - Number(matchedPrc.completedQty || 0)),
+                operatorName: rec.operatorName || 'QC Deviation Approval',
+                machineName: rec.machineName || '',
+                remark: `Deviation accepted via ${rec.reportNo || 'REJ'}`,
+              },
+              'Deviation Accept Log',
+              matchedPrc.prcNo
+            );
+            const restoredRej = Math.max(0, Number(((matchedPrc.rejectedQty || 0) - qty).toFixed(3)));
+            const restoredStageStock = Number(((matchedPrc.stageStockQty || 0) + qty).toFixed(3));
+            await saveRecord(
+              FIRESTORE_COLLECTIONS.PRCS,
+              matchedPrc.id,
+              {
+                ...matchedPrc,
+                rejectedQty: restoredRej,
+                stageStockQty: restoredStageStock,
+              },
+              'Production',
+              matchedPrc.prcNo
+            );
+            notify(`Deviation accepted for ${qty} ${matchedItem?.uom || 'NOS'} & restored to ${matchedPrc.prcNo}`, 'success');
+          }
+        } else if (decision === 'Rework' && qty > 0) {
+          if (canWriteModule('Production') && itemName) {
+            const reworkPrcNo = nextPrcNumber(allPrcOrders, financialYear);
+            const valveCategory = (matchedItem?.category || matchedPrc?.valveCategory || '').toLowerCase().includes('cast')
+              ? 'CAST'
+              : 'FORGED';
+            const draftPrc: PrcRecord = {
+              id: '',
+              prcNo: reworkPrcNo,
+              prcDate: todayIsoDate(),
+              targetDate: todayIsoDate(),
+              customerName: matchedPrc?.customerName || 'SELF',
+              soNo: matchedPrc?.soNo || '',
+              soDate: matchedPrc?.soDate || '',
+              custPoNo: matchedPrc?.custPoNo || '',
+              productName: itemName,
+              valveCategory,
+              mfgRoute: 'REGULAR',
+              prcType: 'REWORK',
+              batchNo: matchedPrc?.batchNo || `RW-${reworkPrcNo.split('/').pop()}`,
+              heatNo: matchedPrc?.heatNo || '',
               qty,
-              uom: matchedItem?.uom || 'NOS',
-              grossWeightKg: Number((qty * unitWt).toFixed(2)),
-              tareWeightKg: 0,
-              netWeightKg: Number((qty * unitWt).toFixed(2)),
-              ratePerUnit: matchedItem?.price || 0,
-              totalValue: Number((qty * (matchedItem?.price || 0)).toFixed(2)),
-              expectedReturnDate: '',
-              actualReturnDate: '',
-              systemQty: qty,
-              physicalQty: qty,
-              varianceQty: 0,
-              approvalStatus: 'NA',
-              approvedBy: '',
-              status: 'OPEN',
-              remark: `Auto-logged from Rejection Review ${rec.reportNo || refNo}`,
-            },
-            'Scrap Register',
-            scrapDocNo
+              completedQty: 0,
+              rejectedQty: 0,
+              currentStage: (rec.processName || sourceCtx?.processName || 'Finish Machining').trim(),
+              pendingQcQty: 0,
+              stageStockQty: qty,
+              status: 'IN_PROGRESS',
+              revisionNo: 'R0',
+              instruction: `Rework from Rejection Review ${rec.reportNo || refNo}`,
+              remark: rec.remarks || '',
+              orderValue: qty * (matchedItem?.price || 0),
+              memberUids: [],
+              createdBy: '',
+            };
+            const reqMats = buildDefaultPrcMaterials(draftPrc, items, bomDefinitions);
+            const routeSteps = buildDefaultPrcRoute(draftPrc, items, bomDefinitions, configMasters);
+            await saveRecord(
+              FIRESTORE_COLLECTIONS.PRCS,
+              null,
+              {
+                ...draftPrc,
+                requiredMaterialsJson: serializePrcRequiredMaterials(reqMats),
+                processRouteJson: serializePrcProcessRoute(routeSteps),
+                issuedQty: 0,
+              },
+              'Rework PRC',
+              reworkPrcNo
+            );
+            notify(`Created Rework PRC ${reworkPrcNo} for ${itemName} (Qty ${qty})`, 'success');
+          }
+        } else if (decision === 'Scrap' && qty > 0) {
+          const hasExistingScrap = gateAndAuditRecords.some(
+            (g) =>
+              g.recordType === 'SCRAP_REGISTER' &&
+              ((refNo && g.refDocNo.trim().toLowerCase() === refNo.toLowerCase()) ||
+                (rec.reportNo && g.remark.toLowerCase().includes(rec.reportNo.trim().toLowerCase())))
           );
-          notify(`Logged ${qty} ${matchedItem?.uom || 'NOS'} into Scrap Register (${scrapDocNo})`, 'success');
-        }
+          if (canWriteModule('Store') && itemName && !hasExistingScrap) {
+            const scrapDocNo = nextFyScopedDocNo(
+              'SCR',
+              financialYear,
+              gateAndAuditRecords.filter((g) => g.recordType === 'SCRAP_REGISTER').map((g) => g.docNo),
+              3
+            );
+            const unitWt = matchedItem?.weightKg || 0;
+            await saveRecord(
+              FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS,
+              null,
+              {
+                recordType: 'SCRAP_REGISTER',
+                docNo: scrapDocNo,
+                entryDate: todayIsoDate(),
+                entryTime: '',
+                partyName: partyName || 'Inhouse Rejection',
+                vehicleNo: '',
+                driverName: '',
+                driverPhone: '',
+                lrNo: '',
+                refDocNo: refNo,
+                itemName,
+                alloyGrade: matchedItem?.materialGrade || '',
+                qty,
+                uom: matchedItem?.uom || 'NOS',
+                grossWeightKg: Number((qty * unitWt).toFixed(2)),
+                tareWeightKg: 0,
+                netWeightKg: Number((qty * unitWt).toFixed(2)),
+                ratePerUnit: matchedItem?.price || 0,
+                totalValue: Number((qty * (matchedItem?.price || 0)).toFixed(2)),
+                expectedReturnDate: '',
+                actualReturnDate: '',
+                systemQty: qty,
+                physicalQty: qty,
+                varianceQty: 0,
+                approvalStatus: 'NA',
+                approvedBy: '',
+                status: 'OPEN',
+                remark: `Auto-logged from Rejection Review ${rec.reportNo || refNo}`,
+              },
+              'Scrap Register',
+              scrapDocNo
+            );
+            notify(`Logged ${qty} ${matchedItem?.uom || 'NOS'} into Scrap Register (${scrapDocNo})`, 'success');
+          }
       } else if (decision === 'Return to Vendor' && qty > 0) {
         if (canWriteModule('Store') && itemName) {
           const challanDocNo = nextStoreDocNo(allStoreTxns, 'OUT_CHALLAN', financialYear);
@@ -644,13 +673,16 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
           notify(`Created Vendor Return Out Challan ${challanDocNo}`, 'success');
         }
       }
-    } catch (conseqErr) {
-      notify(
-        conseqErr instanceof Error
-          ? `Review saved, but downstream update skipped: ${conseqErr.message}`
-          : 'Review saved, but downstream auto-action skipped.',
-        'info'
-      );
+      } catch (conseqErr) {
+        notify(
+          conseqErr instanceof Error
+            ? `Review saved, but downstream update skipped: ${conseqErr.message}`
+            : 'Review saved, but downstream auto-action skipped.',
+          'info'
+        );
+      }
+    } finally {
+      if (lockKey) rejConsequenceLockRef.current.delete(lockKey);
     }
   };
 
@@ -666,166 +698,197 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     reportImageThumb: string;
   }) => {
     const { grn, reportNo, okQty, rejQty, shortQty, location, remark, parameters, reportImageThumb } = input;
-    const details = serializeQualityDetails({
-      grnId: grn.id,
-      grnType: grn.grnType,
-      poNo: grn.poNo,
-      challanNo: grn.challanInvNo,
-      challanDate: grn.challanInvDate,
-      location,
-      uom: grn.uom,
-      price: grn.price,
-      shortQty,
-      parameters,
-    });
-    await handleSaveQcDoc(
-      null,
-      {
-        reportNo,
-        inspectionDate: todayIsoDate(),
-        qcModule: 'INWARD_QC',
-        subStatus: 'INWARD_DONE',
-        testCategory: 'INWARD_QC',
-        testMethod: 'INWARD_GATE_QC',
-        refDocNo: grn.docNo,
-        productName: grn.itemName,
-        partyName: grn.partyName,
-        batchNo: grn.heatBatchNo,
-        inspectedQty: grn.qty,
+    const liveGrn = storeTxns.find((s) => s.id === grn.id) || grn;
+    const alreadyDoneQc = allQcRecords.some(
+      (q) =>
+        effectiveQcModule(q) === 'INWARD_QC' &&
+        (q.refDocNo || '').trim().toLowerCase() === (liveGrn.docNo || '').trim().toLowerCase()
+    );
+    if (
+      alreadyDoneQc ||
+      String(liveGrn.status || '').toUpperCase() === 'VERIFIED' ||
+      String(liveGrn.status || '').toUpperCase() === 'COMPLETED'
+    ) {
+      notify(`Inward QC for GRN ${liveGrn.docNo} is already completed and locked.`, 'info');
+      return;
+    }
+    if (inwardQcLockRef.current.has(liveGrn.id)) return;
+    inwardQcLockRef.current.add(liveGrn.id);
+    try {
+      const details = serializeQualityDetails({
+        grnId: liveGrn.id,
+        grnType: liveGrn.grnType,
+        poNo: liveGrn.poNo,
+        challanNo: liveGrn.challanInvNo,
+        challanDate: liveGrn.challanInvDate,
+        location,
+        uom: liveGrn.uom,
+        price: liveGrn.price,
+        shortQty,
+        parameters,
+      });
+      await handleSaveQcDoc(
+        null,
+        {
+          reportNo,
+          inspectionDate: todayIsoDate(),
+          qcModule: 'INWARD_QC',
+          subStatus: 'INWARD_DONE',
+          testCategory: 'INWARD_QC',
+          testMethod: 'INWARD_GATE_QC',
+          refDocNo: liveGrn.docNo,
+          productName: liveGrn.itemName,
+          partyName: liveGrn.partyName,
+          batchNo: liveGrn.heatBatchNo,
+          inspectedQty: liveGrn.qty,
+          acceptedQty: okQty,
+          rejectedQty: rejQty,
+          result: rejQty > 0 && okQty === 0 ? 'FAIL' : 'PASS',
+          detailsJson: details,
+          reportImageThumb,
+          remarks: remark,
+        },
+        'Inward QC'
+      );
+      // Sync back to Store GRN (VERIFIED is Firestore-rules compliant) & release quarantined stock to usable Store
+      const wasQuarantined =
+        (liveGrn.status || '').toUpperCase() === 'PENDING' && Number(liveGrn.acceptedQty || 0) <= 0;
+      const updatedGrn: StoreTxnRecord = {
+        ...liveGrn,
         acceptedQty: okQty,
         rejectedQty: rejQty,
-        result: rejQty > 0 && okQty === 0 ? 'FAIL' : 'PASS',
-        detailsJson: details,
-        reportImageThumb,
-        remarks: remark,
-      },
-      'Inward QC'
-    );
-    // Sync back to Store GRN (VERIFIED is Firestore-rules compliant) & release quarantined stock to usable Store
-    const wasQuarantined =
-      (grn.status || '').toUpperCase() === 'PENDING' && Number(grn.acceptedQty || 0) <= 0;
-    const updatedGrn: StoreTxnRecord = {
-      ...grn,
-      acceptedQty: okQty,
-      rejectedQty: rejQty,
-      rack: location || grn.rack,
-      status: 'VERIFIED',
-      remark: remark || grn.remark,
-    };
-    await saveRecord(
-      FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
-      grn.id,
-      { ...updatedGrn },
-      'Store GRN',
-      grn.docNo
-    );
+        rack: location || liveGrn.rack,
+        status: 'VERIFIED',
+        remark: remark || liveGrn.remark,
+      };
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        liveGrn.id,
+        { ...updatedGrn },
+        'Store GRN',
+        liveGrn.docNo
+      );
 
-    if (wasQuarantined) {
-      // Strict QC Quarantine release: credit approved OK qty to usable Store stock
-      let creditedViaLines = false;
-      if (grn.lineItemsText && grn.lineItemsText.trim().startsWith('[') && Math.abs(okQty - Number(grn.qty || 0)) <= 0.001) {
-        try {
-          const parsedLines = JSON.parse(grn.lineItemsText) as Array<{ itemName?: string; qty?: number }>;
-          if (Array.isArray(parsedLines) && parsedLines.length > 0) {
-            const deltas: Record<string, number> = {};
-            for (const ln of parsedLines) {
-              const qVal = Number(ln.qty) || 0;
-              if (ln.itemName && qVal > 0) deltas[ln.itemName] = (deltas[ln.itemName] || 0) + qVal;
+      if (wasQuarantined) {
+        // Strict QC Quarantine release: credit approved OK qty to usable Store stock
+        let creditedViaLines = false;
+        if (liveGrn.lineItemsText && liveGrn.lineItemsText.trim().startsWith('[') && Math.abs(okQty - Number(liveGrn.qty || 0)) <= 0.001) {
+          try {
+            const parsedLines = JSON.parse(liveGrn.lineItemsText) as Array<{ itemName?: string; qty?: number }>;
+            if (Array.isArray(parsedLines) && parsedLines.length > 0) {
+              const deltas: Record<string, number> = {};
+              for (const ln of parsedLines) {
+                const qVal = Number(ln.qty) || 0;
+                if (ln.itemName && qVal > 0) deltas[ln.itemName] = (deltas[ln.itemName] || 0) + qVal;
+              }
+              if (Object.keys(deltas).length > 0) {
+                await applyItemStockDeltas(deltas);
+                creditedViaLines = true;
+              }
             }
-            if (Object.keys(deltas).length > 0) {
-              await applyItemStockDeltas(deltas);
-              creditedViaLines = true;
-            }
+          } catch {
+            creditedViaLines = false;
           }
-        } catch {
-          creditedViaLines = false;
+        }
+        if (!creditedViaLines && okQty > 0 && liveGrn.itemName) {
+          await adjustItemStock(liveGrn.itemName, okQty);
+        }
+      } else {
+        // Legacy pre-quarantine GRN already credited stock at receipt; only apply rejection/shortage delta
+        const stockDelta = okQty - Number(liveGrn.qty || 0);
+        if (stockDelta !== 0) {
+          await adjustItemStock(liveGrn.itemName, stockDelta);
         }
       }
-      if (!creditedViaLines && okQty > 0 && grn.itemName) {
-        await adjustItemStock(grn.itemName, okQty);
-      }
-    } else {
-      // Legacy pre-quarantine GRN already credited stock at receipt; only apply rejection/shortage delta
-      const stockDelta = okQty - Number(grn.qty || 0);
-      if (stockDelta !== 0) {
-        await adjustItemStock(grn.itemName, stockDelta);
-      }
-    }
 
-    const nextStoreTxns = storeTxns.map((s) => (s.id === grn.id ? updatedGrn : s));
-    await syncItemOperationalCounters({ storeTxns: nextStoreTxns });
-    notify(
-      wasQuarantined
-        ? `Inward QC ${reportNo} passed: Released +${okQty} ${grn.uom} from QC Quarantine to usable Store stock.`
-        : `Inward QC ${reportNo} completed & synced with Store GRN ${grn.docNo}`,
-      'success'
-    );
+      const nextStoreTxns = storeTxns.map((s) => (s.id === liveGrn.id ? updatedGrn : s));
+      await syncItemOperationalCounters({ storeTxns: nextStoreTxns });
+      notify(
+        wasQuarantined
+          ? `Inward QC ${reportNo} passed: Released +${okQty} ${liveGrn.uom} from QC Quarantine to usable Store stock.`
+          : `Inward QC ${reportNo} completed & synced with Store GRN ${liveGrn.docNo}`,
+        'success'
+      );
+    } finally {
+      inwardQcLockRef.current.delete(liveGrn.id);
+    }
   };
 
   const handleCompleteFirLot = async (lot: QcRecord, okQty: number, rejQty: number, remarks: string) => {
-    const completedLotPatch: Partial<QcRecord> = {
-      ...lot,
-      qcModule: 'FINAL_INSPECTION',
-      testCategory: lot.testCategory || 'FINAL_INSPECTION',
-      subStatus: 'COMPLETED',
-      acceptedQty: okQty,
-      rejectedQty: rejQty,
-      result: okQty > 0 ? 'PASS' : 'FAIL',
-      remarks,
-    };
-    await handleSaveQcDoc(lot.id, completedLotPatch, 'Final Inspection');
-
-    const nextQcs = allQcRecords.map((q) =>
-      q.id === lot.id ? { ...q, ...completedLotPatch } as QcRecord : q
-    );
-    let nextPrcs = allPrcOrders;
-
-    const matchedPrc = allPrcOrders.find((p) => p.prcNo.toLowerCase() === (lot.prcNo || '').toLowerCase());
-    if (matchedPrc) {
-      const nextDone = Math.min(matchedPrc.qty, Number(((matchedPrc.completedQty || 0) + okQty).toFixed(3)));
-      const nextRej = Number(((matchedPrc.rejectedQty || 0) + rejQty).toFixed(3));
-      const nextPendingQc = Math.max(0, Number(((matchedPrc.pendingQcQty || 0) - okQty - rejQty).toFixed(3)));
-      const nextStatus: PrcRecord['status'] =
-        nextDone + nextRej >= matchedPrc.qty && nextPendingQc <= 0
-          ? 'COMPLETED'
-          : matchedPrc.status === 'PLANNING'
-          ? 'IN_PROGRESS'
-          : matchedPrc.status;
-      await saveRecord(
-        FIRESTORE_COLLECTIONS.PRCS,
-        matchedPrc.id,
-        {
-          ...matchedPrc,
-          completedQty: nextDone,
-          rejectedQty: nextRej,
-          pendingQcQty: nextPendingQc,
-          status: nextStatus,
-        },
-        'Production',
-        matchedPrc.prcNo
-      );
-      nextPrcs = allPrcOrders.map((p) =>
-        p.id === matchedPrc.id
-          ? {
-              ...p,
-              completedQty: nextDone,
-              rejectedQty: nextRej,
-              pendingQcQty: nextPendingQc,
-              status: nextStatus,
-            }
-          : p
-      );
+    const liveLot = allQcRecords.find((q) => q.id === lot.id) || lot;
+    if (String(liveLot.subStatus || '').toUpperCase() === 'COMPLETED') {
+      notify(`Final Inspection ${liveLot.reportNo} is already completed and locked against duplicate stock credit.`, 'info');
+      return;
     }
-    if (okQty > 0 && lot.productName) {
-      await applyItemStockDeltas({ [lot.productName]: okQty });
+    if (liveLot.id && firCompletionLockRef.current.has(liveLot.id)) return;
+    if (liveLot.id) firCompletionLockRef.current.add(liveLot.id);
+    try {
+      const completedLotPatch: Partial<QcRecord> = {
+        ...liveLot,
+        qcModule: 'FINAL_INSPECTION',
+        testCategory: liveLot.testCategory || 'FINAL_INSPECTION',
+        subStatus: 'COMPLETED',
+        acceptedQty: okQty,
+        rejectedQty: rejQty,
+        result: okQty > 0 ? 'PASS' : 'FAIL',
+        remarks,
+      };
+      await handleSaveQcDoc(liveLot.id, completedLotPatch, 'Final Inspection');
+
+      const nextQcs = allQcRecords.map((q) =>
+        q.id === liveLot.id ? { ...q, ...completedLotPatch } as QcRecord : q
+      );
+      let nextPrcs = allPrcOrders;
+
+      const matchedPrc = allPrcOrders.find((p) => p.prcNo.toLowerCase() === (liveLot.prcNo || '').toLowerCase());
+      if (matchedPrc) {
+        const nextDone = Math.min(matchedPrc.qty, Number(((matchedPrc.completedQty || 0) + okQty).toFixed(3)));
+        const nextRej = Number(((matchedPrc.rejectedQty || 0) + rejQty).toFixed(3));
+        const nextPendingQc = Math.max(0, Number(((matchedPrc.pendingQcQty || 0) - okQty - rejQty).toFixed(3)));
+        const nextStatus: PrcRecord['status'] =
+          nextDone + nextRej >= matchedPrc.qty && nextPendingQc <= 0
+            ? 'COMPLETED'
+            : matchedPrc.status === 'PLANNING'
+            ? 'IN_PROGRESS'
+            : matchedPrc.status;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.PRCS,
+          matchedPrc.id,
+          {
+            ...matchedPrc,
+            completedQty: nextDone,
+            rejectedQty: nextRej,
+            pendingQcQty: nextPendingQc,
+            status: nextStatus,
+          },
+          'Production',
+          matchedPrc.prcNo
+        );
+        nextPrcs = allPrcOrders.map((p) =>
+          p.id === matchedPrc.id
+            ? {
+                ...p,
+                completedQty: nextDone,
+                rejectedQty: nextRej,
+                pendingQcQty: nextPendingQc,
+                status: nextStatus,
+              }
+            : p
+        );
+      }
+      if (okQty > 0 && liveLot.productName) {
+        await applyItemStockDeltas({ [liveLot.productName]: okQty });
+      }
+      await syncItemOperationalCounters({ qcRecords: nextQcs, prcOrders: nextPrcs });
+      notify(
+        okQty > 0
+          ? `Final Inspection ${liveLot.reportNo} completed. Credited +${okQty} Finish Goods stock.`
+          : `Final Inspection ${liveLot.reportNo} completed (${rejQty} rejected).`,
+        'success'
+      );
+    } finally {
+      if (liveLot.id) firCompletionLockRef.current.delete(liveLot.id);
     }
-    await syncItemOperationalCounters({ qcRecords: nextQcs, prcOrders: nextPrcs });
-    notify(
-      okQty > 0
-        ? `Final Inspection ${lot.reportNo} completed. Credited +${okQty} Finish Goods stock.`
-        : `Final Inspection ${lot.reportNo} completed (${rejQty} rejected).`,
-      'success'
-    );
   };
 
   const handleSendGaugeWithChallan = async (payload: {

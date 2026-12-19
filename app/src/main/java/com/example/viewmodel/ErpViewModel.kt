@@ -2346,6 +2346,10 @@ class ErpViewModel(
         location: String = ""
     ) {
         if (!requireModuleAction("Store", 'M')) return
+        if (txn.status.equals("COMPLETED", ignoreCase = true)) {
+            showMessage("Store inspection ${txn.docNo} is already completed (consequences locked).")
+            return
+        }
         val currentTxns = allStoreTxns.value
         val linkedGrn = when {
             txn.txnType == "GRN" -> txn
@@ -2431,10 +2435,17 @@ class ErpViewModel(
                         deltas[qtySource.itemName.trim().lowercase()] = acceptedQty
                     }
                     if (deltas.isNotEmpty()) applyItemStockDeltas(deltas)
-                } else if (nonStoreDeduct > 0.0 && qtySource.itemName.isNotBlank() && linkedGrn != null && linkedGrn.acceptedQty <= 0.0) {
+                } else if (
+                    nonStoreDeduct > 0.0 &&
+                    qtySource.itemName.isNotBlank() &&
+                    ((linkedGrn != null && linkedGrn.acceptedQty <= 0.0) || (linkedGrn == null && txn.txnType != "GRN"))
+                ) {
                     applyItemStockDeltas(mapOf(qtySource.itemName.trim().lowercase() to -nonStoreDeduct))
                 }
-                if (scrapQty > 0.0 && qtySource.itemName.isNotBlank()) {
+                val hasExistingScrap = gateAndAuditRecords.value.any {
+                    it.recordType == "SCRAP_REGISTER" && it.refDocNo.equals(updatedTxn.docNo, ignoreCase = true)
+                }
+                if (scrapQty > 0.0 && qtySource.itemName.isNotBlank() && !hasExistingScrap) {
                     val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
                     val scrDocNo = FinancialYearHelper.nextFyScopedDocNo(
                         prefix = "SCR",
@@ -2512,6 +2523,24 @@ class ErpViewModel(
     }
 
     fun createPurchaseIndentFromMrp(row: ProductionCatalog.MrpForecastRow) {
+        if (row.itemType == "FINISH_GOODS") {
+            showMessage("Cannot raise raw-material Purchase Indent for Finish Goods \"${row.itemName}\". Raise Indents on its BOM Raw Material / Semi-Finish rows in MRP or create a PRC.")
+            return
+        }
+        if (row.netShortage <= 0.0) {
+            showMessage("No net shortage for ${row.itemName} (already covered by Stock, WIP, PR, and PO).")
+            return
+        }
+        val existingPendingIndent = allPurchaseDocs.value.firstOrNull { d ->
+            d.docType == "INDENT" &&
+                d.status == "PENDING" &&
+                (d.itemName.equals(row.itemName.trim(), true) ||
+                    GvplPurchaseCatalog.parsePurchaseLineItems(d).any { it.itemName.equals(row.itemName.trim(), true) })
+        }
+        if (existingPendingIndent != null) {
+            showMessage("Open Purchase Indent ${existingPendingIndent.docNo} already exists for ${row.itemName}.")
+            return
+        }
         val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
         val indentNo = FinancialYearHelper.nextFyScopedDocNo(
             prefix = "PR",
@@ -2519,7 +2548,7 @@ class ErpViewModel(
             existingDocNos = allPurchaseDocs.value.filter { it.docType == "INDENT" }.map { it.docNo },
             padDigits = 3
         )
-        val qty = if (row.netShortage > 0.0) row.netShortage else maxOf(1.0, row.demand)
+        val qty = StoreCatalog.round3(row.netShortage)
         val rate = row.price
         val line = PurchaseLineItem(
             id = "ln_1",
@@ -3071,6 +3100,16 @@ class ErpViewModel(
         partyNameHint: String = ""
     ) {
         if (!requireModuleAction("Quality & NDT", if (qc.id.isBlank()) 'W' else 'M')) return
+        val alreadyReviewed = qc.id.isNotBlank() || allQcRecords.value.any { existing ->
+            existing.qcModule.equals("REJECTION_REVIEW", ignoreCase = true) && (
+                (sourceDocId.isNotBlank() && com.example.data.GvplQualityCatalog.parseDetails(existing.detailsJson).sourceDocId == sourceDocId) ||
+                    (qc.reportNo.isNotBlank() && existing.reportNo.equals(qc.reportNo, ignoreCase = true))
+                )
+        }
+        if (alreadyReviewed) {
+            showMessage("Rejection Review ${qc.reportNo} is already completed (consequences locked).")
+            return
+        }
         viewModelScope.launch {
             val res = repository.saveDocument("qc_records", qc.id.ifBlank { null }, { u, m -> qc.toCreateMap(u, m) })
             if (res.isFailure) {
@@ -3185,8 +3224,16 @@ class ErpViewModel(
                     val canScrap = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'W') ||
                         GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Packing & Dispatch", 'W') ||
                         GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'W')
+                    val refCheck = qc.refDocNo.ifBlank { qc.reportNo }
+                    val hasExistingScrap = gateAndAuditRecords.value.any {
+                        it.recordType == "SCRAP_REGISTER" &&
+                            (it.refDocNo.equals(refCheck, ignoreCase = true) ||
+                                (qc.reportNo.isNotBlank() && it.remark.contains(qc.reportNo, ignoreCase = true)))
+                    }
                     if (!canScrap) {
                         actionNote = "${qc.reportNo} saved (Store write permission required for Scrap Register)"
+                    } else if (hasExistingScrap) {
+                        actionNote = "${qc.reportNo} saved (Scrap already logged for $refCheck)"
                     } else {
                         val scrDocNo = FinancialYearHelper.nextFyScopedDocNo("SCR", fy, gateAndAuditRecords.value.map { it.docNo }, 3)
                         val unitWt = matchedItem?.weightKg ?: 0.0
@@ -3194,7 +3241,7 @@ class ErpViewModel(
                             recordType = "SCRAP_REGISTER",
                             docNo = scrDocNo,
                             entryDate = today,
-                            refDocNo = qc.refDocNo.ifBlank { qc.reportNo },
+                            refDocNo = refCheck,
                             itemName = qc.productName.trim(),
                             alloyGrade = matchedItem?.materialGrade.orEmpty(),
                             qty = qc.inspectedQty,
@@ -3216,7 +3263,7 @@ class ErpViewModel(
                     if (!canStore) {
                         actionNote = "${qc.reportNo} saved (Store write access required to create Out Challan)"
                     } else {
-                        val chNo = FinancialYearHelper.nextFyScopedDocNo("OUT", fy, allStoreTxns.value.map { it.docNo }, 3)
+                        val chNo = StoreCatalog.nextStoreDocNo(allStoreTxns.value, "OUT_CHALLAN", fy)
                         val linkedGrn = allStoreTxns.value.firstOrNull {
                             (sourceDocId.isNotBlank() && it.id == sourceDocId) || it.docNo.equals(qc.refDocNo.trim(), true)
                         }
@@ -3278,31 +3325,40 @@ class ErpViewModel(
         remark: String
     ) {
         if (!requireModuleAction("Quality & NDT", 'W')) return
+        val liveGrn = allStoreTxns.value.firstOrNull { it.id == grn.id } ?: grn
+        val alreadyDoneQc = allQcRecords.value.any {
+            it.qcModule.equals("INWARD_QC", ignoreCase = true) &&
+                it.refDocNo.equals(liveGrn.docNo, ignoreCase = true)
+        }
+        if (alreadyDoneQc || liveGrn.status.equals("VERIFIED", ignoreCase = true) || liveGrn.status.equals("COMPLETED", ignoreCase = true)) {
+            showMessage("Inward QC for GRN ${liveGrn.docNo} is already completed (locked).")
+            return
+        }
         val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
         val reportNo = FinancialYearHelper.nextFyScopedDocNo("IQC", fy, allQcRecords.value.map { it.reportNo }, 3)
         val details = com.example.data.QualityDetails(
-            grnId = grn.id,
-            grnType = grn.grnType.ifBlank { "Purchase" },
-            poNo = grn.poNo,
-            challanNo = grn.challanInvNo,
-            challanDate = grn.challanInvDate,
-            location = location.ifBlank { grn.rack.ifBlank { grn.location } },
-            uom = grn.uom.ifBlank { "NOS" },
-            price = grn.price,
+            grnId = liveGrn.id,
+            grnType = liveGrn.grnType.ifBlank { "Purchase" },
+            poNo = liveGrn.poNo,
+            challanNo = liveGrn.challanInvNo,
+            challanDate = liveGrn.challanInvDate,
+            location = location.ifBlank { liveGrn.rack.ifBlank { liveGrn.location } },
+            uom = liveGrn.uom.ifBlank { "NOS" },
+            price = liveGrn.price,
             shortQty = shortQty
         )
         val qcRecord = QcRecord(
             reportNo = reportNo,
             inspectionDate = todayStr(),
-            prcNo = grn.prcNo,
-            batchNo = grn.heatBatchNo,
-            heatNo = grn.heatBatchNo,
-            productName = grn.itemName,
-            customerName = grn.partyName,
+            prcNo = liveGrn.prcNo,
+            batchNo = liveGrn.heatBatchNo,
+            heatNo = liveGrn.heatBatchNo,
+            productName = liveGrn.itemName,
+            customerName = liveGrn.partyName,
             testCategory = "INWARD_QC",
             testMethod = "INWARD_RECEIVING_QC",
-            standardSpec = grn.poNo.ifBlank { "GVPL Inward Spec" },
-            inspectedQty = grn.qty,
+            standardSpec = liveGrn.poNo.ifBlank { "GVPL Inward Spec" },
+            inspectedQty = liveGrn.qty,
             acceptedQty = okQty,
             rejectedQty = rejectQty,
             inspectorName = session.value.member?.displayName ?: "QA Engineer",
@@ -3314,14 +3370,14 @@ class ErpViewModel(
             remarks = remark.trim(),
             qcModule = "INWARD_QC",
             subStatus = "DONE",
-            refDocNo = grn.docNo,
-            partyName = grn.partyName,
+            refDocNo = liveGrn.docNo,
+            partyName = liveGrn.partyName,
             detailsJson = com.example.data.GvplQualityCatalog.serializeDetails(details)
         )
         saveQcRecord(qcRecord)
         // Sync back into Store GRN & stock
         val deduction = (rejectQty + shortQty).coerceAtLeast(0.0)
-        completeStoreInspection(grn, okQty, deduction, location, remark)
+        completeStoreInspection(liveGrn, okQty, deduction, location, remark)
     }
 
     /**
@@ -3335,10 +3391,15 @@ class ErpViewModel(
         remark: String
     ) {
         if (!requireModuleAction("Quality & NDT", 'M')) return
-        val existingDetails = com.example.data.GvplQualityCatalog.parseDetails(lot.detailsJson)
+        val liveLot = allQcRecords.value.firstOrNull { it.id == lot.id } ?: lot
+        if (liveLot.subStatus.equals("COMPLETED", ignoreCase = true)) {
+            showMessage("Final Inspection ${liveLot.reportNo} is already completed (stock & PRC updates locked).")
+            return
+        }
+        val existingDetails = com.example.data.GvplQualityCatalog.parseDetails(liveLot.detailsJson)
         val updatedDetails = existingDetails.copy(movementQty = acceptedQty)
-        val wasCompleted = lot.subStatus.equals("COMPLETED", ignoreCase = true)
-        val completedLot = lot.copy(
+        val wasCompleted = liveLot.subStatus.equals("COMPLETED", ignoreCase = true)
+        val completedLot = liveLot.copy(
             acceptedQty = acceptedQty,
             rejectedQty = rejectedQty,
             result = if (rejectedQty > 0.0 && acceptedQty <= 0.0) "FAIL" else "PASS",
@@ -3902,12 +3963,32 @@ class ErpViewModel(
     }
 
     fun createPrcFromSalesOrder(order: SalesDocRecord, line: com.example.data.SalesLineItem, planQty: Double) {
-        if (planQty <= 0.0) return
-        val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
-        val prcNo = ProductionCatalog.nextPrcNumber(allPrcs.value, fy)
         val matched = items.value.firstOrNull {
             (line.itemId.isNotBlank() && it.id == line.itemId) || it.itemName.equals(line.itemName, true)
         }
+        val activeWip = allPrcs.value
+            .filter {
+                it.productName.equals(line.itemName.trim(), true) &&
+                    it.status in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD")
+            }
+            .sumOf { (it.qty - it.completedQty).coerceAtLeast(0.0) }
+        val availStock = matched?.stockQty ?: 0.0
+        val netShortage = StoreCatalog.round3((planQty - availStock - activeWip).coerceAtLeast(0.0))
+        if (netShortage <= 0.0) {
+            showMessage("No net shortage for ${line.itemName} on ${order.docNo} (covered by Stock + WIP).")
+            return
+        }
+        val existingSoPrc = allPrcs.value.firstOrNull {
+            it.soNo.equals(order.docNo.trim(), true) &&
+                it.productName.equals(line.itemName.trim(), true) &&
+                it.status in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD")
+        }
+        if (existingSoPrc != null) {
+            showMessage("Open PRC ${existingSoPrc.prcNo} already exists for ${line.itemName} on ${order.docNo}.")
+            return
+        }
+        val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+        val prcNo = ProductionCatalog.nextPrcNumber(allPrcs.value, fy)
         savePrc(
             PrcRecord(
                 prcNo = prcNo,
@@ -3918,16 +3999,16 @@ class ErpViewModel(
                 custPoNo = order.refNo,
                 customerName = order.customerName,
                 productName = line.itemName,
-                valveCategory = matched?.category ?: "",
+                valveCategory = if (matched?.category?.contains("cast", true) == true) "CAST" else "FORGED",
                 mfgRoute = "REGULAR",
                 prcType = "REGULAR",
-                qty = planQty,
+                qty = netShortage,
                 completedQty = 0.0,
                 currentStage = "Cutting",
-                stageStockQty = planQty,
+                stageStockQty = netShortage,
                 status = "PLANNING",
                 revisionNo = "R0",
-                orderValue = planQty * line.price,
+                orderValue = netShortage * line.price,
                 instruction = "Code: ${line.itemCode.ifBlank { matched?.itemCode ?: "-" }} | Grade: ${line.materialGrade.ifBlank { matched?.materialGrade ?: "-" }}",
                 remark = "Planned directly from Sales Order ${order.docNo} (Cust PO: ${order.refNo})"
             )
@@ -3935,36 +4016,120 @@ class ErpViewModel(
     }
 
     fun createPurchaseIndentFromSalesOrder(order: SalesDocRecord, line: com.example.data.SalesLineItem, shortQty: Double) {
-        if (shortQty <= 0.0) return
+        if (shortQty <= 0.0) {
+            showMessage("No net shortage to indent for ${line.itemName} on ${order.docNo}.")
+            return
+        }
         val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
-        val indentNo = GvplPurchaseCatalog.nextPurchaseDocNo(allPurchaseDocs.value, "INDENT", fy)
         val matched = items.value.firstOrNull {
             (line.itemId.isNotBlank() && it.id == line.itemId) || it.itemName.equals(line.itemName, true)
         }
-        val uom = line.uom.ifBlank { matched?.uom ?: "NOS" }
-        val rate = line.price.takeIf { it > 0.0 } ?: (matched?.price ?: 0.0)
-        val gst = line.gstPercent.takeIf { it >= 0.0 } ?: (matched?.gstPercent ?: 18.0)
+        val isManufacturedParent = matched == null ||
+            matched.itemType == "FINISH_GOODS" ||
+            matched.itemType == "SEMI_FINISH"
+        val pendingSoIndents = allPurchaseDocs.value.filter {
+            it.docType == "INDENT" && it.status == "PENDING" && it.refNo.equals(order.docNo.trim(), true)
+        }
+        fun hasSoIndentFor(name: String): Boolean = pendingSoIndents.any { d ->
+            d.itemName.equals(name.trim(), true) ||
+                GvplPurchaseCatalog.parsePurchaseLineItems(d).any { it.itemName.equals(name.trim(), true) }
+        }
         val delDate = line.deliveryDate.ifBlank { order.deliveryDate.ifBlank { com.example.data.GvplSalesCatalog.todayIso() } }
-        val purLine = PurchaseLineItem(
-            id = "ln_1",
-            itemType = when (matched?.itemType) {
-                "FINISH_GOODS" -> "Finish Goods"
-                "SEMI_FINISH" -> "Semi Finish"
-                "CONSUMABLE" -> "Consumable"
-                "PACKING_MATERIAL" -> "Packing Material"
-                else -> "Raw Material"
-            },
-            itemName = line.itemName,
-            hsnCode = line.hsnCode.ifBlank { matched?.hsnCode ?: "" },
-            materialGrade = line.materialGrade.ifBlank { matched?.materialGrade ?: "" },
-            uom = uom,
-            qty = shortQty,
-            rate = rate,
-            gstPercent = gst,
-            deliveryDate = delDate,
-            remark = "From Sales Order ${order.docNo}"
-        )
-        val subTotal = GvplPurchaseCatalog.round2(shortQty * rate)
+
+        val purLines = mutableListOf<PurchaseLineItem>()
+        if (isManufacturedParent) {
+            val seedPrc = PrcRecord(productName = line.itemName, qty = shortQty, currentStage = "Cutting")
+            val bomMats = ProductionCatalog.buildDefaultPrcMaterials(seedPrc, items.value, bomDefinitions.value)
+            if (bomMats.isEmpty()) {
+                showMessage("No BOM defined for \"${line.itemName}\". Define Material BOM in Item Workbench before raising RM Purchase Indents.")
+                return
+            }
+            val computedMrp = ProductionCatalog.computeMrpRows(
+                items = items.value,
+                prcs = allPrcs.value,
+                purchaseDocs = allPurchaseDocs.value,
+                storeTxns = allStoreTxns.value
+            )
+            val mrpByName = computedMrp.associateBy { it.itemName.trim().lowercase() }
+            bomMats.forEachIndexed { idx, mat ->
+                if (hasSoIndentFor(mat.itemName)) return@forEachIndexed
+                val comp = items.value.firstOrNull { it.itemName.equals(mat.itemName.trim(), true) }
+                if (comp?.itemType == "FINISH_GOODS") return@forEachIndexed
+                val compMrp = mrpByName[mat.itemName.trim().lowercase()]
+                val freeCov = if (compMrp != null) {
+                    compMrp.availableStock + compMrp.wipStock + compMrp.prGenerated + compMrp.pendingPo
+                } else {
+                    comp?.stockQty ?: 0.0
+                }
+                val needForSo = StoreCatalog.round3(mat.qtyPerPc * shortQty)
+                val netComp = if (compMrp != null) {
+                    StoreCatalog.round3(maxOf(compMrp.netShortage, (needForSo - freeCov).coerceAtLeast(0.0)))
+                } else {
+                    StoreCatalog.round3((needForSo - freeCov).coerceAtLeast(0.0))
+                }
+                if (netComp <= 0.0) return@forEachIndexed
+                purLines.add(
+                    PurchaseLineItem(
+                        id = "ln_${idx + 1}",
+                        itemType = when (comp?.itemType ?: mat.itemType) {
+                            "SEMI_FINISH" -> "Semi Finish"
+                            "CONSUMABLE" -> "Consumable"
+                            "PACKING_MATERIAL" -> "Packing Material"
+                            else -> "Raw Material"
+                        },
+                        itemName = mat.itemName,
+                        hsnCode = comp?.hsnCode.orEmpty(),
+                        materialGrade = comp?.materialGrade.orEmpty(),
+                        uom = mat.uom.ifBlank { comp?.uom ?: "NOS" },
+                        qty = netComp,
+                        rate = comp?.price ?: 0.0,
+                        gstPercent = comp?.gstPercent ?: 18.0,
+                        deliveryDate = delDate,
+                        remark = "BOM for ${line.itemName} (SO ${order.docNo})"
+                    )
+                )
+            }
+            if (purLines.isEmpty()) {
+                showMessage("All BOM materials for ${line.itemName} on ${order.docNo} are already covered by stock, WIP, or open Indents/POs.")
+                return
+            }
+        } else {
+            if (hasSoIndentFor(line.itemName)) {
+                showMessage("Open Purchase Indent already exists for ${line.itemName} on ${order.docNo}.")
+                return
+            }
+            val uom = line.uom.ifBlank { matched?.uom ?: "NOS" }
+            val rate = line.price.takeIf { it > 0.0 } ?: (matched?.price ?: 0.0)
+            val gst = line.gstPercent.takeIf { it >= 0.0 } ?: (matched?.gstPercent ?: 18.0)
+            purLines.add(
+                PurchaseLineItem(
+                    id = "ln_1",
+                    itemType = when (matched?.itemType) {
+                        "SEMI_FINISH" -> "Semi Finish"
+                        "CONSUMABLE" -> "Consumable"
+                        "PACKING_MATERIAL" -> "Packing Material"
+                        else -> "Raw Material"
+                    },
+                    itemName = line.itemName,
+                    hsnCode = line.hsnCode.ifBlank { matched?.hsnCode ?: "" },
+                    materialGrade = line.materialGrade.ifBlank { matched?.materialGrade ?: "" },
+                    uom = uom,
+                    qty = StoreCatalog.round3(shortQty),
+                    rate = rate,
+                    gstPercent = gst,
+                    deliveryDate = delDate,
+                    remark = "From Sales Order ${order.docNo}"
+                )
+            )
+        }
+
+        val indentNo = GvplPurchaseCatalog.nextPurchaseDocNo(allPurchaseDocs.value, "INDENT", fy)
+        val totalQty = StoreCatalog.round3(purLines.sumOf { it.qty })
+        val subTotal = GvplPurchaseCatalog.round2(purLines.sumOf { it.qty * it.rate })
+        val taxTotal = GvplPurchaseCatalog.round2(purLines.sumOf { it.qty * it.rate * (it.gstPercent / 100.0) })
+        val avgRate = if (totalQty > 0.0) GvplPurchaseCatalog.round2(subTotal / totalQty) else 0.0
+        val title = if (purLines.size == 1) purLines.first().itemName else "${line.itemName} (BOM RM)"
+
         savePurchaseDoc(
             PurchaseDocRecord(
                 docType = "INDENT",
@@ -3974,18 +4139,18 @@ class ErpViewModel(
                 partyName = order.customerName.ifBlank { "Sales Dept" },
                 refNo = order.docNo,
                 refDate = order.docDate,
-                itemName = line.itemName,
-                uom = uom,
-                orderQty = shortQty,
-                pendingQty = shortQty,
-                rate = rate,
-                cgstPercent = gst / 2.0,
-                sgstPercent = gst / 2.0,
+                itemName = title,
+                uom = purLines.first().uom,
+                orderQty = totalQty,
+                pendingQty = totalQty,
+                rate = avgRate,
+                cgstPercent = 9.0,
+                sgstPercent = 9.0,
                 subTotal = subTotal,
-                netAmount = GvplPurchaseCatalog.round2(subTotal * (1.0 + gst / 100.0)),
+                netAmount = GvplPurchaseCatalog.round2(subTotal + taxTotal),
                 status = "PENDING",
-                lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(listOf(purLine)),
-                remark = "Material shortfall for Sales Order ${order.docNo} (${order.customerName}) FY ${fy.takeLast(5)}"
+                lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(purLines),
+                remark = "BOM/Material shortfall for Sales Order ${order.docNo} (${line.itemName}) FY ${fy.takeLast(5)}".take(480)
             )
         )
     }

@@ -430,6 +430,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName',
     'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty',
     'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue',
+    'requiredMaterialsJson', 'processRouteJson', 'issuedQty',
   ]),
   [FIRESTORE_COLLECTIONS.PROCESS_LOGS]: new Set([
     'prcId', 'prcNo', 'productName', 'batchNo', 'stageName', 'processFrom', 'nextStage',

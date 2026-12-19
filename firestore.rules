@@ -684,7 +684,7 @@ service cloud.firestore {
         optString(data, 'vehicleNo', 40) &&
         optString(data, 'lrNo', 60) &&
         optString(data, 'boxDetailsText', 1500) &&
-        data.status in ['PACKING', 'PACKED', 'READY', 'DISPATCHED', 'COMPLETED', 'DELAYED'] &&
+        data.status in ['PACKING', 'PACKED', 'READY', 'DISPATCHED', 'COMPLETED', 'DELAYED', 'CANCELLED'] &&
         optString(data, 'remark', 400) &&
         optString(data, 'recordType', 24) &&
         optString(data, 'productName', 220) &&

@@ -1100,6 +1100,10 @@ export const FinalInspectionCompleteModal: React.FC<{
             saving={saving}
             label="Complete & Credit FG Stock"
             onClick={async () => {
+              if (String(lot.subStatus || '').toUpperCase() === 'COMPLETED') {
+                setErr(`Final Inspection ${lot.reportNo} is already completed and locked.`);
+                return;
+              }
               const ok = Math.max(0, Number(okQty) || 0);
               const rej = Math.max(0, Number(rejQty) || 0);
               if (ok + rej <= 0) {

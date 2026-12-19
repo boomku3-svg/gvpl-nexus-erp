@@ -586,7 +586,7 @@ fun StoreIssueDialog(
                                 heatBatchNo = b.heatBatchNo
                                 rack = b.rack
                                 location = b.location
-                                if (qty.isBlank()) qty = b.availableQty.toString()
+                                if (qty.isBlank() && b.availableQty > 0.0) qty = b.availableQty.toString()
                             },
                             shape = RoundedCornerShape(4.dp),
                             color = if (isSelected) t.accentContainer else t.cardSurface,
@@ -598,7 +598,11 @@ fun StoreIssueDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text("${b.location} • ${b.rack} • ${b.heatBatchNo}", style = MonoCodeStyle, color = t.textPrimary, modifier = Modifier.weight(1f))
-                                Text("Avail: ${ErpFormatters.qty(b.availableQty)}", style = MaterialTheme.typography.labelSmall, color = ForestGreen)
+                                Text(
+                                    "Avail: ${ErpFormatters.qty(b.availableQty)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (b.availableQty > 0.0) ForestGreen else MaterialTheme.colorScheme.error
+                                )
                             }
                         }
                     }

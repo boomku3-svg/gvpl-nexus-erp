@@ -48,6 +48,11 @@ import {
   workbenchParamsToQcRows,
 } from '../src/lib/itemWorkbench';
 import {
+  computeBatchStockForItem,
+  computeItemHistoryLedger,
+  serializeStoreLineItems,
+} from '../src/data/storeCatalog';
+import {
   FIRESTORE_COLLECTIONS,
   type BomDefinitionRecord,
   type ConfigMasterRecord,
@@ -58,6 +63,7 @@ import {
   type PrcRecord,
   type ProcessLogRecord,
   type SalesDocRecord,
+  type StoreTxnRecord,
 } from '../src/types/erp';
 
 test('Delivery Challan IBR match never throws on missing/null orderNo or clientName', () => {
@@ -602,5 +608,83 @@ test('NBTERP parity: PRC BOM/route hydration, 4-metric Stage Board, and Workbenc
   assert.equal(finishCard.pendingQc, 4);
   assert.equal(finishCard.stock, 15);
 });
+
+test('Store ledger: multi-line RM/Tool issue pro-rates returnQty, deducts non-GRN inspection 4-way split, and exposes negative batches', () => {
+  const txns: StoreTxnRecord[] = [
+    {
+      id: 'op-1',
+      txnType: 'OPENING_STOCK',
+      docNo: 'OPN/26-27/001',
+      txnDate: '01-04-2026',
+      itemName: 'Carbide Insert CNMG',
+      location: 'Tool Crib',
+      rack: 'TC-1',
+      heatBatchNo: 'H-TC1',
+      qty: 10,
+      status: 'COMPLETED',
+    } as StoreTxnRecord,
+    {
+      id: 'ti-1',
+      txnType: 'TOOL_ISSUE',
+      docNo: 'TIS/00001',
+      txnDate: '05-04-2026',
+      itemName: 'End Mill 10mm (+1 more)',
+      qty: 9,
+      returnQty: 6, // 5 returns to line 1 (End Mill 10mm), 1 returns to line 2 (Carbide Insert CNMG)
+      status: 'PENDING_RETURN',
+      lineItemsText: serializeStoreLineItems([
+        { id: '1', itemName: 'End Mill 10mm', qty: 5, price: 0, heatBatchNo: 'H-EM', location: 'Tool Crib', rack: 'TC-2', remark: '' },
+        { id: '2', itemName: 'Carbide Insert CNMG', qty: 4, price: 0, heatBatchNo: 'H-TC1', location: 'Tool Crib', rack: 'TC-1', remark: '' },
+      ]),
+    } as StoreTxnRecord,
+    {
+      id: 'ins-1',
+      txnType: 'INSPECTION',
+      docNo: 'IIR/26-27/001',
+      txnDate: '06-04-2026',
+      itemName: 'Carbide Insert CNMG',
+      location: 'Tool Crib',
+      rack: 'TC-1',
+      heatBatchNo: 'H-TC1',
+      qty: 3,
+      acceptedQty: 1,
+      rejectedQty: 0,
+      missedQty: 1,
+      scrapQty: 1,
+      status: 'COMPLETED',
+    } as StoreTxnRecord,
+  ];
+
+  // Starting 10 - net issue (4 - 1 = 3) - non-GRN inspection loss (1 missed + 1 scrap = 2) = 5
+  const batches = computeBatchStockForItem('Carbide Insert CNMG', txns, []);
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].stockQty, 5);
+
+  const ledger = computeItemHistoryLedger('Carbide Insert CNMG', '', '', txns);
+  assert.equal(ledger.totalInward, 11); // 10 opening + 1 pro-rated tool return
+  assert.equal(ledger.totalOutward, 6); // 4 issue + 2 inspection loss
+  assert.equal(ledger.closingStock, 5);
+
+  // Oversold / negative batch visibility
+  const oversoldTxns: StoreTxnRecord[] = [
+    {
+      id: 'rm-over',
+      txnType: 'RM_ISSUE',
+      docNo: 'ISU/00002',
+      txnDate: '07-04-2026',
+      itemName: 'Brass Rod 12mm',
+      location: 'Main Store',
+      rack: 'RM-B1',
+      heatBatchNo: 'H-BR',
+      qty: 5,
+      returnQty: 0,
+      status: 'ISSUED',
+    } as StoreTxnRecord,
+  ];
+  const negBatches = computeBatchStockForItem('Brass Rod 12mm', oversoldTxns, []);
+  assert.equal(negBatches.length, 1);
+  assert.equal(negBatches[0].stockQty, -5);
+});
+
 
 

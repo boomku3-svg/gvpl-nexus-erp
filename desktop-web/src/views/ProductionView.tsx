@@ -35,7 +35,7 @@ import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { safeLower } from '../lib/cloudSanitizer';
 import { nextFyScopedDocNo } from '../lib/financialYear';
-import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
+import { nextPurchaseDocNo, parsePurchaseLineItems, serializePurchaseLineItems } from '../data/purchaseCatalog';
 import { openOfficialOutsourceChallanPrint, openOfficialPrcPrint } from '../lib/gvplPrintBrand';
 import { isPrcIbr, matchIbrForOrderLine } from '../lib/ibrEngine';
 import {
@@ -328,9 +328,37 @@ export const ProductionView: React.FC = () => {
       notify('Write access required to raise a Purchase Indent.', 'error');
       return;
     }
+    if (row.itemType === 'FINISH_GOODS') {
+      notify(
+        `Cannot raise raw-material Purchase Indent for Finish Goods "${row.itemName}". Raise Indents on its BOM Raw Material / Semi-Finish rows in MRP or use Create PRC.`,
+        'info'
+      );
+      return;
+    }
+    if (row.netShortage <= 0) {
+      notify(
+        `No net shortage for ${row.itemName} (covered by Stock ${row.availableStock} + WIP ${row.wipStock} + PR ${row.prGenerated} + PO ${row.pendingPo}).`,
+        'info'
+      );
+      return;
+    }
+    const existingOpenIndent = allPurchaseDocs.find(
+      (d) =>
+        d.docType === 'INDENT' &&
+        d.status === 'PENDING' &&
+        (safeLower(d.itemName) === safeLower(row.itemName) ||
+          parsePurchaseLineItems(d).some((ln) => safeLower(ln.itemName) === safeLower(row.itemName)))
+    );
+    if (existingOpenIndent) {
+      notify(
+        `Open Purchase Indent ${existingOpenIndent.docNo} already exists for ${row.itemName}.`,
+        'info'
+      );
+      return;
+    }
     const indentNo = nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear);
     const matchedItem = items.find((i) => safeLower(i.itemName) === safeLower(row.itemName));
-    const orderQty = row.netShortage > 0 ? row.netShortage : Math.max(1, row.demand || 10);
+    const orderQty = Number(row.netShortage.toFixed(3));
     const rate = row.price || 0;
     const gstPct = matchedItem?.gstPercent ?? 18;
     const subTotal = Number((orderQty * rate).toFixed(2));
@@ -790,7 +818,23 @@ export const ProductionView: React.FC = () => {
               canWrite ? (
                 <button
                   type="button"
-                  onClick={() => openCreatePrc({ productName: row.itemName, qty: row.shortageQty > 0 ? row.shortageQty : 100 })}
+                  onClick={() => {
+                    if (row.shortageQty <= 0) {
+                      notify(
+                        `No shortage for ${row.itemName}: Demand (${row.totalDemand}) is already covered by RTD Stock (${row.rtdQty}) + Active WIP (${row.mrpQty}).`,
+                        'info'
+                      );
+                      return;
+                    }
+                    const existingPlanning = allPrcOrders.find(
+                      (p) => safeLower(p.productName) === safeLower(row.itemName) && p.status === 'PLANNING'
+                    );
+                    if (existingPlanning) {
+                      notify(`Planning PRC ${existingPlanning.prcNo} already exists for ${row.itemName}.`, 'info');
+                      return;
+                    }
+                    openCreatePrc({ productName: row.itemName, qty: row.shortageQty });
+                  }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[var(--gvpl-accent)] text-white hover:opacity-90"
                 >
                   <Plus className="w-3 h-3" /> Create PRC
@@ -838,7 +882,20 @@ export const ProductionView: React.FC = () => {
                   <button
                     type="button"
                     title="Create PRC in Production"
-                    onClick={() => openCreatePrc({ productName: row.itemName, qty: row.netShortage > 0 ? row.netShortage : 100 })}
+                    onClick={() => {
+                      if (row.netShortage <= 0) {
+                        notify(`No net shortage for ${row.itemName}: already covered by Stock, WIP, PR, and PO.`, 'info');
+                        return;
+                      }
+                      const existingPlanning = allPrcOrders.find(
+                        (p) => safeLower(p.productName) === safeLower(row.itemName) && p.status === 'PLANNING'
+                      );
+                      if (existingPlanning) {
+                        notify(`Planning PRC ${existingPlanning.prcNo} already exists for ${row.itemName}.`, 'info');
+                        return;
+                      }
+                      openCreatePrc({ productName: row.itemName, qty: row.netShortage });
+                    }}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-600 text-white hover:bg-sky-700"
                   >
                     <Factory className="w-3 h-3" /> +PRC
@@ -1562,6 +1619,9 @@ export const ProductionView: React.FC = () => {
                       const total = Number((taxable + gstAmt).toFixed(2));
                       const party = parties.find((p) => safeLower(p.companyName) === safeLower(row.vendorName));
                       const billNo = nextFyScopedDocNo('JWB', financialYear, allFinanceVouchers.map((v) => v.voucherNo), 3);
+                      const isIgst =
+                        Boolean(party?.state && companyInfo?.state) &&
+                        safeLower(party?.state) !== safeLower(companyInfo?.state);
                       await saveRecord(
                         FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
                         null,
@@ -1572,21 +1632,41 @@ export const ProductionView: React.FC = () => {
                           dueDate: todayIsoDate(),
                           partyName: row.vendorName,
                           partyGstin: party?.gstin || '',
-                          placeOfSupply: party?.state || companyInfo?.state || 'Gujarat',
+                          partyType: party?.partyType || 'VENDOR',
+                          gstType: isIgst ? 'IGST' : 'CGST+SGST',
                           refDocNo: row.challanNo,
-                          prcNo: row.prcNo,
-                          taxableAmount: taxable,
-                          cgstAmount: Number((gstAmt / 2).toFixed(2)),
-                          sgstAmount: Number((gstAmt / 2).toFixed(2)),
-                          igstAmount: 0,
+                          soOrPoNo: row.prcNo || '',
+                          ewayBillNo: '',
+                          vehicleNo: row.vehicleNo || '',
+                          transportName: row.transportName || '',
+                          subTotal: taxable,
+                          freightAmount: 0,
+                          packingAmount: 0,
+                          cgstAmount: isIgst ? 0 : Number((gstAmt / 2).toFixed(2)),
+                          sgstAmount: isIgst ? 0 : Number((gstAmt / 2).toFixed(2)),
+                          igstAmount: isIgst ? gstAmt : 0,
                           tdsAmount: 0,
                           tcsAmount: 0,
-                          roundOff: 0,
-                          totalAmount: total,
+                          roundOffAmount: 0,
+                          netAmount: total,
                           paidAmount: 0,
+                          balanceAmount: total,
                           paymentMode: 'BANK_NEFT',
-                          paymentStatus: 'UNPAID',
-                          hsnSummary: '998898',
+                          paymentRef: '',
+                          isExport: false,
+                          currency: 'INR',
+                          exchangeRate: 1,
+                          incoterms: '',
+                          portOfLoading: '',
+                          portOfDischarge: '',
+                          shippingBillNo: '',
+                          lutOrIgstType: '',
+                          packingCratesJson: '',
+                          irnNo: '',
+                          ackNo: '',
+                          ackDate: '',
+                          signedQrText: '',
+                          status: 'UNPAID',
                           itemsJson: JSON.stringify([
                             {
                               itemName: `Job-Work: ${row.processName} (${row.productName})`,
@@ -1598,7 +1678,7 @@ export const ProductionView: React.FC = () => {
                               amount: taxable,
                             },
                           ]),
-                          notes: `Auto-generated from Outsource Challan ${row.challanNo}${matchedRate ? ` @ Contract INR ${rate}` : ''}`,
+                          remark: `Auto-generated from Outsource Challan ${row.challanNo}${matchedRate ? ` @ Contract INR ${rate}` : ''}`.slice(0, 580),
                         },
                         'Job-Work Bill',
                         billNo

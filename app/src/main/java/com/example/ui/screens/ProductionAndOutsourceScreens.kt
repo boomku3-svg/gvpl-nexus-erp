@@ -412,7 +412,20 @@ fun ProductionScreen(
                             if (canWrite) {
                                 Spacer(Modifier.height(8.dp))
                                 Button(
-                                    onClick = { openNewPrc(row.itemName, row.shortageQty) },
+                                    onClick = {
+                                        if (row.shortageQty <= 0.0) {
+                                            viewModel.showMessage("No shortage for ${row.itemName}: already covered by RTD Stock and active WIP.")
+                                        } else {
+                                            val existingPlanning = prcs.firstOrNull {
+                                                it.productName.equals(row.itemName, true) && it.status == "PLANNING"
+                                            }
+                                            if (existingPlanning != null) {
+                                                viewModel.showMessage("Planning PRC ${existingPlanning.prcNo} already exists for ${row.itemName}.")
+                                            } else {
+                                                openNewPrc(row.itemName, row.shortageQty)
+                                            }
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
                                 ) {
@@ -477,7 +490,20 @@ fun ProductionScreen(
                                 Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     Button(
-                                        onClick = { openNewPrc(row.itemName, row.netShortage) },
+                                        onClick = {
+                                            if (row.netShortage <= 0.0) {
+                                                viewModel.showMessage("No net shortage for ${row.itemName}: already covered by Stock, WIP, PR, and PO.")
+                                            } else {
+                                                val existingPlanning = prcs.firstOrNull {
+                                                    it.productName.equals(row.itemName, true) && it.status == "PLANNING"
+                                                }
+                                                if (existingPlanning != null) {
+                                                    viewModel.showMessage("Planning PRC ${existingPlanning.prcNo} already exists for ${row.itemName}.")
+                                                } else {
+                                                    openNewPrc(row.itemName, row.netShortage)
+                                                }
+                                            }
+                                        },
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
                                     ) {

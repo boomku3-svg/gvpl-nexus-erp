@@ -692,7 +692,8 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
         (batchCode && bList.find((b) => b.heatBatchNo.toLowerCase() === batchCode.toLowerCase())) ||
         (parsed.rack && bList.find((b) => b.rack.toLowerCase() === parsed.rack.toLowerCase()));
       if (matchB) {
-        setRejQtyMap({ [matchB.key]: String(parsed.qty > 0 ? Math.min(parsed.qty, matchB.stockQty) : 1) });
+        const avail = Math.max(0, Number(matchB.stockQty) || 0);
+        setRejQtyMap({ [matchB.key]: String(parsed.qty > 0 ? Math.min(parsed.qty, avail > 0 ? avail : parsed.qty) : 1) });
       }
       notify(`QR matched: ${resolvedItem}${batchCode ? ` (${batchCode})` : ''}`, 'success');
     } else {
@@ -1194,7 +1195,8 @@ export const OutChallanModal: React.FC<{
         (batchCode && bList.find((b) => b.heatBatchNo.toLowerCase() === batchCode.toLowerCase())) ||
         (parsed.rack && bList.find((b) => b.rack.toLowerCase() === parsed.rack.toLowerCase()));
       if (matchB) {
-        const chosenQ = parsed.qty > 0 ? Math.min(parsed.qty, matchB.stockQty) : 1;
+        const avail = Math.max(0, Number(matchB.stockQty) || 0);
+        const chosenQ = parsed.qty > 0 ? Math.min(parsed.qty, avail > 0 ? avail : parsed.qty) : 1;
         setBatchQtyMap({ [matchB.key]: String(chosenQ) });
         setLnQty(String(chosenQ));
       }

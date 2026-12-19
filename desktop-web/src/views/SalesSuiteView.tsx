@@ -53,8 +53,15 @@ import {
   parseIbrOrderSpec,
 } from '../lib/ibrEngine';
 import { evaluateSalesOrderCompletionUpdates } from '../lib/itemCountersSync';
-import { nextPrcNumber } from '../data/productionCatalog';
-import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
+import {
+  buildDefaultPrcMaterials,
+  buildDefaultPrcRoute,
+  computeMrpRows,
+  nextPrcNumber,
+  serializePrcProcessRoute,
+  serializePrcRequiredMaterials,
+} from '../data/productionCatalog';
+import { nextPurchaseDocNo, parsePurchaseLineItems, serializePurchaseLineItems, type PurchaseLineItem } from '../data/purchaseCatalog';
 import {
   openOfficialDeliveryChallanPrint,
   openOfficialOrderMonitoringPrint,
@@ -65,6 +72,7 @@ import { SalesCrmAndWarrantyTab } from './SalesPhase4Tabs';
 import {
   FIRESTORE_COLLECTIONS,
   type DispatchRecord,
+  type PrcRecord,
   type SalesDocRecord,
 } from '../types/erp';
 
@@ -98,6 +106,9 @@ export const SalesSuiteView: React.FC = () => {
     crmServiceRecords,
     items,
     parties,
+    configMasters,
+    bomDefinitions,
+    storeTxns,
     prcOrders: prcs,
     allPrcOrders,
     allPurchaseDocs,
@@ -389,52 +400,199 @@ export const SalesSuiteView: React.FC = () => {
   };
 
   const handlePlanPrcFromMonitor = async (m: OrderMonitorLine) => {
-    const qtyToBuild = Math.max(1, m.pendingQty - m.stockQty - m.wipQty);
+    const netShortage = Number(Math.max(0, m.pendingQty - m.stockQty - m.wipQty).toFixed(3));
+    if (netShortage <= 0) {
+      notify(
+        `No net shortage for ${m.line.itemName} on ${m.order.docNo} (Pending ${m.pendingQty.toFixed(1)} covered by Stock ${m.stockQty.toFixed(1)} + WIP ${m.wipQty.toFixed(1)}).`,
+        'info'
+      );
+      return;
+    }
+    const existingSoPrc = allPrcOrders.find(
+      (p) =>
+        safeLower(p.soNo) === safeLower(m.order.docNo) &&
+        safeLower(p.productName) === safeLower(m.line.itemName) &&
+        (p.status === 'PLANNING' || p.status === 'IN_PROGRESS' || p.status === 'ON_HOLD')
+    );
+    if (existingSoPrc) {
+      notify(
+        `Open PRC ${existingSoPrc.prcNo} already exists for ${m.line.itemName} on ${m.order.docNo}.`,
+        'info'
+      );
+      return;
+    }
     const prcNo = nextPrcNumber(allPrcOrders, financialYear);
     const matchedItem = items.find((i) => safeLower(i.itemName) === safeLower(m.line.itemName));
+    const draftPrc: PrcRecord = {
+      id: '',
+      prcNo,
+      prcDate: todayIsoDate(),
+      targetDate: m.effectiveDeliveryDate || todayIsoDate(),
+      customerName: m.order.customerName,
+      soNo: m.order.docNo,
+      soDate: m.order.docDate || todayIsoDate(),
+      custPoNo: m.order.refNo || '',
+      productName: m.line.itemName,
+      valveCategory: safeLower(matchedItem?.category).includes('cast') ? 'CAST' : 'FORGED',
+      prcType: 'REGULAR',
+      mfgRoute: 'REGULAR',
+      revisionNo: 'R0',
+      qty: netShortage,
+      completedQty: 0,
+      rejectedQty: 0,
+      pendingQcQty: 0,
+      stageStockQty: netShortage,
+      currentStage: 'Cutting',
+      batchNo: `B-${prcNo.split('/').pop()}`,
+      heatNo: '',
+      orderValue: netShortage * (m.line.price || matchedItem?.price || 0),
+      status: 'PLANNING',
+      instruction: `Planned directly from Sales Order ${m.order.docNo}`,
+      remark: '',
+      memberUids: [],
+      createdBy: '',
+    };
+    const reqMats = buildDefaultPrcMaterials(draftPrc, items, bomDefinitions);
+    const routeSteps = buildDefaultPrcRoute(draftPrc, items, bomDefinitions, configMasters);
     await saveRecord(
       FIRESTORE_COLLECTIONS.PRCS,
       null,
       {
-        prcNo,
-        prcDate: todayIsoDate(),
-        targetDate: m.effectiveDeliveryDate || todayIsoDate(),
-        customerName: m.order.customerName,
-        soNo: m.order.docNo,
-        soDate: m.order.docDate || todayIsoDate(),
-        custPoNo: m.order.refNo || '',
-        productName: m.line.itemName,
-        valveCategory: safeLower(matchedItem?.category).includes('cast') ? 'CAST' : 'FORGED',
-        prcType: 'REGULAR',
-        mfgRoute: 'REGULAR',
-        revisionNo: 'R0',
-        qty: qtyToBuild,
-        completedQty: 0,
-        rejectedQty: 0,
-        pendingQcQty: 0,
-        stageStockQty: qtyToBuild,
-        currentStage: 'Cutting',
-        batchNo: `B-${prcNo.split('/').pop()}`,
-        heatNo: '',
-        orderValue: qtyToBuild * (m.line.price || matchedItem?.price || 0),
-        status: 'PLANNING',
-        instruction: `Planned directly from Sales Order ${m.order.docNo}`,
-        remark: '',
+        ...draftPrc,
+        requiredMaterialsJson: serializePrcRequiredMaterials(reqMats).slice(0, 24000),
+        processRouteJson: serializePrcProcessRoute(routeSteps).slice(0, 12000),
+        issuedQty: 0,
       },
       'Plan PRC from Sales Order',
       prcNo
     );
-    notify(`Created Production PRC ${prcNo} for ${m.line.itemName} (Qty ${qtyToBuild})`, 'success');
+    notify(`Created Production PRC ${prcNo} for ${m.line.itemName} (Qty ${netShortage})`, 'success');
   };
 
   const handleRaisePurchaseIndent = async (m: OrderMonitorLine) => {
-    const shortQty = Math.max(1, m.pendingQty - m.stockQty - m.wipQty);
-    const docNo = nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear);
+    const shortQty = Number(Math.max(0, m.pendingQty - m.stockQty - m.wipQty).toFixed(3));
+    if (shortQty <= 0) {
+      notify(
+        `No net shortage to indent for ${m.line.itemName} on ${m.order.docNo} (covered by Stock + WIP).`,
+        'info'
+      );
+      return;
+    }
     const matchedItem = items.find((i) => safeLower(i.itemName) === safeLower(m.line.itemName));
-    const gst = m.line.gstPercent || matchedItem?.gstPercent || 18;
-    const rate = matchedItem?.price || 0;
-    const subTotal = shortQty * rate;
-    const uom = m.line.uom || matchedItem?.uom || 'NOS';
+    const isManufacturedParent =
+      !matchedItem || matchedItem.itemType === 'FINISH_GOODS' || matchedItem.itemType === 'SEMI_FINISH';
+
+    const pendingIndentsForSo = allPurchaseDocs.filter(
+      (d) =>
+        d.docType === 'INDENT' &&
+        d.status === 'PENDING' &&
+        safeLower(d.refNo) === safeLower(m.order.docNo)
+    );
+    const hasPendingIndentForComponent = (compName: string) =>
+      pendingIndentsForSo.some(
+        (d) =>
+          safeLower(d.itemName) === safeLower(compName) ||
+          parsePurchaseLineItems(d).some((ln) => safeLower(ln.itemName) === safeLower(compName))
+      );
+
+    const mrpRows = computeMrpRows(items, allPrcOrders, allPurchaseDocs, storeTxns);
+    const mrpByName = new Map(mrpRows.map((r) => [safeLower(r.itemName), r]));
+
+    let indentLines: PurchaseLineItem[] = [];
+    let indentTitle = m.line.itemName;
+
+    if (isManufacturedParent) {
+      const seedPrc = { productName: m.line.itemName, qty: shortQty, currentStage: 'Cutting' } as PrcRecord;
+      const bomMats = buildDefaultPrcMaterials(seedPrc, items, bomDefinitions);
+      if (bomMats.length === 0) {
+        notify(
+          `No BOM defined for "${m.line.itemName}". Add Material BOM components in Item Detail Workbench before raising an RM Purchase Indent.`,
+          'error'
+        );
+        return;
+      }
+      bomMats.forEach((mat, idx) => {
+        if (hasPendingIndentForComponent(mat.itemName)) return;
+        const compItem = items.find((i) => safeLower(i.itemName) === safeLower(mat.itemName));
+        if (compItem?.itemType === 'FINISH_GOODS') return;
+        const compMrp = mrpByName.get(safeLower(mat.itemName));
+        const freeCoverage = compMrp
+          ? compMrp.availableStock + compMrp.wipStock + compMrp.prGenerated + compMrp.pendingPo
+          : Number(compItem?.stockQty || 0);
+        const needForSo = Number((mat.qtyPerPc * shortQty).toFixed(3));
+        const netCompNeed = compMrp
+          ? Number(Math.max(compMrp.netShortage, Math.max(0, needForSo - freeCoverage)).toFixed(3))
+          : Number(Math.max(0, needForSo - freeCoverage).toFixed(3));
+        if (netCompNeed <= 0) return;
+        const gst = compItem?.gstPercent ?? 18;
+        const rate = compItem?.price || 0;
+        indentLines.push({
+          id: `so_${Date.now()}_${idx}`,
+          itemCode: mat.itemCode || compItem?.itemCode || '',
+          itemName: mat.itemName,
+          itemType: compItem?.itemType || mat.itemType || 'RAW_MATERIAL',
+          materialGrade: compItem?.materialGrade || '',
+          hsnCode: compItem?.hsnCode || '',
+          uom: mat.uom || compItem?.uom || 'NOS',
+          qty: netCompNeed,
+          receiveQty: 0,
+          rate,
+          discountPercent: 0,
+          gstPercent: gst,
+          deliveryDate: m.effectiveDeliveryDate || todayIsoDate(),
+          shortClosed: false,
+          remark: `BOM for ${m.line.itemName} (SO ${m.order.docNo})`,
+        });
+      });
+      if (indentLines.length === 0) {
+        notify(
+          `All BOM materials for ${m.line.itemName} (${shortQty} qty) on ${m.order.docNo} are already covered by stock, WIP, or open Indents/POs.`,
+          'info'
+        );
+        return;
+      }
+      indentTitle =
+        indentLines.length === 1 ? indentLines[0].itemName : `${m.line.itemName} (BOM RM)`;
+    } else {
+      if (hasPendingIndentForComponent(m.line.itemName)) {
+        notify(
+          `Open Purchase Indent already exists for ${m.line.itemName} on ${m.order.docNo}.`,
+          'info'
+        );
+        return;
+      }
+      const gst = m.line.gstPercent || matchedItem?.gstPercent || 18;
+      const rate = matchedItem?.price || 0;
+      const uom = m.line.uom || matchedItem?.uom || 'NOS';
+      indentLines = [
+        {
+          id: `so_${Date.now()}`,
+          itemCode: matchedItem?.itemCode || m.line.itemCode || '',
+          itemName: m.line.itemName,
+          itemType: matchedItem?.itemType || 'RAW_MATERIAL',
+          materialGrade: m.line.materialGrade || matchedItem?.materialGrade || '',
+          hsnCode: matchedItem?.hsnCode || m.line.hsnCode || '',
+          uom,
+          qty: shortQty,
+          receiveQty: 0,
+          rate,
+          discountPercent: 0,
+          gstPercent: gst,
+          deliveryDate: m.effectiveDeliveryDate || todayIsoDate(),
+          shortClosed: false,
+          remark: `From Sales Order ${m.order.docNo}`,
+        },
+      ];
+    }
+
+    const docNo = nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear);
+    const totalOrderQty = Number(indentLines.reduce((s, l) => s + l.qty, 0).toFixed(3));
+    const subTotal = Number(indentLines.reduce((s, l) => s + l.qty * l.rate, 0).toFixed(2));
+    const taxTotal = Number(
+      indentLines.reduce((s, l) => s + l.qty * l.rate * (l.gstPercent / 100), 0).toFixed(2)
+    );
+    const avgRate = totalOrderQty > 0 ? Number((subTotal / totalOrderQty).toFixed(2)) : 0;
+
     await saveRecord(
       FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
       null,
@@ -444,45 +602,30 @@ export const SalesSuiteView: React.FC = () => {
         docDate: todayIsoDate(),
         deliveryDate: m.effectiveDeliveryDate || todayIsoDate(),
         partyName: m.order.customerName,
-        itemName: m.line.itemName,
-        uom,
-        orderQty: shortQty,
+        itemName: indentTitle,
+        uom: indentLines[0].uom || 'NOS',
+        orderQty: totalOrderQty,
         receiveQty: 0,
-        pendingQty: shortQty,
-        rate,
+        pendingQty: totalOrderQty,
+        rate: avgRate,
         discount: 0,
-        cgstPercent: gst / 2,
-        sgstPercent: gst / 2,
+        cgstPercent: 9,
+        sgstPercent: 9,
         igstPercent: 0,
         subTotal,
-        netAmount: subTotal * (1 + gst / 100),
+        netAmount: Number((subTotal + taxTotal).toFixed(2)),
         status: 'PENDING',
         refNo: m.order.docNo,
-        lineItemsText: serializePurchaseLineItems([
-          {
-            id: `so_${Date.now()}`,
-            itemCode: matchedItem?.itemCode || m.line.itemCode || '',
-            itemName: m.line.itemName,
-            itemType: matchedItem?.itemType || 'FINISH_GOODS',
-            materialGrade: m.line.materialGrade || matchedItem?.materialGrade || '',
-            hsnCode: matchedItem?.hsnCode || m.line.hsnCode || '',
-            uom,
-            qty: shortQty,
-            receiveQty: 0,
-            rate,
-            discountPercent: 0,
-            gstPercent: gst,
-            deliveryDate: m.effectiveDeliveryDate || todayIsoDate(),
-            shortClosed: false,
-            remark: `From Sales Order ${m.order.docNo}`,
-          },
-        ]),
-        remark: `Auto-raised from Sales Order ${m.order.docNo} shortage`,
+        lineItemsText: serializePurchaseLineItems(indentLines),
+        remark: `BOM/Material shortage from Sales Order ${m.order.docNo} (${m.line.itemName})`.slice(0, 480),
       },
       'Raise Purchase Indent from Sales',
       docNo
     );
-    notify(`Raised Purchase Indent ${docNo} for ${m.line.itemName} (Qty ${shortQty})`, 'success');
+    notify(
+      `Raised Purchase Indent ${docNo} for ${indentLines.length} BOM/RM item(s) (Qty ${totalOrderQty})`,
+      'success'
+    );
   };
 
   const handleSavePacking = async (

@@ -802,7 +802,9 @@ export const StoreIssueFormModal: React.FC<{
         (batchCode && bList.find((b) => b.heatBatchNo.toLowerCase() === batchCode.toLowerCase())) ||
         (parsed.rack && bList.find((b) => b.rack.toLowerCase() === parsed.rack.toLowerCase()));
       if (matchB) {
-        setBatchQtyMap({ [matchB.key]: String(parsed.qty > 0 ? Math.min(parsed.qty, matchB.stockQty) : 1) });
+        const avail = Math.max(0, Number(matchB.stockQty) || 0);
+        const chosenQ = parsed.qty > 0 ? Math.min(parsed.qty, avail > 0 ? avail : parsed.qty) : 1;
+        setBatchQtyMap({ [matchB.key]: String(chosenQ) });
       }
       notify(`QR matched: ${resolvedItem}${matchedGrn ? ` (${matchedGrn.heatBatchNo || matchedGrn.docNo})` : ''}`, 'success');
     } else {
@@ -1403,6 +1405,10 @@ export const StoreInspectionModal: React.FC<{
 
   const handleInspect = async (andPrintTag: boolean) => {
     if (saving) return;
+    if (String(target.status || '').toUpperCase() === 'COMPLETED') {
+      setError(`Inspection ${target.docNo} is already completed and locked against duplicate updates.`);
+      return;
+    }
     const ok = Math.max(0, Number(okQty) || 0);
     const missed = Math.max(0, Number(missedQty) || 0);
     const rej = Math.max(0, Number(rejQty) || 0);
@@ -1506,7 +1512,10 @@ export const StoreInspectionModal: React.FC<{
       if (Object.keys(deltas).length > 0) {
         await applyItemStockDeltas(deltas);
       }
-      if (scrap > 0 && target.itemName) {
+      const hasExistingScrap = gateAndAuditRecords.some(
+        (g) => g.recordType === 'SCRAP_REGISTER' && g.refDocNo.trim().toLowerCase() === target.docNo.trim().toLowerCase()
+      );
+      if (scrap > 0 && target.itemName && !hasExistingScrap) {
         const scrDocNo = nextFyScopedDocNo(
           'SCR',
           financialYear,

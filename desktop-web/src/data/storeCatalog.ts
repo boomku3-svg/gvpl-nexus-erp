@@ -341,9 +341,21 @@ export function computeBatchStockForItem(
       const lines = parseStoreLineItems(t);
       let remainingReturn = Number(t.returnQty || 0);
       lines.forEach((ln) => {
-        if (ln.itemName.trim().toLowerCase() !== target) return;
         const retHere = Math.min(ln.qty, remainingReturn);
         remainingReturn = Math.max(0, remainingReturn - retHere);
+        if (ln.itemName.trim().toLowerCase() !== target) return;
+        const netOut = Math.max(0, ln.qty - retHere);
+        addDelta(ln.location || t.location, ln.rack || t.rack, ln.heatBatchNo || t.heatBatchNo, -netOut);
+      });
+      return;
+    }
+    if (t.txnType === 'RM_ISSUE' || t.txnType === 'TOOL_ISSUE') {
+      const lines = parseStoreLineItems(t);
+      let remainingReturn = Number(t.returnQty || 0);
+      lines.forEach((ln) => {
+        const retHere = Math.min(ln.qty, remainingReturn);
+        remainingReturn = Math.max(0, remainingReturn - retHere);
+        if (ln.itemName.trim().toLowerCase() !== target) return;
         const netOut = Math.max(0, ln.qty - retHere);
         addDelta(ln.location || t.location, ln.rack || t.rack, ln.heatBatchNo || t.heatBatchNo, -netOut);
       });
@@ -352,9 +364,6 @@ export function computeBatchStockForItem(
     if (t.itemName.trim().toLowerCase() !== target) return;
     if (t.txnType === 'OPENING_STOCK') {
       addDelta(t.location, t.rack, t.heatBatchNo, t.qty);
-    } else if (t.txnType === 'RM_ISSUE' || t.txnType === 'TOOL_ISSUE') {
-      const netOut = Math.max(0, (t.qty || 0) - (t.returnQty || 0));
-      addDelta(t.location, t.rack, t.heatBatchNo, -netOut);
     } else if (t.txnType === 'MANUAL_REJECTION') {
       addDelta(t.location, t.rack, t.heatBatchNo, -(t.qty || 0));
     } else if (t.txnType === 'STOCK_VERIFICATION') {
@@ -373,7 +382,7 @@ export function computeBatchStockForItem(
     }
   });
 
-  const rows = Array.from(map.values()).filter((r) => r.stockQty > 0.0001);
+  const rows = Array.from(map.values()).filter((r) => Math.abs(r.stockQty) > 0.0001);
   if (rows.length === 0) {
     const matchedItem = items.find((i) => i.itemName.trim().toLowerCase() === target);
     if (matchedItem && matchedItem.stockQty > 0) {
@@ -448,9 +457,9 @@ export function computeItemHistoryLedger(
       const lines = parseStoreLineItems(t);
       let remainingReturn = Number(t.returnQty || 0);
       lines.forEach((ln, idx) => {
-        if (ln.itemName.trim().toLowerCase() !== target) return;
         const retHere = Math.min(ln.qty, remainingReturn);
         remainingReturn = Math.max(0, remainingReturn - retHere);
+        if (ln.itemName.trim().toLowerCase() !== target) return;
         rawEvents.push({
           id: `${t.id}_${idx}`,
           txnType: t.txnType,
@@ -463,6 +472,29 @@ export function computeItemHistoryLedger(
           location: ln.rack || ln.location || t.rack || t.location || '-',
           heatBatchNo: ln.heatBatchNo || t.heatBatchNo || '-',
           remark: ln.remark || t.remark || t.partyName || '',
+        });
+      });
+      return;
+    }
+    if (t.txnType === 'RM_ISSUE' || t.txnType === 'TOOL_ISSUE') {
+      const lines = parseStoreLineItems(t);
+      let remainingReturn = Number(t.returnQty || 0);
+      lines.forEach((ln, idx) => {
+        const retHere = Math.min(ln.qty, remainingReturn);
+        remainingReturn = Math.max(0, remainingReturn - retHere);
+        if (ln.itemName.trim().toLowerCase() !== target) return;
+        rawEvents.push({
+          id: `${t.id}_${idx}`,
+          txnType: t.txnType,
+          transTypeLabel: t.txnType === 'RM_ISSUE' ? 'RM/SF Issue' : 'Tool Issue',
+          docNo: t.docNo,
+          txnDate: t.txnDate,
+          sortKey: ms,
+          inward: retHere,
+          outward: ln.qty,
+          location: ln.rack || ln.location || t.rack || t.location || '-',
+          heatBatchNo: ln.heatBatchNo || t.heatBatchNo || '-',
+          remark: [t.prcNo, t.issuedTo, ln.remark || t.remark].filter(Boolean).join(' • '),
         });
       });
       return;
@@ -482,20 +514,6 @@ export function computeItemHistoryLedger(
         location: t.rack || t.location || '-',
         heatBatchNo: t.heatBatchNo || '-',
         remark: t.remark || '',
-      });
-    } else if (t.txnType === 'RM_ISSUE' || t.txnType === 'TOOL_ISSUE') {
-      rawEvents.push({
-        id: t.id,
-        txnType: t.txnType,
-        transTypeLabel: t.txnType === 'RM_ISSUE' ? 'RM/SF Issue' : 'Tool Issue',
-        docNo: t.docNo,
-        txnDate: t.txnDate,
-        sortKey: ms,
-        inward: t.returnQty || 0,
-        outward: t.qty || 0,
-        location: t.rack || t.location || '-',
-        heatBatchNo: t.heatBatchNo || '-',
-        remark: [t.prcNo, t.issuedTo, t.remark].filter(Boolean).join(' • '),
       });
     } else if (t.txnType === 'MANUAL_REJECTION') {
       rawEvents.push({
@@ -526,20 +544,29 @@ export function computeItemHistoryLedger(
         heatBatchNo: t.heatBatchNo || '-',
         remark: t.remark || `Verified ${t.stockBefore} -> ${t.qty}`,
       });
-    } else if (t.txnType === 'INSPECTION' && t.status === 'COMPLETED' && (t.rejectedQty || 0) > 0) {
-      rawEvents.push({
-        id: t.id,
-        txnType: t.txnType,
-        transTypeLabel: 'Store Inspection Rejection',
-        docNo: t.docNo,
-        txnDate: t.txnDate,
-        sortKey: ms,
-        inward: 0,
-        outward: t.rejectedQty || 0,
-        location: t.rack || t.location || '-',
-        heatBatchNo: t.heatBatchNo || '-',
-        remark: t.remark || '',
-      });
+    } else if (t.txnType === 'INSPECTION' && statusUpper === 'COMPLETED') {
+      const hasLinkedGrnWithAccepted = storeTxns.some(
+        (g) =>
+          g.txnType === 'GRN' &&
+          (g.docNo === t.challanInvNo || g.id === t.id) &&
+          (g.acceptedQty || 0) > 0
+      );
+      const nonOk = (t.rejectedQty || 0) + (t.missedQty || 0) + (t.scrapQty || 0);
+      if (!hasLinkedGrnWithAccepted && nonOk > 0) {
+        rawEvents.push({
+          id: t.id,
+          txnType: t.txnType,
+          transTypeLabel: 'Store Inspection (Rej/Miss/Scrap)',
+          docNo: t.docNo,
+          txnDate: t.txnDate,
+          sortKey: ms,
+          inward: 0,
+          outward: nonOk,
+          location: t.rack || t.location || '-',
+          heatBatchNo: t.heatBatchNo || '-',
+          remark: t.remark || '',
+        });
+      }
     }
   });
 
