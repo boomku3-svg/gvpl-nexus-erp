@@ -213,6 +213,20 @@ private fun GeminiScreenCopilotContent(
         }
     }
 
+    fun resolveSpeechLocale(text: String): Locale = when (languageMode) {
+        ScreenCopilotLanguage.GUJARATI -> Locale("gu", "IN")
+        ScreenCopilotLanguage.MARATHI -> Locale("mr", "IN")
+        ScreenCopilotLanguage.TAMIL -> Locale("ta", "IN")
+        ScreenCopilotLanguage.HINDI, ScreenCopilotLanguage.HINGLISH -> Locale("hi", "IN")
+        ScreenCopilotLanguage.ENGLISH -> Locale("en", "IN")
+        ScreenCopilotLanguage.AUTO -> when {
+            text.any { it in '\u0A80'..'\u0AFF' } -> Locale("gu", "IN")
+            text.any { it in '\u0B80'..'\u0BFF' } -> Locale("ta", "IN")
+            text.any { it in '\u0900'..'\u097F' } -> Locale("hi", "IN")
+            else -> Locale("en", "IN")
+        }
+    }
+
     fun speakMessage(msgId: String, rawText: String) {
         if (!ttsReady) {
             viewModel.showMessage("Text-to-Speech initializing...")
@@ -229,6 +243,14 @@ private fun GeminiScreenCopilotContent(
             .trim()
             .take(1500)
         if (cleanSpeech.isBlank()) return
+        val targetLocale = resolveSpeechLocale(cleanSpeech)
+        val langResult = tts.setLanguage(targetLocale)
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            val fallbackRes = tts.setLanguage(Locale("en", "IN"))
+            if (fallbackRes == TextToSpeech.LANG_MISSING_DATA || fallbackRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts.language = Locale.US
+            }
+        }
         speakingMessageId = msgId
         tts.speak(cleanSpeech, TextToSpeech.QUEUE_FLUSH, null, msgId)
     }
@@ -386,7 +408,7 @@ private fun GeminiScreenCopilotContent(
                 ) {
                     Icon(
                         imageVector = GvplIcons.HelpBook,
-                        contentDescription = "Samjhao Guide",
+                        contentDescription = "Guideline",
                         tint = t.accentPrimary,
                         modifier = Modifier.size(20.dp)
                     )
@@ -707,7 +729,7 @@ private fun GeminiScreenCopilotContent(
                                 color = t.textPrimary
                             )
                             Text(
-                                text = "Aapki screen \"${snapshot.screenTitle}\" par sab ready hai! Koi bhi field samajhna ho, photo slip scan karni ho, ya 1-click Indent/PRC/QC save karna ho — bas bolo!",
+                                text = "Ask about \"${snapshot.screenTitle}\" in English, Hindi, Hinglish, Gujarati, Marathi, or Tamil, scan slips, or trigger 1-tap ERP actions.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = t.textSecondary
                             )
@@ -731,7 +753,7 @@ private fun GeminiScreenCopilotContent(
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                 ) {
-                                    Text("Samjhao (?)", color = t.accentPrimary)
+                                    Text("Guideline (?)", color = t.accentPrimary)
                                 }
                             }
                             OutlinedButton(
@@ -1003,8 +1025,8 @@ private fun GeminiScreenCopilotContent(
                     onClick = {
                         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "GVPL Dost se Hinglish ya English mein bolein...")
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageMode.localeTag)
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in ${languageMode.label}...")
                         }
                         runCatching {
                             isVoiceListening = true
@@ -1277,26 +1299,22 @@ private fun ScreenCopilotMessageCard(
                     )
                 }
 
-                OutlinedButton(
-                    onClick = { onTranslate("HINDI") },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(1.dp, t.border)
-                ) {
-                    Icon(GvplIcons.TranslateLang, contentDescription = "Translate to Hindi", tint = t.textPrimary, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Hindi", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textPrimary)
-                }
-
-                OutlinedButton(
-                    onClick = { onTranslate("ENGLISH") },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(1.dp, t.border)
-                ) {
-                    Text("EN", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textPrimary)
+                listOf(
+                    "ENGLISH" to "EN",
+                    "HINDI" to "HI",
+                    "GUJARATI" to "GU",
+                    "MARATHI" to "MR",
+                    "TAMIL" to "TA"
+                ).forEach { (targetCode, shortLabel) ->
+                    OutlinedButton(
+                        onClick = { onTranslate(targetCode) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, t.border)
+                    ) {
+                        Text(shortLabel, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.textPrimary)
+                    }
                 }
 
                 OutlinedButton(

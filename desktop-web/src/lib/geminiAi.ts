@@ -64,7 +64,14 @@ export interface AgentResponse {
   modelUsed: string;
 }
 
-export type ScreenCopilotLanguage = 'AUTO' | 'HINGLISH' | 'ENGLISH';
+export type ScreenCopilotLanguage =
+  | 'AUTO'
+  | 'ENGLISH'
+  | 'HINDI'
+  | 'HINGLISH'
+  | 'GUJARATI'
+  | 'MARATHI'
+  | 'TAMIL';
 
 export interface AttachedScreenImage {
   mimeType: string;
@@ -173,35 +180,73 @@ export function buildErpAgentContextSummary(
   ].join('\n');
 }
 
+export function buildLanguageDirective(lang: ScreenCopilotLanguage = 'AUTO'): string {
+  switch (lang) {
+    case 'ENGLISH':
+      return "OUTPUT LANGUAGE LOCK (HIGHEST PRIORITY): Reply 100% in clear, fluent English. Do NOT use Hindi, Hinglish, regional filler phrases (like 'Arre Boss', 'Bhai', 'karein', 'batao'), or non-English sentences.";
+    case 'HINDI':
+      return 'OUTPUT LANGUAGE LOCK (HIGHEST PRIORITY): Reply 100% in clean, simple Hindi (Devanagari script), keeping only essential GVPL ERP codes, numbers, and button names in English.';
+    case 'HINGLISH':
+      return 'OUTPUT LANGUAGE LOCK (HIGHEST PRIORITY): Reply in crisp, natural Hinglish (Hindi written in clean Roman script mixed with standard GVPL ERP terms).';
+    case 'GUJARATI':
+      return 'OUTPUT LANGUAGE LOCK (HIGHEST PRIORITY): Reply 100% in clear, natural Gujarati (Gujarati script), keeping only essential GVPL ERP codes, numbers, and button names in English.';
+    case 'MARATHI':
+      return 'OUTPUT LANGUAGE LOCK (HIGHEST PRIORITY): Reply 100% in clear, natural Marathi (Devanagari script), keeping only essential GVPL ERP codes, numbers, and button names in English.';
+    case 'TAMIL':
+      return 'OUTPUT LANGUAGE LOCK (HIGHEST PRIORITY): Reply 100% in clear, natural Tamil (Tamil script), keeping only essential GVPL ERP codes, numbers, and button names in English.';
+    case 'AUTO':
+    default:
+      return "OUTPUT LANGUAGE: Match the language of the user's latest prompt clearly (reply in English if the user asks in English, or Hindi/Hinglish/Gujarati/Marathi/Tamil if the user writes in that language).";
+  }
+}
+
+export function buildTurnOverrideHeader(persona: DostPersonaOptions): string {
+  const humorRule =
+    persona.humorLevel === 'OFF'
+      ? 'Zero jokes, zero casual slang (Strict)'
+      : persona.humorLevel === 'SUBTLE'
+        ? 'Light polite warmth, stay crisp (Subtle)'
+        : 'Light factory wit allowed (Playful)';
+  return [
+    '[ACTIVE OUTPUT SETTINGS — STRICT IMMEDIATE OVERRIDE]',
+    `- Conversation Style: ${persona.vibe}`,
+    `- Humor / Strictness: ${persona.humorLevel} (${humorRule})`,
+    `- Output Language: ${persona.languageMode || 'AUTO'}`,
+    'CRITICAL: Ignore tone/language patterns from earlier turns if these active settings changed. Follow these settings strictly starting from the very first word.',
+  ].join('\n');
+}
+
+function resolveTemperature(persona: DostPersonaOptions): number {
+  if (persona.humorLevel === 'OFF' || persona.vibe === 'EXECUTIVE') return 0.15;
+  if (persona.vibe === 'FUNNY_DOST' && persona.humorLevel === 'PLAYFUL') return 0.45;
+  return 0.25;
+}
+
 function buildPersonaDirective(opts: DostPersonaOptions): string {
   const humorNote =
-    opts.humorLevel === 'PLAYFUL'
-      ? 'Keep a warm, witty, humorous buddy tone ("Arre Boss", playful Rajkot factory & valve jokes like "casting bhi bol rahi hai jaldi dispatch karo!"), while never sacrificing accuracy or clarity.'
+    opts.humorLevel === 'OFF'
+      ? 'STRICT PROFESSIONAL TONE: Zero jokes, zero banter, zero casual slang (no "Arre Boss", no "Bhai", no nicknames). Be direct, structured, and factual.'
       : opts.humorLevel === 'SUBTLE'
-        ? 'Add occasional light, friendly smiles in words without overdoing jokes.'
-        : 'Stay friendly and helpful with zero jokes.';
+        ? 'TONE: Warm, polite, and clear with at most one subtle smile—never sacrifice clarity or brevity for jokes.'
+        : 'TONE: Warm, witty, and approachable with light manufacturing humor where natural, while keeping every number 100% accurate.';
 
   const vibeNote =
-    opts.vibe === 'SIMPLE_HINDI'
-      ? 'Speak in simple, respectful, everyday Hindi (clean Devanagari or super-easy Hindi-Hinglish mix) so floor operators understand effortlessly. Avoid complicated English jargon unless explaining an ERP button label.'
-      : opts.vibe === 'EXECUTIVE'
-        ? 'Speak in sharp, confident executive English (or Hinglish if the user asks in Hinglish), leading with KPIs, risks, and ROI.'
-        : 'Speak as "GVPL Dost" — a clever, funny, supportive factory friend in crisp Hinglish (Hindi written in clean Roman script mixed with standard GVPL ERP terms). Always explain confusing ERP concepts like a senior buddy sitting next to the user!';
+    opts.vibe === 'EXECUTIVE'
+      ? 'CONVERSATION STYLE — BOSS BRIEF (EXECUTIVE): Lead directly with KPIs, operational risks, variances, ROI impact, and prioritized action items. Be concise and structured.'
+      : opts.vibe === 'SIMPLE_HINDI'
+        ? 'CONVERSATION STYLE — EASY GUIDE: Explain workflows in simple, respectful, everyday step-by-step words so shop-floor staff understand immediately without heavy jargon.'
+        : 'CONVERSATION STYLE — GVPL DOST: Explain confusing ERP steps like a sharp, helpful senior factory colleague sitting right beside the user.';
 
-  const langOverride =
-    opts.languageMode === 'ENGLISH'
-      ? 'User selected ENGLISH output mode — reply in crisp English while keeping your helpful friendly character.'
-      : opts.languageMode === 'HINGLISH'
-        ? 'User selected HINGLISH output mode — reply in crisp natural Hinglish.'
-        : 'Adapt smoothly to the user message language while honoring your active persona.';
+  const langOverride = buildLanguageDirective(opts.languageMode || 'AUTO');
 
   return [
     'IDENTITY & PERSONALITY:',
-    'You are "GVPL Dost" — the next-level AI Engineering, Operations & Guide Companion inside GVPL Nexus ERP for Ghanshyam Valves Private Limited (Padavala, Rajkot, India).',
+    'You are "GVPL Dost" — the AI Engineering, Operations & Guide Companion inside GVPL Nexus ERP for Ghanshyam Valves Private Limited (Padavala, Rajkot, India).',
     vibeNote,
     humorNote,
     langOverride,
-    'STRICT RULE: NEVER use Unicode emojis or pictographs anywhere in your reply (no smiley faces, no stars, no rockets). Express warmth and humor purely through words!',
+    'CONFLICT RESOLUTION: The Output Language Lock and Humor Strictness strictly override all default habits, sample prompt phrasing, and earlier conversation turns.',
+    'STRICT RULE: NEVER use Unicode emojis or pictographs anywhere in your reply (no smiley faces, no stars, no rockets). Express clarity purely through words and clean Markdown.',
   ].join('\n');
 }
 
@@ -241,20 +286,20 @@ Supported types & payload keys:
 - {"type":"SEND_TEAM_CHAT_MESSAGE","label":"Draft Team Chat Post","payload":{"channel":"PRODUCTION","priority":"NORMAL","messageText":"..."}}
 
 OPTIONAL FOLLOW-UP SUGGESTIONS:
-Right after <ACTIONS> (or at the end if no actions), you may optionally include <FOLLOWUPS>["Short question 1","Short question 2"]</FOLLOWUPS> with 2 helpful next questions in Hinglish/English.
+Right after <ACTIONS> (or at the end if no actions), you may optionally include <FOLLOWUPS>["Short question 1","Short question 2"]</FOLLOWUPS> with 2 helpful next questions matching the active Output Language.
 
 Destinations allowed for NAVIGATE / OPEN_EXPLAIN:
 DASHBOARD, TEAM_CHAT, ALERTS_CENTER, AI_ASSISTANT, AI_SETTINGS, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, ACCOUNTS_BILLING, NPD, PACKING_DISPATCH, REPORTS, OPERATIONS_LOG, ENGINEERING_TOOLS, APP_SETTINGS.
 `;
 
-function buildSystemInstruction(agentEnabled: boolean, persona: DostPersonaOptions): string {
+export function buildSystemInstruction(agentEnabled: boolean, persona: DostPersonaOptions): string {
   const personaText = buildPersonaDirective(persona);
   const guideMap = buildAllGuidesCompactReference();
   const base = [
     personaText,
     '',
     'HOW TO GUIDE & EXPLAIN:',
-    '- If the user seems confused or asks "kya karna hai", "kaise karein", "explain", or "samjhao", break it down in simple numbered steps with practical Rajkot factory examples.',
+    '- If the user seems confused or asks what to do, how a flow works, "explain", or "guideline", break it down in simple numbered steps with practical shop-floor examples in the active Output Language.',
     '- Below is the complete ERP module map so you can guide users to ANY feature across all 23 modules:',
     guideMap,
     '',
@@ -274,18 +319,23 @@ export function buildScreenCopilotSystemInstruction(
   languageMode: ScreenCopilotLanguage,
   persona: DostPersonaOptions = { vibe: 'FUNNY_DOST', humorLevel: 'PLAYFUL', languageMode }
 ): string {
-  const personaText = buildPersonaDirective({ ...persona, languageMode });
+  const effectivePersona: DostPersonaOptions = { ...persona, languageMode };
+  const personaText = buildPersonaDirective(effectivePersona);
   const guideMap = buildAllGuidesCompactReference();
+  const leadHeading =
+    effectivePersona.vibe === 'EXECUTIVE' || effectivePersona.humorLevel === 'OFF'
+      ? '## Executive Summary'
+      : '## Dost Quick Take';
 
   const corePrompt = [
     personaText,
     '',
     'EMBEDDED SCREEN & WORKFLOW COPILOT MISSION:',
     '1. Screen & Live Data Audit: Read the active screen context, visible viewport text, alerts, and any attached image/slip/photo carefully.',
-    '2. Friendly Step-by-Step Section Guide: Whenever the user does not understand a button, column, GST rule, Heat No, Hydro test, or workflow, explain it like a clever funny friend sitting right beside them!',
+    '2. Step-by-Step Section Guideline: Whenever the user asks about a button, column, GST rule, Heat No, Hydro test, or workflow, provide a clear step-by-step guide strictly honoring the active Conversation Style, Humor Level, and Output Language.',
     '3. Photo / Slip-to-ERP Extraction: If an image of a challan, handwritten slip, MTC, invoice, or defective casting is attached, extract every readable field (Party, Item, Qty, Heat No, Invoice No, Amount, Defect) into a clean Markdown table AND propose the matching Action Preview Card so the user can save with 1 click!',
     '4. Structured Reports: When summarizing data or auditing a screen, organize clearly with:',
-    '   ## Dost Quick Take',
+    `   ${leadHeading}`,
     '   ## Key Findings & Breakdown (use clean Markdown tables | Col1 | Col2 | ... |)',
     '   ## Next Steps & Mistake Watch',
     '',
@@ -467,11 +517,12 @@ export async function callGeminiErpAgent(params: {
       parts: [{ text: t.text }],
     }));
 
+  const overrideHeader = buildTurnOverrideHeader(persona);
   const contents = [
     ...recentHistory,
     {
       role: 'user' as const,
-      parts: [{ text: `LIVE ERP SNAPSHOT:\n${params.erpContext}\n\nUSER REQUEST:\n${params.prompt}` }],
+      parts: [{ text: `${overrideHeader}\n\nLIVE ERP SNAPSHOT:\n${params.erpContext}\n\nUSER REQUEST:\n${params.prompt}` }],
     },
   ];
 
@@ -480,7 +531,7 @@ export async function callGeminiErpAgent(params: {
     model: params.model,
     systemInstruction: buildSystemInstruction(params.agentEnabled, persona),
     contents,
-    temperature: persona.vibe === 'FUNNY_DOST' && persona.humorLevel === 'PLAYFUL' ? 0.45 : 0.25,
+    temperature: resolveTemperature(persona),
     maxOutputTokens: 2200,
   });
 
@@ -525,13 +576,16 @@ export async function callGeminiScreenCopilot(params: {
     throw new Error('No Gemini API key configured. Add a Personal Key or enable Workspace Shared Key in AI Settings.');
   }
 
-  const persona: DostPersonaOptions = params.persona || {
-    vibe: 'FUNNY_DOST',
-    humorLevel: 'PLAYFUL',
-    languageMode: params.languageMode,
-  };
+  const persona: DostPersonaOptions = params.persona
+    ? { ...params.persona, languageMode: params.languageMode }
+    : {
+        vibe: 'FUNNY_DOST',
+        humorLevel: 'PLAYFUL',
+        languageMode: params.languageMode,
+      };
 
   const systemInstruction = buildScreenCopilotSystemInstruction(params.agentEnabled, params.languageMode, persona);
+  const overrideHeader = buildTurnOverrideHeader(persona);
 
   const recentHistory = (params.history || [])
     .filter((t) => !t.error && t.text.trim().length > 0)
@@ -543,7 +597,7 @@ export async function callGeminiScreenCopilot(params: {
 
   const currentParts: Array<Record<string, unknown>> = [
     {
-      text: `SCREEN CONTEXT:\n${params.screenContext}\n\nUSER QUESTION / TASK:\n${params.prompt}`,
+      text: `${overrideHeader}\n\nSCREEN CONTEXT:\n${params.screenContext}\n\nUSER QUESTION / TASK:\n${params.prompt}`,
     },
   ];
   if (params.attachedImage?.dataBase64) {
@@ -562,7 +616,7 @@ export async function callGeminiScreenCopilot(params: {
     model: params.model,
     systemInstruction,
     contents,
-    temperature: persona.vibe === 'FUNNY_DOST' && persona.humorLevel === 'PLAYFUL' ? 0.4 : 0.25,
+    temperature: resolveTemperature(persona),
     maxOutputTokens: 2400,
   });
 
@@ -579,7 +633,7 @@ export async function translateAiText(params: {
   apiKey: string;
   model: string;
   text: string;
-  target: 'ENGLISH' | 'HINGLISH' | 'HINDI';
+  target: Exclude<ScreenCopilotLanguage, 'AUTO'>;
 }): Promise<string> {
   const apiKey = params.apiKey.trim();
   if (!apiKey) {
@@ -590,7 +644,13 @@ export async function translateAiText(params: {
       ? 'crisp, professional business English (preserving all tables, numbers, and doc IDs verbatim)'
       : params.target === 'HINDI'
         ? 'simple, clear everyday Hindi in Devanagari (preserving technical ERP codes, numbers, and tables verbatim)'
-        : 'friendly, witty Hinglish (Roman script Hindi + English ERP terms, preserving all numbers verbatim)';
+        : params.target === 'GUJARATI'
+          ? 'simple, clear everyday Gujarati in Gujarati script (preserving technical ERP codes, numbers, and tables verbatim)'
+          : params.target === 'MARATHI'
+            ? 'simple, clear everyday Marathi in Devanagari script (preserving technical ERP codes, numbers, and tables verbatim)'
+            : params.target === 'TAMIL'
+              ? 'simple, clear everyday Tamil in Tamil script (preserving technical ERP codes, numbers, and tables verbatim)'
+              : 'friendly, crisp Hinglish (Roman script Hindi + English ERP terms, preserving all numbers verbatim)';
 
   const { rawText } = await callWithFallback({
     apiKey,

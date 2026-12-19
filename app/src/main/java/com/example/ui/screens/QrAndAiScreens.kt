@@ -76,6 +76,7 @@ import com.example.data.AiHumorLevel
 import com.example.data.AiPersonaVibe
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
+import com.example.data.ScreenCopilotLanguage
 import com.example.services.PrintAndExportService
 import com.example.ui.components.AiActionPreviewCard
 import com.example.ui.components.AiCommandPickerSheet
@@ -728,9 +729,9 @@ fun AiSettingsScreen(
             ) {
                 GvplDostEmblem(size = 34.dp, mood = DostMascotMood.WITTY)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("GVPL Dost Personality & Voice", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
+                    Text("GVPL Dost Personality, Language & Voice", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
                     Text(
-                        "Customize how your AI friend speaks across Android and Copilot screens.",
+                        "Customize tone, strictness, output language, and voice across Android and Copilot screens.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MutedSlateInk
                     )
@@ -766,7 +767,7 @@ fun AiSettingsScreen(
             }
 
             Spacer(Modifier.height(10.dp))
-            Text("Humor & Friendliness Level", style = MaterialTheme.typography.labelMedium, color = DeepCharcoalInk)
+            Text("Humor & Strictness Level", style = MaterialTheme.typography.labelMedium, color = DeepCharcoalInk)
             Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier
@@ -786,6 +787,43 @@ fun AiSettingsScreen(
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
                             Text(
                                 text = level.label,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (selected) GvplRoyalBlue else DeepCharcoalInk
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text("Default AI Output Language", style = MaterialTheme.typography.labelMedium, color = DeepCharcoalInk)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Choose which language GVPL Dost and Screen Copilot must reply in.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedSlateInk
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ScreenCopilotLanguage.entries.forEach { lang ->
+                    val selected = settings.aiLanguage == lang
+                    Surface(
+                        onClick = { viewModel.saveDostPreferences(aiLanguage = lang) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (selected) GvplBlueContainer else CrispCardSurface,
+                        border = BorderStroke(1.dp, if (selected) GvplRoyalBlue else StructuralBorder),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("ai_setting_lang_${lang.name.lowercase()}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                            Text(
+                                text = lang.label,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 color = if (selected) GvplRoyalBlue else DeepCharcoalInk
                             )
@@ -914,7 +952,7 @@ fun AiAssistantDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("GVPL Dost Command Center", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
                             Text(
-                                "${resolvedCreds.model} | ${aiSettings.personaVibe.shortLabel}",
+                                "${resolvedCreds.model} | ${aiSettings.personaVibe.shortLabel} | ${aiSettings.humorLevel.label} | ${aiSettings.aiLanguage.label}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MutedSlateInk
                             )
@@ -934,11 +972,13 @@ fun AiAssistantDialog(
                                 onDismiss()
                                 viewModel.openExplainDialog()
                             },
-                            modifier = Modifier.heightIn(min = 48.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("ai_dialog_guideline_btn"),
                             shape = RoundedCornerShape(6.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Text("Samjhao", style = MaterialTheme.typography.labelSmall, color = GvplRoyalBlue)
+                            Text("Guideline", style = MaterialTheme.typography.labelSmall, color = GvplRoyalBlue)
                         }
                         OutlinedButton(
                             onClick = {
@@ -953,6 +993,82 @@ fun AiAssistantDialog(
                         }
                         IconButton(onClick = onDismiss, modifier = Modifier.testTag("ai_dialog_close_btn")) {
                             Icon(GvplIcons.CloseX, contentDescription = "Close assistant", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                HorizontalDivider(color = StructuralBorder)
+
+                // Live Vibe, Humor & Output Language Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SlatePaperBg)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AiPersonaVibe.entries.forEach { vibe ->
+                        val selected = aiSettings.personaVibe == vibe
+                        Surface(
+                            onClick = { viewModel.saveDostPreferences(personaVibe = vibe) },
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (selected) GvplRoyalBlue else CrispCardSurface,
+                            border = BorderStroke(1.dp, if (selected) GvplRoyalBlue else StructuralBorder),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("assistant_vibe_${vibe.name.lowercase()}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp)) {
+                                Text(
+                                    text = vibe.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (selected) Color.White else DeepCharcoalInk
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            val levels = AiHumorLevel.entries
+                            val next = levels[(levels.indexOf(aiSettings.humorLevel) + 1) % levels.size]
+                            viewModel.saveDostPreferences(humorLevel = next)
+                        },
+                        shape = RoundedCornerShape(6.dp),
+                        color = CrispCardSurface,
+                        border = BorderStroke(1.dp, StructuralBorder),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("assistant_humor_cycle_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp)) {
+                            Text(
+                                text = "Humor: ${aiSettings.humorLevel.label}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = GvplRoyalBlue
+                            )
+                        }
+                    }
+
+                    ScreenCopilotLanguage.entries.forEach { lang ->
+                        val selected = aiSettings.aiLanguage == lang
+                        Surface(
+                            onClick = { viewModel.saveDostPreferences(aiLanguage = lang) },
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (selected) GvplBlueContainer else CrispCardSurface,
+                            border = BorderStroke(1.dp, if (selected) GvplRoyalBlue else StructuralBorder),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("assistant_lang_${lang.name.lowercase()}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                Text(
+                                    text = lang.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (selected) GvplRoyalBlue else DeepCharcoalInk
+                                )
+                            }
                         }
                     }
                 }
@@ -1034,11 +1150,11 @@ fun AiAssistantDialog(
                         val aiReady = resolvedCreds.useFirebaseAi || resolvedCreds.apiKey.isNotBlank()
                         item {
                             GvplCard(contentPadding = PaddingValues(14.dp)) {
-                                Text("Namaste! GVPL Dost Ready Hai", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
+                                Text("GVPL Dost Ready", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     if (!aiReady) "Enter a Personal Gemini Key or switch to Firebase AI Logic in AI Settings first, then select a quick brief or ask a question about PRCs, shortages, challans, or QC."
-                                    else "Hinglish, Hindi ya English mein kuch bhi poochho! GVPL Dost live Firestore KPIs analyze karega aur editable 1-click ERP Action Preview Cards dega.",
+                                    else "Ask in English, Hindi, Hinglish, Gujarati, Marathi, or Tamil using the language pills above. GVPL Dost analyzes live Firestore KPIs and proposes 1-click ERP Action Preview Cards.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedSlateInk
                                 )

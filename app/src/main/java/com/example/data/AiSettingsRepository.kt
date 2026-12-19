@@ -70,6 +70,7 @@ data class AiSettingsState(
     val agentEnabled: Boolean = true,
     val personaVibe: AiPersonaVibe = AiPersonaVibe.FUNNY_DOST,
     val humorLevel: AiHumorLevel = AiHumorLevel.PLAYFUL,
+    val aiLanguage: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO,
     val autoSpeak: Boolean = false,
     val favoriteCommandIds: Set<String> = setOf("cmd_explain_screen", "cmd_low_stock", "cmd_prc_delay", "cmd_hydro_log")
 )
@@ -94,10 +95,14 @@ data class AgentResponse(
     val followUps: List<String> = emptyList()
 )
 
-enum class ScreenCopilotLanguage(val label: String) {
-    AUTO("Auto"),
-    HINGLISH("Hinglish"),
-    ENGLISH("English")
+enum class ScreenCopilotLanguage(val label: String, val localeTag: String) {
+    AUTO("Auto", "en-IN"),
+    ENGLISH("English", "en-IN"),
+    HINDI("Hindi", "hi-IN"),
+    HINGLISH("Hinglish", "hi-IN"),
+    GUJARATI("Gujarati", "gu-IN"),
+    MARATHI("Marathi", "mr-IN"),
+    TAMIL("Tamil", "ta-IN")
 }
 
 data class ScreenCopilotMessage(
@@ -121,6 +126,7 @@ class AiSettingsRepository(private val context: Context) {
     private val keyAgentEnabled = booleanPreferencesKey("gemini_agent_enabled")
     private val keyPersonaVibe = stringPreferencesKey("dost_persona_vibe")
     private val keyHumorLevel = stringPreferencesKey("dost_humor_level")
+    private val keyAiLanguage = stringPreferencesKey("dost_ai_language")
     private val keyAutoSpeak = booleanPreferencesKey("dost_auto_speak")
     private val keyFavCommands = stringSetPreferencesKey("dost_fav_commands")
 
@@ -135,7 +141,8 @@ class AiSettingsRepository(private val context: Context) {
         createFirebaseModel(
             PRIMARY_MODEL,
             ThinkingLevel.LOW,
-            buildSystemInstruction(agentEnabled = true, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL)
+            buildSystemInstruction(agentEnabled = true, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL, languageMode = ScreenCopilotLanguage.AUTO),
+            temperatureValue = 0.35f
         )
     }
 
@@ -143,7 +150,8 @@ class AiSettingsRepository(private val context: Context) {
         createFirebaseModel(
             FALLBACK_MODEL,
             ThinkingLevel.MINIMAL,
-            buildSystemInstruction(agentEnabled = true, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL)
+            buildSystemInstruction(agentEnabled = true, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL, languageMode = ScreenCopilotLanguage.AUTO),
+            temperatureValue = 0.35f
         )
     }
 
@@ -151,7 +159,8 @@ class AiSettingsRepository(private val context: Context) {
         createFirebaseModel(
             PRIMARY_MODEL,
             ThinkingLevel.LOW,
-            buildSystemInstruction(agentEnabled = false, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL)
+            buildSystemInstruction(agentEnabled = false, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL, languageMode = ScreenCopilotLanguage.AUTO),
+            temperatureValue = 0.35f
         )
     }
 
@@ -159,7 +168,8 @@ class AiSettingsRepository(private val context: Context) {
         createFirebaseModel(
             FALLBACK_MODEL,
             ThinkingLevel.MINIMAL,
-            buildSystemInstruction(agentEnabled = false, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL)
+            buildSystemInstruction(agentEnabled = false, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL, languageMode = ScreenCopilotLanguage.AUTO),
+            temperatureValue = 0.35f
         )
     }
 
@@ -179,6 +189,9 @@ class AiSettingsRepository(private val context: Context) {
         val humor = prefs[keyHumorLevel]?.let { raw ->
             AiHumorLevel.entries.firstOrNull { it.name == raw }
         } ?: AiHumorLevel.PLAYFUL
+        val language = prefs[keyAiLanguage]?.let { raw ->
+            ScreenCopilotLanguage.entries.firstOrNull { it.name == raw }
+        } ?: ScreenCopilotLanguage.AUTO
         val favs = prefs[keyFavCommands] ?: setOf("cmd_explain_screen", "cmd_low_stock", "cmd_prc_delay", "cmd_hydro_log")
         AiSettingsState(
             apiKey = prefs[keyApiKey] ?: "",
@@ -187,6 +200,7 @@ class AiSettingsRepository(private val context: Context) {
             agentEnabled = prefs[keyAgentEnabled] ?: true,
             personaVibe = vibe,
             humorLevel = humor,
+            aiLanguage = language,
             autoSpeak = prefs[keyAutoSpeak] ?: false,
             favoriteCommandIds = favs
         )
@@ -199,6 +213,7 @@ class AiSettingsRepository(private val context: Context) {
         agentEnabled: Boolean = true,
         personaVibe: AiPersonaVibe? = null,
         humorLevel: AiHumorLevel? = null,
+        aiLanguage: ScreenCopilotLanguage? = null,
         autoSpeak: Boolean? = null
     ) {
         val validModel = when {
@@ -213,6 +228,7 @@ class AiSettingsRepository(private val context: Context) {
             prefs[keyAgentEnabled] = agentEnabled
             if (personaVibe != null) prefs[keyPersonaVibe] = personaVibe.name
             if (humorLevel != null) prefs[keyHumorLevel] = humorLevel.name
+            if (aiLanguage != null) prefs[keyAiLanguage] = aiLanguage.name
             if (autoSpeak != null) prefs[keyAutoSpeak] = autoSpeak
         }
     }
@@ -220,11 +236,13 @@ class AiSettingsRepository(private val context: Context) {
     suspend fun saveDostPreferences(
         personaVibe: AiPersonaVibe,
         humorLevel: AiHumorLevel,
+        aiLanguage: ScreenCopilotLanguage? = null,
         autoSpeak: Boolean
     ) {
         context.aiSettingsDataStore.edit { prefs ->
             prefs[keyPersonaVibe] = personaVibe.name
             prefs[keyHumorLevel] = humorLevel.name
+            if (aiLanguage != null) prefs[keyAiLanguage] = aiLanguage.name
             prefs[keyAutoSpeak] = autoSpeak
         }
     }
@@ -311,6 +329,7 @@ class AiSettingsRepository(private val context: Context) {
                     agentEnabled = false,
                     persona = AiPersonaVibe.EXECUTIVE,
                     humor = AiHumorLevel.OFF,
+                    languageMode = ScreenCopilotLanguage.ENGLISH,
                     onPartialText = {}
                 )
             } else {
@@ -321,7 +340,8 @@ class AiSettingsRepository(private val context: Context) {
                     userPrompt = "Reply with exact text: GVPL DOST AI READY.",
                     agentEnabled = false,
                     persona = AiPersonaVibe.EXECUTIVE,
-                    humor = AiHumorLevel.OFF
+                    humor = AiHumorLevel.OFF,
+                    languageMode = ScreenCopilotLanguage.ENGLISH
                 )
             }
             val elapsed = System.currentTimeMillis() - start
@@ -367,6 +387,7 @@ class AiSettingsRepository(private val context: Context) {
         useFirebaseAi: Boolean,
         persona: AiPersonaVibe = AiPersonaVibe.FUNNY_DOST,
         humor: AiHumorLevel = AiHumorLevel.PLAYFUL,
+        languageMode: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO,
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
         return if (useFirebaseAi) {
@@ -377,6 +398,7 @@ class AiSettingsRepository(private val context: Context) {
                 agentEnabled = agentEnabled,
                 persona = persona,
                 humor = humor,
+                languageMode = languageMode,
                 onPartialText = onPartialText
             )
         } else {
@@ -387,7 +409,8 @@ class AiSettingsRepository(private val context: Context) {
                 userPrompt = userPrompt,
                 agentEnabled = agentEnabled,
                 persona = persona,
-                humor = humor
+                humor = humor,
+                languageMode = languageMode
             )
         }
     }
@@ -399,22 +422,26 @@ class AiSettingsRepository(private val context: Context) {
         agentEnabled: Boolean,
         persona: AiPersonaVibe,
         humor: AiHumorLevel,
+        languageMode: ScreenCopilotLanguage,
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
         val chosenPrimary = normalizeSupportedModel(modelName)
-        val isDefaultPersona = persona == AiPersonaVibe.FUNNY_DOST && humor == AiHumorLevel.PLAYFUL
-        val systemInstructionText = buildSystemInstruction(agentEnabled, persona, humor)
+        val isDefaultPersona = persona == AiPersonaVibe.FUNNY_DOST &&
+            humor == AiHumorLevel.PLAYFUL &&
+            languageMode == ScreenCopilotLanguage.AUTO
+        val systemInstructionText = buildSystemInstruction(agentEnabled, persona, humor, languageMode)
+        val temp = resolveTemperature(persona, humor)
         val primaryModel = when {
             isDefaultPersona && chosenPrimary == PRIMARY_MODEL && agentEnabled -> defaultFirebasePrimaryModel
             isDefaultPersona && chosenPrimary == PRIMARY_MODEL && !agentEnabled -> plainFirebasePrimaryModel
-            else -> createFirebaseModel(chosenPrimary, thinkingLevelFor(chosenPrimary), systemInstructionText)
+            else -> createFirebaseModel(chosenPrimary, thinkingLevelFor(chosenPrimary), systemInstructionText, temp)
         }
         val fallbackModel = when {
             isDefaultPersona && agentEnabled -> defaultFirebaseFallbackModel
             isDefaultPersona && !agentEnabled -> plainFirebaseFallbackModel
-            else -> createFirebaseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemInstructionText)
+            else -> createFirebaseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemInstructionText, temp)
         }
-        val fullPrompt = buildFullPrompt(erpContextSummary, userPrompt)
+        val fullPrompt = buildFullPrompt(erpContextSummary, userPrompt, persona, humor, languageMode)
 
         return try {
             val (rawText, usedModel) = runWithFallback(
@@ -462,14 +489,21 @@ class AiSettingsRepository(private val context: Context) {
         else -> ThinkingLevel.LOW // gemini-4-hydrogen, gemini-3.8-flash, gemini-4-argon reject MINIMAL with HTTP 400
     }
 
+    private fun resolveTemperature(persona: AiPersonaVibe, humor: AiHumorLevel): Float = when {
+        humor == AiHumorLevel.OFF || persona == AiPersonaVibe.EXECUTIVE -> 0.15f
+        persona == AiPersonaVibe.FUNNY_DOST && humor == AiHumorLevel.PLAYFUL -> 0.40f
+        else -> 0.25f
+    }
+
     private fun createFirebaseModel(
         modelName: String,
         level: ThinkingLevel,
-        systemInstructionText: String
+        systemInstructionText: String,
+        temperatureValue: Float = 0.25f
     ): GenerativeModel = Firebase.ai.generativeModel(
         modelName = modelName,
         generationConfig = generationConfig {
-            temperature = 0.35f
+            temperature = temperatureValue
             maxOutputTokens = 4096
             thinkingConfig = thinkingConfig {
                 thinkingLevel = level
@@ -530,7 +564,8 @@ class AiSettingsRepository(private val context: Context) {
         userPrompt: String,
         agentEnabled: Boolean,
         persona: AiPersonaVibe = AiPersonaVibe.FUNNY_DOST,
-        humor: AiHumorLevel = AiHumorLevel.PLAYFUL
+        humor: AiHumorLevel = AiHumorLevel.PLAYFUL,
+        languageMode: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO
     ): Result<AgentResponse> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val chosenModel = model.ifBlank { ErpConstants.AI_MODELS.first() }
@@ -541,8 +576,8 @@ class AiSettingsRepository(private val context: Context) {
         }
         try {
             val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$chosenModel:generateContent"
-            val systemInstruction = buildSystemInstruction(agentEnabled, persona, humor)
-            val fullPrompt = buildFullPrompt(erpContextSummary, userPrompt)
+            val systemInstruction = buildSystemInstruction(agentEnabled, persona, humor, languageMode)
+            val fullPrompt = buildFullPrompt(erpContextSummary, userPrompt, persona, humor, languageMode)
 
             val requestJson = JSONObject().apply {
                 put("system_instruction", JSONObject().apply {
@@ -553,7 +588,7 @@ class AiSettingsRepository(private val context: Context) {
                     put("parts", JSONArray().put(JSONObject().put("text", fullPrompt)))
                 }))
                 put("generationConfig", JSONObject().apply {
-                    put("temperature", if (persona == AiPersonaVibe.FUNNY_DOST && humor == AiHumorLevel.PLAYFUL) 0.42 else 0.25)
+                    put("temperature", resolveTemperature(persona, humor).toDouble())
                     put("maxOutputTokens", 2200)
                 })
             }
@@ -617,8 +652,14 @@ class AiSettingsRepository(private val context: Context) {
         val targetInstruction = when (targetLabel.uppercase()) {
             "HINDI" -> "simple everyday Hindi in Devanagari script (keep ERP terms like PRC, GRN, PO clear)"
             "ENGLISH" -> "crisp professional English"
+            "GUJARATI" -> "clear everyday Gujarati in Gujarati script (keep ERP terms like PRC, GRN, PO clear)"
+            "MARATHI" -> "clear everyday Marathi in Devanagari script (keep ERP terms like PRC, GRN, PO clear)"
+            "TAMIL" -> "clear everyday Tamil in Tamil script (keep ERP terms like PRC, GRN, PO clear)"
             else -> "warm friendly Hinglish (Roman script Hindi + English ERP terms)"
         }
+        val targetLangMode = ScreenCopilotLanguage.entries.firstOrNull {
+            it.name.equals(targetLabel, ignoreCase = true)
+        } ?: ScreenCopilotLanguage.ENGLISH
         val prompt = "Translate/rewrite this into $targetInstruction:\n\n$text"
         return if (useFirebaseAi) {
             streamViaFirebaseAi(
@@ -628,6 +669,7 @@ class AiSettingsRepository(private val context: Context) {
                 agentEnabled = false,
                 persona = AiPersonaVibe.EXECUTIVE,
                 humor = AiHumorLevel.OFF,
+                languageMode = targetLangMode,
                 onPartialText = {}
             ).map { it.text }
         } else {
@@ -638,30 +680,75 @@ class AiSettingsRepository(private val context: Context) {
                 userPrompt = prompt,
                 agentEnabled = false,
                 persona = AiPersonaVibe.EXECUTIVE,
-                humor = AiHumorLevel.OFF
+                humor = AiHumorLevel.OFF,
+                languageMode = targetLangMode
             ).map { it.text }
         }
     }
 
-    private fun buildPersonaBlock(persona: AiPersonaVibe, humor: AiHumorLevel): String {
-        val vibeRule = when (persona) {
-            AiPersonaVibe.FUNNY_DOST ->
-                "Speak like \"GVPL Dost\" — a warm, super-smart factory buddy from Rajkot who explains ERP & valve engineering in crisp Hinglish (natural Hindi in Roman script + English ERP terms). Sound encouraging and clear for shop-floor operators, supervisors, and directors alike."
-            AiPersonaVibe.SIMPLE_HINDI ->
-                "Speak in simple, friendly Hindi (Devanagari script) with easy everyday examples so any helper or storekeeper understands immediately. Keep ERP codes like PRC, GRN, PO, API 598 clear."
+    private fun buildLanguageDirective(
+        languageMode: ScreenCopilotLanguage,
+        persona: AiPersonaVibe
+    ): String = when (languageMode) {
+        ScreenCopilotLanguage.ENGLISH ->
+            "LANGUAGE LOCK (MANDATORY): Reply 100% in clear, natural English ONLY. Do NOT use Hindi, Hinglish, or phrases like 'Arre', 'Boss', 'Dost Quick Take', 'kya', 'hain', or 'karo'. Use English headings only."
+        ScreenCopilotLanguage.HINDI ->
+            "LANGUAGE LOCK (MANDATORY): Reply in simple, clear Hindi using Devanagari script (keep technical codes like PRC, GRN, PO, API 598, IBR in Latin/uppercase for clarity). Use Hindi headings."
+        ScreenCopilotLanguage.HINGLISH ->
+            "LANGUAGE LOCK (MANDATORY): Reply in natural Hinglish (conversational Hindi in Roman script + English ERP terms)."
+        ScreenCopilotLanguage.GUJARATI ->
+            "LANGUAGE LOCK (MANDATORY): Reply in clear, natural Gujarati using Gujarati script (ગુજરાતી), keeping technical codes like PRC, GRN, PO, API 598, IBR in Latin/uppercase for clarity. Use Gujarati headings."
+        ScreenCopilotLanguage.MARATHI ->
+            "LANGUAGE LOCK (MANDATORY): Reply in clear, natural Marathi using Devanagari script (मराठी), keeping technical codes like PRC, GRN, PO, API 598, IBR in Latin/uppercase for clarity. Use Marathi headings."
+        ScreenCopilotLanguage.TAMIL ->
+            "LANGUAGE LOCK (MANDATORY): Reply in clear, natural Tamil using Tamil script (தமிழ்), keeping technical codes like PRC, GRN, PO, API 598, IBR in Latin/uppercase for clarity. Use Tamil headings."
+        ScreenCopilotLanguage.AUTO -> when (persona) {
             AiPersonaVibe.EXECUTIVE ->
-                "Speak as a crisp Executive Operations Director — direct bullet takeaways, quantified risks, financial impact, and clear ownership."
+                "LANGUAGE RULE: Match the language of the user's current request (default to crisp English when unclear)."
+            AiPersonaVibe.SIMPLE_HINDI ->
+                "LANGUAGE RULE: Reply in simple everyday Hindi (Devanagari) unless the user explicitly writes in another language."
+            AiPersonaVibe.FUNNY_DOST ->
+                "LANGUAGE RULE: Match the user's current message language (English, Hindi, Hinglish, Gujarati, Marathi, or Tamil); default to friendly Hinglish when unclear."
+        }
+    }
+
+    private fun buildPersonaBlock(
+        persona: AiPersonaVibe,
+        humor: AiHumorLevel,
+        languageMode: ScreenCopilotLanguage
+    ): String {
+        val vibeRule = when (persona) {
+            AiPersonaVibe.EXECUTIVE ->
+                "PERSONA (BOSS BRIEF): Act as a crisp Executive Operations Director — lead with direct bullet takeaways, quantified risks, financial impact, and clear ownership. Never use casual greetings or buddy slang."
+            AiPersonaVibe.SIMPLE_HINDI ->
+                "PERSONA (SIMPLE GUIDE): Act as a patient, respectful shop-floor guide who explains ERP controls and valve operations in clear, easy-to-follow steps for helpers, operators, and storekeepers."
+            AiPersonaVibe.FUNNY_DOST ->
+                "PERSONA (GVPL DOST): Act as GVPL Dost — a warm, smart factory colleague from Rajkot who explains ERP & valve workflows clearly for operators, supervisors, and directors alike."
         }
         val humorRule = when {
             humor == AiHumorLevel.OFF || persona == AiPersonaVibe.EXECUTIVE ->
-                "Keep tone clean and zero jokes — stick strictly to facts, explanations, and numbers."
+                "HUMOR (STRICT): Zero jokes, zero slang, zero casual banter — stick strictly to facts, quantified metrics, and actionable steps."
             humor == AiHumorLevel.SUBTLE ->
-                "Add a light, relatable Rajkot shop-floor smile or metaphor without slowing down the answer."
+                "HUMOR (LIGHT): Keep the tone focused and helpful with at most a light, brief friendly remark."
             else ->
-                "Sprinkle tasteful, witty Indian workshop humor (e.g., chai break analogies, casting/lathe jokes) at the start or end, while keeping all ERP numbers, part codes, and instructions 100% serious and accurate."
+                "HUMOR (PLAYFUL): Add tasteful, light factory wit at the start or end in the active output language while keeping all ERP numbers, part codes, and instructions 100% accurate."
         }
-        return "$vibeRule\n$humorRule\nIf the user seems confused about a screen or field, walk them through Step 1 -> Step 2 -> Step 3 simply and remind them they can tap Samjhao (?) anytime."
+        val langRule = buildLanguageDirective(languageMode, persona)
+        return "$vibeRule\n$humorRule\n$langRule\nIf the user needs step-by-step screen instructions, break them into numbered steps and mention the Guideline (?) button."
     }
+
+    private fun buildTurnOverrideHeader(
+        persona: AiPersonaVibe,
+        humor: AiHumorLevel,
+        languageMode: ScreenCopilotLanguage
+    ): String = """
+        [ACTIVE OUTPUT SETTINGS — STRICT IMMEDIATE OVERRIDE]
+        - Persona Mode: ${persona.shortLabel}
+        - Humor Mode: ${humor.label}
+        - Output Language: ${languageMode.label}
+        ${buildLanguageDirective(languageMode, persona)}
+        CRITICAL: Strictly obey these active settings for THIS reply, overriding any language, casual greeting (such as "Arre Boss" or "Dost Quick Take"), or humor style used in earlier conversation turns. Never use Unicode emojis.
+    """.trimIndent()
 
     private fun buildActionSchemaDocs(): String = """
         SUPPORTED ACTION TYPES inside <ACTIONS>[...]</ACTIONS> JSON array (propose editable preview cards whenever the user wants to create, log, open, fix, or navigate):
@@ -707,11 +794,12 @@ class AiSettingsRepository(private val context: Context) {
     private fun buildSystemInstruction(
         agentEnabled: Boolean,
         persona: AiPersonaVibe,
-        humor: AiHumorLevel
+        humor: AiHumorLevel,
+        languageMode: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO
     ): String {
-        val personaBlock = buildPersonaBlock(persona, humor)
+        val personaBlock = buildPersonaBlock(persona, humor, languageMode)
         val baseInstruction = """
-            You are GVPL Dost 2.0 — the super-intelligent, friendly, witty AI operations companion for Ghanshyam Valves Private Limited (Padavala, Rajkot, India) inside GVPL Nexus ERP.
+            You are GVPL Dost — the AI operations companion for Ghanshyam Valves Private Limited (Padavala, Rajkot, India) inside GVPL Nexus ERP.
             $personaBlock
 
             MODULE & FIELD KNOWLEDGE BASE:
@@ -724,20 +812,28 @@ class AiSettingsRepository(private val context: Context) {
         """.trimIndent()
 
         return if (!agentEnabled) {
-            "$baseInstruction\nAt the end, optionally add <FOLLOWUPS>[\"Next question 1?\",\"Next question 2?\"]</FOLLOWUPS>."
+            "$baseInstruction\nAt the end, optionally add <FOLLOWUPS>[\"Next question 1?\",\"Next question 2?\"]</FOLLOWUPS> in the active output language."
         } else {
             """
             $baseInstruction
 
             ${buildActionSchemaDocs()}
 
-            Always end helpful responses with 2-3 clickable next-step chips inside <FOLLOWUPS>["short question 1","short question 2"]</FOLLOWUPS>.
+            Always end helpful responses with 2-3 clickable next-step chips inside <FOLLOWUPS>["short question 1","short question 2"]</FOLLOWUPS> written strictly in the active output language.
             When creating/logging ERP records or opening screens, append <ACTIONS>[...]</ACTIONS> right before or after <FOLLOWUPS>.
             """.trimIndent()
         }
     }
 
-    private fun buildFullPrompt(erpContextSummary: String, userPrompt: String): String = """
+    private fun buildFullPrompt(
+        erpContextSummary: String,
+        userPrompt: String,
+        persona: AiPersonaVibe,
+        humor: AiHumorLevel,
+        languageMode: ScreenCopilotLanguage
+    ): String = """
+        ${buildTurnOverrideHeader(persona, humor, languageMode)}
+
         LIVE ERP SNAPSHOT:
         $erpContextSummary
 
@@ -820,8 +916,10 @@ class AiSettingsRepository(private val context: Context) {
     ): Result<AgentResponse> {
         val scaledBitmap = attachedBitmap?.let { scaleBitmapForGemini(it, maxSide = 1280) }
         val systemInstructionText = buildScreenCopilotSystemInstruction(agentEnabled, languageMode, persona, humor)
+        val temp = resolveTemperature(persona, humor)
         val currentTurnPrompt = buildString {
-            append("SCREEN CONTEXT:\n")
+            append(buildTurnOverrideHeader(persona, humor, languageMode))
+            append("\n\nSCREEN CONTEXT:\n")
             append(screenContext)
             append("\n\nUSER QUESTION / TASK:\n")
             append(userPrompt)
@@ -834,6 +932,7 @@ class AiSettingsRepository(private val context: Context) {
                 history = history,
                 currentTurnPrompt = currentTurnPrompt,
                 attachedBitmap = scaledBitmap,
+                temperatureValue = temp,
                 onPartialText = onPartialText
             )
         } else {
@@ -843,7 +942,8 @@ class AiSettingsRepository(private val context: Context) {
                 systemInstructionText = systemInstructionText,
                 history = history,
                 currentTurnPrompt = currentTurnPrompt,
-                attachedBitmap = scaledBitmap
+                attachedBitmap = scaledBitmap,
+                temperatureValue = temp.toDouble()
             )
         }
     }
@@ -854,11 +954,12 @@ class AiSettingsRepository(private val context: Context) {
         history: List<ScreenCopilotMessage>,
         currentTurnPrompt: String,
         attachedBitmap: Bitmap?,
+        temperatureValue: Float,
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
         val chosenPrimary = normalizeSupportedModel(modelName)
-        val primaryModel = createFirebaseModel(chosenPrimary, thinkingLevelFor(chosenPrimary), systemInstructionText)
-        val fallbackModel = createFirebaseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemInstructionText)
+        val primaryModel = createFirebaseModel(chosenPrimary, thinkingLevelFor(chosenPrimary), systemInstructionText, temperatureValue)
+        val fallbackModel = createFirebaseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemInstructionText, temperatureValue)
 
         val firebaseHistory = history
             .filter { !it.isError && it.content.isNotBlank() }
@@ -921,7 +1022,8 @@ class AiSettingsRepository(private val context: Context) {
         systemInstructionText: String,
         history: List<ScreenCopilotMessage>,
         currentTurnPrompt: String,
-        attachedBitmap: Bitmap?
+        attachedBitmap: Bitmap?,
+        temperatureValue: Double
     ): Result<AgentResponse> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val chosenModel = model.ifBlank { PRIMARY_MODEL }
@@ -965,7 +1067,7 @@ class AiSettingsRepository(private val context: Context) {
             })
             put("contents", contentsArray)
             put("generationConfig", JSONObject().apply {
-                put("temperature", 0.32)
+                put("temperature", temperatureValue)
                 put("maxOutputTokens", 2400)
             })
         }
@@ -1047,28 +1149,23 @@ class AiSettingsRepository(private val context: Context) {
         persona: AiPersonaVibe,
         humor: AiHumorLevel
     ): String {
-        val personaBlock = buildPersonaBlock(persona, humor)
-        val langRule = when (languageMode) {
-            ScreenCopilotLanguage.HINGLISH ->
-                "Always reply in crisp, friendly Hinglish (Roman Hindi + English ERP terms)."
-            ScreenCopilotLanguage.ENGLISH ->
-                "Reply in crisp, clear English."
-            ScreenCopilotLanguage.AUTO ->
-                "Match the user's style (Hinglish, Hindi, or English); default to friendly Hinglish when opened."
-        }
+        val personaBlock = buildPersonaBlock(persona, humor, languageMode)
+        val useDostHeading = persona == AiPersonaVibe.FUNNY_DOST &&
+            humor != AiHumorLevel.OFF &&
+            (languageMode == ScreenCopilotLanguage.HINGLISH || languageMode == ScreenCopilotLanguage.AUTO)
+        val summaryHeading = if (useDostHeading) "## Dost Quick Take" else "## Executive Summary"
 
         val corePrompt = """
             ROLE & PURPOSE:
-            You are GVPL Dost 2.0 — an embedded Screen Analysis, Field Tutor & ERP Action Copilot inside GVPL Nexus ERP (Ghanshyam Valves Private Limited, Rajkot, India).
+            You are GVPL Dost — an embedded Screen Analysis, Field Tutor & ERP Action Copilot inside GVPL Nexus ERP (Ghanshyam Valves Private Limited, Rajkot, India).
             $personaBlock
-            Language Mode: $langRule
 
             CORE CAPABILITIES:
-            1. Screen & Field Tutor ("Samjhao"):
-               - When the user asks how a screen, button, or field works ("yeh kya hai?", "kaise bharu?"), explain step-by-step in super simple terms with concrete valve-factory examples.
+            1. Screen & Field Tutor (Guideline):
+               - When the user asks how a screen, button, or field works, explain step-by-step in clear, practical terms with concrete valve-factory examples.
             2. Live Grounded Report & Audit:
                - Read active screen context, metrics, shortages, PRCs, QC holds, and anomalies.
-               - Organize multi-item insights with short Markdown headings (##), bullets (-), and Markdown tables (| Col1 | Col2 |).
+               - Structure multi-item reports with short Markdown headings ($summaryHeading, ## Key Findings & Breakdown, ## Next Actions — translated into the active output language when non-English), bullets (-), and Markdown tables (| Col1 | Col2 |).
             3. Vision Slip / MTC / Defect Photo Extraction:
                - When the user attaches a photo (handwritten store slip, Material Test Certificate, supplier bill, or valve casting defect photo), extract all key part names, heat numbers, quantities, and vendors, and propose a matching <ACTIONS> card!
 
@@ -1081,7 +1178,7 @@ class AiSettingsRepository(private val context: Context) {
         """.trimIndent()
 
         if (!agentEnabled) {
-            return "$corePrompt\nAt the end, optionally append <FOLLOWUPS>[\"next question 1\",\"next question 2\"]</FOLLOWUPS>."
+            return "$corePrompt\nAt the end, optionally append <FOLLOWUPS>[\"next question 1\",\"next question 2\"]</FOLLOWUPS> in the active output language."
         }
 
         return """
@@ -1089,7 +1186,7 @@ class AiSettingsRepository(private val context: Context) {
 
             ${buildActionSchemaDocs()}
 
-            Always end with 2-3 helpful follow-up chips inside <FOLLOWUPS>["short question 1","short question 2"]</FOLLOWUPS>.
+            Always end with 2-3 helpful follow-up chips inside <FOLLOWUPS>["short question 1","short question 2"]</FOLLOWUPS> written strictly in the active output language.
         """.trimIndent()
     }
 }

@@ -729,7 +729,7 @@ class ErpViewModel(
 
     // AI Settings, Dual-Key Resolution, Integrity & Auto-Fix
     val aiSettings: StateFlow<AiSettingsState> = aiRepository.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AiSettingsState())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AiSettingsState())
 
     val effectiveAiCredentials: StateFlow<ResolvedAiCredentials> = combine(aiSettings, sharedAiConfig) { local, shared ->
         aiRepository.resolveEffectiveCredentials(local, shared)
@@ -769,8 +769,9 @@ class ErpViewModel(
     private val _screenCopilotStreamingText = MutableStateFlow<String?>(null)
     val screenCopilotStreamingText: StateFlow<String?> = _screenCopilotStreamingText.asStateFlow()
 
-    private val _screenCopilotLanguage = MutableStateFlow(ScreenCopilotLanguage.AUTO)
-    val screenCopilotLanguage: StateFlow<ScreenCopilotLanguage> = _screenCopilotLanguage.asStateFlow()
+    val screenCopilotLanguage: StateFlow<ScreenCopilotLanguage> = aiSettings
+        .map { it.aiLanguage }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ScreenCopilotLanguage.AUTO)
 
     private val _lastAnalyzedScreenKey = MutableStateFlow("")
     val lastAnalyzedScreenKey: StateFlow<String> = _lastAnalyzedScreenKey.asStateFlow()
@@ -4280,11 +4281,12 @@ class ErpViewModel(
     fun saveDostPreferences(
         personaVibe: AiPersonaVibe = aiSettings.value.personaVibe,
         humorLevel: AiHumorLevel = aiSettings.value.humorLevel,
+        aiLanguage: ScreenCopilotLanguage = aiSettings.value.aiLanguage,
         autoSpeak: Boolean = aiSettings.value.autoSpeak
     ) {
         viewModelScope.launch {
-            aiRepository.saveDostPreferences(personaVibe, humorLevel, autoSpeak)
-            showMessage("Dost mode: ${personaVibe.shortLabel} (${humorLevel.label})")
+            aiRepository.saveDostPreferences(personaVibe, humorLevel, aiLanguage, autoSpeak)
+            showMessage("AI style: ${personaVibe.shortLabel} | ${humorLevel.label} | ${aiLanguage.label}")
         }
     }
 
@@ -4438,6 +4440,7 @@ class ErpViewModel(
                 (sharedAiConfig.value?.aiAgentEnabled ?: true) &&
                 !legacyFlags.value.legacyStaticAiMode
 
+            val currentSettings = aiSettings.value
             val result = aiRepository.streamAgentResponse(
                 apiKey = resolved.apiKey,
                 model = resolved.model,
@@ -4445,8 +4448,9 @@ class ErpViewModel(
                 userPrompt = clean,
                 agentEnabled = useAgent,
                 useFirebaseAi = resolved.useFirebaseAi,
-                persona = aiSettings.value.personaVibe,
-                humor = aiSettings.value.humorLevel,
+                persona = currentSettings.personaVibe,
+                humor = currentSettings.humorLevel,
+                languageMode = currentSettings.aiLanguage,
                 onPartialText = { partial ->
                     _aiStreamingText.value = partial
                 }
@@ -4530,7 +4534,7 @@ class ErpViewModel(
     }
 
     fun setScreenCopilotLanguage(language: ScreenCopilotLanguage) {
-        _screenCopilotLanguage.value = language
+        saveDostPreferences(aiLanguage = language)
     }
 
     fun clearScreenCopilotChat() {
@@ -4571,7 +4575,7 @@ class ErpViewModel(
             return
         }
         val autoPrompt =
-            "Is screen par jo live data aur active controls dikh rahe hain uska Executive Summary, Key Findings / Data Breakdown table, aur koi missing field, mismatch, alert ya next action item ho toh structured report banao."
+            "Analyze the live data and active controls on this screen. Provide a structured overview, a Key Findings breakdown table, and any missing fields, mismatches, alerts, or recommended next actions."
         sendScreenCopilotPrompt(
             prompt = autoPrompt,
             attachedBitmap = attachedBitmap,
@@ -4618,6 +4622,7 @@ class ErpViewModel(
                 (sharedAiConfig.value?.aiAgentEnabled ?: true) &&
                 !legacyFlags.value.legacyStaticAiMode
 
+            val currentSettings = aiSettings.value
             val result = aiRepository.streamScreenCopilotResponse(
                 apiKey = resolved.apiKey,
                 model = resolved.model,
@@ -4626,9 +4631,9 @@ class ErpViewModel(
                 history = historyForCall,
                 attachedBitmap = attachedBitmap,
                 agentEnabled = useAgent,
-                languageMode = _screenCopilotLanguage.value,
-                persona = aiSettings.value.personaVibe,
-                humor = aiSettings.value.humorLevel,
+                languageMode = currentSettings.aiLanguage,
+                persona = currentSettings.personaVibe,
+                humor = currentSettings.humorLevel,
                 useFirebaseAi = resolved.useFirebaseAi,
                 onPartialText = { partial ->
                     _screenCopilotStreamingText.value = partial

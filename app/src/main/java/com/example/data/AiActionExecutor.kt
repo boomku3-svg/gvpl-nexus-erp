@@ -91,7 +91,7 @@ object AiActionExecutor {
                 onDismissAssistant()
                 action.destination?.let { viewModel.navigateTo(it, action.subSection) }
                 onOpenExplain(action.destination, action.subSection)
-                return AiActionExecutionOutcome(true, "Opened Samjhao (?) Section Guide.")
+                return AiActionExecutionOutcome(true, "Opened Guideline (?) Section Guide.")
             }
             "OPEN_QR_LOOKUP" -> {
                 onDismissAssistant()

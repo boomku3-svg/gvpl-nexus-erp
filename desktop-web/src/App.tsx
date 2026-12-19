@@ -715,12 +715,12 @@ const ErpWorkspaceShell: React.FC = () => {
             <button
               type="button"
               onClick={() => setExplainGuideOpen(true)}
-              title="Samjhao (?) — Explain Current Screen, Fields & Valve Glossary"
-              aria-label="Samjhao Section Guide"
+              title="Guideline (?) — Explain Current Screen, Fields & Valve Glossary"
+              aria-label="Guideline Section Guide"
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-xs font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
             >
               <HelpCircle className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" />
-              <span className="hidden xl:inline">Samjhao (?)</span>
+              <span className="hidden xl:inline">Guideline (?)</span>
             </button>
 
             <button

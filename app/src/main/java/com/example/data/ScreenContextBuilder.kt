@@ -242,7 +242,7 @@ object ScreenContextBuilder {
         }
         val pendGrn = storeTxns.count { it.txnType == "GRN" && it.status == "PENDING_INSPECTION" }
         if ((dest == ErpDestination.STORE || dest == ErpDestination.QUALITY_NDT) && pendGrn > 0) {
-            tips += ScreenAnomalyTip("pend_grn", "$pendGrn GRN Inward QC ke liye pending hain", "Pending Inspection GRN lot check karo aur Inward QC logging steps samjhao.")
+            tips += ScreenAnomalyTip("pend_grn", "$pendGrn GRN Inward QC ke liye pending hain", "Check the Pending Inspection GRN lots and explain the Inward QC logging steps.")
         }
         val failQc = qcRecords.count { it.result == "FAIL" || it.result == "HOLD" }
         if (dest == ErpDestination.QUALITY_NDT && failQc > 0) {
@@ -268,7 +268,7 @@ object ScreenContextBuilder {
 
     private fun quickPromptsFor(dest: ErpDestination, screenTitle: String): List<String> {
         val base = listOf(
-            "Bhai Dost, is $screenTitle screen ko simple Hinglish mein samjhao!",
+            "Explain this $screenTitle screen step-by-step and highlight what to do next.",
             "Is screen ka live audit table aur next 3 action items batao."
         )
         val extra = when (dest) {

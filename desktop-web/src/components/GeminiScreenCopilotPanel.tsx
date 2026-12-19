@@ -37,14 +37,17 @@ import {
 } from '../data/aiKnowledgeCatalog';
 import type { AiActionContextBridge } from '../lib/aiActionExecutor';
 import {
+  AI_LANGUAGE_OPTIONS,
   isTtsSupported,
   isVoiceInputSupported,
   loadDostPrefs,
   pushRecentPrompt,
+  resolveSpeechLocale,
   saveDostPrefs,
   speakText,
   startWebSpeechRecognition,
   stopSpeaking,
+  subscribeDostPrefs,
   toggleFavoriteCommand,
   type DostUserPrefs,
 } from '../lib/aiVoiceAndPrefs';
@@ -57,7 +60,7 @@ import {
 } from '../lib/geminiAi';
 
 const DEFAULT_AUTO_ANALYZE_PROMPT =
-  'Bhai Dost, is screen par jo live data aur controls dikh rahe hain uska Executive Summary, Key Findings table, aur koi anomaly, missing field ya next best action ho toh funny Hinglish + clear table mein batao.';
+  'Analyze the live data and active controls on this screen. Provide a structured overview, a Key Findings breakdown table, and any missing fields, mismatches, alerts, or recommended next actions.';
 
 function renderFormattedInline(text: string): React.ReactNode {
   const segments = text.split(/(\*\*[^*]+\*\*)/g);
@@ -252,7 +255,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
   } = useErp();
 
   const [prefs, setPrefs] = useState<DostUserPrefs>(() => loadDostPrefs());
-  const [languageMode, setLanguageMode] = useState<ScreenCopilotLanguage>('AUTO');
+  const languageMode: ScreenCopilotLanguage = prefs.language || 'AUTO';
   const [turns, setTurns] = useState<ScreenCopilotTurn[]>([]);
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
@@ -268,6 +271,10 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
   const lastAutoAnalyzedKeyRef = useRef<string>('');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return subscribeDostPrefs((next) => setPrefs(next));
+  }, []);
 
   const updatePrefs = (patch: Partial<DostUserPrefs>) => {
     setPrefs((prev) => {
@@ -567,7 +574,10 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
 
       if (prefs.autoSpeak && isTtsSupported()) {
         setSpeakingTurnId(newTurnId);
-        speakText(reply.text, { onEnd: () => setSpeakingTurnId(null) });
+        speakText(reply.text, {
+          lang: resolveSpeechLocale(languageMode, reply.text),
+          onEnd: () => setSpeakingTurnId(null),
+        });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Screen analysis failed.';
@@ -661,7 +671,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     }
     setListening(true);
     stopMicRef.current = startWebSpeechRecognition({
-      lang: languageMode === 'HINGLISH' ? 'hi-IN' : 'en-IN',
+      lang: resolveSpeechLocale(languageMode),
       onTranscript: (spoken) => {
         setPrompt((prev) => (prev ? `${prev} ${spoken}` : spoken));
       },
@@ -676,7 +686,10 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     });
   };
 
-  const handleTranslateTurn = async (turn: ScreenCopilotTurn, target: 'ENGLISH' | 'HINGLISH' | 'HINDI') => {
+  const handleTranslateTurn = async (
+    turn: ScreenCopilotTurn,
+    target: Exclude<ScreenCopilotLanguage, 'AUTO'>
+  ) => {
     if (!resolvedAiKey.apiKey || translatingTurnId) return;
     setTranslatingTurnId(turn.id);
     try {
@@ -745,11 +758,11 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => setExplainGuideOpen(true)}
-            title="Samjhao (?) — Offline + Live Section & Field Guide"
+            title="Guideline (?) — Offline + Live Section & Field Guide"
             className="inline-flex items-center gap-1 rounded-md border border-[var(--gvpl-accent)]/40 bg-[var(--gvpl-accent-soft)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition-colors"
           >
             <HelpCircle className="h-3.5 w-3.5" />
-            <span>Samjhao</span>
+            <span>Guideline</span>
           </button>
 
           <button
@@ -845,12 +858,14 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
           <select
             aria-label="Language Mode"
             value={languageMode}
-            onChange={(e) => setLanguageMode(e.target.value as ScreenCopilotLanguage)}
+            onChange={(e) => updatePrefs({ language: e.target.value as ScreenCopilotLanguage })}
             className="rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--gvpl-text)]"
           >
-            <option value="AUTO">Lang: Auto</option>
-            <option value="HINGLISH">Lang: Hinglish</option>
-            <option value="ENGLISH">Lang: English</option>
+            {AI_LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                Lang: {opt.shortLabel}
+              </option>
+            ))}
           </select>
 
           {isTtsSupported() && (
@@ -920,7 +935,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
             <span>Gemini API Key Required for Live AI</span>
           </div>
           <p className="text-[11px] leading-relaxed">
-            Offline &ldquo;Samjhao (?)&rdquo; guides &amp; Valve Glossary work right now. Add your Personal or Workspace Gemini Key in AI Settings for live Dost chat &amp; 1-click ERP Action Cards.
+            Offline &ldquo;Guideline (?)&rdquo; guides &amp; Valve Glossary work right now. Add your Personal or Workspace Gemini Key in AI Settings for live Dost chat &amp; 1-click ERP Action Cards.
           </p>
           <div className="flex flex-wrap gap-2">
             <button
@@ -949,7 +964,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
           onClick={() => setExplainGuideOpen(true)}
           className="shrink-0 rounded-full border border-[var(--gvpl-accent)]/40 bg-[var(--gvpl-accent-soft)] px-2.5 py-1 text-[10px] font-bold text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition-colors"
         >
-          Is Screen Ko Samjhao
+          Screen Guideline
         </button>
         {screenSnapshot.quickPrompts.map((qp, idx) => (
           <button
@@ -972,10 +987,10 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
               <GvplDostEmblem size={34} state={emblemState} />
             </div>
             <div className="text-xs font-extrabold text-[var(--gvpl-text)]">
-              Namaste! Main GVPL Dost hoon — {screenSnapshot.screenTitle} Ready Hai
+              GVPL Dost Ready — {screenSnapshot.screenTitle}
             </div>
             <p className="text-[11px] text-[var(--gvpl-text-sec)] leading-relaxed">
-              Hinglish mein kuch bhi poochho, bill/MTC/slip ki photo attach karo, <span className="font-mono font-bold">/commands</span> se 108 AI powers dekho, ya 1-click Action Card se ERP entries save karo.
+              Ask in your selected language, attach a bill/MTC/slip photo, browse <span className="font-mono font-bold">/commands</span> for 108 AI powers, or confirm 1-click ERP Action Cards.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <button
@@ -991,7 +1006,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-3.5 py-1.5 text-xs font-bold text-[var(--gvpl-text)]"
               >
                 <HelpCircle className="h-3.5 w-3.5 text-[var(--gvpl-accent)]" />
-                Samjhao (?)
+                Guideline (?)
               </button>
             </div>
           </div>
@@ -1076,7 +1091,10 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
                           setSpeakingTurnId(null);
                         } else {
                           setSpeakingTurnId(turn.id);
-                          speakText(turn.text, { onEnd: () => setSpeakingTurnId(null) });
+                          speakText(turn.text, {
+                            lang: resolveSpeechLocale(languageMode, turn.text),
+                            onEnd: () => setSpeakingTurnId(null),
+                          });
                         }
                       }}
                       className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-bold ${
@@ -1090,26 +1108,27 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={translatingTurnId === turn.id}
-                    onClick={() => void handleTranslateTurn(turn, 'HINDI')}
-                    title="Translate reply to Simple Hindi"
-                    className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] disabled:opacity-45"
-                  >
-                    <Languages className="h-3 w-3" />
-                    {translatingTurnId === turn.id ? '...' : 'Hindi'}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={translatingTurnId === turn.id}
-                    onClick={() => void handleTranslateTurn(turn, 'ENGLISH')}
-                    title="Translate reply to English"
-                    className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] disabled:opacity-45"
-                  >
-                    EN
-                  </button>
+                  {(
+                    [
+                      { target: 'ENGLISH', label: 'EN', title: 'Translate to English' },
+                      { target: 'HINDI', label: 'HI', title: 'Translate to Hindi' },
+                      { target: 'GUJARATI', label: 'GU', title: 'Translate to Gujarati' },
+                      { target: 'MARATHI', label: 'MR', title: 'Translate to Marathi' },
+                      { target: 'TAMIL', label: 'TA', title: 'Translate to Tamil' },
+                    ] as Array<{ target: Exclude<ScreenCopilotLanguage, 'AUTO'>; label: string; title: string }>
+                  ).map((item) => (
+                    <button
+                      key={item.target}
+                      type="button"
+                      disabled={translatingTurnId === turn.id}
+                      onClick={() => void handleTranslateTurn(turn, item.target)}
+                      title={item.title}
+                      className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] disabled:opacity-45"
+                    >
+                      {item.target === 'ENGLISH' && <Languages className="h-3 w-3" />}
+                      {translatingTurnId === turn.id ? '...' : item.label}
+                    </button>
+                  ))}
 
                   <button
                     type="button"
@@ -1271,7 +1290,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
             type="button"
             onClick={handleToggleMic}
             disabled={loading || resolvedAiKey.source === 'NONE'}
-            title={listening ? 'Stop Voice Mic' : 'Speak in Hinglish / English'}
+            title={listening ? 'Stop Voice Mic' : 'Voice Input'}
             aria-label={listening ? 'Stop Voice Mic' : 'Voice Input Mic'}
             className={`shrink-0 rounded-lg border p-2 transition-colors disabled:opacity-45 ${
               listening
@@ -1288,7 +1307,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
             onChange={(e) => setPrompt(e.target.value)}
             onPaste={(e) => void handlePasteImage(e)}
             disabled={loading || resolvedAiKey.source === 'NONE'}
-            placeholder="Hinglish mein poochho ya /commands type karo..."
+            placeholder="Ask anything or type /commands..."
             className="flex-1 min-w-0 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs text-[var(--gvpl-text)] placeholder:text-[var(--gvpl-text-meta)] focus:border-[var(--gvpl-accent)] focus:outline-none disabled:opacity-45"
           />
 

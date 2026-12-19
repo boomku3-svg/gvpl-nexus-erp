@@ -86,7 +86,7 @@ object AiKnowledgeCatalog {
             ),
             samplePrompts = listOf(
                 "Aaj subah sabse pehle mujhe kya 3 kaam niptaane chahiye?",
-                "Dashboard ke red alerts ko funny Hinglish mein samjhao."
+                "Dashboard ke red alerts aur urgent bottlenecks ko explain karo."
             )
         ),
         "ITEM_MASTER" to ErpModuleExplainGuide(
@@ -158,7 +158,7 @@ object AiKnowledgeCatalog {
             ),
             samplePrompts = listOf(
                 "Pending inspection GRNs aur low batch stock check karo.",
-                "Store RM Issue aur GRN step-by-step Hinglish mein samjhao."
+                "Store RM Issue aur GRN step-by-step explain karo."
             )
         ),
         "PRODUCTION" to ErpModuleExplainGuide(
@@ -286,7 +286,7 @@ object AiKnowledgeCatalog {
                 "CGST+SGST aur IGST mix kar dena."
             ),
             samplePrompts = listOf(
-                "GST LOCAL vs INTERSTATE aur TDS rules samjhao.",
+                "GST LOCAL vs INTERSTATE aur TDS rules explain karo.",
                 "Ek Factory Expense ya Voucher draft Action Card banao."
             )
         ),
@@ -380,7 +380,7 @@ object AiKnowledgeCatalog {
                 "PSI aur Bar mix karna (1 Bar = 14.5038 PSI)."
             ),
             samplePrompts = listOf(
-                "ASME Class 150, 300 aur 600 ke Hydro Shell test pressure samjhao."
+                "ASME Class 150, 300 aur 600 ke Hydro Shell test pressure explain karo."
             )
         ),
         "TEAM_CHAT" to ErpModuleExplainGuide(
@@ -509,7 +509,7 @@ object AiKnowledgeCatalog {
                 "Apps Script deploy mein 'Anyone' access select na karna."
             ),
             samplePrompts = listOf(
-                "Company 5 TB Drive Relay kaise kaam karta hai samjhao."
+                "Company 5 TB Drive Relay kaise kaam karta hai explain karo."
             )
         )
     )
@@ -543,15 +543,15 @@ object AiKnowledgeCatalog {
 
     val powerCommands: List<AiPowerCommand> = listOf(
         // Explain & Learning
-        AiPowerCommand("exp_screen", "/samjhao", "Explain & Learning", "Samjhao Active Screen", "Is screen par kya aur kaise karna hai simple Hinglish mein samjhao.", "Dost style mein simple Hinglish mein samjhao ki abhi main jis screen par hoon woh kya kaam karti hai, yahan kaunse main buttons/fields hain, aur step-by-step kaise kaam karna hai."),
+        AiPowerCommand("exp_screen", "/guideline", "Explain & Learning", "Guideline: Active Screen", "Is screen par kya aur kaise karna hai step-by-step guide.", "Explain step-by-step what the current active screen does, what the main buttons and fields are, and how to complete the workflow accurately."),
         AiPowerCommand("exp_mistakes", "/mistakes", "Explain & Learning", "Catch Mistakes on Screen", "Missing fields, anomalies ya risks pakdo.", "Is active screen ka live data check karo aur batao kya koi field missing hai ya koi galti hone wali hai. Agar fix possible ho toh Action Preview Card do.", true),
-        AiPowerCommand("exp_morning", "/morning", "Explain & Learning", "Aaj Kya Karna Hai? (Morning Brief)", "Poore factory ki aaj ki top 5 priorities.", "Good morning Dost! Poore factory ka live data dekhkar mujhe aaj ki Top 5 priorities funny Hinglish style mein do, aur har priority ke liye Action Card lagao.", true),
-        AiPowerCommand("exp_glossary", "/glossary", "Explain & Learning", "Valve Terms Crash Course", "Heat No, MTC, Hydro Shell/Seat, PRC, RGP ek saath.", "Ek naye staff member ko factory ke 8 sabse zaroori terms (Heat No, MTC, PRC, GRN, Hydro Shell/Seat, Outsource Challan, RGP, Net Shortage) funny Hinglish examples ke saath samjhao."),
-        AiPowerCommand("exp_sop_flow", "/erp-flow", "Explain & Learning", "Enquiry to Dispatch Full Flow", "GVPL ERP ka A-to-Z flow map samjhao.", "Sales Enquiry se NPD, BOM, Indent, GRN, PRC Production, Outsource, Hydro QC aur Dispatch tak poora flow simple step-by-step samjhao."),
+        AiPowerCommand("exp_morning", "/morning", "Explain & Learning", "Aaj Kya Karna Hai? (Morning Brief)", "Poore factory ki aaj ki top 5 priorities.", "Good morning! Analyze the live factory data and give me today's Top 5 priorities with an Action Card for each critical item.", true),
+        AiPowerCommand("exp_glossary", "/glossary", "Explain & Learning", "Valve Terms Crash Course", "Heat No, MTC, Hydro Shell/Seat, PRC, RGP ek saath.", "Explain the 8 essential factory terms (Heat No, MTC, PRC, GRN, Hydro Shell/Seat, Outsource Challan, RGP, Net Shortage) clearly with practical shop-floor examples."),
+        AiPowerCommand("exp_sop_flow", "/erp-flow", "Explain & Learning", "Enquiry to Dispatch Full Flow", "GVPL ERP ka A-to-Z flow map guideline.", "Explain the complete GVPL ERP flow step-by-step from Sales Enquiry to NPD, BOM, Indent, GRN, PRC Production, Outsource, Hydro QC, and Dispatch."),
         AiPowerCommand("exp_new_joinee", "/training", "Explain & Learning", "New Staff 2-Min Checklist", "Naye staff ke liye 5-step practical checklist.", "Main naya staff hoon — is active module ko chalane ke liye 5-step practical checklist banao aur batao kya galti bilkul nahi karni hai."),
         AiPowerCommand("exp_audit_ready", "/audit-check", "Explain & Learning", "ISO / TPI Audit Readiness", "Check karo kahan documentation ya Heat No missing hai.", "Live ERP data dekhkar ISO 9001 / Customer TPI audit ke hisaab se batao kahan documentation, QC, Heat No ya GSTIN missing hai."),
-        AiPowerCommand("exp_fy_help", "/fy-samjhao", "Explain & Learning", "Financial Year Switch Guide", "FY filter masters aur transactions par kaise kaam karta hai.", "Samjhao ki GVPL ERP mein Financial Year (26-27 vs 25-26) masters aur transactions par kaise asar dalta hai."),
-        AiPowerCommand("exp_hindi", "/hindi", "Explain & Learning", "Explain in Pure Simple Hindi", "Screen ki poori report shuddh aasaan Hindi mein.", "Is screen ka saara data aur karne wale kaam ekdum aasaan Hindi mein samjhao."),
+        AiPowerCommand("exp_fy_help", "/fy-guideline", "Explain & Learning", "Financial Year Switch Guideline", "FY filter masters aur transactions par kaise kaam karta hai.", "Explain how Financial Year selection (26-27 vs 25-26) in GVPL ERP affects masters and transactions."),
+        AiPowerCommand("exp_hindi", "/hindi", "Explain & Learning", "Explain in Pure Simple Hindi", "Screen ki poori report shuddh aasaan Hindi mein.", "Is screen ka saara data aur karne wale kaam ekdum aasaan Hindi mein batao."),
         AiPowerCommand("exp_boss_en", "/boss-brief", "Explain & Learning", "Formal English Management Brief", "Director / Client ke liye crisp English summary.", "Prepare a formal English Executive Summary table from the active screen metrics and open exceptions."),
 
         // Navigation & Quick Jump
@@ -594,16 +594,16 @@ object AiKnowledgeCatalog {
         AiPowerCommand("prd_stage", "/log-stage", "Production & SOP", "Log Production Stage Qty", "PRC stage OK / Reject qty record card.", "Active PRC ke stage ko aage badhane ke liye LOG_PRODUCTION_STAGE Action Preview Card taiyaar karo.", true),
         AiPowerCommand("prd_stuck", "/bottleneck", "Production & SOP", "Shop-Floor Bottleneck Detector", "Kis stage par sabse zyada PRCs atki hain?", "Saare active PRCs analyze karke batao kis stage par sabse zyada batch jama hain aur kaise clear karein."),
         AiPowerCommand("prd_delayed", "/delayed-prc", "Production & SOP", "Delayed & On-Hold PRCs", "Target date miss kar rahi PRCs + Team alert.", "Target date miss karne wali ya ON_HOLD PRCs ki table do aur Team Chat alert bhejne ka Action Card banao.", true),
-        AiPowerCommand("prd_bom_check", "/bom-calc", "Production & SOP", "Batch Material Requirement", "X qty valve ke liye RM estimate.", "Active PRCs ya selected Finish Good ke liye Bill of Materials requirement estimate samjhao."),
-        AiPowerCommand("prd_shift_target", "/shift-target", "Production & SOP", "Today Shift Production Target", "Shop-floor ke liye motivational target note.", "Active PRCs ke hisaab se aaj ke A/B shift operators ke liye energetic Hinglish target brief banao."),
-        AiPowerCommand("prd_route_explain", "/route-guide", "Production & SOP", "Machining & Assembly SOP Guide", "Valve stages ka sahi order samjhao.", "Casting inward se Cutting, Ruff/Finish Machining, Drilling, NDT, Assembly aur Testing tak SOP route samjhao."),
+        AiPowerCommand("prd_bom_check", "/bom-calc", "Production & SOP", "Batch Material Requirement", "X qty valve ke liye RM estimate.", "Active PRCs ya selected Finish Good ke liye Bill of Materials requirement estimate explain karo."),
+        AiPowerCommand("prd_shift_target", "/shift-target", "Production & SOP", "Today Shift Production Target", "Shop-floor ke liye shift target note.", "Active PRCs ke hisaab se aaj ke A/B shift operators ke liye clear shift target brief banao."),
+        AiPowerCommand("prd_route_explain", "/route-guide", "Production & SOP", "Machining & Assembly SOP Guide", "Valve stages ka sahi order guideline.", "Casting inward se Cutting, Ruff/Finish Machining, Drilling, NDT, Assembly aur Testing tak SOP route explain karo."),
         AiPowerCommand("prd_rejection_reduce", "/scrap-control", "Production & SOP", "Rejection & Rework Control", "High-rejection PRCs par practical fixes.", "PRCs aur QC records mein jahan rejection zyada hai unka root-cause analysis aur 4 practical shop-floor tips do."),
 
         // Outsource Jobwork
         AiPowerCommand("out_pend", "/pending-outsource", "Outsource Jobwork", "Pending Outsource Aging", "Vendor-wise pending jobwork challans table.", "Sabhi Pending Outsource Challans ko vendor aur process ke hisaab se table mein dikhao."),
         AiPowerCommand("out_new", "/new-outsource", "Outsource Jobwork", "Create Outsource Challan Card", "PRC jobwork bahar bhejne ka draft card.", "Active PRC ke liye CREATE_OUTSOURCE_CHALLAN Action Preview Card banao.", true),
         AiPowerCommand("out_followup", "/vendor-followup", "Outsource Jobwork", "Jobwork Vendor Reminder Msg", "Vendor ko bhejne ki call/WhatsApp script.", "Pending Outsource Challans ke vendors ko bhejne ke liye polite Hinglish WhatsApp reminder taiyaar karo."),
-        AiPowerCommand("out_wt_loss", "/weight-loss", "Outsource Jobwork", "Weight & Scrap Reconciliation", "Outsource return mein scrap weight check.", "Outsource challans mein Bheja Weight vs Wapas Weight aur Scrap accounting kaise check karein samjhao."),
+        AiPowerCommand("out_wt_loss", "/weight-loss", "Outsource Jobwork", "Weight & Scrap Reconciliation", "Outsource return mein scrap weight check.", "Outsource challans mein Bheja Weight vs Wapas Weight aur Scrap accounting kaise check karein explain karo."),
         AiPowerCommand("out_balance", "/reconcile-outsource", "Outsource Jobwork", "PRC vs Outsource Sync Audit", "Challan aur PRC qty mismatch check.", "Check karo ki active PRCs aur Outsource Challans ke beech quantity mismatch toh nahi hai."),
         AiPowerCommand("out_process_cost", "/jobwork-cost", "Outsource Jobwork", "Process Cost Summary", "VMC, HT, Polishing spend breakdown.", "Outsource challans mein kis process par kitna kharch ho raha hai table do."),
         AiPowerCommand("out_vendor_split", "/vendor-load", "Outsource Jobwork", "Vendor Workload Balance", "Kis vendor par sabse zyada load hai?", "Outsource workload kis vendor ke paas sabse zyada pending hai batao."),
@@ -613,9 +613,9 @@ object AiKnowledgeCatalog {
         AiPowerCommand("qc_log", "/log-qc", "Quality, NDT & IBR", "Log QC Inspection Card", "Inspected / Accepted / Rejected entry card.", "QC Inspection record (LOG_QC_INSPECTION) banane ke liye Action Preview Card draft karo.", true),
         AiPowerCommand("qc_hydro", "/log-hydro", "Quality, NDT & IBR", "Log Hydrostatic Test Card", "Shell Bar, Seat Bar & Hold Time entry card.", "Hydrostatic Shell/Seat Pressure Test (LOG_HYDRO_TEST) record karne ke liye Action Preview Card taiyaar karo.", true),
         AiPowerCommand("qc_holds", "/qc-holds", "Quality, NDT & IBR", "FAIL & HOLD Lots Analysis", "Ruke hue lots aur CAPA recommendations.", "Sabhi FAIL aur HOLD QC reports ka table banao aur CAPA action suggest karo."),
-        AiPowerCommand("qc_ibr", "/ibr-guide", "Quality, NDT & IBR", "IBR Dossier & MTC Checklist", "Boiler valve dispatch se pehle checks.", "IBR valve order ke liye Heat No, MTC 3.1, Form III-C aur witnessed testing checklist samjhao."),
-        AiPowerCommand("qc_api598", "/api598", "Quality, NDT & IBR", "API 598 Test Pressure Coach", "Shell, Seat aur Pneumatic test guide.", "API 598 ke hisaab se Shell, Backseat aur Seat test pressure aur hold time kaise karte hain samjhao."),
-        AiPowerCommand("qc_ndt_pick", "/ndt-guide", "Quality, NDT & IBR", "NDT Method Selector", "RT, UT, MPI, DP, PMI kab use karein?", "Radiography, Ultrasonic, MPI, DP aur PMI kab aur kis metal par use hota hai simple Hinglish mein samjhao."),
+        AiPowerCommand("qc_ibr", "/ibr-guide", "Quality, NDT & IBR", "IBR Dossier & MTC Checklist", "Boiler valve dispatch se pehle checks.", "IBR valve order ke liye Heat No, MTC 3.1, Form III-C aur witnessed testing checklist explain karo."),
+        AiPowerCommand("qc_api598", "/api598", "Quality, NDT & IBR", "API 598 Test Pressure Coach", "Shell, Seat aur Pneumatic test guide.", "API 598 ke hisaab se Shell, Backseat aur Seat test pressure aur hold time kaise karte hain explain karo."),
+        AiPowerCommand("qc_ndt_pick", "/ndt-guide", "Quality, NDT & IBR", "NDT Method Selector", "RT, UT, MPI, DP, PMI kab use karein?", "Radiography, Ultrasonic, MPI, DP aur PMI kab aur kis metal par use hota hai step-by-step explain karo."),
         AiPowerCommand("qc_tpi_prep", "/tpi-prep", "Quality, NDT & IBR", "Customer TPI Visit Checklist", "Inspector aane se pehle 10 checks.", "Customer TPI visit se pehle gauges, MTC, hydro bench aur drawings ke 10 check-points do."),
         AiPowerCommand("qc_calib", "/gauge-check", "Quality, NDT & IBR", "Gauge Calibration Guide", "Vernier, Micrometer aur Pressure Gauge checks.", "Quality gauges ki calibration aur audit checks kaise maintain karein batao."),
 
@@ -643,12 +643,12 @@ object AiKnowledgeCatalog {
 
         // Accounts, GST & Payroll
         AiPowerCommand("acc_voucher", "/new-voucher", "Accounts, GST & Payroll", "Draft Finance / Expense Voucher", "Payment, Receipt ya Expense entry card.", "Finance / Expense Voucher (CREATE_FINANCE_VOUCHER_DRAFT) log karne ke liye Action Preview Card taiyaar karo.", true),
-        AiPowerCommand("acc_gst_guide", "/gst-check", "Accounts, GST & Payroll", "CGST+SGST vs IGST Rules", "Gujarat (24) vs Outside state GST rules.", "PO aur Sales Invoices mein kab CGST+SGST aur kab IGST ya Export LUT lagta hai samjhao."),
-        AiPowerCommand("acc_tds_guide", "/tds-check", "Accounts, GST & Payroll", "TDS Sections Quick Reference", "194C, 194J, 194Q kab aur kitna %.", "Jobwork (194C), Technical (194J) aur Goods purchase (194Q) par TDS rules samjhao."),
+        AiPowerCommand("acc_gst_guide", "/gst-check", "Accounts, GST & Payroll", "CGST+SGST vs IGST Rules", "Gujarat (24) vs Outside state GST rules.", "PO aur Sales Invoices mein kab CGST+SGST aur kab IGST ya Export LUT lagta hai explain karo."),
+        AiPowerCommand("acc_tds_guide", "/tds-check", "Accounts, GST & Payroll", "TDS Sections Quick Reference", "194C, 194J, 194Q kab aur kitna %.", "Jobwork (194C), Technical (194J) aur Goods purchase (194Q) par TDS rules explain karo."),
         AiPowerCommand("acc_einvoice", "/einvoice-help", "Accounts, GST & Payroll", "E-Invoice & E-Way Checklist", "IRN aur E-Way distance check.", "Tax Invoice dispatch se pehle E-Invoice IRN, E-Way distance aur HSN check list do."),
         AiPowerCommand("acc_stock_val", "/stock-value", "Accounts, GST & Payroll", "Inventory Valuation Breakdown", "Raw vs Semi vs Finish stock value.", "Item Master stock quantities aur price dekhkar category-wise estimated stock value table banao."),
         AiPowerCommand("acc_po_spend", "/spend-summary", "Accounts, GST & Payroll", "Vendor-Wise Purchase Spend", "Top vendors aur PO totals.", "Purchase Orders dekhkar top vendors aur unka total net order value table mein dikhao."),
-        AiPowerCommand("acc_payroll_guide", "/payroll-help", "Accounts, GST & Payroll", "Payroll, Upad & OT Guide", "Salary slip aur advance deduction guide.", "Accounts module mein Employee Payroll Slip, Advance/Upad deduction aur OT kaise calculate karein samjhao."),
+        AiPowerCommand("acc_payroll_guide", "/payroll-help", "Accounts, GST & Payroll", "Payroll, Upad & OT Guide", "Salary slip aur advance deduction guide.", "Accounts module mein Employee Payroll Slip, Advance/Upad deduction aur OT kaise calculate karein explain karo."),
         AiPowerCommand("acc_credit", "/credit-control", "Accounts, GST & Payroll", "Party Credit & Cashflow Check", "High credit days aur open SO review.", "Account Master credit days aur high-value open Sales Orders dekhkar cashflow suggestions do."),
 
         // Team, Shifts & Audits
@@ -657,7 +657,7 @@ object AiKnowledgeCatalog {
         AiPowerCommand("tm_handover", "/handover", "Team, Shifts & Audits", "Shift Handover Note", "Next shift supervisor ke liye brief.", "Active PRCs, breakdowns aur Pending QC dekhkar Night/Next shift ke liye crisp Shift Handover Note likho."),
         AiPowerCommand("tm_users", "/pending-users", "Team, Shifts & Audits", "Pending User Approvals", "Staff role & online status summary.", "User Master mein kitne members pending approval, online ya read-only hain summary table do."),
         AiPowerCommand("tm_ot_audit", "/ot-summary", "Team, Shifts & Audits", "Overtime & Attendance Audit", "Shift attendance aur OT hours summary.", "Shift Attendance logs se department-wise Present, Late, Absent aur OT hours table do."),
-        AiPowerCommand("tm_drive_help", "/drive-relay", "Team, Shifts & Audits", "5 TB Drive Relay Guide", "Sabhi staff uploads admin drive mein kaise jayein.", "Simple Hinglish mein samjhao ki Company 5 TB Drive Relay kaise kaam karta hai aur 403 error ke bina uploads kaise hote hain."),
+        AiPowerCommand("tm_drive_help", "/drive-relay", "Team, Shifts & Audits", "5 TB Drive Relay Guide", "Sabhi staff uploads admin drive mein kaise jayein.", "Explain clearly how the Company 5 TB Drive Relay works and how uploads complete without 403 errors."),
         AiPowerCommand("tm_sync_health", "/cloud-health", "Team, Shifts & Audits", "Cloud Sync & Health Check", "Collections health aur backup advice.", "Live workspace records aur diagnostics dekhkar batao saare collections healthy hain ya Auto-Fix chahiye."),
         AiPowerCommand("tm_role_sop", "/role-duties", "Team, Shifts & Audits", "Department Daily Duty Chart", "Har department ke 3 golden ERP rules.", "Har department (Store, Purchase, Production, QC, Maintenance, Dispatch) ke liye roz ke 3 golden ERP rules banao."),
 
@@ -670,8 +670,8 @@ object AiKnowledgeCatalog {
         AiPowerCommand("fun_chai", "/chai-break", "Vision, Voice & Dost Fun", "30-Sec Chai Break Joke + Tip", "Rajkot factory humor + ERP shortcut.", "Ek funny Rajkot manufacturing / valve shop-floor joke sunao aur active screen ke liye ek super-useful shortcut tip do!"),
         AiPowerCommand("fun_motivate", "/josh", "Vision, Voice & Dost Fun", "Shift Josh & Pep Talk", "Team GVPL ke liye friendly Hinglish boost.", "Aaj pressure wale din ke liye Dost style mein ek energetic, funny Hinglish team pep talk likho."),
         AiPowerCommand("fun_translate_en", "/to-english", "Vision, Voice & Dost Fun", "Hinglish to Formal English", "Rough Hinglish ko classy English banao.", "Upar diye ya mere agle message ko polished business English mein convert karo (no emojis)."),
-        AiPowerCommand("fun_translate_hi", "/to-hindi", "Vision, Voice & Dost Fun", "English to Easy Hinglish", "Technical jargon ko simple Hinglish banao.", "Active screen ke technical data ya jargon ko ekdum aasaan Hinglish mein translate karke samjhao."),
-        AiPowerCommand("fun_voice_ready", "/sunao-brief", "Vision, Voice & Dost Fun", "Hands-Free Audio Summary", "Sunao button ke liye short bolne layak brief.", "Is screen ka 4-line crisp aur natural bolne layak Hinglish summary do (bina tables aur symbols ke) taaki main Sunao par sun sakoon.")
+        AiPowerCommand("fun_translate_hi", "/to-hindi", "Vision, Voice & Dost Fun", "Technical Note Simplifier", "Technical jargon ko simple bhasha mein explain karo.", "Active screen ke technical data ya jargon ko ekdum aasaan aur clear language mein translate karke explain karo."),
+        AiPowerCommand("fun_voice_ready", "/sunao-brief", "Vision, Voice & Dost Fun", "Hands-Free Audio Summary", "Sunao button ke liye short bolne layak brief.", "Give a crisp 4-line spoken summary of this screen without tables or markdown symbols so it sounds natural when read aloud.")
     )
 
     fun resolveGuide(destination: ErpDestination, subSection: String = ""): ErpModuleExplainGuide {

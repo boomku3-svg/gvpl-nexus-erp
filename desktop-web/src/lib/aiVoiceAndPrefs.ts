@@ -1,18 +1,41 @@
 import type { AiHumorLevel, AiPersonaVibe } from '../data/aiKnowledgeCatalog';
+import type { ScreenCopilotLanguage } from './geminiAi';
+
+export interface AiLanguageOption {
+  value: ScreenCopilotLanguage;
+  label: string;
+  shortLabel: string;
+  locale: string;
+}
+
+export const AI_LANGUAGE_OPTIONS: AiLanguageOption[] = [
+  { value: 'AUTO', label: 'Auto (Match Prompt)', shortLabel: 'Auto', locale: 'en-IN' },
+  { value: 'ENGLISH', label: 'English', shortLabel: 'EN', locale: 'en-IN' },
+  { value: 'HINDI', label: 'Hindi (Devanagari)', shortLabel: 'HI', locale: 'hi-IN' },
+  { value: 'HINGLISH', label: 'Hinglish (Roman)', shortLabel: 'Hinglish', locale: 'hi-IN' },
+  { value: 'GUJARATI', label: 'Gujarati', shortLabel: 'GU', locale: 'gu-IN' },
+  { value: 'MARATHI', label: 'Marathi', shortLabel: 'MR', locale: 'mr-IN' },
+  { value: 'TAMIL', label: 'Tamil', shortLabel: 'TA', locale: 'ta-IN' },
+];
+
+const VALID_LANGUAGES = new Set<ScreenCopilotLanguage>(AI_LANGUAGE_OPTIONS.map((o) => o.value));
 
 export interface DostUserPrefs {
   vibe: AiPersonaVibe;
   humorLevel: AiHumorLevel;
+  language: ScreenCopilotLanguage;
   autoSpeak: boolean;
   favoriteCommandIds: string[];
   recentPrompts: string[];
 }
 
 const STORAGE_KEY = 'gvpl_dost_prefs_v1';
+const PREFS_EVENT = 'gvpl:dost-prefs-changed';
 
 const DEFAULT_PREFS: DostUserPrefs = {
   vibe: 'FUNNY_DOST',
   humorLevel: 'PLAYFUL',
+  language: 'AUTO',
   autoSpeak: false,
   favoriteCommandIds: [
     'cmd_low_stock',
@@ -28,9 +51,11 @@ export function loadDostPrefs(): DostUserPrefs {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_PREFS;
     const parsed = JSON.parse(raw) as Partial<DostUserPrefs>;
+    const lang = parsed.language && VALID_LANGUAGES.has(parsed.language) ? parsed.language : DEFAULT_PREFS.language;
     return {
       vibe: parsed.vibe || DEFAULT_PREFS.vibe,
       humorLevel: parsed.humorLevel || DEFAULT_PREFS.humorLevel,
+      language: lang,
       autoSpeak: Boolean(parsed.autoSpeak),
       favoriteCommandIds: Array.isArray(parsed.favoriteCommandIds)
         ? parsed.favoriteCommandIds.filter((x) => typeof x === 'string')
@@ -47,8 +72,51 @@ export function loadDostPrefs(): DostUserPrefs {
 export function saveDostPrefs(next: DostUserPrefs): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent<DostUserPrefs>(PREFS_EVENT, { detail: next }));
   } catch {
     // ignore quota errors
+  }
+}
+
+export function subscribeDostPrefs(listener: (prefs: DostUserPrefs) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const onCustom = (ev: Event) => {
+    const detail = (ev as CustomEvent<DostUserPrefs>).detail;
+    listener(detail || loadDostPrefs());
+  };
+  const onStorage = (ev: StorageEvent) => {
+    if (ev.key === STORAGE_KEY) {
+      listener(loadDostPrefs());
+    }
+  };
+  window.addEventListener(PREFS_EVENT, onCustom);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(PREFS_EVENT, onCustom);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+export function resolveSpeechLocale(languageMode: ScreenCopilotLanguage, textHint = ''): string {
+  switch (languageMode) {
+    case 'ENGLISH':
+      return 'en-IN';
+    case 'HINDI':
+    case 'HINGLISH':
+      return 'hi-IN';
+    case 'GUJARATI':
+      return 'gu-IN';
+    case 'MARATHI':
+      return 'mr-IN';
+    case 'TAMIL':
+      return 'ta-IN';
+    case 'AUTO':
+    default: {
+      if (/[\u0A80-\u0AFF]/.test(textHint)) return 'gu-IN';
+      if (/[\u0B80-\u0BFF]/.test(textHint)) return 'ta-IN';
+      if (/[\u0900-\u097F]/.test(textHint)) return 'hi-IN';
+      return 'en-IN';
+    }
   }
 }
 

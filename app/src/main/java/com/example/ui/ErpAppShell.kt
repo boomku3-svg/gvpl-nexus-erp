@@ -824,14 +824,14 @@ private fun AdaptiveErpShell(
                                         )
                                     }
 
-                                    // Samjhao (?) Contextual Section Guide button
+                                    // Guideline (?) Contextual Section Guide button
                                     IconButton(
                                         onClick = { viewModel.openExplainDialog() },
-                                        modifier = Modifier.testTag("topbar_samjhao_explain_btn")
+                                        modifier = Modifier.testTag("topbar_guideline_explain_btn")
                                     ) {
                                         Icon(
                                             imageVector = GvplIcons.HelpBook,
-                                            contentDescription = "Samjhao - Open Section Guide",
+                                            contentDescription = "Guideline - Open Section Guide",
                                             tint = if (showExplainDialog) t.accentPrimary else t.textPrimary,
                                             modifier = Modifier.size(20.dp)
                                         )

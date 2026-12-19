@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -27,6 +27,7 @@ import {
   callGeminiErpAgent,
   testGeminiConnection,
   type AgentAction,
+  type ScreenCopilotLanguage,
 } from '../lib/geminiAi';
 import { LEGACY_FLAG_DESCRIPTIONS } from '../lib/legacyFlags';
 import { GvplDostEmblem } from '../components/GvplDostEmblem';
@@ -40,14 +41,17 @@ import {
 } from '../data/aiKnowledgeCatalog';
 import type { AiActionContextBridge } from '../lib/aiActionExecutor';
 import {
+  AI_LANGUAGE_OPTIONS,
   isTtsSupported,
   isVoiceInputSupported,
   loadDostPrefs,
   pushRecentPrompt,
+  resolveSpeechLocale,
   saveDostPrefs,
   speakText,
   startWebSpeechRecognition,
   stopSpeaking,
+  subscribeDostPrefs,
   toggleFavoriteCommand,
   type DostUserPrefs,
 } from '../lib/aiVoiceAndPrefs';
@@ -316,20 +320,24 @@ export const AiCopilotView: React.FC = () => {
   const [commandDrawerOpen, setCommandDrawerOpen] = useState(false);
   const stopMicRef = useRef<(() => void) | null>(null);
 
+  useEffect(() => {
+    return subscribeDostPrefs((next) => setPrefs(next));
+  }, []);
+
   const [turns, setTurns] = useState<ChatTurn[]>([
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'Namaste Boss! Main hoon GVPL Dost — aapka witty factory friend aur full-power ERP copilot. Koi bhi screen samajhni ho, low stock check karke Purchase Indent banana ho, PRC/Outsource delay pakadna ho, ya Seedha ERP record save karna ho — bas Hinglish ya English mein bolo!',
+      text: 'Welcome to GVPL Dost AI. Switch Vibe, Humor, or Output Language above at any time — I can audit live ERP data, draft Purchase Indents or PRCs, review quality holds, and explain any screen step-by-step.',
       actions: [
         { type: 'OPEN_AUTOFIX', label: 'Run ERP Health Scan & Auto-Fix' },
         { type: 'NAVIGATE', label: 'Open Production MRP', destination: 'PRODUCTION', subSection: 'MRP' },
-        { type: 'OPEN_EXPLAIN', label: 'Open Section Guide & Valve Glossary' },
+        { type: 'OPEN_EXPLAIN', label: 'Open Section Guideline & Valve Glossary' },
       ],
       followUps: [
-        'Aaj ka factory health summary aur top 3 tension points batao',
-        'Kaunse raw materials min stock se neeche hain? Indent draft banao',
-        'Mujhe PRC SOP Desk step-by-step Hinglish mein samjhao',
+        'Give me today factory health summary and top 3 priority actions',
+        'Check raw materials below minimum stock and draft Purchase Indents',
+        'Give me a step-by-step Guideline for PRC SOP Desk',
       ],
     },
   ]);
@@ -464,6 +472,7 @@ export const AiCopilotView: React.FC = () => {
         persona: {
           vibe: prefs.vibe,
           humorLevel: prefs.humorLevel,
+          languageMode: prefs.language || 'AUTO',
         },
       });
       const turnId = `a_${Date.now()}`;
@@ -480,7 +489,10 @@ export const AiCopilotView: React.FC = () => {
       ]);
       if (prefs.autoSpeak && isTtsSupported()) {
         setSpeakingTurnId(turnId);
-        speakText(reply.text, { onEnd: () => setSpeakingTurnId(null) });
+        speakText(reply.text, {
+          lang: resolveSpeechLocale(prefs.language || 'AUTO', reply.text),
+          onEnd: () => setSpeakingTurnId(null),
+        });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI request failed.';
@@ -503,7 +515,7 @@ export const AiCopilotView: React.FC = () => {
     }
     setListening(true);
     stopMicRef.current = startWebSpeechRecognition({
-      lang: 'en-IN',
+      lang: resolveSpeechLocale(prefs.language || 'AUTO'),
       onTranscript: (spoken) => setPrompt((prev) => (prev ? `${prev} ${spoken}` : spoken)),
       onError: (msg) => {
         notify(msg, 'error');
@@ -562,6 +574,30 @@ export const AiCopilotView: React.FC = () => {
             ))}
           </div>
 
+          <select
+            aria-label="Humor Level"
+            value={prefs.humorLevel}
+            onChange={(e) => updatePrefs({ humorLevel: e.target.value as AiHumorLevel })}
+            className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-2.5 py-1.5 text-xs font-semibold text-[var(--gvpl-text)]"
+          >
+            <option value="PLAYFUL">Humor: Playful</option>
+            <option value="SUBTLE">Humor: Light</option>
+            <option value="OFF">Humor: Strict</option>
+          </select>
+
+          <select
+            aria-label="AI Output Language"
+            value={prefs.language || 'AUTO'}
+            onChange={(e) => updatePrefs({ language: e.target.value as ScreenCopilotLanguage })}
+            className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-2.5 py-1.5 text-xs font-semibold text-[var(--gvpl-text)]"
+          >
+            {AI_LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                Lang: {opt.shortLabel}
+              </option>
+            ))}
+          </select>
+
           <button
             type="button"
             onClick={() => setCommandDrawerOpen(true)}
@@ -577,7 +613,7 @@ export const AiCopilotView: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
           >
             <HelpCircle className="h-3.5 w-3.5 text-[var(--gvpl-accent)]" />
-            Samjhao (?)
+            Guideline (?)
           </button>
 
           <button
@@ -617,10 +653,10 @@ export const AiCopilotView: React.FC = () => {
           {resolvedAiKey.source === 'NONE' ? 'Key Needed' : `${resolvedAiKey.source} (${resolvedAiKey.model})`}
         </span>
         {[
-          'Aaj ka Morning Boss Brief do — low stock, delayed PRC aur urgent QC',
-          'Low stock raw materials check karo aur 1-click Purchase Indent draft do',
-          'Pending Outsource Challans aur machine breakdowns summarize karo',
-          'Pending Sales Enquiries aur dispatch bottlenecks Hinglish mein batao',
+          'Give today Morning Boss Brief — low stock, delayed PRC, and urgent QC',
+          'Check low stock raw materials and draft 1-click Purchase Indents',
+          'Summarize pending Outsource Challans and machine breakdowns',
+          'Review pending Sales Enquiries and dispatch bottlenecks',
         ].map((q) => (
           <button
             key={q}
@@ -662,7 +698,10 @@ export const AiCopilotView: React.FC = () => {
                           setSpeakingTurnId(null);
                         } else {
                           setSpeakingTurnId(turn.id);
-                          speakText(turn.text, { onEnd: () => setSpeakingTurnId(null) });
+                          speakText(turn.text, {
+                            lang: resolveSpeechLocale(prefs.language || 'AUTO', turn.text),
+                            onEnd: () => setSpeakingTurnId(null),
+                          });
                         }
                       }}
                       className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-0.5 font-sans font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
@@ -742,7 +781,7 @@ export const AiCopilotView: React.FC = () => {
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           disabled={loading}
-          placeholder="GVPL Dost se Hinglish mein poochho (e.g., 10 Gate Valve ka Indent banao, ya /commands)..."
+          placeholder="Ask GVPL Dost anything (e.g., draft Purchase Indent for 10 Gate Valves, or /commands)..."
           className="flex-1 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3.5 py-2.5 text-xs text-[var(--gvpl-text)] focus:border-[var(--gvpl-accent)] focus:outline-none"
         />
         <button
@@ -797,6 +836,10 @@ export const AiSettingsPanel: React.FC = () => {
   const [savingWs, setSavingWs] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  useEffect(() => {
+    return subscribeDostPrefs((next) => setPrefs(next));
+  }, []);
 
   const updatePrefs = (patch: Partial<DostUserPrefs>) => {
     setPrefs((prev) => {
@@ -879,20 +922,20 @@ export const AiSettingsPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* GVPL Dost Persona & Humor Defaults */}
+      {/* GVPL Dost Persona, Humor & Language Defaults */}
       <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-[var(--gvpl-text)]">
-              GVPL Dost Personality, Hinglish Vibe &amp; Voice Preferences
+              GVPL Dost Personality, Output Language &amp; Voice Preferences
             </h3>
             <p className="text-xs text-[var(--gvpl-text-sec)]">
-              Customize how friendly, witty, or concise your AI companion sounds on this PC.
+              Customize conversation style, strictness, output language, and voice across GVPL Dost and Screen Copilot.
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-1">
             <label className="text-xs font-medium text-[var(--gvpl-text-sec)]">Default AI Vibe</label>
             <select
@@ -913,9 +956,24 @@ export const AiSettingsPanel: React.FC = () => {
               onChange={(e) => updatePrefs({ humorLevel: e.target.value as AiHumorLevel })}
               className="w-full rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs text-[var(--gvpl-text)]"
             >
-              <option value="PLAYFUL">Playful (Desi factory humor)</option>
+              <option value="PLAYFUL">Playful (Factory humor)</option>
               <option value="SUBTLE">Subtle (Light smile)</option>
               <option value="OFF">Off (Zero jokes, numbers only)</option>
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-[var(--gvpl-text-sec)]">Default AI Output Language</label>
+            <select
+              value={prefs.language || 'AUTO'}
+              onChange={(e) => updatePrefs({ language: e.target.value as ScreenCopilotLanguage })}
+              className="w-full rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs text-[var(--gvpl-text)]"
+            >
+              {AI_LANGUAGE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 

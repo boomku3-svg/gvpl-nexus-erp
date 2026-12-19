@@ -3,6 +3,7 @@ package com.example
 import com.example.data.AiActionExecutor
 import com.example.data.AiKnowledgeCatalog
 import com.example.data.ErpDestination
+import com.example.data.ScreenCopilotLanguage
 import com.example.data.WorkspaceMember
 import com.example.data.WorkspaceSession
 import org.junit.Assert.assertEquals
@@ -25,6 +26,34 @@ class GvplDostAiTest {
         val outGuide = AiKnowledgeCatalog.resolveGuide(ErpDestination.PRODUCTION, "OUTSOURCE")
         assertEquals("OUTSOURCE", outGuide.key)
         assertTrue(AiKnowledgeCatalog.compactGuidesReference().contains("DASHBOARD"))
+
+        val guidelineCmd = AiKnowledgeCatalog.powerCommands.firstOrNull { it.id == "exp_screen" }
+        assertEquals("/guideline", guidelineCmd?.slash)
+        assertEquals("Guideline: Active Screen", guidelineCmd?.title)
+        assertTrue(AiKnowledgeCatalog.powerCommands.none {
+            "${it.slash} ${it.title} ${it.description} ${it.prompt}".contains("samjhao", ignoreCase = true)
+        })
+    }
+
+    @Test
+    fun `ScreenCopilotLanguage exposes 7 languages with regional speech locales`() {
+        assertEquals(
+            listOf(
+                ScreenCopilotLanguage.AUTO,
+                ScreenCopilotLanguage.ENGLISH,
+                ScreenCopilotLanguage.HINDI,
+                ScreenCopilotLanguage.HINGLISH,
+                ScreenCopilotLanguage.GUJARATI,
+                ScreenCopilotLanguage.MARATHI,
+                ScreenCopilotLanguage.TAMIL,
+            ),
+            ScreenCopilotLanguage.entries
+        )
+        assertEquals("gu-IN", ScreenCopilotLanguage.GUJARATI.localeTag)
+        assertEquals("mr-IN", ScreenCopilotLanguage.MARATHI.localeTag)
+        assertEquals("ta-IN", ScreenCopilotLanguage.TAMIL.localeTag)
+        assertEquals("hi-IN", ScreenCopilotLanguage.HINDI.localeTag)
+        assertEquals("en-IN", ScreenCopilotLanguage.ENGLISH.localeTag)
     }
 
     @Test

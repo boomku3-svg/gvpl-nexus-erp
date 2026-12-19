@@ -63,6 +63,7 @@ import com.example.data.DisplayMode
 import com.example.data.ErpDestination
 import com.example.data.OrientationLock
 import com.example.data.Phase4Engines
+import com.example.data.ScreenCopilotLanguage
 import com.example.data.ThemeMode
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
@@ -122,6 +123,7 @@ fun AppSettingsScreen(
     val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
     val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
+    val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
 
     var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
     var showFyRolloverConfirm by remember { mutableStateOf(false) }
@@ -1006,9 +1008,19 @@ fun AppSettingsScreen(
 
                 item {
                     SettingsSectionCard(
-                        title = "AI Copilot & ERP Health Tools",
-                        subtitle = "Configure Personal / Shared Workspace Gemini keys and run 1-click ERP Auto-Fix diagnostics."
+                        title = "AI Language, Copilot & ERP Health Tools",
+                        subtitle = "Choose your preferred AI reply language, configure Gemini keys, and run 1-click ERP Auto-Fix diagnostics."
                     ) {
+                        SettingsOptionChips(
+                            label = "Preferred AI Output Language",
+                            options = ScreenCopilotLanguage.entries.map { it.name to it.label },
+                            selectedKey = aiSettings.aiLanguage.name,
+                            onSelect = { key ->
+                                val lang = ScreenCopilotLanguage.entries.firstOrNull { it.name == key } ?: ScreenCopilotLanguage.AUTO
+                                viewModel.saveDostPreferences(aiLanguage = lang)
+                            },
+                            testTagPrefix = "app_set_ai_lang"
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)

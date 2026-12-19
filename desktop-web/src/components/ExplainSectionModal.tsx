@@ -78,14 +78,14 @@ export const ExplainSectionModal: React.FC<ExplainSectionModalProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="text-sm sm:text-base font-extrabold text-[var(--gvpl-text)] truncate">
-                  Samjhao (?) — {guide.title}
+                  Guideline (?) — {guide.title}
                 </h2>
                 <span className="rounded-full bg-[var(--gvpl-accent-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--gvpl-accent)]">
                   GVPL DOST GUIDE
                 </span>
               </div>
               <p className="text-xs text-[var(--gvpl-text-sec)] truncate">
-                Step-by-step Hinglish explanation, field meanings &amp; 26 valve-industry terms
+                Step-by-step guideline, field meanings &amp; 26 valve-industry terms
               </p>
             </div>
           </div>
@@ -290,7 +290,7 @@ export const ExplainSectionModal: React.FC<ExplainSectionModalProps> = ({
                 type="button"
                 onClick={() => {
                   onAskDostLive(
-                    `Bhai Dost, mujhe ${guide.title} screen aur uske saare important fields simple Hinglish mein samjhao aur batao abhi is screen par next best step kya hai.`
+                    `Explain the ${guide.title} screen step-by-step, its key fields, and what the next best step is on this screen.`
                   );
                   onClose();
                 }}

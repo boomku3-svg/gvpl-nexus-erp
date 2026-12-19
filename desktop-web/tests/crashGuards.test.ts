@@ -53,6 +53,13 @@ import {
   serializeStoreLineItems,
 } from '../src/data/storeCatalog';
 import {
+  buildLanguageDirective,
+  buildScreenCopilotSystemInstruction,
+  buildSystemInstruction,
+  buildTurnOverrideHeader,
+} from '../src/lib/geminiAi';
+import { AI_POWER_COMMANDS } from '../src/data/aiKnowledgeCatalog';
+import {
   FIRESTORE_COLLECTIONS,
   type BomDefinitionRecord,
   type ConfigMasterRecord,
@@ -686,5 +693,41 @@ test('Store ledger: multi-line RM/Tool issue pro-rates returnQty, deducts non-GR
   assert.equal(negBatches[0].stockQty, -5);
 });
 
+test('GVPL Dost AI strict override enforces Boss Brief + Strict Humor + English and regional languages with Guideline naming', () => {
+  const copilotSys = buildScreenCopilotSystemInstruction(true, 'ENGLISH', {
+    vibe: 'EXECUTIVE',
+    humorLevel: 'OFF',
+    languageMode: 'ENGLISH',
+  });
+  assert.match(copilotSys, /OUTPUT LANGUAGE LOCK \(HIGHEST PRIORITY\): Reply 100% in clear, fluent English/);
+  assert.match(copilotSys, /STRICT PROFESSIONAL TONE: Zero jokes/);
+  assert.match(copilotSys, /## Executive Summary/);
+  assert.ok(!copilotSys.includes('## Dost Quick Take'));
 
+  const agentSys = buildSystemInstruction(true, {
+    vibe: 'EXECUTIVE',
+    humorLevel: 'OFF',
+    languageMode: 'ENGLISH',
+  });
+  assert.match(agentSys, /OUTPUT LANGUAGE LOCK \(HIGHEST PRIORITY\): Reply 100% in clear, fluent English/);
 
+  const overrideHeader = buildTurnOverrideHeader({
+    vibe: 'EXECUTIVE',
+    humorLevel: 'OFF',
+    languageMode: 'GUJARATI',
+  });
+  assert.match(overrideHeader, /ACTIVE OUTPUT SETTINGS — STRICT IMMEDIATE OVERRIDE/);
+  assert.match(overrideHeader, /Output Language: GUJARATI/);
+
+  assert.match(buildLanguageDirective('GUJARATI'), /Gujarati script/);
+  assert.match(buildLanguageDirective('MARATHI'), /Marathi \(Devanagari script\)/);
+  assert.match(buildLanguageDirective('TAMIL'), /Tamil \(Tamil script\)/);
+  assert.match(buildLanguageDirective('HINDI'), /Hindi \(Devanagari script\)/);
+
+  const guidelineCmd = AI_POWER_COMMANDS.find((c) => c.id === 'exp_screen');
+  assert.equal(guidelineCmd?.slash, '/guideline');
+  assert.equal(guidelineCmd?.title, 'Guideline: Active Screen');
+  for (const cmd of AI_POWER_COMMANDS) {
+    assert.ok(!`${cmd.slash} ${cmd.title} ${cmd.description} ${cmd.prompt}`.toLowerCase().includes('samjhao'));
+  }
+});

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Bot, Calculator, Download, ExternalLink, KeyRound, RefreshCw, Shield, Trash2, Wrench } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
@@ -16,6 +16,14 @@ import {
 } from '../lib/updater';
 import { clearStoredFirebaseConfig } from '../lib/firebase';
 import { computeFyRolloverPreview, downloadTextFile, fmtInr } from '../lib/phase4Engines';
+import {
+  AI_LANGUAGE_OPTIONS,
+  loadDostPrefs,
+  saveDostPrefs,
+  subscribeDostPrefs,
+  type DostUserPrefs,
+} from '../lib/aiVoiceAndPrefs';
+import type { ScreenCopilotLanguage } from '../lib/geminiAi';
 import { StorageHubSection } from './StorageHubSection';
 import { HrPayrollPhase4Tab } from './HrPayrollPhase4Tab';
 import { FIRESTORE_COLLECTIONS, type AccentPalette, type AuditLogRecord, type MachineDowntimeRecord, type ShiftAttendanceRecord, type ThemeMode } from '../types/erp';
@@ -460,6 +468,11 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
   const [goLiveIncludeMasters, setGoLiveIncludeMasters] = useState(false);
   const [goLiveConfirmText, setGoLiveConfirmText] = useState('');
   const [clearingGoLive, setClearingGoLive] = useState(false);
+  const [dostPrefs, setDostPrefs] = useState<DostUserPrefs>(() => loadDostPrefs());
+
+  useEffect(() => {
+    return subscribeDostPrefs((next) => setDostPrefs(next));
+  }, []);
 
   const fyPreview = useMemo(
     () => computeFyRolloverPreview(financialYear, items, allFinanceVouchers, allPrcOrders, allSalesDocs),
@@ -639,10 +652,34 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
           </button>
         </div>
 
-        <div className="pt-3 border-t border-[var(--gvpl-border)] space-y-2 text-xs">
+        <div className="pt-3 border-t border-[var(--gvpl-border)] space-y-2.5 text-xs">
           <div className="font-semibold text-[var(--gvpl-text)] flex items-center gap-1.5">
             <KeyRound className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" />
-            AI Agent, Shared Key &amp; Auto-Fix Controls
+            AI Output Language, Shared Key &amp; Auto-Fix Controls
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="app-settings-ai-lang" className="text-[11px] font-medium text-[var(--gvpl-text-sec)]">
+              Preferred AI Output Language (GVPL Dost &amp; Copilot)
+            </label>
+            <select
+              id="app-settings-ai-lang"
+              value={dostPrefs.language || 'AUTO'}
+              onChange={(e) => {
+                const language = e.target.value as ScreenCopilotLanguage;
+                const next = { ...dostPrefs, language };
+                setDostPrefs(next);
+                saveDostPrefs(next);
+                const opt = AI_LANGUAGE_OPTIONS.find((o) => o.value === language);
+                notify(`AI Output Language set to ${opt?.label || language}.`, 'success');
+              }}
+              className="w-full rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-1.5 text-xs text-[var(--gvpl-text)]"
+            >
+              {AI_LANGUAGE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="text-[11px] text-[var(--gvpl-text-sec)]">
             Active AI Key Source: <strong>{resolvedAiKey.source}</strong> • Model: <span className="font-mono">{resolvedAiKey.model}</span>

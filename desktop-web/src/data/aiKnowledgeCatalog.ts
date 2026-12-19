@@ -79,7 +79,7 @@ export const MODULE_EXPLAIN_GUIDES: Record<string, ErpModuleExplainGuide> = {
     ],
     samplePrompts: [
       'Aaj subah sabse pehle mujhe kya 3 kaam niptaane chahiye?',
-      'Dashboard ke red alerts ko funny Hinglish mein samjhao.',
+      'Dashboard ke red alerts aur urgent bottlenecks ko explain karo.',
     ],
   },
   ITEM_MASTER: {
@@ -129,7 +129,7 @@ export const MODULE_EXPLAIN_GUIDES: Record<string, ErpModuleExplainGuide> = {
     ],
     samplePrompts: [
       'Kis Finish Good valve ka BOM abhi adhura ya missing hai?',
-      '4 inch Gate Valve ka standard BOM parts breakdown samjhao.',
+      '4 inch Gate Valve ka standard BOM parts breakdown explain karo.',
     ],
   },
   PURCHASE: {
@@ -181,7 +181,7 @@ export const MODULE_EXPLAIN_GUIDES: Record<string, ErpModuleExplainGuide> = {
     ],
     samplePrompts: [
       'Pending inspection GRNs aur negative/low batch stock check karo.',
-      'Store RM Issue ya GRN kaise karein step-by-step Hinglish mein samjhao.',
+      'Store RM Issue ya GRN kaise karein step-by-step explain karo.',
     ],
   },
   PRODUCTION: {
@@ -254,7 +254,7 @@ export const MODULE_EXPLAIN_GUIDES: Record<string, ErpModuleExplainGuide> = {
     ],
     samplePrompts: [
       'Abhi kaunse GRN aur PRCs Quality Inspection ke liye pending hain?',
-      'Hydrostatic Shell aur Seat test pressure pass/fail logs samjhao.',
+      'Hydrostatic Shell aur Seat test pressure pass/fail logs explain karo.',
     ],
   },
   MAINTENANCE: {
@@ -323,7 +323,7 @@ export const MODULE_EXPLAIN_GUIDES: Record<string, ErpModuleExplainGuide> = {
       'CGST/SGST aur IGST mix kar dena.',
     ],
     samplePrompts: [
-      'Accounts & GST module ka simple workflow aur TDS rules samjhao.',
+      'Accounts & GST module ka simple workflow aur TDS rules explain karo.',
       'Ek Factory Expense ya Finance Voucher draft Preview Card banao.',
     ],
   },
@@ -428,7 +428,7 @@ export const MODULE_EXPLAIN_GUIDES: Record<string, ErpModuleExplainGuide> = {
       'PSI aur Bar units mix kar dena (1 Bar = 14.5038 PSI).',
     ],
     samplePrompts: [
-      'ASME Class 150, 300 aur 600 ke Hydro Shell test pressure ka hisaab samjhao.',
+      'ASME Class 150, 300 aur 600 ke Hydro Shell test pressure ka hisaab explain karo.',
     ],
   },
   TEAM_CHAT: {
@@ -598,7 +598,7 @@ export const MODULE_EXPLAIN_GUIDES: Record<string, ErpModuleExplainGuide> = {
       'Apps Script mein "Who has access: Anyone" set kiye bina Relay test karna.',
     ],
     samplePrompts: [
-      'App Settings aur 5 TB Drive Relay kaise kaam karta hai samjhao.',
+      'App Settings aur 5 TB Drive Relay kaise kaam karta hai explain karo.',
     ],
   },
 };
@@ -634,15 +634,15 @@ export const VALVE_ERP_GLOSSARY: ValveGlossaryTerm[] = [
 
 export const AI_POWER_COMMANDS: AiPowerCommand[] = [
   // 1. Explain & Learning (10)
-  { id: 'exp_screen', slash: '/samjhao', category: 'Explain & Learning', title: 'Samjhao Active Screen', description: 'Is screen par kya aur kaise karna hai simple Hinglish mein samjhao.', prompt: 'Dost style mein simple Hinglish mein samjhao ki abhi main jis screen par hoon woh kya kaam karti hai, yahan kaunse main buttons/fields hain, aur step-by-step kaise kaam karna hai.' },
+  { id: 'exp_screen', slash: '/guideline', category: 'Explain & Learning', title: 'Guideline: Active Screen', description: 'Is screen par kya aur kaise karna hai step-by-step guide.', prompt: 'Explain step-by-step what the current active screen does, what the main buttons and fields are, and how to complete the workflow accurately.' },
   { id: 'exp_mistakes', slash: '/mistakes', category: 'Explain & Learning', title: 'Catch Mistakes on Screen', description: 'Is screen ke missing fields, galat numbers ya risks pakdo.', prompt: 'Is active screen ka live data check karo aur batao kya koi field missing hai, koi anomaly hai, ya koi galti hone wali hai. Agar fix possible ho toh Action Preview Card do.', supportsActionCard: true },
-  { id: 'exp_morning', slash: '/morning', category: 'Explain & Learning', title: 'Aaj Kya Karna Hai? (Morning Brief)', description: 'Aaj ki top 5 priorities funny Hinglish brief mein do.', prompt: 'Good morning Dost! Poore factory ka live data dekhkar mujhe aaj ki Top 5 priorities funny Hinglish style mein do, aur har priority ke liye ek Action Card lagao.', supportsActionCard: true },
-  { id: 'exp_glossary', slash: '/glossary', category: 'Explain & Learning', title: 'Valve Terms Crash Course', description: 'Heat No, MTC, Shell/Seat test, PRC, RGP ek saath samjhao.', prompt: 'Ek naye staff member ko factory ke 8 sabse zaroori terms (Heat No, MTC, PRC, GRN, Hydro Shell/Seat, Outsource Challan, RGP, Net Shortage) mast funny Hinglish examples ke saath samjhao.' },
-  { id: 'exp_sop_flow', slash: '/erp-flow', category: 'Explain & Learning', title: 'Enquiry to Dispatch Full Flow', description: 'GVPL Nexus ERP ka A-to-Z flow map samjhao.', prompt: 'Sales Enquiry se lekar NPD, Item BOM, Purchase Indent, GRN, PRC Production, Outsource, Hydro QC aur Packing Dispatch tak poora GVPL ERP flow simple step-by-step samjhao.' },
+  { id: 'exp_morning', slash: '/morning', category: 'Explain & Learning', title: 'Aaj Kya Karna Hai? (Morning Brief)', description: 'Aaj ki top 5 priorities action cards ke saath do.', prompt: 'Good morning! Analyze the live factory data and give me today Top 5 priorities with an Action Card for each critical item.', supportsActionCard: true },
+  { id: 'exp_glossary', slash: '/glossary', category: 'Explain & Learning', title: 'Valve Terms Crash Course', description: 'Heat No, MTC, Shell/Seat test, PRC, RGP ek saath.', prompt: 'Explain the 8 essential factory terms (Heat No, MTC, PRC, GRN, Hydro Shell/Seat, Outsource Challan, RGP, Net Shortage) clearly with practical shop-floor examples.' },
+  { id: 'exp_sop_flow', slash: '/erp-flow', category: 'Explain & Learning', title: 'Enquiry to Dispatch Full Flow', description: 'GVPL Nexus ERP ka A-to-Z flow map guideline.', prompt: 'Explain the complete GVPL ERP flow step-by-step from Sales Enquiry to NPD, Item BOM, Purchase Indent, GRN, PRC Production, Outsource, Hydro QC, and Packing Dispatch.' },
   { id: 'exp_new_joinee', slash: '/training', category: 'Explain & Learning', title: 'New Staff 2-Minute Training', description: 'Naye operator ya storekeeper ke liye checklist.', prompt: 'Main naya staff hoon — is active module ko chalane ke liye 5-step practical checklist banao aur batao kya galti bilkul nahi karni hai.' },
   { id: 'exp_audit_ready', slash: '/audit-check', category: 'Explain & Learning', title: 'ISO / TPI Audit Readiness', description: 'Check karo kaunse records audit mein phas sakte hain.', prompt: 'Live ERP data dekhkar ISO 9001 / Customer TPI audit ke hisaab se batao kahan documentation, QC, Heat No ya GSTIN missing hai.' },
-  { id: 'exp_fy_help', slash: '/fy-samjhao', category: 'Explain & Learning', title: 'Financial Year Switch Guide', description: 'FY filter kaise kaam karta hai aur kab switch karein.', prompt: 'Samjhao ki GVPL ERP mein Financial Year (26-27 vs 25-26) masters aur transactions par kaise asar dalta hai.' },
-  { id: 'exp_hindi', slash: '/hindi', category: 'Explain & Learning', title: 'Explain in Pure Simple Hindi', description: 'Active screen ki poori report shuddh aasaan Hindi mein do.', prompt: 'Is screen ka saara data aur karne wale kaam ekdum aasaan shuddh Hindi (Devanagari ya clean Hindi) mein samjhao.' },
+  { id: 'exp_fy_help', slash: '/fy-guideline', category: 'Explain & Learning', title: 'Financial Year Switch Guideline', description: 'FY filter kaise kaam karta hai aur kab switch karein.', prompt: 'Explain how Financial Year selection (26-27 vs 25-26) in GVPL ERP affects masters and transactions.' },
+  { id: 'exp_hindi', slash: '/hindi', category: 'Explain & Learning', title: 'Explain in Pure Simple Hindi', description: 'Active screen ki poori report shuddh aasaan Hindi mein do.', prompt: 'Is screen ka saara data aur karne wale kaam ekdum aasaan shuddh Hindi mein batao.' },
   { id: 'exp_boss_en', slash: '/boss-brief', category: 'Explain & Learning', title: 'Formal English Management Brief', description: 'Director / Client ko bhejne layak crisp English report.', prompt: 'Prepare a formal, boardroom-ready English Executive Summary table from the active screen metrics and open exceptions.' },
 
   // 2. Navigation & Quick Jump (9)
@@ -685,16 +685,16 @@ export const AI_POWER_COMMANDS: AiPowerCommand[] = [
   { id: 'prd_stage', slash: '/log-stage', category: 'Production & SOP', title: 'Log Production Stage Qty', description: 'PRC stage OK / Reject qty record card.', prompt: 'Active PRC ke current stage ko aage badhane ke liye LOG_PRODUCTION_STAGE Action Preview Card taiyaar karo.', supportsActionCard: true },
   { id: 'prd_stuck', slash: '/bottleneck', category: 'Production & SOP', title: 'Shop-Floor Bottleneck Detector', description: 'Kis stage par sabse zyada PRCs atki hain?', prompt: 'Saare active PRCs analyze karke batao kis manufacturing stage par sabse zyada batch jama hain aur kaise clear karein.' },
   { id: 'prd_delayed', slash: '/delayed-prc', category: 'Production & SOP', title: 'Delayed & On-Hold PRC Alert', description: 'Target date miss kar rahi PRCs ki action list.', prompt: 'Target date miss karne wali ya ON_HOLD PRCs ki table do aur Team Chat alert bhejne ka Action Card banao.', supportsActionCard: true },
-  { id: 'prd_bom_check', slash: '/bom-calc', category: 'Production & SOP', title: 'Batch Material Requirement Helper', description: 'X quantity valve banane mein kitna RM lagega.', prompt: 'Active PRCs ya selected Finish Good ke liye rough Bill of Materials aur fastener/casting requirement estimate samjhao.' },
-  { id: 'prd_shift_target', slash: '/shift-target', category: 'Production & SOP', title: 'Today Shift Production Target', description: 'Shop-floor board ke liye motivational target note.', prompt: 'Active PRCs ke hisaab se aaj ke A/B shift operators ke liye clear aur energetic Hinglish target brief banao.' },
-  { id: 'prd_route_explain', slash: '/route-guide', category: 'Production & SOP', title: 'Machining & Assembly SOP Guide', description: 'Valve manufacturing stages ka order samjhao.', prompt: 'Casting inward se Cutting, Ruff/Finish Machining, Drilling, NDT, Assembly aur Testing tak SOP route samjhao.' },
+  { id: 'prd_bom_check', slash: '/bom-calc', category: 'Production & SOP', title: 'Batch Material Requirement Helper', description: 'X quantity valve banane mein kitna RM lagega.', prompt: 'Active PRCs ya selected Finish Good ke liye rough Bill of Materials aur fastener/casting requirement estimate explain karo.' },
+  { id: 'prd_shift_target', slash: '/shift-target', category: 'Production & SOP', title: 'Today Shift Production Target', description: 'Shop-floor board ke liye shift target note.', prompt: 'Active PRCs ke hisaab se aaj ke A/B shift operators ke liye clear shift target brief banao.' },
+  { id: 'prd_route_explain', slash: '/route-guide', category: 'Production & SOP', title: 'Machining & Assembly SOP Guide', description: 'Valve manufacturing stages ka order guideline.', prompt: 'Casting inward se Cutting, Ruff/Finish Machining, Drilling, NDT, Assembly aur Testing tak SOP route explain karo.' },
   { id: 'prd_rejection_reduce', slash: '/scrap-control', category: 'Production & SOP', title: 'Rejection & Rework Control Plan', description: 'High-rejection PRCs par practical fixes.', prompt: 'PRCs aur QC records mein jahan rejection zyada hai unka root-cause analysis aur 4 practical shop-floor tips do.' },
 
   // 6. Outsource Jobwork (7)
   { id: 'out_pend', slash: '/pending-outsource', category: 'Outsource Jobwork', title: 'Pending Outsource Aging', description: 'Vendor-wise pending jobwork challans table.', prompt: 'Sabhi Pending Outsource Challans ko vendor aur process ke hisaab se table mein dikhao aur follow-up priority batao.' },
   { id: 'out_new', slash: '/new-outsource', category: 'Outsource Jobwork', title: 'Create Outsource Challan Card', description: 'PRC jobwork bahar bhejne ka draft card.', prompt: 'Active PRC ke liye CREATE_OUTSOURCE_CHALLAN Action Preview Card banao.', supportsActionCard: true },
   { id: 'out_followup', slash: '/vendor-followup', category: 'Outsource Jobwork', title: 'Jobwork Vendor Reminder Msg', description: 'Vendor ko call/WhatsApp par bolne ki script.', prompt: 'Pending Outsource Challans ke vendors ko bhejne ke liye polite Hinglish WhatsApp reminder message taiyaar karo.' },
-  { id: 'out_wt_loss', slash: '/weight-loss', category: 'Outsource Jobwork', title: 'Weight & Scrap Reconciliation', description: 'Outsource return mein turning/scrap check.', prompt: 'Outsource challans mein Bheja Weight vs Wapas Weight aur Scrap accounting kaise check karni hai samjhao.' },
+  { id: 'out_wt_loss', slash: '/weight-loss', category: 'Outsource Jobwork', title: 'Weight & Scrap Reconciliation', description: 'Outsource return mein turning/scrap check.', prompt: 'Outsource challans mein Bheja Weight vs Wapas Weight aur Scrap accounting kaise check karni hai explain karo.' },
   { id: 'out_balance', slash: '/reconcile-outsource', category: 'Outsource Jobwork', title: 'PRC vs Outsource Sync Audit', description: 'Kahin challan aur PRC qty mismatch toh nahi?', prompt: 'Check karo ki active PRCs aur Outsource Challans ke beech quantity mismatch ya stuck pending balance toh nahi hai.' },
   { id: 'out_process_cost', slash: '/jobwork-cost', category: 'Outsource Jobwork', title: 'Process Rate & Cost Summary', description: 'Process-wise jobwork spend breakdown.', prompt: 'Outsource challans mein kis process (VMC, Heat Treatment, Polishing, RT) par kitna kharch ho raha hai table do.' },
   { id: 'out_vendor_split', slash: '/vendor-load', category: 'Outsource Jobwork', title: 'Vendor Workload Balance', description: 'Kis ek vendor par zyada load dala hai?', prompt: 'Outsource workload kis vendor ke paas sabse zyada pending hai batao taaki dusre vendor ko divert kar sakein.' },
@@ -704,9 +704,9 @@ export const AI_POWER_COMMANDS: AiPowerCommand[] = [
   { id: 'qc_log', slash: '/log-qc', category: 'Quality, NDT & IBR', title: 'Log QC / Line Inspection Card', description: 'Inspected / Accepted / Rejected entry card.', prompt: 'QC Inspection record (LOG_QC_INSPECTION) banane ke liye Action Preview Card draft karo.', supportsActionCard: true },
   { id: 'qc_hydro', slash: '/log-hydro', category: 'Quality, NDT & IBR', title: 'Log Hydrostatic Test Card', description: 'Shell Bar, Seat Bar & Hold Time entry card.', prompt: 'Hydrostatic Shell/Seat Pressure Test (LOG_HYDRO_TEST) record karne ke liye Action Preview Card taiyaar karo.', supportsActionCard: true },
   { id: 'qc_holds', slash: '/qc-holds', category: 'Quality, NDT & IBR', title: 'FAIL & HOLD Lots Analysis', description: 'Ruke hue lots aur CAPA recommendations.', prompt: 'Sabhi FAIL aur HOLD QC reports ka table banao aur har failure ke liye practical CAPA action suggest karo.' },
-  { id: 'qc_ibr', slash: '/ibr-guide', category: 'Quality, NDT & IBR', title: 'IBR Dossier & MTC Checklist', description: 'Boiler valve dispatch se pehle kya check karein.', prompt: 'IBR valve order ke liye Heat No, MTC 3.1, Form III-C aur witnessed testing checklist Hinglish mein samjhao.' },
-  { id: 'qc_api598', slash: '/api598', category: 'Quality, NDT & IBR', title: 'API 598 Test Pressure & Hold Coach', description: 'Valve size aur rating ke hisaab se test guide.', prompt: 'API 598 ke hisaab se Shell test, Backseat test, High-pressure closure aur Low-pressure pneumatic test kaise aur kitni der karte hain samjhao.' },
-  { id: 'qc_ndt_pick', slash: '/ndt-guide', category: 'Quality, NDT & IBR', title: 'NDT Method Selector (RT/UT/MPI/DP)', description: 'Surface vs internal crack ke liye kaunsa test?', prompt: 'Radiography (RT), Ultrasonic (UT), Magnetic Particle (MPI), Dye Penetrant (DP) aur PMI kab aur kis metal par use hota hai simple Hinglish mein samjhao.' },
+  { id: 'qc_ibr', slash: '/ibr-guide', category: 'Quality, NDT & IBR', title: 'IBR Dossier & MTC Checklist', description: 'Boiler valve dispatch se pehle kya check karein.', prompt: 'IBR valve order ke liye Heat No, MTC 3.1, Form III-C aur witnessed testing checklist explain karo.' },
+  { id: 'qc_api598', slash: '/api598', category: 'Quality, NDT & IBR', title: 'API 598 Test Pressure & Hold Coach', description: 'Valve size aur rating ke hisaab se test guide.', prompt: 'API 598 ke hisaab se Shell test, Backseat test, High-pressure closure aur Low-pressure pneumatic test kaise aur kitni der karte hain explain karo.' },
+  { id: 'qc_ndt_pick', slash: '/ndt-guide', category: 'Quality, NDT & IBR', title: 'NDT Method Selector (RT/UT/MPI/DP)', description: 'Surface vs internal crack ke liye kaunsa test?', prompt: 'Radiography (RT), Ultrasonic (UT), Magnetic Particle (MPI), Dye Penetrant (DP) aur PMI kab aur kis metal par use hota hai step-by-step explain karo.' },
   { id: 'qc_tpi_prep', slash: '/tpi-prep', category: 'Quality, NDT & IBR', title: 'Customer TPI Visit Checklist', description: 'Inspector aane se pehle 10-point preparation.', prompt: 'Customer TPI (Third Party Inspection) aane se pehle calibration gauges, MTC, hydro bench aur drawings ke 10 check-points do.' },
   { id: 'qc_calib', slash: '/gauge-check', category: 'Quality, NDT & IBR', title: 'Gauge Calibration Reminder', description: 'Vernier, Micrometer aur Pressure Gauge checks.', prompt: 'Quality & Calibration compliance mein kin gauges ki due date aa rahi hai aur audit mein kya dekha jaata hai batao.' },
 
@@ -734,12 +734,12 @@ export const AI_POWER_COMMANDS: AiPowerCommand[] = [
 
   // 10. Accounts, GST & Payroll (8)
   { id: 'acc_voucher', slash: '/new-voucher', category: 'Accounts, GST & Payroll', title: 'Draft Finance / Expense Voucher', description: 'Payment, Receipt ya Expense entry card.', prompt: 'Finance / Expense Voucher (CREATE_FINANCE_VOUCHER_DRAFT) log karne ke liye Action Preview Card taiyaar karo.', supportsActionCard: true },
-  { id: 'acc_gst_guide', slash: '/gst-check', category: 'Accounts, GST & Payroll', title: 'CGST+SGST vs IGST Rules', description: 'Gujarat (24) vs Outside state GST checker.', prompt: 'PO aur Sales Invoices mein kab CGST+SGST (Local) aur kab IGST (Interstate) ya Export LUT lagta hai with Rajkot example samjhao.' },
-  { id: 'acc_tds_guide', slash: '/tds-check', category: 'Accounts, GST & Payroll', title: 'TDS Sections Quick Reference', description: '194C, 194J, 194Q kab aur kitna % katega.', prompt: 'Jobwork (194C), Technical/Calibration (194J) aur Goods purchase (194Q) par TDS kab aur kitna kat-ta hai simple Hinglish mein samjhao.' },
+  { id: 'acc_gst_guide', slash: '/gst-check', category: 'Accounts, GST & Payroll', title: 'CGST+SGST vs IGST Rules', description: 'Gujarat (24) vs Outside state GST checker.', prompt: 'PO aur Sales Invoices mein kab CGST+SGST (Local) aur kab IGST (Interstate) ya Export LUT lagta hai with Rajkot example explain karo.' },
+  { id: 'acc_tds_guide', slash: '/tds-check', category: 'Accounts, GST & Payroll', title: 'TDS Sections Quick Reference', description: '194C, 194J, 194Q kab aur kitna % katega.', prompt: 'Jobwork (194C), Technical/Calibration (194J) aur Goods purchase (194Q) par TDS kab aur kitna kat-ta hai step-by-step explain karo.' },
   { id: 'acc_einvoice', slash: '/einvoice-help', category: 'Accounts, GST & Payroll', title: 'E-Invoice & E-Way Bill Checklist', description: 'Dispatch bill par IRN aur distance check.', prompt: 'Tax Invoice dispatch karne se pehle E-Invoice IRN, E-Way Bill distance (km) aur HSN check ki 6-step list do.' },
   { id: 'acc_stock_val', slash: '/stock-value', category: 'Accounts, GST & Payroll', title: 'Inventory Valuation Breakdown', description: 'Raw vs Semi vs Finish stock paisa kitna atka hai.', prompt: 'Item Master ki current stock quantities aur unit price dekhkar category-wise estimated inventory value table banao.' },
   { id: 'acc_po_spend', slash: '/spend-summary', category: 'Accounts, GST & Payroll', title: 'Vendor-Wise Purchase Spend', description: 'Kis supplier ko kitne ka PO diya gaya.', prompt: 'Purchase Orders dekhkar top vendors aur unka total net order value table mein dikhao.' },
-  { id: 'acc_payroll_guide', slash: '/payroll-help', category: 'Accounts, GST & Payroll', title: 'Payroll, Upad & OT Guide', description: 'Salary slip, advance aur overtime calculation guide.', prompt: 'Accounts module mein Employee Payroll Slip, Advance/Upad deduction aur Overtime calculate karne ka step-by-step tareeka samjhao.' },
+  { id: 'acc_payroll_guide', slash: '/payroll-help', category: 'Accounts, GST & Payroll', title: 'Payroll, Upad & OT Guide', description: 'Salary slip, advance aur overtime calculation guide.', prompt: 'Accounts module mein Employee Payroll Slip, Advance/Upad deduction aur Overtime calculate karne ka step-by-step tareeka explain karo.' },
   { id: 'acc_credit', slash: '/credit-control', category: 'Accounts, GST & Payroll', title: 'Party Credit & Payment Hygiene', description: 'High credit days wale customers check.', prompt: 'Account Master mein credit days aur high-value open Sales Orders dekhkar cashflow follow-up suggestions do.' },
 
   // 11. Team, Shifts & Audits (8)
@@ -748,7 +748,7 @@ export const AI_POWER_COMMANDS: AiPowerCommand[] = [
   { id: 'tm_handover', slash: '/handover', category: 'Team, Shifts & Audits', title: 'Shift Handover Note Generator', description: 'Day shift se Night shift ke liye pakka summary.', prompt: 'Active PRCs, Machine breakdowns aur Pending QC dekhkar Night/Next shift supervisor ke liye crisp Shift Handover Note likho.' },
   { id: 'tm_users', slash: '/pending-users', category: 'Team, Shifts & Audits', title: 'Pending User Approvals & Roles', description: 'Naye join hue staff ki access status check.', prompt: 'User Master mein kitne members pending approval, online ya read-only hain unki summary table do.' },
   { id: 'tm_ot_audit', slash: '/ot-summary', category: 'Team, Shifts & Audits', title: 'Overtime & Absenteeism Check', description: 'Shift attendance aur OT hours summary.', prompt: 'Shift Attendance logs se department-wise Present, Late, Absent aur Overtime hours ka summary table do.' },
-  { id: 'tm_drive_help', slash: '/drive-relay', category: 'Team, Shifts & Audits', title: '5 TB Drive Relay Setup Help', description: 'Sabhi staff ki files admin drive mein kaise jayein.', prompt: 'Simple Hinglish mein samjhao ki Company 5 TB Drive Relay kaise kaam karta hai aur staff ko bina 403 error ke PDF/photo upload karne ke liye kya check karna hai.' },
+  { id: 'tm_drive_help', slash: '/drive-relay', category: 'Team, Shifts & Audits', title: '5 TB Drive Relay Setup Help', description: 'Sabhi staff ki files admin drive mein kaise jayein.', prompt: 'Explain clearly how the Company 5 TB Drive Relay works and what staff should verify so PDFs and photos upload without 403 errors.' },
   { id: 'tm_sync_health', slash: '/cloud-health', category: 'Team, Shifts & Audits', title: 'Cloud Sync & Backup Check', description: 'Database sync, diagnostic alerts & backup tips.', prompt: 'Live workspace records aur diagnostics dekhkar batao kya saare collections healthy hain ya koi Auto-Fix run karna chahiye.' },
   { id: 'tm_role_sop', slash: '/role-duties', category: 'Team, Shifts & Audits', title: 'Department Daily Duty Chart', description: 'Store, Purchase, Production, QC ke roz ke kaam.', prompt: 'Har department (Store, Purchase, Production, QC, Maintenance, Dispatch) ke liye roz subah-shaam ke 3 golden ERP rules banao.' },
 
@@ -761,8 +761,8 @@ export const AI_POWER_COMMANDS: AiPowerCommand[] = [
   { id: 'fun_chai', slash: '/chai-break', category: 'Vision, Voice & Dost Fun', title: '30-Sec Chai Break Factory Trivia', description: 'Kaam ke beech ek mast Rajkot valve joke + smart tip.', prompt: 'Ek chhota sa funny Rajkot manufacturing / valve shop-floor joke sunao aur saath hi is active ERP screen ke liye ek super-useful pro shortcut tip do!' },
   { id: 'fun_motivate', slash: '/josh', category: 'Vision, Voice & Dost Fun', title: 'Shift Josh & Team Pep Talk', description: 'Pressure wale din ke liye friendly Hinglish boost.', prompt: 'Aaj factory mein kaafi pressure hai — Dost style mein ek energetic, funny aur dil se Team GVPL ke liye short Hinglish pep talk likho.' },
   { id: 'fun_translate_en', slash: '/to-english', category: 'Vision, Voice & Dost Fun', title: 'Hinglish to Formal English', description: 'Apne rough Hinglish thought ko classy client English banao.', prompt: 'Mere agle message ya upar diye text ko ekdum polished, polite aur professional business English mein convert karo (no emojis).' },
-  { id: 'fun_translate_hi', slash: '/to-hindi', category: 'Vision, Voice & Dost Fun', title: 'English to Easy Hinglish', description: 'Kisi bhi mushkil technical note ko aasaan Hinglish banao.', prompt: 'Active screen ke technical data ya jargon ko ekdum aasaan roz-marra ki Hinglish mein translate karke samjhao.' },
-  { id: 'fun_voice_ready', slash: '/sunao-brief', category: 'Vision, Voice & Dost Fun', title: 'Hands-Free Audio Summary', description: 'Sunao button ke liye short bolne layak summary.', prompt: 'Is screen ka 4-line crisp aur natural bolne layak Hinglish summary do (bina tables aur symbols ke) taaki main Sunao button dabakar aaraam se sun sakoon.' },
+  { id: 'fun_translate_hi', slash: '/to-hindi', category: 'Vision, Voice & Dost Fun', title: 'Technical Note Simplifier', description: 'Kisi bhi mushkil technical note ko aasaan bhasha mein explain karo.', prompt: 'Active screen ke technical data ya jargon ko ekdum aasaan aur clear language mein translate karke explain karo.' },
+  { id: 'fun_voice_ready', slash: '/sunao-brief', category: 'Vision, Voice & Dost Fun', title: 'Hands-Free Audio Summary', description: 'Sunao button ke liye short bolne layak summary.', prompt: 'Give a crisp 4-line spoken summary of this screen without tables or markdown symbols so it sounds natural when read aloud.' },
 ];
 
 export function resolveModuleExplainGuide(

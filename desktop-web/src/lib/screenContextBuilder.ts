@@ -415,8 +415,8 @@ export function buildScreenContext(input: ScreenSnapshotInput): BuiltScreenConte
 
 function buildQuickPromptsForDestination(dest: ErpDestination, screenTitle: string): string[] {
   const base = [
-    `Dost, is ${screenTitle} screen ko step-by-step Hinglish mein samjhao — yahan kya aur kaise karna hai?`,
-    `Is ${screenTitle} screen ka funny Hinglish audit report aur urgent Action Cards do.`,
+    `Explain this ${screenTitle} screen step-by-step and what to do next.`,
+    `Run a live audit report for ${screenTitle} and suggest urgent Action Cards.`,
   ];
   switch (dest) {
     case 'PURCHASE':

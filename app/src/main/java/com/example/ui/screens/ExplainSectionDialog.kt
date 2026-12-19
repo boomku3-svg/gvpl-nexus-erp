@@ -118,7 +118,7 @@ fun ExplainSectionDialog(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Samjhao Guide - GVPL Dost",
+                                text = "Guideline - GVPL Dost",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = t.textPrimary,
                                 maxLines = 1,
@@ -480,7 +480,7 @@ fun ExplainSectionDialog(
                     Button(
                         onClick = {
                             onDismiss()
-                            onAskDostLive("Mujhe \"${guide.title}\" ko step-by-step Hinglish mein samjhao aur live screen par kya karna hai batao.")
+                            onAskDostLive("Explain the \"${guide.title}\" screen step-by-step, its key fields, and what I should do next on the live screen.")
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
                         shape = RoundedCornerShape(8.dp),
