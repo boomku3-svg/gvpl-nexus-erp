@@ -19,6 +19,7 @@ import {
   FIRESTORE_COLLECTIONS,
   type AccentPalette,
   type AiKeyPreference,
+  type AiLearningRuleRecord,
   type AuditLogRecord,
   type AutoFixUndoEntry,
   type CompanyInfo,
@@ -119,6 +120,11 @@ import { DEFAULT_LEGACY_FLAGS, normalizeLegacyFlags } from '../lib/legacyFlags';
 import { belongsToFy, buildAvailableFys, computeIndianFy } from '../lib/financialYear';
 import { findLinkedRecordsForMaster } from '../lib/referentialIntegrity';
 import { sanitizeFirestoreDoc } from '../lib/cloudSanitizer';
+import {
+  loadCachedLearningRules,
+  mergeLearningRules,
+  saveCachedLearningRules,
+} from '../lib/aiLearningMemory';
 
 export type AccessStatus = 'CONFIG_REQUIRED' | 'SIGNED_OUT' | 'LOADING' | 'PENDING_APPROVAL' | 'ACTIVE';
 
@@ -231,6 +237,18 @@ interface ErpContextValue {
   pendingCopilotPrompt: string | null;
   setPendingCopilotPrompt: (prompt: string | null) => void;
   askDostOnScreen: (promptText: string) => void;
+  aiLearningRules: AiLearningRuleRecord[];
+  saveAiLearningRule: (input: Partial<AiLearningRuleRecord> & { title: string; instruction: string; id?: string }) => Promise<void>;
+  deleteAiLearningRule: (rule: AiLearningRuleRecord) => Promise<void>;
+  recordAiMessageFeedback: (params: {
+    prompt: string;
+    responseSnippet: string;
+    helpful: boolean;
+    moduleScope?: string;
+    languageHint?: string;
+  }) => Promise<void>;
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (open: boolean) => void;
   lastAutoFixUndo: AutoFixUndoEntry | null;
   applyAutoFixBatch: (issues: DiagnosticIssue[]) => Promise<number>;
   undoLastAutoFix: () => Promise<number>;
@@ -478,6 +496,10 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
   ]),
   [FIRESTORE_COLLECTIONS.AI_CONFIG]: new Set([
     'sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName',
+  ]),
+  [FIRESTORE_COLLECTIONS.AI_LEARNING_MEMORY]: new Set([
+    'recordType', 'category', 'title', 'instruction', 'moduleScope', 'languageHint',
+    'enabled', 'helpfulCount', 'unhelpfulCount', 'createdByName', 'updatedByName',
   ]),
   [FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS]: new Set([
     'voucherType', 'voucherNo', 'voucherDate', 'dueDate', 'partyName', 'partyGstin', 'partyType', 'gstType',
@@ -807,6 +829,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [rawIbrLogs, setRawIbrLogs] = useState<IbrLogRecord[]>([]);
   const [rawIbrMoves, setRawIbrMoves] = useState<IbrMoveRecord[]>([]);
   const [rawIbrOrders, setRawIbrOrders] = useState<IbrOrderRecord[]>([]);
+  const [rawAiLearningRules, setRawAiLearningRules] = useState<AiLearningRuleRecord[]>(() => loadCachedLearningRules());
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
   const unsubsRef = useRef<Unsubscribe[]>([]);
   const bootstrappedUidRef = useRef<string | null>(null);
@@ -1204,6 +1228,40 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bindCollection<IbrLogRecord>(FIRESTORE_COLLECTIONS.IBR_LOGS, setRawIbrLogs);
       bindCollection<IbrMoveRecord>(FIRESTORE_COLLECTIONS.IBR_MOVES, setRawIbrMoves);
       bindCollection<IbrOrderRecord>(FIRESTORE_COLLECTIONS.IBR_ORDERS, setRawIbrOrders);
+      unsubsRef.current.push(
+        onSnapshot(
+          wsCol(db, FIRESTORE_COLLECTIONS.AI_LEARNING_MEMORY),
+          (snap) => {
+            const cloudList: AiLearningRuleRecord[] = snap.docs.map((d) => {
+              const raw = (d.data() || {}) as Record<string, unknown>;
+              return {
+                id: d.id,
+                recordType: raw.recordType === 'FEEDBACK' ? 'FEEDBACK' : 'RULE',
+                category: (typeof raw.category === 'string' ? raw.category : 'SOP_RULE') as AiLearningRuleRecord['category'],
+                title: typeof raw.title === 'string' ? raw.title : '',
+                instruction: typeof raw.instruction === 'string' ? raw.instruction : '',
+                moduleScope: typeof raw.moduleScope === 'string' ? raw.moduleScope : 'ALL',
+                languageHint: typeof raw.languageHint === 'string' ? raw.languageHint : 'AUTO',
+                enabled: raw.enabled === undefined ? true : Boolean(raw.enabled),
+                helpfulCount: Number(raw.helpfulCount || 0),
+                unhelpfulCount: Number(raw.unhelpfulCount || 0),
+                createdByName: typeof raw.createdByName === 'string' ? raw.createdByName : undefined,
+                updatedByName: typeof raw.updatedByName === 'string' ? raw.updatedByName : undefined,
+                memberUids: Array.isArray(raw.memberUids) ? (raw.memberUids as string[]) : [],
+                createdBy: typeof raw.createdBy === 'string' ? raw.createdBy : '',
+              };
+            });
+            setRawAiLearningRules((prev) => {
+              const localOnly = prev.filter((r) => r.id.startsWith('local_'));
+              const merged = mergeLearningRules(cloudList, localOnly);
+              saveCachedLearningRules(merged);
+              return merged;
+            });
+            recordSyncOk(FIRESTORE_COLLECTIONS.AI_LEARNING_MEMORY);
+          },
+          (err) => recordSyncErr(FIRESTORE_COLLECTIONS.AI_LEARNING_MEMORY, err)
+        )
+      );
 
       // Workspace Shared AI Config & Legacy Feature Flags (ai_config/main)
       unsubsRef.current.push(
@@ -2147,6 +2205,108 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     []
   );
+
+  const aiLearningRules = useMemo(() => rawAiLearningRules, [rawAiLearningRules]);
+
+  const saveAiLearningRule = async (
+    input: Partial<AiLearningRuleRecord> & { title: string; instruction: string; id?: string }
+  ): Promise<void> => {
+    const actorName = (currentMember?.displayName || user?.displayName || 'GVPL User').trim().slice(0, 100);
+    const ruleId = input.id || slugId('ailr');
+    const cleanPayload: Omit<AiLearningRuleRecord, 'id'> = {
+      recordType: input.recordType === 'FEEDBACK' ? 'FEEDBACK' : 'RULE',
+      category: input.category || 'SOP_RULE',
+      title: input.title.trim().slice(0, 120),
+      instruction: input.instruction.trim().slice(0, 800),
+      moduleScope: (input.moduleScope || 'ALL').trim().slice(0, 40),
+      languageHint: (input.languageHint || 'AUTO').trim().slice(0, 20),
+      enabled: input.enabled === undefined ? true : Boolean(input.enabled),
+      helpfulCount: Math.max(0, Math.trunc(Number(input.helpfulCount || 0))),
+      unhelpfulCount: Math.max(0, Math.trunc(Number(input.unhelpfulCount || 0))),
+      createdByName: input.createdByName || actorName,
+      updatedByName: actorName,
+      memberUids: activeMemberUids.length ? activeMemberUids : user?.uid ? [user.uid] : [],
+      createdBy: input.createdBy || user?.uid || 'local',
+    };
+
+    const nextRecord: AiLearningRuleRecord = { id: ruleId, ...cleanPayload };
+    setRawAiLearningRules((prev) => {
+      const exists = prev.some((r) => r.id === ruleId);
+      const next = exists ? prev.map((r) => (r.id === ruleId ? nextRecord : r)) : [nextRecord, ...prev];
+      saveCachedLearningRules(next);
+      return next;
+    });
+
+    if (handles && user) {
+      try {
+        const ref = doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.AI_LEARNING_MEMORY), ruleId);
+        const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+        if (input.id && !input.id.startsWith('local_')) {
+          await updateDoc(ref, {
+            recordType: cleanPayload.recordType,
+            category: cleanPayload.category,
+            title: cleanPayload.title,
+            instruction: cleanPayload.instruction,
+            moduleScope: cleanPayload.moduleScope,
+            languageHint: cleanPayload.languageHint,
+            enabled: cleanPayload.enabled,
+            helpfulCount: cleanPayload.helpfulCount,
+            unhelpfulCount: cleanPayload.unhelpfulCount,
+            updatedByName: actorName,
+            memberUids: membersList,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(ref, {
+            ...cleanPayload,
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Local cache preserves the rule smoothly if cloud write fails
+      }
+    }
+    notify(`GVPL Dost learned "${cleanPayload.title}".`, 'success');
+  };
+
+  const deleteAiLearningRule = async (rule: AiLearningRuleRecord): Promise<void> => {
+    setRawAiLearningRules((prev) => {
+      const next = prev.filter((r) => r.id !== rule.id);
+      saveCachedLearningRules(next);
+      return next;
+    });
+    if (handles && user && !rule.id.startsWith('local_')) {
+      try {
+        await deleteDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.AI_LEARNING_MEMORY), rule.id));
+      } catch {
+        // Keep deleted locally
+      }
+    }
+    notify(`Removed learned rule "${rule.title}".`, 'info');
+  };
+
+  const recordAiMessageFeedback = async (params: {
+    prompt: string;
+    responseSnippet: string;
+    helpful: boolean;
+    moduleScope?: string;
+    languageHint?: string;
+  }): Promise<void> => {
+    await saveAiLearningRule({
+      recordType: 'FEEDBACK',
+      category: 'FEEDBACK_LOG',
+      title: `${params.helpful ? 'Helpful' : 'Needs Improvement'}: ${(params.prompt || 'AI Reply').slice(0, 60)}`,
+      instruction: `Prompt: ${params.prompt.slice(0, 200)} | Outcome: ${params.responseSnippet.slice(0, 280)}`,
+      moduleScope: params.moduleScope || destination || 'ALL',
+      languageHint: params.languageHint || 'AUTO',
+      enabled: true,
+      helpfulCount: params.helpful ? 1 : 0,
+      unhelpfulCount: params.helpful ? 0 : 1,
+    });
+  };
 
   const deleteRecord = async (
     collectionName: string,
@@ -3748,6 +3908,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pendingCopilotPrompt,
     setPendingCopilotPrompt,
     askDostOnScreen,
+    aiLearningRules,
+    saveAiLearningRule,
+    deleteAiLearningRule,
+    recordAiMessageFeedback,
+    commandPaletteOpen,
+    setCommandPaletteOpen,
     lastAutoFixUndo,
     applyAutoFixBatch,
     undoLastAutoFix,

@@ -14,10 +14,15 @@ import com.example.data.AiActionExecutor
 import com.example.data.AiHumorLevel
 import com.example.data.AiKeyPreference
 import com.example.data.AiKnowledgeCatalog
+import com.example.data.AiLearningCategory
+import com.example.data.AiLearningLocalCache
+import com.example.data.AiLearningRuleRecord
 import com.example.data.AiPersonaVibe
 import com.example.data.AiSettingsRepository
 import com.example.data.AiSettingsState
 import com.example.data.AiTestResult
+import com.example.data.OfflineBrainInput
+import com.example.data.OfflineErpBrain
 import com.example.data.AlertSeverity
 import com.example.data.AppSettingsRepository
 import com.example.data.AuditLogRecord
@@ -118,6 +123,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.DecimalFormat
@@ -148,12 +154,16 @@ data class DashboardKpis(
 )
 
 data class AiChatMessage(
+    val id: String = "m_${System.currentTimeMillis()}_${(100..999).random()}",
     val isUser: Boolean,
     val content: String,
     val timestamp: String,
     val actions: List<AgentAction> = emptyList(),
     val modelUsed: String = "",
-    val followUps: List<String> = emptyList()
+    val followUps: List<String> = emptyList(),
+    val isFallbackOffline: Boolean = false,
+    val fallbackReason: String = "",
+    val feedback: String? = null
 )
 
 data class PendingDeleteEntry(
@@ -325,6 +335,24 @@ class ErpViewModel(
     val ibrLogs: StateFlow<List<IbrLogRecord>> = repository.observeIbrLogs().safeListState().filterNotPending("ibr_logs") { it.id }
     val ibrMoves: StateFlow<List<IbrMoveRecord>> = repository.observeIbrMoves().safeListState().filterNotPending("ibr_moves") { it.id }
     val ibrOrders: StateFlow<List<IbrOrderRecord>> = repository.observeIbrOrders().safeListState().filterNotPending("ibr_orders") { it.id }
+
+    private val _localCachedLearningRules = MutableStateFlow(aiRepository.loadCachedLearningRules())
+    private val cloudAiLearningRules: StateFlow<List<AiLearningRuleRecord>> =
+        repository.observeAiLearningRules()
+            .onEach { cloud ->
+                if (cloud.isNotEmpty()) {
+                    val merged = AiLearningLocalCache.merge(cloud, _localCachedLearningRules.value)
+                    _localCachedLearningRules.value = merged
+                    aiRepository.saveCachedLearningRules(merged)
+                }
+            }
+            .safeListState()
+            .filterNotPending(ErpConstants.COLLECTION_AI_LEARNING_MEMORY) { it.id }
+
+    val aiLearningRules: StateFlow<List<AiLearningRuleRecord>> =
+        combine(cloudAiLearningRules, _localCachedLearningRules) { cloud, cached ->
+            AiLearningLocalCache.merge(cloud, cached)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, _localCachedLearningRules.value)
 
     private fun <T> Flow<List<T>>.filterByFy(
         docNoOf: (T) -> String?,
@@ -784,6 +812,12 @@ class ErpViewModel(
 
     private val _pendingCopilotPrompt = MutableStateFlow<String?>(null)
     val pendingCopilotPrompt: StateFlow<String?> = _pendingCopilotPrompt.asStateFlow()
+
+    private val _pendingVoiceReadout = MutableStateFlow<Pair<String, String>?>(null)
+    val pendingVoiceReadout: StateFlow<Pair<String, String>?> = _pendingVoiceReadout.asStateFlow()
+
+    private var lastCopilotRequest: Pair<String, Boolean>? = null
+    private var lastAssistantPrompt: String? = null
 
     private val _deleteBlockerState = MutableStateFlow<DeleteBlockerState?>(null)
     val deleteBlockerState: StateFlow<DeleteBlockerState?> = _deleteBlockerState.asStateFlow()
@@ -4282,12 +4316,117 @@ class ErpViewModel(
         personaVibe: AiPersonaVibe = aiSettings.value.personaVibe,
         humorLevel: AiHumorLevel = aiSettings.value.humorLevel,
         aiLanguage: ScreenCopilotLanguage = aiSettings.value.aiLanguage,
-        autoSpeak: Boolean = aiSettings.value.autoSpeak
+        autoSpeak: Boolean = aiSettings.value.autoSpeak,
+        ttsSpeed: Float = aiSettings.value.ttsSpeed
     ) {
         viewModelScope.launch {
-            aiRepository.saveDostPreferences(personaVibe, humorLevel, aiLanguage, autoSpeak)
+            aiRepository.saveDostPreferences(personaVibe, humorLevel, aiLanguage, autoSpeak, ttsSpeed)
             showMessage("AI style: ${personaVibe.shortLabel} | ${humorLevel.label} | ${aiLanguage.label}")
         }
+    }
+
+    fun updateTtsSpeed(speed: Float) {
+        viewModelScope.launch {
+            aiRepository.saveTtsSpeed(speed)
+            showMessage("Voice speed: ${speed}x")
+        }
+    }
+
+    fun consumePendingVoiceReadout(): Pair<String, String>? {
+        val next = _pendingVoiceReadout.value
+        _pendingVoiceReadout.value = null
+        return next
+    }
+
+    fun saveAiLearningRule(record: AiLearningRuleRecord, onDone: (Boolean) -> Unit = {}) {
+        val cleanTitle = record.title.trim()
+        val cleanInstruction = record.instruction.trim()
+        if (cleanTitle.isBlank() || cleanInstruction.isBlank()) {
+            showMessage("Title and instruction are required to train GVPL Dost.")
+            onDone(false)
+            return
+        }
+        val actor = _session.value.member?.displayName?.ifBlank { _session.value.member?.email.orEmpty() }
+            ?.ifBlank { "Workspace User" } ?: "Workspace User"
+        val normalized = record.copy(
+            title = cleanTitle,
+            instruction = cleanInstruction,
+            updatedByName = actor,
+            createdByName = record.createdByName.ifBlank { actor }
+        )
+        val localId = normalized.id.ifBlank { "local_${System.currentTimeMillis()}" }
+        val nextLocal = _localCachedLearningRules.value.filterNot { it.id == localId } + normalized.copy(id = localId)
+        _localCachedLearningRules.value = nextLocal
+        aiRepository.saveCachedLearningRules(nextLocal)
+
+        viewModelScope.launch {
+            val res = repository.saveAiLearningRule(normalized, actorName = actor)
+            res.fold(
+                onSuccess = { savedId ->
+                    val updatedCache = _localCachedLearningRules.value
+                        .filterNot { it.id == localId || it.id == savedId } + normalized.copy(id = savedId)
+                    _localCachedLearningRules.value = updatedCache
+                    aiRepository.saveCachedLearningRules(updatedCache)
+                    showMessage("Trained GVPL Dost: ${normalized.title}")
+                    onDone(true)
+                },
+                onFailure = { err ->
+                    showMessage("Saved to device learning memory (cloud sync pending: ${err.localizedMessage ?: "offline"})")
+                    onDone(true)
+                }
+            )
+        }
+    }
+
+    fun deleteAiLearningRule(docId: String) {
+        val nextLocal = _localCachedLearningRules.value.filterNot { it.id == docId }
+        _localCachedLearningRules.value = nextLocal
+        aiRepository.saveCachedLearningRules(nextLocal)
+        if (docId.startsWith("local_")) {
+            showMessage("Removed learning rule.")
+            return
+        }
+        viewModelScope.launch {
+            repository.deleteAiLearningRule(docId).fold(
+                onSuccess = { showMessage("Deleted AI learning rule.") },
+                onFailure = { showMessage("Removed locally (cloud sync failed: ${it.localizedMessage})") }
+            )
+        }
+    }
+
+    fun recordAiMessageFeedback(
+        messageId: String,
+        isScreenCopilot: Boolean,
+        helpful: Boolean,
+        titleHint: String,
+        contentPreview: String
+    ) {
+        val tag = if (helpful) "UP" else "DOWN"
+        if (isScreenCopilot) {
+            _screenCopilotMessages.value = _screenCopilotMessages.value.map { msg ->
+                if (msg.id == messageId) msg.copy(feedback = tag) else msg
+            }
+        } else {
+            _aiMessages.value = _aiMessages.value.map { msg ->
+                if (msg.id == messageId) msg.copy(feedback = tag) else msg
+            }
+        }
+        val actor = _session.value.member?.displayName?.ifBlank { "Workspace User" } ?: "Workspace User"
+        val feedbackRecord = AiLearningRuleRecord(
+            recordType = "FEEDBACK",
+            category = AiLearningCategory.FEEDBACK_LOG.id,
+            title = "${if (helpful) "Helpful" else "Needs Improvement"}: ${titleHint.ifBlank { _activeDestination.value.title }.take(80)}",
+            instruction = contentPreview.replace(Regex("\\s+"), " ").trim().take(280),
+            moduleScope = _activeDestination.value.name,
+            languageHint = aiSettings.value.aiLanguage.name,
+            enabled = false,
+            helpfulCount = if (helpful) 1L else 0L,
+            unhelpfulCount = if (helpful) 0L else 1L
+        )
+        viewModelScope.launch {
+            repository.saveAiLearningRule(feedbackRecord, actorName = actor)
+        }
+        showMessage(if (helpful) "Marked helpful in AI learning memory." else "Feedback noted — tap Teach AI to add a permanent correction.")
     }
 
     fun toggleFavoriteCommand(commandId: String) {
@@ -4427,11 +4566,54 @@ class ErpViewModel(
         """.trimIndent()
     }
 
-    fun sendAiAssistantPrompt(prompt: String) {
+    private fun activeLearningMemoryBlock(dest: ErpDestination = _activeDestination.value): String =
+        OfflineErpBrain.buildLearningMemoryPromptBlock(aiLearningRules.value, dest)
+
+    private fun buildOfflineBrainInput(
+        prompt: String,
+        screenTitle: String = _activeDestination.value.title,
+        destination: ErpDestination = _activeDestination.value
+    ): OfflineBrainInput {
+        val settings = aiSettings.value
+        return OfflineBrainInput(
+            prompt = prompt,
+            screenTitle = screenTitle,
+            destination = destination,
+            items = items.value,
+            prcs = prcs.value,
+            purchaseDocs = purchaseDocs.value,
+            storeTxns = storeTxns.value,
+            qcRecords = qcRecords.value,
+            outsourceChallans = outsourceChallans.value,
+            salesDocs = salesDocs.value,
+            machineDowntime = machineDowntime.value,
+            diagnostics = diagnosticIssues.value,
+            persona = settings.personaVibe,
+            humor = settings.humorLevel,
+            languageMode = settings.aiLanguage,
+            learningRules = aiLearningRules.value
+        )
+    }
+
+    fun retryLastAssistantTurn() {
+        val last = lastAssistantPrompt ?: return
+        if (!_aiGenerating.value) {
+            sendAiAssistantPrompt(last)
+        }
+    }
+
+    fun sendAiAssistantPrompt(prompt: String, triggerVoiceOverride: Boolean = false) {
         val clean = prompt.trim()
-        if (clean.isBlank()) return
+        if (clean.isBlank() || _aiGenerating.value) return
+        lastAssistantPrompt = clean
         val nowTime = SimpleDateFormat("HH:mm", Locale.US).format(Date())
-        _aiMessages.value = _aiMessages.value + AiChatMessage(isUser = true, content = clean, timestamp = nowTime)
+        val remarkIntent = OfflineErpBrain.detectRemarkVoiceIntent(clean)
+        _aiMessages.value = _aiMessages.value + AiChatMessage(
+            id = "u_asst_${System.currentTimeMillis()}",
+            isUser = true,
+            content = clean,
+            timestamp = nowTime
+        )
         viewModelScope.launch {
             _aiGenerating.value = true
             _aiStreamingText.value = null
@@ -4441,6 +4623,11 @@ class ErpViewModel(
                 !legacyFlags.value.legacyStaticAiMode
 
             val currentSettings = aiSettings.value
+            val offlineInput = buildOfflineBrainInput(
+                prompt = clean,
+                screenTitle = "GVPL Dost Command Center",
+                destination = _activeDestination.value
+            )
             val result = aiRepository.streamAgentResponse(
                 apiKey = resolved.apiKey,
                 model = resolved.model,
@@ -4451,6 +4638,8 @@ class ErpViewModel(
                 persona = currentSettings.personaVibe,
                 humor = currentSettings.humorLevel,
                 languageMode = currentSettings.aiLanguage,
+                learningMemoryBlock = activeLearningMemoryBlock(_activeDestination.value),
+                offlineFallbackInput = offlineInput,
                 onPartialText = { partial ->
                     _aiStreamingText.value = partial
                 }
@@ -4461,24 +4650,36 @@ class ErpViewModel(
             val msg = result.fold(
                 onSuccess = { res ->
                     AiChatMessage(
+                        id = "a_asst_${System.currentTimeMillis()}",
                         isUser = false,
                         content = res.text,
                         timestamp = replyTime,
                         actions = res.actions,
                         modelUsed = res.modelUsed,
-                        followUps = res.followUps
+                        followUps = res.followUps,
+                        isFallbackOffline = res.isFallbackOffline,
+                        fallbackReason = res.fallbackReason
                     )
                 },
-                onFailure = { err ->
+                onFailure = { _ ->
+                    val offline = OfflineErpBrain.generateOfflineBrainReply(offlineInput)
                     AiChatMessage(
+                        id = "a_asst_${System.currentTimeMillis()}",
                         isUser = false,
-                        content = "AI Assistant Error (${resolved.model}): ${err.localizedMessage ?: "Verify connection or check AI Settings."}",
+                        content = offline.text,
                         timestamp = replyTime,
-                        modelUsed = resolved.model
+                        actions = offline.actions,
+                        modelUsed = offline.modelUsed,
+                        followUps = offline.followUps,
+                        isFallbackOffline = true,
+                        fallbackReason = offline.fallbackReason
                     )
                 }
             )
             _aiMessages.value = _aiMessages.value + msg
+            if (remarkIntent.wantsSpeech || triggerVoiceOverride) {
+                _pendingVoiceReadout.value = msg.id to msg.content
+            }
         }
     }
 
@@ -4583,13 +4784,23 @@ class ErpViewModel(
         )
     }
 
+    fun retryLastCopilotTurn() {
+        val last = lastCopilotRequest ?: return
+        if (!_screenCopilotGenerating.value) {
+            sendScreenCopilotPrompt(prompt = last.first, isAutoAnalysis = last.second)
+        }
+    }
+
     fun sendScreenCopilotPrompt(
         prompt: String,
         attachedBitmap: Bitmap? = null,
-        isAutoAnalysis: Boolean = false
+        isAutoAnalysis: Boolean = false,
+        triggerVoiceOverride: Boolean = false
     ) {
         val clean = prompt.trim()
         if (clean.isBlank() || _screenCopilotGenerating.value) return
+        lastCopilotRequest = clean to isAutoAnalysis
+        val remarkIntent = OfflineErpBrain.detectRemarkVoiceIntent(clean)
         val resolved = effectiveAiCredentials.value
         val snapshot = currentScreenContextSnapshot()
         val nowTime = SimpleDateFormat("HH:mm", Locale.US).format(Date())
@@ -4623,6 +4834,11 @@ class ErpViewModel(
                 !legacyFlags.value.legacyStaticAiMode
 
             val currentSettings = aiSettings.value
+            val offlineInput = buildOfflineBrainInput(
+                prompt = clean,
+                screenTitle = snapshot.screenTitle,
+                destination = _activeDestination.value
+            )
             val result = aiRepository.streamScreenCopilotResponse(
                 apiKey = resolved.apiKey,
                 model = resolved.model,
@@ -4635,6 +4851,8 @@ class ErpViewModel(
                 persona = currentSettings.personaVibe,
                 humor = currentSettings.humorLevel,
                 useFirebaseAi = resolved.useFirebaseAi,
+                learningMemoryBlock = activeLearningMemoryBlock(_activeDestination.value),
+                offlineFallbackInput = offlineInput,
                 onPartialText = { partial ->
                     _screenCopilotStreamingText.value = partial
                 }
@@ -4654,22 +4872,32 @@ class ErpViewModel(
                         questionAsked = if (isAutoAnalysis) "Auto Screen Analysis" else clean,
                         actions = res.actions,
                         followUps = res.followUps,
-                        modelUsed = res.modelUsed
+                        modelUsed = res.modelUsed,
+                        isFallbackOffline = res.isFallbackOffline,
+                        fallbackReason = res.fallbackReason
                     )
                 },
-                onFailure = { err ->
+                onFailure = { _ ->
+                    val offline = OfflineErpBrain.generateOfflineBrainReply(offlineInput)
                     ScreenCopilotMessage(
-                        id = "e_${System.currentTimeMillis()}",
+                        id = "a_${System.currentTimeMillis()}",
                         isUser = false,
-                        content = "Screen analysis error (${resolved.model}): ${err.localizedMessage ?: "Verify connection or check AI Settings."}",
+                        content = offline.text,
                         timestamp = replyTime,
                         screenTitle = snapshot.screenTitle,
-                        modelUsed = resolved.model,
-                        isError = true
+                        questionAsked = if (isAutoAnalysis) "Auto Screen Analysis" else clean,
+                        actions = offline.actions,
+                        followUps = offline.followUps,
+                        modelUsed = offline.modelUsed,
+                        isFallbackOffline = true,
+                        fallbackReason = offline.fallbackReason
                     )
                 }
             )
             _screenCopilotMessages.value = _screenCopilotMessages.value + msg
+            if (remarkIntent.wantsSpeech || triggerVoiceOverride) {
+                _pendingVoiceReadout.value = msg.id to msg.content
+            }
         }
     }
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -45,9 +45,11 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { GvplDostEmblem } from './components/GvplDostEmblem';
 import { ExplainSectionModal } from './components/ExplainSectionModal';
 import { GeminiScreenCopilotPanel } from './components/GeminiScreenCopilotPanel';
-import { Modal, UpdateModal } from './components/UiPrimitives';
+import { UpdateModal } from './components/UiPrimitives';
 import { LinkedRecordsBlockerModal } from './components/LinkedRecordsBlockerModal';
 import { UniversalQrLookupModal } from './components/UniversalQrLookupModal';
+import { AiCommandPaletteModal } from './components/AiCommandPaletteModal';
+import { TrainAiModal } from './components/TrainAiModal';
 import { DashboardView, SmartAlertsView, TeamChatView } from './views/DashboardAndChatViews';
 import { AiCopilotView, AiSettingsPanel, AutoFixDiagnosticsModal } from './views/AiWorkspaceViews';
 import { ConfigurationView } from './views/ConfigurationView';
@@ -64,7 +66,6 @@ import { AccountsBillingView } from './views/AccountsBillingView';
 import { NpdView } from './views/NpdView';
 import { ReportHubView } from './views/ReportHubView';
 import { AppSettingsView, EngineeringToolsView, OperationsLogView } from './views/OperationsToolsAndSettingsViews';
-import { REPORT_PERMISSION_MODULES } from './data/userMasterCatalog';
 import {
   APP_VERSION,
   checkDesktopUpdate,
@@ -151,13 +152,6 @@ const ErpWorkspaceShell: React.FC = () => {
     signOutUser,
     smartAlerts,
     members,
-    parties,
-    items,
-    purchaseDocs,
-    prcOrders,
-    machineDowntime,
-    salesDocs,
-    dispatchRecords,
     notify,
     syncStatus,
     syncErrors,
@@ -166,13 +160,14 @@ const ErpWorkspaceShell: React.FC = () => {
     lastSyncedAt,
     resyncAll,
     unreadChatCount,
-    setPermissionTargetKey,
     screenCopilotOpen,
     toggleScreenCopilot,
     explainGuideOpen,
     setExplainGuideOpen,
     askDostOnScreen,
     salesSubSection,
+    commandPaletteOpen,
+    setCommandPaletteOpen,
   } = useErp();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -181,8 +176,7 @@ const ErpWorkspaceShell: React.FC = () => {
   const [purchaseMenuExpanded, setPurchaseMenuExpanded] = useState(false);
   const [storeMenuExpanded, setStoreMenuExpanded] = useState(false);
   const [productionMenuExpanded, setProductionMenuExpanded] = useState(true);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [trainAiOpen, setTrainAiOpen] = useState(false);
   const [dataHealthDismissed, setDataHealthDismissed] = useState(false);
   const [qrLookupOpen, setQrLookupOpen] = useState(false);
 
@@ -225,12 +219,12 @@ const ErpWorkspaceShell: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [accessStatus]);
 
-  // Global Ctrl+K / Cmd+K search shortcut & AI QR Lookup event
+  // Global Ctrl+K / Cmd+K Smart Command Palette shortcut & AI QR Lookup event
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setSearchOpen((prev) => !prev);
+        setCommandPaletteOpen(!commandPaletteOpen);
       }
     };
     const onOpenQr = () => setQrLookupOpen(true);
@@ -240,111 +234,7 @@ const ErpWorkspaceShell: React.FC = () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('gvpl:open-qr-lookup', onOpenQr);
     };
-  }, []);
-
-  const searchHits = useMemo(() => {
-    if (!searchOpen) return [];
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return [];
-    const hits: Array<{ title: string; subtitle: string; dest: ErpDestination; rptKey?: string }> = [];
-    parties
-      .filter((p) => p.companyName.toLowerCase().includes(q) || p.partyCode.toLowerCase().includes(q) || p.mobile.includes(q))
-      .slice(0, 6)
-      .forEach((p) => hits.push({ title: p.companyName, subtitle: `${p.partyType} • ${p.mobile || p.city}`, dest: 'ACCOUNT_MASTER' }));
-    items
-      .filter((i) => i.itemName.toLowerCase().includes(q) || i.itemCode.toLowerCase().includes(q))
-      .slice(0, 5)
-      .forEach((i) => hits.push({ title: i.itemName, subtitle: `${i.itemType} • Stock: ${i.stockQty}`, dest: 'ITEM_MASTER' }));
-    prcOrders
-      .filter((p) => p.prcNo.toLowerCase().includes(q) || p.productName.toLowerCase().includes(q))
-      .slice(0, 5)
-      .forEach((p) => hits.push({ title: `${p.prcNo} — ${p.productName}`, subtitle: `Stage: ${p.currentStage}`, dest: 'PRODUCTION' }));
-    purchaseDocs
-      .filter((p) => p.docNo.toLowerCase().includes(q) || p.partyName.toLowerCase().includes(q) || p.itemName.toLowerCase().includes(q))
-      .slice(0, 5)
-      .forEach((p) => hits.push({ title: `${p.docNo} — ${p.partyName || p.itemName}`, subtitle: `${p.docType} • ${p.status}`, dest: 'PURCHASE' }));
-    machineDowntime
-      .filter((m) =>
-        [m.logNo, m.machineName, m.activityName, m.idleReason, m.prcNo, m.rootCause]
-          .join(' ')
-          .toLowerCase()
-          .includes(q)
-      )
-      .slice(0, 5)
-      .forEach((m) =>
-        hits.push({
-          title: `${m.logNo || 'MNT'} — ${m.machineName}${m.activityName ? ` (${m.activityName})` : ''}`,
-          subtitle: m.activityName ? `PM Plan • ${m.frequency} • Due ${m.dueDate || '-'}` : `Breakdown • ${m.idleReason || m.category} • ${m.status}`,
-          dest: 'MAINTENANCE',
-        })
-      );
-    salesDocs
-      .filter((s) =>
-        [s.docNo, s.customerName, s.refNo, s.sourceDocNo, s.docType]
-          .join(' ')
-          .toLowerCase()
-          .includes(q)
-      )
-      .slice(0, 5)
-      .forEach((s) =>
-        hits.push({
-          title: `${s.docNo} — ${s.customerName}`,
-          subtitle: `Sales ${s.docType} • ${s.status}${s.netAmount > 0 ? ` • ${s.currency} ${s.netAmount.toFixed(0)}` : ''}`,
-          dest: 'SALES',
-        })
-      );
-    dispatchRecords
-      .filter((d) =>
-        [d.dispatchNo, d.customerName, d.soNo, d.productName, d.transportName, d.invoiceNo]
-          .join(' ')
-          .toLowerCase()
-          .includes(q)
-      )
-      .slice(0, 4)
-      .forEach((d) =>
-        hits.push({
-          title: `${d.dispatchNo} — ${d.customerName}`,
-          subtitle: `${d.recordType === 'PACKING' ? 'Packing' : 'Delivery Challan'} • ${d.status}${d.soNo ? ` • SO ${d.soNo}` : ''}`,
-          dest: 'SALES',
-        })
-      );
-    salesDocs
-      .filter((s) =>
-        s.docType === 'ENQUIRY' &&
-        (q === 'npd' ||
-          [s.docNo, s.customerName, s.feasibleStatus, s.remark, s.itemsJson]
-            .join(' ')
-            .toLowerCase()
-            .includes(q))
-      )
-      .slice(0, 4)
-      .forEach((s) =>
-        hits.push({
-          title: `NPD ${s.docNo} — ${s.customerName}`,
-          subtitle: `Feasibility: ${s.feasibleStatus || 'PENDING'} • ${s.remark || 'Engineering Review'}`,
-          dest: 'NPD',
-        })
-      );
-    REPORT_PERMISSION_MODULES.forEach((mod) => {
-      mod.reports
-        .filter(
-          (r) =>
-            r.label.toLowerCase().includes(q) ||
-            mod.label.toLowerCase().includes(q) ||
-            q.includes('report')
-        )
-        .slice(0, 4)
-        .forEach((r) =>
-          hits.push({
-            title: `${r.label}`,
-            subtitle: `${mod.label} Report • Report Hub`,
-            dest: 'REPORTS',
-            rptKey: r.key,
-          })
-        );
-    });
-    return hits;
-  }, [searchOpen, searchQuery, parties, items, prcOrders, purchaseDocs, machineDowntime, salesDocs, dispatchRecords]);
+  }, [commandPaletteOpen, setCommandPaletteOpen]);
 
   if (accessStatus !== 'ACTIVE') {
     return <AuthGate />;
@@ -693,11 +583,11 @@ const ErpWorkspaceShell: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setSearchOpen(true)}
+              onClick={() => setCommandPaletteOpen(true)}
               className="hidden md:inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-xs text-[var(--gvpl-text-meta)] hover:border-[var(--gvpl-accent)]"
             >
               <Search className="w-3.5 h-3.5" />
-              <span>Quick Search...</span>
+              <span>Command Palette...</span>
               <kbd className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
                 Ctrl+K
               </kbd>
@@ -924,45 +814,13 @@ const ErpWorkspaceShell: React.FC = () => {
         </div>
       </div>
 
-      {/* Global Quick Search Modal */}
-      <Modal
-        open={searchOpen}
-        onClose={() => setSearchOpen(false)}
-        title="Global ERP Search (Ctrl+K)"
-        maxWidthClass="max-w-xl"
-      >
-        <input
-          autoFocus
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search customers, items, PRCs, Sales SE/SQ/SO, NPD, Reports, or machines..."
-          className="w-full px-3.5 py-2.5 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
-        />
-        <div className="space-y-1.5 max-h-72 overflow-y-auto">
-          {searchHits.map((h, i) => (
-            <button
-              key={i}
-              type="button"
-              onClick={() => {
-                if (h.rptKey) setPermissionTargetKey(h.rptKey);
-                setDestination(h.dest);
-                setSearchOpen(false);
-                setSearchQuery('');
-              }}
-              className="w-full text-left px-3 py-2 rounded-md border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] flex items-center justify-between"
-            >
-              <div>
-                <div className="text-xs font-bold text-[var(--gvpl-text)]">{h.title}</div>
-                <div className="text-[11px] text-[var(--gvpl-text-sec)]">{h.subtitle}</div>
-              </div>
-              <span className="text-[10px] font-semibold uppercase text-[var(--gvpl-accent)]">{h.dest.replace('_', ' ')}</span>
-            </button>
-          ))}
-          {searchQuery.trim() && searchHits.length === 0 && (
-            <div className="py-6 text-center text-xs text-[var(--gvpl-text-meta)]">No matching ERP records found.</div>
-          )}
-        </div>
-      </Modal>
+      {/* Smart Command Palette (Ctrl+K) & Train My AI */}
+      <AiCommandPaletteModal
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        onOpenTrainAi={() => setTrainAiOpen(true)}
+      />
+      <TrainAiModal open={trainAiOpen} onClose={() => setTrainAiOpen(false)} />
 
       {/* Desktop / Web Auto-Update Modal */}
       <UpdateModal

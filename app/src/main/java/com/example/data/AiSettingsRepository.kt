@@ -8,6 +8,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -25,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -37,15 +39,23 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 private const val TAG = "AiSettingsRepository"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private val FIREBASE_MODEL_CHAIN = listOf(
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-4-argon"
+)
+private const val PRIMARY_TIMEOUT_MS = 22_000L
+private const val FALLBACK_TIMEOUT_MS = 28_000L
 
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|500|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
 private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "unavailable",
@@ -57,6 +67,10 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "rate limit",
     "too many requests",
     "deadline exceeded",
+    "timeout",
+    "timed out",
+    "network",
+    "try again later"
 )
 
 private val Context.aiSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -72,6 +86,7 @@ data class AiSettingsState(
     val humorLevel: AiHumorLevel = AiHumorLevel.PLAYFUL,
     val aiLanguage: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO,
     val autoSpeak: Boolean = false,
+    val ttsSpeed: Float = 1.0f,
     val favoriteCommandIds: Set<String> = setOf("cmd_explain_screen", "cmd_low_stock", "cmd_prc_delay", "cmd_hydro_log")
 )
 
@@ -92,7 +107,10 @@ data class AgentResponse(
     val text: String,
     val actions: List<AgentAction>,
     val modelUsed: String,
-    val followUps: List<String> = emptyList()
+    val followUps: List<String> = emptyList(),
+    val isFallbackOffline: Boolean = false,
+    val fallbackReason: String = "",
+    val modelsAttempted: List<String> = emptyList()
 )
 
 enum class ScreenCopilotLanguage(val label: String, val localeTag: String) {
@@ -116,7 +134,10 @@ data class ScreenCopilotMessage(
     val followUps: List<String> = emptyList(),
     val modelUsed: String = "",
     val thumbnail: Bitmap? = null,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val isFallbackOffline: Boolean = false,
+    val fallbackReason: String = "",
+    val feedback: String? = null
 )
 
 class AiSettingsRepository(private val context: Context) {
@@ -128,6 +149,7 @@ class AiSettingsRepository(private val context: Context) {
     private val keyHumorLevel = stringPreferencesKey("dost_humor_level")
     private val keyAiLanguage = stringPreferencesKey("dost_ai_language")
     private val keyAutoSpeak = booleanPreferencesKey("dost_auto_speak")
+    private val keyTtsSpeed = floatPreferencesKey("dost_tts_speed")
     private val keyFavCommands = stringSetPreferencesKey("dost_fav_commands")
 
     private val httpClient = OkHttpClient.Builder()
@@ -202,8 +224,16 @@ class AiSettingsRepository(private val context: Context) {
             humorLevel = humor,
             aiLanguage = language,
             autoSpeak = prefs[keyAutoSpeak] ?: false,
+            ttsSpeed = (prefs[keyTtsSpeed] ?: 1.0f).coerceIn(0.6f, 2.0f),
             favoriteCommandIds = favs
         )
+    }
+
+    fun loadCachedLearningRules(): List<AiLearningRuleRecord> =
+        AiLearningLocalCache.load(context)
+
+    fun saveCachedLearningRules(rules: List<AiLearningRuleRecord>) {
+        AiLearningLocalCache.save(context, rules)
     }
 
     suspend fun saveSettings(
@@ -214,7 +244,8 @@ class AiSettingsRepository(private val context: Context) {
         personaVibe: AiPersonaVibe? = null,
         humorLevel: AiHumorLevel? = null,
         aiLanguage: ScreenCopilotLanguage? = null,
-        autoSpeak: Boolean? = null
+        autoSpeak: Boolean? = null,
+        ttsSpeed: Float? = null
     ) {
         val validModel = when {
             model in ErpConstants.AI_MODELS -> model
@@ -230,6 +261,7 @@ class AiSettingsRepository(private val context: Context) {
             if (humorLevel != null) prefs[keyHumorLevel] = humorLevel.name
             if (aiLanguage != null) prefs[keyAiLanguage] = aiLanguage.name
             if (autoSpeak != null) prefs[keyAutoSpeak] = autoSpeak
+            if (ttsSpeed != null) prefs[keyTtsSpeed] = ttsSpeed.coerceIn(0.6f, 2.0f)
         }
     }
 
@@ -237,13 +269,21 @@ class AiSettingsRepository(private val context: Context) {
         personaVibe: AiPersonaVibe,
         humorLevel: AiHumorLevel,
         aiLanguage: ScreenCopilotLanguage? = null,
-        autoSpeak: Boolean
+        autoSpeak: Boolean,
+        ttsSpeed: Float? = null
     ) {
         context.aiSettingsDataStore.edit { prefs ->
             prefs[keyPersonaVibe] = personaVibe.name
             prefs[keyHumorLevel] = humorLevel.name
             if (aiLanguage != null) prefs[keyAiLanguage] = aiLanguage.name
             prefs[keyAutoSpeak] = autoSpeak
+            if (ttsSpeed != null) prefs[keyTtsSpeed] = ttsSpeed.coerceIn(0.6f, 2.0f)
+        }
+    }
+
+    suspend fun saveTtsSpeed(speed: Float) {
+        context.aiSettingsDataStore.edit { prefs ->
+            prefs[keyTtsSpeed] = speed.coerceIn(0.6f, 2.0f)
         }
     }
 
@@ -388,9 +428,11 @@ class AiSettingsRepository(private val context: Context) {
         persona: AiPersonaVibe = AiPersonaVibe.FUNNY_DOST,
         humor: AiHumorLevel = AiHumorLevel.PLAYFUL,
         languageMode: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO,
+        learningMemoryBlock: String = "",
+        offlineFallbackInput: OfflineBrainInput? = null,
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
-        return if (useFirebaseAi) {
+        val cloudResult = if (useFirebaseAi) {
             streamViaFirebaseAi(
                 modelName = normalizeSupportedModel(model),
                 erpContextSummary = erpContextSummary,
@@ -399,6 +441,7 @@ class AiSettingsRepository(private val context: Context) {
                 persona = persona,
                 humor = humor,
                 languageMode = languageMode,
+                learningMemoryBlock = learningMemoryBlock,
                 onPartialText = onPartialText
             )
         } else {
@@ -410,9 +453,20 @@ class AiSettingsRepository(private val context: Context) {
                 agentEnabled = agentEnabled,
                 persona = persona,
                 humor = humor,
-                languageMode = languageMode
+                languageMode = languageMode,
+                learningMemoryBlock = learningMemoryBlock
             )
         }
+        if (cloudResult.isSuccess || offlineFallbackInput == null) {
+            return cloudResult
+        }
+        val errMsg = cloudResult.exceptionOrNull()?.localizedMessage ?: "Cloud Gemini unavailable"
+        Log.w(TAG, "Cloud AI failed across chain ($errMsg); serving Offline ERP Brain reply.")
+        return Result.success(
+            OfflineErpBrain.generateOfflineBrainReply(
+                offlineFallbackInput.copy(fallbackReason = errMsg)
+            )
+        )
     }
 
     private suspend fun streamViaFirebaseAi(
@@ -423,35 +477,23 @@ class AiSettingsRepository(private val context: Context) {
         persona: AiPersonaVibe,
         humor: AiHumorLevel,
         languageMode: ScreenCopilotLanguage,
+        learningMemoryBlock: String = "",
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
         val chosenPrimary = normalizeSupportedModel(modelName)
-        val isDefaultPersona = persona == AiPersonaVibe.FUNNY_DOST &&
-            humor == AiHumorLevel.PLAYFUL &&
-            languageMode == ScreenCopilotLanguage.AUTO
-        val systemInstructionText = buildSystemInstruction(agentEnabled, persona, humor, languageMode)
+        val systemInstructionText = buildSystemInstruction(agentEnabled, persona, humor, languageMode, learningMemoryBlock)
         val temp = resolveTemperature(persona, humor)
-        val primaryModel = when {
-            isDefaultPersona && chosenPrimary == PRIMARY_MODEL && agentEnabled -> defaultFirebasePrimaryModel
-            isDefaultPersona && chosenPrimary == PRIMARY_MODEL && !agentEnabled -> plainFirebasePrimaryModel
-            else -> createFirebaseModel(chosenPrimary, thinkingLevelFor(chosenPrimary), systemInstructionText, temp)
-        }
-        val fallbackModel = when {
-            isDefaultPersona && agentEnabled -> defaultFirebaseFallbackModel
-            isDefaultPersona && !agentEnabled -> plainFirebaseFallbackModel
-            else -> createFirebaseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemInstructionText, temp)
-        }
+        val candidates = buildCandidateChain(chosenPrimary, firebaseOnly = true)
         val fullPrompt = buildFullPrompt(erpContextSummary, userPrompt, persona, humor, languageMode)
 
         return try {
-            val (rawText, usedModel) = runWithFallback(
-                primary = primaryModel,
-                primaryName = chosenPrimary,
-                fallback = fallbackModel,
-                fallbackName = FALLBACK_MODEL
-            ) { model ->
+            val (rawText, usedModel, attempted) = runChainWithBackoff(
+                candidates = candidates,
+                systemInstructionText = systemInstructionText,
+                temperatureValue = temp
+            ) { gm ->
                 val accumulated = StringBuilder()
-                model.generateContentStream(fullPrompt).collect { chunk ->
+                gm.generateContentStream(fullPrompt).collect { chunk ->
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         accumulated.append(delta)
@@ -468,15 +510,15 @@ class AiSettingsRepository(private val context: Context) {
                 Result.failure(IllegalStateException("Gemini returned an empty response."))
             } else {
                 val (cleanText, actions, followUps) = parseAgentPayload(rawText)
-                Result.success(AgentResponse(cleanText, actions, usedModel, followUps))
+                Result.success(AgentResponse(cleanText, actions, usedModel, followUps, modelsAttempted = attempted))
             }
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Firebase AI generation timed out after fallback attempt", e)
-            Result.failure(IllegalStateException("Gemini generation timed out. Please try again."))
+            Log.e(TAG, "Firebase AI generation timed out across fallback chain", e)
+            Result.failure(IllegalStateException("Cloud models timed out under high demand."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Firebase AI generation failed", e)
+            Log.e(TAG, "Firebase AI generation failed across fallback chain", e)
             Result.failure(e)
         }
     }
@@ -512,51 +554,76 @@ class AiSettingsRepository(private val context: Context) {
         systemInstruction = content { text(systemInstructionText) }
     )
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
+    private fun buildCandidateChain(primaryModel: String, firebaseOnly: Boolean): List<String> {
+        val normalized = if (firebaseOnly) normalizeSupportedModel(primaryModel) else primaryModel.ifBlank { PRIMARY_MODEL }
+        return (listOf(normalized) + FIREBASE_MODEL_CHAIN).distinct()
+    }
+
+    private fun isTransientAiFailure(e: Throwable): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException || e is TimeoutCancellationException || e is IOException) {
             return true
         }
+        val message = e.message.orEmpty().lowercase()
+        if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+            return false
+        }
         if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
             return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
                 TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
         }
-        return false
+        return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+            TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
     }
 
-    private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        primaryName: String,
-        fallback: GenerativeModel,
-        fallbackName: String,
+    private data class ChainResult<T>(val value: T, val modelUsed: String, val attempted: List<String>)
+
+    private suspend fun <T> runChainWithBackoff(
+        candidates: List<String>,
+        systemInstructionText: String,
+        temperatureValue: Float,
         block: suspend (GenerativeModel) -> T
-    ): Pair<T, String> {
-        if (primaryName == fallbackName) {
-            val result = withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
-            return result to fallbackName
-        }
-        try {
-            val result = withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
-            return result to primaryName
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model ($primaryName) timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back to $fallbackName", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                throw e
+    ): ChainResult<T> {
+        var lastError: Exception? = null
+        val attempted = mutableListOf<String>()
+        for ((modelIdx, candidateName) in candidates.withIndex()) {
+            attempted += candidateName
+            val gm = createFirebaseModel(
+                modelName = candidateName,
+                level = thinkingLevelFor(candidateName),
+                systemInstructionText = systemInstructionText,
+                temperatureValue = temperatureValue
+            )
+            val maxAttemptsForModel = if (modelIdx == 0) 2 else 1
+            for (attempt in 0 until maxAttemptsForModel) {
+                try {
+                    val timeoutMs = if (modelIdx == 0) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+                    val res = withTimeout(timeoutMs) { block(gm) }
+                    return ChainResult(res, candidateName, attempted)
+                } catch (e: CancellationException) {
+                    if (e is TimeoutCancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        lastError = e
+                        Log.w(TAG, "Model $candidateName timed out (attempt ${attempt + 1})", e)
+                    } else {
+                        throw e
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w(TAG, "Model $candidateName failed (attempt ${attempt + 1}): ${e.message}", e)
+                    if (!isTransientAiFailure(e)) {
+                        throw e
+                    }
+                }
+                if (attempt + 1 < maxAttemptsForModel) {
+                    val backoffMs = (350L shl attempt) + Random.nextLong(40L, 200L)
+                    delay(backoffMs)
+                }
             }
-            Log.w(TAG, "Primary model ($primaryName) hit transient error; falling back to $fallbackName", e)
         }
-        val fallbackResult = withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
-        return fallbackResult to fallbackName
+        throw (lastError ?: IllegalStateException("All Gemini models are currently unavailable."))
     }
 
-    // Preserved legacy API-key REST path for users explicitly using Personal or Workspace keys
+    // Preserved API-key REST path with multi-model fallback + backoff
     suspend fun generateAgentResponse(
         apiKey: String,
         model: String,
@@ -565,7 +632,8 @@ class AiSettingsRepository(private val context: Context) {
         agentEnabled: Boolean,
         persona: AiPersonaVibe = AiPersonaVibe.FUNNY_DOST,
         humor: AiHumorLevel = AiHumorLevel.PLAYFUL,
-        languageMode: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO
+        languageMode: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO,
+        learningMemoryBlock: String = ""
     ): Result<AgentResponse> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val chosenModel = model.ifBlank { ErpConstants.AI_MODELS.first() }
@@ -574,71 +642,89 @@ class AiSettingsRepository(private val context: Context) {
                 IllegalStateException("No Gemini API Key configured. Switch to Auto / Firebase AI Logic or enter an API key in AI Settings.")
             )
         }
-        try {
-            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$chosenModel:generateContent"
-            val systemInstruction = buildSystemInstruction(agentEnabled, persona, humor, languageMode)
-            val fullPrompt = buildFullPrompt(erpContextSummary, userPrompt, persona, humor, languageMode)
+        val systemInstruction = buildSystemInstruction(agentEnabled, persona, humor, languageMode, learningMemoryBlock)
+        val fullPrompt = buildFullPrompt(erpContextSummary, userPrompt, persona, humor, languageMode)
+        val requestJson = JSONObject().apply {
+            put("system_instruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
+            })
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", fullPrompt)))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", resolveTemperature(persona, humor).toDouble())
+                put("maxOutputTokens", 2200)
+            })
+        }
 
-            val requestJson = JSONObject().apply {
-                put("system_instruction", JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
-                })
-                put("contents", JSONArray().put(JSONObject().apply {
-                    put("role", "user")
-                    put("parts", JSONArray().put(JSONObject().put("text", fullPrompt)))
-                }))
-                put("generationConfig", JSONObject().apply {
-                    put("temperature", resolveTemperature(persona, humor).toDouble())
-                    put("maxOutputTokens", 2200)
-                })
-            }
+        val candidates = buildCandidateChain(chosenModel, firebaseOnly = false)
+        var lastError: Throwable = IllegalStateException("No response from Gemini")
+        val attempted = mutableListOf<String>()
 
-            val body = requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-            val request = Request.Builder()
-                .url(endpoint)
-                .addHeader("x-goog-api-key", cleanKey)
-                .addHeader("Content-Type", "application/json")
-                .post(body)
-                .build()
+        for ((idx, candidateId) in candidates.withIndex()) {
+            attempted += candidateId
+            val maxTries = if (idx == 0) 2 else 1
+            for (attempt in 0 until maxTries) {
+                try {
+                    val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$candidateId:generateContent"
+                    val body = requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                    val request = Request.Builder()
+                        .url(endpoint)
+                        .addHeader("x-goog-api-key", cleanKey)
+                        .addHeader("Content-Type", "application/json")
+                        .post(body)
+                        .build()
 
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val errorMsg = try {
-                        JSONObject(rawBody).optJSONObject("error")?.optString("message")
-                            ?: "HTTP ${response.code}: ${response.message}"
-                    } catch (_: Exception) {
-                        "HTTP ${response.code}: ${response.message}"
-                    }
-                    return@withContext Result.failure(IllegalStateException(errorMsg))
-                }
-                val json = JSONObject(rawBody)
-                val candidates = json.optJSONArray("candidates")
-                val parts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                val rawText = buildString {
-                    if (parts != null) {
-                        for (i in 0 until parts.length()) {
-                            val t = parts.optJSONObject(i)?.optString("text").orEmpty()
-                            if (t.isNotBlank()) {
-                                if (isNotEmpty()) append('\n')
-                                append(t)
+                    val outcome = httpClient.newCall(request).execute().use { response ->
+                        val rawBody = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            val errorMsg = try {
+                                JSONObject(rawBody).optJSONObject("error")?.optString("message")
+                                    ?: "HTTP ${response.code}: ${response.message}"
+                            } catch (_: Exception) {
+                                "HTTP ${response.code}: ${response.message}"
+                            }
+                            Result.failure(IllegalStateException("HTTP ${response.code}: $errorMsg"))
+                        } else {
+                            val json = JSONObject(rawBody)
+                            val candidatesArr = json.optJSONArray("candidates")
+                            val parts = candidatesArr?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                            val rawText = buildString {
+                                if (parts != null) {
+                                    for (i in 0 until parts.length()) {
+                                        val t = parts.optJSONObject(i)?.optString("text").orEmpty()
+                                        if (t.isNotBlank()) {
+                                            if (isNotEmpty()) append('\n')
+                                            append(t)
+                                        }
+                                    }
+                                }
+                            }.trim()
+                            if (rawText.isBlank()) {
+                                Result.failure(IllegalStateException("Model returned an empty response."))
+                            } else {
+                                val (cleanText, actions, followUps) = parseAgentPayload(rawText)
+                                Result.success(AgentResponse(cleanText, actions, candidateId, followUps, modelsAttempted = attempted))
                             }
                         }
                     }
-                }.trim()
-
-                if (rawText.isBlank()) {
-                    Result.failure(IllegalStateException("Model returned an empty response."))
-                } else {
-                    val (cleanText, actions, followUps) = parseAgentPayload(rawText)
-                    Result.success(AgentResponse(cleanText, actions, chosenModel, followUps))
+                    if (outcome.isSuccess) return@withContext outcome
+                    val err = outcome.exceptionOrNull() ?: IllegalStateException("REST error")
+                    lastError = err
+                    if (!isTransientAiFailure(err)) return@withContext outcome
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    if (!isTransientAiFailure(e)) return@withContext Result.failure(e)
+                }
+                if (attempt + 1 < maxTries) {
+                    delay((350L shl attempt) + Random.nextLong(40L, 180L))
                 }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
+        Result.failure(lastError)
     }
 
     suspend fun translateReply(
@@ -795,12 +881,14 @@ class AiSettingsRepository(private val context: Context) {
         agentEnabled: Boolean,
         persona: AiPersonaVibe,
         humor: AiHumorLevel,
-        languageMode: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO
+        languageMode: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO,
+        learningMemoryBlock: String = ""
     ): String {
         val personaBlock = buildPersonaBlock(persona, humor, languageMode)
+        val memorySection = if (learningMemoryBlock.isNotBlank()) "\n\n$learningMemoryBlock" else ""
         val baseInstruction = """
             You are GVPL Dost — the AI operations companion for Ghanshyam Valves Private Limited (Padavala, Rajkot, India) inside GVPL Nexus ERP.
-            $personaBlock
+            $personaBlock$memorySection
 
             MODULE & FIELD KNOWLEDGE BASE:
             ${AiKnowledgeCatalog.compactGuidesReference()}
@@ -900,6 +988,20 @@ class AiSettingsRepository(private val context: Context) {
 
     // --- EMBEDDED SCREEN ANALYSIS & REPORT COPILOT ---
 
+    private fun sanitizeHistoryForPersona(
+        history: List<ScreenCopilotMessage>,
+        languageMode: ScreenCopilotLanguage,
+        persona: AiPersonaVibe
+    ): List<ScreenCopilotMessage> {
+        val valid = history.filter { !it.isError && !it.isFallbackOffline && it.content.isNotBlank() }.takeLast(8)
+        if (languageMode == ScreenCopilotLanguage.ENGLISH || persona == AiPersonaVibe.EXECUTIVE) {
+            val hinglishMarkers = Regex("\\b(arre|boss|dost quick take|batao|karein|chahiye|nahi|hai|kya)\\b", RegexOption.IGNORE_CASE)
+            val filtered = valid.filter { msg -> msg.isUser || !hinglishMarkers.containsMatchIn(msg.content) }
+            if (filtered.isNotEmpty()) return filtered
+        }
+        return valid
+    }
+
     suspend fun streamScreenCopilotResponse(
         apiKey: String,
         model: String,
@@ -912,11 +1014,14 @@ class AiSettingsRepository(private val context: Context) {
         persona: AiPersonaVibe = AiPersonaVibe.FUNNY_DOST,
         humor: AiHumorLevel = AiHumorLevel.PLAYFUL,
         useFirebaseAi: Boolean,
+        learningMemoryBlock: String = "",
+        offlineFallbackInput: OfflineBrainInput? = null,
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
         val scaledBitmap = attachedBitmap?.let { scaleBitmapForGemini(it, maxSide = 1280) }
-        val systemInstructionText = buildScreenCopilotSystemInstruction(agentEnabled, languageMode, persona, humor)
+        val systemInstructionText = buildScreenCopilotSystemInstruction(agentEnabled, languageMode, persona, humor, learningMemoryBlock)
         val temp = resolveTemperature(persona, humor)
+        val isolatedHistory = sanitizeHistoryForPersona(history, languageMode, persona)
         val currentTurnPrompt = buildString {
             append(buildTurnOverrideHeader(persona, humor, languageMode))
             append("\n\nSCREEN CONTEXT:\n")
@@ -925,11 +1030,11 @@ class AiSettingsRepository(private val context: Context) {
             append(userPrompt)
         }
 
-        return if (useFirebaseAi) {
+        val cloudResult = if (useFirebaseAi) {
             streamScreenViaFirebaseAi(
                 modelName = normalizeSupportedModel(model),
                 systemInstructionText = systemInstructionText,
-                history = history,
+                history = isolatedHistory,
                 currentTurnPrompt = currentTurnPrompt,
                 attachedBitmap = scaledBitmap,
                 temperatureValue = temp,
@@ -940,12 +1045,23 @@ class AiSettingsRepository(private val context: Context) {
                 apiKey = apiKey,
                 model = model,
                 systemInstructionText = systemInstructionText,
-                history = history,
+                history = isolatedHistory,
                 currentTurnPrompt = currentTurnPrompt,
                 attachedBitmap = scaledBitmap,
                 temperatureValue = temp.toDouble()
             )
         }
+
+        if (cloudResult.isSuccess || offlineFallbackInput == null) {
+            return cloudResult
+        }
+        val errMsg = cloudResult.exceptionOrNull()?.localizedMessage ?: "Cloud Gemini models busy"
+        Log.w(TAG, "Screen Copilot cloud failed ($errMsg); returning Offline ERP Brain reply.")
+        return Result.success(
+            OfflineErpBrain.generateOfflineBrainReply(
+                offlineFallbackInput.copy(fallbackReason = errMsg)
+            )
+        )
     }
 
     private suspend fun streamScreenViaFirebaseAi(
@@ -957,9 +1073,7 @@ class AiSettingsRepository(private val context: Context) {
         temperatureValue: Float,
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
-        val chosenPrimary = normalizeSupportedModel(modelName)
-        val primaryModel = createFirebaseModel(chosenPrimary, thinkingLevelFor(chosenPrimary), systemInstructionText, temperatureValue)
-        val fallbackModel = createFirebaseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemInstructionText, temperatureValue)
+        val candidates = buildCandidateChain(modelName, firebaseOnly = true)
 
         val firebaseHistory = history
             .filter { !it.isError && it.content.isNotBlank() }
@@ -978,11 +1092,10 @@ class AiSettingsRepository(private val context: Context) {
         }
 
         return try {
-            val (rawText, usedModel) = runWithFallback(
-                primary = primaryModel,
-                primaryName = chosenPrimary,
-                fallback = fallbackModel,
-                fallbackName = FALLBACK_MODEL
+            val (rawText, usedModel, attempted) = runChainWithBackoff(
+                candidates = candidates,
+                systemInstructionText = systemInstructionText,
+                temperatureValue = temperatureValue
             ) { gm ->
                 val chat = gm.startChat(history = firebaseHistory)
                 val accumulated = StringBuilder()
@@ -1003,15 +1116,15 @@ class AiSettingsRepository(private val context: Context) {
                 Result.failure(IllegalStateException("Gemini returned an empty response."))
             } else {
                 val (cleanText, actions, followUps) = parseAgentPayload(rawText)
-                Result.success(AgentResponse(cleanText, actions, usedModel, followUps))
+                Result.success(AgentResponse(cleanText, actions, usedModel, followUps, modelsAttempted = attempted))
             }
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Firebase AI screen analysis timed out after fallback", e)
-            Result.failure(IllegalStateException("Screen analysis timed out. Please try again."))
+            Log.e(TAG, "Firebase AI screen analysis timed out across chain", e)
+            Result.failure(IllegalStateException("Screen analysis timed out under high demand."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Firebase AI screen analysis failed", e)
+            Log.e(TAG, "Firebase AI screen analysis failed across chain", e)
             Result.failure(e)
         }
     }
@@ -1072,65 +1185,73 @@ class AiSettingsRepository(private val context: Context) {
             })
         }
 
-        suspend fun postRest(modelId: String): Result<AgentResponse> {
-            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
-            val body = requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-            val request = Request.Builder()
-                .url(endpoint)
-                .addHeader("x-goog-api-key", cleanKey)
-                .addHeader("Content-Type", "application/json")
-                .post(body)
-                .build()
+        val candidates = buildCandidateChain(chosenModel, firebaseOnly = false)
+        var lastError: Throwable = IllegalStateException("No response from Gemini")
+        val attempted = mutableListOf<String>()
 
-            return httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val errorMsg = try {
-                        JSONObject(rawBody).optJSONObject("error")?.optString("message")
-                            ?: "HTTP ${response.code}: ${response.message}"
-                    } catch (_: Exception) {
-                        "HTTP ${response.code}: ${response.message}"
-                    }
-                    Result.failure(IllegalStateException("HTTP ${response.code}: $errorMsg"))
-                } else {
-                    val json = JSONObject(rawBody)
-                    val candidates = json.optJSONArray("candidates")
-                    val parts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                    val rawText = buildString {
-                        if (parts != null) {
-                            for (i in 0 until parts.length()) {
-                                val t = parts.optJSONObject(i)?.optString("text").orEmpty()
-                                if (t.isNotBlank()) {
-                                    if (isNotEmpty()) append('\n')
-                                    append(t)
+        for ((idx, candidateId) in candidates.withIndex()) {
+            attempted += candidateId
+            val maxTries = if (idx == 0) 2 else 1
+            for (attempt in 0 until maxTries) {
+                try {
+                    val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$candidateId:generateContent"
+                    val body = requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                    val request = Request.Builder()
+                        .url(endpoint)
+                        .addHeader("x-goog-api-key", cleanKey)
+                        .addHeader("Content-Type", "application/json")
+                        .post(body)
+                        .build()
+
+                    val outcome = httpClient.newCall(request).execute().use { response ->
+                        val rawBody = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            val errorMsg = try {
+                                JSONObject(rawBody).optJSONObject("error")?.optString("message")
+                                    ?: "HTTP ${response.code}: ${response.message}"
+                            } catch (_: Exception) {
+                                "HTTP ${response.code}: ${response.message}"
+                            }
+                            Result.failure(IllegalStateException("HTTP ${response.code}: $errorMsg"))
+                        } else {
+                            val json = JSONObject(rawBody)
+                            val candidatesArr = json.optJSONArray("candidates")
+                            val parts = candidatesArr?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                            val rawText = buildString {
+                                if (parts != null) {
+                                    for (i in 0 until parts.length()) {
+                                        val t = parts.optJSONObject(i)?.optString("text").orEmpty()
+                                        if (t.isNotBlank()) {
+                                            if (isNotEmpty()) append('\n')
+                                            append(t)
+                                        }
+                                    }
                                 }
+                            }.trim()
+                            if (rawText.isBlank()) {
+                                Result.failure(IllegalStateException("Model returned an empty response."))
+                            } else {
+                                val (cleanText, actions, followUps) = parseAgentPayload(rawText)
+                                Result.success(AgentResponse(cleanText, actions, candidateId, followUps, modelsAttempted = attempted))
                             }
                         }
-                    }.trim()
-                    if (rawText.isBlank()) {
-                        Result.failure(IllegalStateException("Model returned an empty response."))
-                    } else {
-                        val (cleanText, actions, followUps) = parseAgentPayload(rawText)
-                        Result.success(AgentResponse(cleanText, actions, modelId, followUps))
                     }
+                    if (outcome.isSuccess) return@withContext outcome
+                    val err = outcome.exceptionOrNull() ?: IllegalStateException("REST error")
+                    lastError = err
+                    if (!isTransientAiFailure(err)) return@withContext outcome
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    if (!isTransientAiFailure(e)) return@withContext Result.failure(e)
+                }
+                if (attempt + 1 < maxTries) {
+                    delay((350L shl attempt) + Random.nextLong(40L, 180L))
                 }
             }
         }
-
-        try {
-            val firstTry = postRest(chosenModel)
-            if (firstTry.isSuccess || chosenModel == FALLBACK_MODEL) {
-                return@withContext firstTry
-            }
-            val errMsg = firstTry.exceptionOrNull()?.message.orEmpty()
-            val retryable = listOf("404", "429", "500", "503", "504", "timeout").any { errMsg.contains(it, true) }
-            if (!retryable) return@withContext firstTry
-            postRest(FALLBACK_MODEL)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+        Result.failure(lastError)
     }
 
     private fun scaleBitmapForGemini(bitmap: Bitmap, maxSide: Int): Bitmap {
@@ -1147,9 +1268,11 @@ class AiSettingsRepository(private val context: Context) {
         agentEnabled: Boolean,
         languageMode: ScreenCopilotLanguage,
         persona: AiPersonaVibe,
-        humor: AiHumorLevel
+        humor: AiHumorLevel,
+        learningMemoryBlock: String = ""
     ): String {
         val personaBlock = buildPersonaBlock(persona, humor, languageMode)
+        val memorySection = if (learningMemoryBlock.isNotBlank()) "\n\n$learningMemoryBlock" else ""
         val useDostHeading = persona == AiPersonaVibe.FUNNY_DOST &&
             humor != AiHumorLevel.OFF &&
             (languageMode == ScreenCopilotLanguage.HINGLISH || languageMode == ScreenCopilotLanguage.AUTO)
@@ -1158,7 +1281,7 @@ class AiSettingsRepository(private val context: Context) {
         val corePrompt = """
             ROLE & PURPOSE:
             You are GVPL Dost — an embedded Screen Analysis, Field Tutor & ERP Action Copilot inside GVPL Nexus ERP (Ghanshyam Valves Private Limited, Rajkot, India).
-            $personaBlock
+            $personaBlock$memorySection
 
             CORE CAPABILITIES:
             1. Screen & Field Tutor (Guideline):

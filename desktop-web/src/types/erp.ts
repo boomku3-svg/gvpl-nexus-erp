@@ -69,6 +69,7 @@ export const FIRESTORE_COLLECTIONS = {
   AUDIT_LOGS: 'audit_logs',
   TEAM_MESSAGES: 'team_messages',
   AI_CONFIG: 'ai_config',
+  AI_LEARNING_MEMORY: 'ai_learning_memory',
   FINANCE_VOUCHERS: 'finance_vouchers',
   VALVE_SERIALS: 'valve_serials',
   BOM_DEFINITIONS: 'bom_definitions',
@@ -1068,6 +1069,31 @@ export interface SharedAiConfig {
 }
 
 export type AiKeyPreference = 'AUTO' | 'PERSONAL' | 'WORKSPACE';
+
+export type AiLearningCategory =
+  | 'SOP_RULE'
+  | 'TERMINOLOGY'
+  | 'REMARK_TEMPLATE'
+  | 'WORKFLOW_SHORTCUT'
+  | 'CORRECTION'
+  | 'FEEDBACK_LOG';
+
+export interface AiLearningRuleRecord {
+  id: string;
+  recordType: 'RULE' | 'FEEDBACK';
+  category: AiLearningCategory;
+  title: string;
+  instruction: string;
+  moduleScope?: string;
+  languageHint?: string;
+  enabled: boolean;
+  helpfulCount: number;
+  unhelpfulCount: number;
+  createdByName?: string;
+  updatedByName?: string;
+  memberUids: string[];
+  createdBy: string;
+}
 
 export interface ReturnJumpContext {
   fromLabel: string;

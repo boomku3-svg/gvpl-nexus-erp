@@ -432,6 +432,21 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
     fun observeIbrLogs(): Flow<List<IbrLogRecord>> = observeScopedCollection("ibr_logs", IbrLogRecord::class.java)
     fun observeIbrMoves(): Flow<List<IbrMoveRecord>> = observeScopedCollection("ibr_moves", IbrMoveRecord::class.java)
     fun observeIbrOrders(): Flow<List<IbrOrderRecord>> = observeScopedCollection("ibr_orders", IbrOrderRecord::class.java)
+    fun observeAiLearningRules(): Flow<List<AiLearningRuleRecord>> =
+        observeScopedCollection(ErpConstants.COLLECTION_AI_LEARNING_MEMORY, AiLearningRuleRecord::class.java)
+
+    suspend fun saveAiLearningRule(record: AiLearningRuleRecord, actorName: String): Result<String> {
+        val docId = record.id.trim().takeIf { it.isNotBlank() && !it.startsWith("local_") }
+        return saveDocument(
+            collectionName = ErpConstants.COLLECTION_AI_LEARNING_MEMORY,
+            docId = docId,
+            createPayload = { uid, members -> record.toCreateMap(uid, members, actorName) },
+            updateFields = record.toUpdateMap(actorName)
+        )
+    }
+
+    suspend fun deleteAiLearningRule(docId: String): Result<Unit> =
+        deleteDocument(ErpConstants.COLLECTION_AI_LEARNING_MEMORY, docId)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeSharedAiConfig(): Flow<SharedAiConfig?> = activeDbFlow.flatMapLatest { currentDb ->

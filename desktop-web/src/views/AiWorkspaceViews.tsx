@@ -6,15 +6,21 @@ import {
   Cpu,
   Eye,
   EyeOff,
+  FileText,
+  GraduationCap,
   HelpCircle,
   KeyRound,
   Mic,
   MicOff,
+  Pause,
+  Play,
   RotateCcw,
   Send,
   ShieldCheck,
   Sliders,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   Volume2,
   VolumeX,
   Wrench,
@@ -33,6 +39,7 @@ import { LEGACY_FLAG_DESCRIPTIONS } from '../lib/legacyFlags';
 import { GvplDostEmblem } from '../components/GvplDostEmblem';
 import { AiActionPreviewCard } from '../components/AiActionPreviewCard';
 import { AiCommandDrawer } from '../components/AiCommandDrawer';
+import { TrainAiModal } from '../components/TrainAiModal';
 import {
   AI_POWER_COMMANDS,
   type AiHumorLevel,
@@ -41,12 +48,20 @@ import {
 } from '../data/aiKnowledgeCatalog';
 import type { AiActionContextBridge } from '../lib/aiActionExecutor';
 import {
+  buildLocalErpRemark,
+  detectRemarkVoiceIntent,
+  type ErpRemarkDomain,
+} from '../lib/aiLearningMemory';
+import {
   AI_LANGUAGE_OPTIONS,
+  TTS_SPEED_OPTIONS,
   isTtsSupported,
   isVoiceInputSupported,
   loadDostPrefs,
+  pauseSpeaking,
   pushRecentPrompt,
   resolveSpeechLocale,
+  resumeSpeaking,
   saveDostPrefs,
   speakText,
   startWebSpeechRecognition,
@@ -66,9 +81,13 @@ interface ChatTurn {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  questionAsked?: string;
   actions?: AgentAction[];
   followUps?: string[];
   modelUsed?: string;
+  isFallbackOffline?: boolean;
+  fallbackReason?: string;
+  feedback?: 'UP' | 'DOWN';
   error?: boolean;
 }
 
@@ -303,6 +322,8 @@ export const AiCopilotView: React.FC = () => {
     setAutoFixOpen,
     setAgentDraftAction,
     setExplainGuideOpen,
+    aiLearningRules,
+    recordAiMessageFeedback,
     canWrite,
     isAdmin,
     canWriteModule,
@@ -317,7 +338,14 @@ export const AiCopilotView: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [listening, setListening] = useState(false);
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
+  const [speechPaused, setSpeechPaused] = useState(false);
   const [commandDrawerOpen, setCommandDrawerOpen] = useState(false);
+  const [trainModalOpen, setTrainModalOpen] = useState(false);
+  const [teachPrefill, setTeachPrefill] = useState<{
+    title?: string;
+    instruction?: string;
+    moduleScope?: string;
+  } | null>(null);
   const stopMicRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -415,7 +443,21 @@ export const AiCopilotView: React.FC = () => {
     ]
   );
 
-  const submitPrompt = async (customText?: string) => {
+  const startTurnSpeech = (turnId: string, textToSpeak: string) => {
+    if (!isTtsSupported()) return;
+    setSpeakingTurnId(turnId);
+    setSpeechPaused(false);
+    speakText(textToSpeak, {
+      lang: resolveSpeechLocale(prefs.language || 'AUTO', textToSpeak),
+      rate: prefs.playbackRate || 1.0,
+      onEnd: () => {
+        setSpeakingTurnId(null);
+        setSpeechPaused(false);
+      },
+    });
+  };
+
+  const submitPrompt = async (customText?: string, forceSpeakReply = false) => {
     const q = (customText ?? prompt).trim();
     if (!q || loading) return;
     if (q.toLowerCase() === '/commands') {
@@ -428,19 +470,95 @@ export const AiCopilotView: React.FC = () => {
       setExplainGuideOpen(true);
       return;
     }
-    if (!resolvedAiKey.apiKey) {
-      notify('Configure a Personal Gemini Key or enable Workspace Shared Key in AI Settings.', 'error');
-      setDestination('AI_SETTINGS');
+    if (q.toLowerCase() === '/train') {
+      if (!customText) setPrompt('');
+      setTeachPrefill(null);
+      setTrainModalOpen(true);
       return;
     }
+
+    const remarkIntent = detectRemarkVoiceIntent(q);
     if (!customText) setPrompt('');
     setPrefs((prev) => pushRecentPrompt(prev, q));
     setTurns((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text: q }]);
     setLoading(true);
     try {
-      const ctxSummary = buildErpAgentContextSummary(
-        financialYear,
+      const liveSnapshot = {
+        configMasters,
+        items,
+        parties,
+        employees,
+        purchaseDocs,
+        storeTxns,
+        prcOrders,
+        processLogs,
+        outsourceChallans,
+        qcRecords,
+        salesDocs,
+        dispatchRecords,
+        shiftAttendance,
+        machineDowntime,
+      };
+      const ctxSummary = buildErpAgentContextSummary(financialYear, liveSnapshot, diagnostics);
+      const agentEnabled = !legacyFlags.legacyStaticAiMode && (sharedAiConfig?.aiAgentEnabled ?? true);
+      const expanded = q.startsWith('/')
+        ? AI_POWER_COMMANDS.find((c) => c.slash.toLowerCase() === q.toLowerCase())
+        : undefined;
+      const reply = await callGeminiErpAgent({
+        apiKey: resolvedAiKey.apiKey,
+        model: resolvedAiKey.model,
+        prompt: expanded ? expanded.prompt : q,
+        erpContext: ctxSummary,
+        agentEnabled,
+        history: turns.map((t) => ({ role: t.role, text: t.text, error: t.error })),
+        persona: {
+          vibe: prefs.vibe,
+          humorLevel: prefs.humorLevel,
+          languageMode: prefs.language || 'AUTO',
+        },
+        learningRules: aiLearningRules,
+        offlineContext: {
+          destination: 'AI_ASSISTANT',
+          screenTitle: 'GVPL Dost Command Center',
+          snapshot: liveSnapshot,
+          diagnostics,
+          learningRules: aiLearningRules,
+        },
+      });
+      const turnId = `a_${Date.now()}`;
+      setTurns((prev) => [
+        ...prev,
         {
+          id: turnId,
+          role: 'assistant',
+          text: reply.text,
+          questionAsked: q,
+          actions: reply.actions,
+          followUps: reply.followUps,
+          modelUsed: reply.modelUsed,
+          isFallbackOffline: reply.isFallbackOffline,
+          fallbackReason: reply.fallbackReason,
+        },
+      ]);
+      if ((prefs.autoSpeak || forceSpeakReply || remarkIntent.wantsSpeech) && isTtsSupported()) {
+        startTurnSpeech(turnId, reply.text);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI request failed.';
+      setTurns((prev) => [...prev, { id: `e_${Date.now()}`, role: 'assistant', text: msg, questionAsked: q, error: true }]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleQuickRemark = (domain: ErpRemarkDomain, label: string) => {
+    const lang = (prefs.language || 'AUTO') === 'AUTO' ? (prefs.vibe === 'SIMPLE_HINDI' ? 'HINDI' : 'ENGLISH') : prefs.language;
+    if (!resolvedAiKey.apiKey) {
+      const local = buildLocalErpRemark({
+        domain,
+        language: lang as Exclude<ScreenCopilotLanguage, 'AUTO'>,
+        persona: { vibe: prefs.vibe, humorLevel: prefs.humorLevel, languageMode: prefs.language || 'AUTO' },
+        snapshot: {
           configMasters,
           items,
           parties,
@@ -456,50 +574,30 @@ export const AiCopilotView: React.FC = () => {
           shiftAttendance,
           machineDowntime,
         },
-        diagnostics
-      );
-      const agentEnabled = !legacyFlags.legacyStaticAiMode && (sharedAiConfig?.aiAgentEnabled ?? true);
-      const expanded = q.startsWith('/')
-        ? AI_POWER_COMMANDS.find((c) => c.slash.toLowerCase() === q.toLowerCase())
-        : undefined;
-      const reply = await callGeminiErpAgent({
-        apiKey: resolvedAiKey.apiKey,
-        model: resolvedAiKey.model,
-        prompt: expanded ? expanded.prompt : q,
-        erpContext: ctxSummary,
-        agentEnabled,
-        history: turns.map((t) => ({ role: t.role, text: t.text })),
-        persona: {
-          vibe: prefs.vibe,
-          humorLevel: prefs.humorLevel,
-          languageMode: prefs.language || 'AUTO',
-        },
+        screenTitle: 'GVPL Dost Command Center',
       });
       const turnId = `a_${Date.now()}`;
       setTurns((prev) => [
         ...prev,
+        { id: `u_${Date.now()}`, role: 'user', text: `Generate ${label} (with voice readout)` },
         {
           id: turnId,
           role: 'assistant',
-          text: reply.text,
-          actions: reply.actions,
-          followUps: reply.followUps,
-          modelUsed: reply.modelUsed,
+          text: `${local.title}\n\n${local.remarkText}`,
+          questionAsked: `Draft ${label}`,
+          actions: local.actions,
+          modelUsed: 'GVPL Offline ERP Brain',
+          isFallbackOffline: true,
+          fallbackReason: 'Drafted locally with instant TTS voice readout',
         },
       ]);
-      if (prefs.autoSpeak && isTtsSupported()) {
-        setSpeakingTurnId(turnId);
-        speakText(reply.text, {
-          lang: resolveSpeechLocale(prefs.language || 'AUTO', reply.text),
-          onEnd: () => setSpeakingTurnId(null),
-        });
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI request failed.';
-      setTurns((prev) => [...prev, { id: `e_${Date.now()}`, role: 'assistant', text: msg, error: true }]);
-    } finally {
-      setLoading(false);
+      startTurnSpeech(turnId, local.remarkText);
+      return;
     }
+    void submitPrompt(
+      `Generate a concise, copy-ready ${label} from live ERP data and include the matching 1-click ERP Action Card.`,
+      true
+    );
   };
 
   const handleToggleMic = () => {
@@ -598,6 +696,55 @@ export const AiCopilotView: React.FC = () => {
             ))}
           </select>
 
+          {isTtsSupported() && (
+            <>
+              <select
+                aria-label="Voice Speed"
+                value={prefs.playbackRate || 1.0}
+                onChange={(e) => updatePrefs({ playbackRate: Number(e.target.value) })}
+                className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-2 py-1.5 text-xs font-mono font-semibold text-[var(--gvpl-text)]"
+              >
+                {TTS_SPEED_OPTIONS.map((spd) => (
+                  <option key={spd} value={spd}>
+                    {spd}x
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  if (prefs.autoSpeak) {
+                    stopSpeaking();
+                    setSpeakingTurnId(null);
+                    setSpeechPaused(false);
+                  }
+                  updatePrefs({ autoSpeak: !prefs.autoSpeak });
+                }}
+                title="Toggle Auto-Speak Replies"
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                  prefs.autoSpeak
+                    ? 'border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]'
+                    : 'border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text-sec)]'
+                }`}
+              >
+                {prefs.autoSpeak ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                Voice
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setTeachPrefill(null);
+              setTrainModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-1.5 text-xs font-bold text-[var(--gvpl-accent)] hover:border-[var(--gvpl-accent)]"
+          >
+            <GraduationCap className="h-3.5 w-3.5" />
+            Train AI ({aiLearningRules.filter((r) => r.recordType === 'RULE' && r.enabled).length})
+          </button>
+
           <button
             type="button"
             onClick={() => setCommandDrawerOpen(true)}
@@ -640,35 +787,62 @@ export const AiCopilotView: React.FC = () => {
         </div>
       </div>
 
-      {/* Quick Prompts */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span
-          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold ${
-            resolvedAiKey.source === 'NONE'
-              ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-              : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-          }`}
-        >
-          <KeyRound className="h-3 w-3" />
-          {resolvedAiKey.source === 'NONE' ? 'Key Needed' : `${resolvedAiKey.source} (${resolvedAiKey.model})`}
-        </span>
-        {[
-          'Give today Morning Boss Brief — low stock, delayed PRC, and urgent QC',
-          'Check low stock raw materials and draft 1-click Purchase Indents',
-          'Summarize pending Outsource Challans and machine breakdowns',
-          'Review pending Sales Enquiries and dispatch bottlenecks',
-        ].map((q) => (
-          <button
-            key={q}
-            type="button"
-            disabled={loading}
-            onClick={() => void submitPrompt(q)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-3 py-1.5 text-[11px] font-medium text-[var(--gvpl-text-sec)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
+      {/* Quick Prompts & 1-Click ERP Remarks */}
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold ${
+              resolvedAiKey.source === 'NONE'
+                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+            }`}
           >
-            <Sparkles className="h-3 w-3" />
-            {q}
-          </button>
-        ))}
+            <KeyRound className="h-3 w-3" />
+            {resolvedAiKey.source === 'NONE' ? 'Offline ERP Brain Active' : `${resolvedAiKey.source} (${resolvedAiKey.model})`}
+          </span>
+          {[
+            'Give today Morning Boss Brief — low stock, delayed PRC, and urgent QC',
+            'Check low stock raw materials and draft 1-click Purchase Indents',
+            'Summarize pending Outsource Challans and machine breakdowns',
+            'Review pending Sales Enquiries and dispatch bottlenecks',
+          ].map((q) => (
+            <button
+              key={q}
+              type="button"
+              disabled={loading}
+              onClick={() => void submitPrompt(q)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-3 py-1.5 text-[11px] font-medium text-[var(--gvpl-text-sec)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
+            >
+              <Sparkles className="h-3 w-3" />
+              {q}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-[var(--gvpl-text-meta)]">
+            <FileText className="h-3 w-3" /> 1-Click ERP Remark + Voice:
+          </span>
+          {(
+            [
+              { domain: 'QC', label: 'QC Remark' },
+              { domain: 'STORE_GRN', label: 'Store / GRN Remark' },
+              { domain: 'REJECTION', label: 'Rejection Remark' },
+              { domain: 'DISPATCH', label: 'Dispatch Remark' },
+              { domain: 'VENDOR', label: 'Vendor Follow-Up' },
+            ] as Array<{ domain: ErpRemarkDomain; label: string }>
+          ).map((chip) => (
+            <button
+              key={chip.domain}
+              type="button"
+              disabled={loading}
+              onClick={() => handleQuickRemark(chip.domain, chip.label)}
+              className="rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Conversation */}
@@ -685,31 +859,133 @@ export const AiCopilotView: React.FC = () => {
               }`}
             >
               {turn.role === 'assistant' && !turn.error && (
-                <div className="flex items-center justify-between gap-3 text-[10px] font-mono text-[var(--gvpl-text-meta)]">
-                  <span className="inline-flex items-center gap-1 font-sans font-bold text-[var(--gvpl-accent)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-[var(--gvpl-text-meta)]">
+                  <span className="inline-flex items-center gap-1.5 font-sans font-bold text-[var(--gvpl-accent)]">
                     <Cpu className="h-3 w-3" /> {turn.modelUsed || 'GVPL Dost'}
+                    {turn.isFallbackOffline && (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                        Offline Brain
+                      </span>
+                    )}
                   </span>
-                  {isTtsSupported() && (
+                  <div className="flex items-center gap-1.5 font-sans">
+                    {turn.isFallbackOffline && resolvedAiKey.apiKey && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void submitPrompt(turn.questionAsked || 'Analyze live ERP status')}
+                        className="rounded border border-amber-400/60 bg-amber-50 px-2 py-0.5 font-bold text-amber-800 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-200"
+                      >
+                        Retry Cloud
+                      </button>
+                    )}
+                    {isTtsSupported() && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (speakingTurnId === turn.id) {
+                              stopSpeaking();
+                              setSpeakingTurnId(null);
+                              setSpeechPaused(false);
+                            } else {
+                              startTurnSpeech(turn.id, turn.text);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-0.5 font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+                        >
+                          {speakingTurnId === turn.id ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                          {speakingTurnId === turn.id ? 'Stop' : 'Speak'}
+                        </button>
+                        {speakingTurnId === turn.id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (speechPaused) {
+                                resumeSpeaking();
+                                setSpeechPaused(false);
+                              } else {
+                                pauseSpeaking();
+                                setSpeechPaused(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-0.5 font-bold text-[var(--gvpl-text)]"
+                          >
+                            {speechPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+                            {speechPaused ? 'Resume' : 'Pause'}
+                          </button>
+                        )}
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Helpful Reply"
+                      onClick={() => {
+                        setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, feedback: 'UP' } : t)));
+                        void recordAiMessageFeedback({
+                          prompt: turn.questionAsked || 'GVPL Dost Assistant',
+                          responseSnippet: turn.text,
+                          helpful: true,
+                          moduleScope: 'AI_ASSISTANT',
+                          languageHint: prefs.language || 'AUTO',
+                        });
+                      }}
+                      className={`rounded border p-1 ${
+                        turn.feedback === 'UP'
+                          ? 'border-emerald-500 bg-emerald-50 text-emerald-600'
+                          : 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)]'
+                      }`}
+                    >
+                      <ThumbsUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Needs Correction"
+                      onClick={() => {
+                        setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, feedback: 'DOWN' } : t)));
+                        void recordAiMessageFeedback({
+                          prompt: turn.questionAsked || 'GVPL Dost Assistant',
+                          responseSnippet: turn.text,
+                          helpful: false,
+                          moduleScope: 'AI_ASSISTANT',
+                          languageHint: prefs.language || 'AUTO',
+                        });
+                        setTeachPrefill({
+                          title: `Correction: ${(turn.questionAsked || 'ERP Query').slice(0, 50)}`,
+                          instruction: `For "${(turn.questionAsked || '').slice(0, 80)}", follow: `,
+                          moduleScope: 'ALL',
+                        });
+                        setTrainModalOpen(true);
+                      }}
+                      className={`rounded border p-1 ${
+                        turn.feedback === 'DOWN'
+                          ? 'border-rose-500 bg-rose-50 text-rose-600'
+                          : 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)]'
+                      }`}
+                    >
+                      <ThumbsDown className="h-3 w-3" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
-                        if (speakingTurnId === turn.id) {
-                          stopSpeaking();
-                          setSpeakingTurnId(null);
-                        } else {
-                          setSpeakingTurnId(turn.id);
-                          speakText(turn.text, {
-                            lang: resolveSpeechLocale(prefs.language || 'AUTO', turn.text),
-                            onEnd: () => setSpeakingTurnId(null),
-                          });
-                        }
+                        setTeachPrefill({
+                          title: `Learned from ${(turn.questionAsked || 'Assistant').slice(0, 50)}`,
+                          instruction: turn.text.slice(0, 260),
+                          moduleScope: 'ALL',
+                        });
+                        setTrainModalOpen(true);
                       }}
-                      className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-0.5 font-sans font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+                      className="inline-flex items-center gap-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-0.5 font-bold text-[var(--gvpl-accent)]"
                     >
-                      {speakingTurnId === turn.id ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-                      {speakingTurnId === turn.id ? 'Stop' : 'Sunao'}
+                      <GraduationCap className="h-3 w-3" /> Teach
                     </button>
-                  )}
+                  </div>
+                </div>
+              )}
+
+              {turn.isFallbackOffline && turn.fallbackReason && (
+                <div className="rounded border border-amber-300/60 bg-amber-50/70 px-2.5 py-1 text-[10px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                  {turn.fallbackReason}
                 </div>
               )}
 
@@ -801,6 +1077,12 @@ export const AiCopilotView: React.FC = () => {
         onToggleFavorite={(id) => setPrefs((prev) => toggleFavoriteCommand(prev, id))}
         onRunCommand={handleRunCommand}
       />
+
+      <TrainAiModal
+        open={trainModalOpen}
+        onClose={() => setTrainModalOpen(false)}
+        prefill={teachPrefill}
+      />
     </div>
   );
 };
@@ -816,10 +1098,13 @@ export const AiSettingsPanel: React.FC = () => {
     sharedAiConfig,
     legacyFlags,
     saveSharedAiConfig,
+    aiLearningRules,
     setAutoFixOpen,
     setDestination,
     notify,
   } = useErp();
+
+  const [trainModalOpen, setTrainModalOpen] = useState(false);
 
   const [prefs, setPrefs] = useState<DostUserPrefs>(() => loadDostPrefs());
   const [localKey, setLocalKey] = useState(personalAiKey);
@@ -977,16 +1262,51 @@ export const AiSettingsPanel: React.FC = () => {
             </select>
           </div>
 
-          <div className="flex items-end">
-            <label className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs font-semibold text-[var(--gvpl-text)]">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex flex-1 cursor-pointer items-center gap-2 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs font-semibold text-[var(--gvpl-text)]">
               <input
                 type="checkbox"
                 checked={prefs.autoSpeak}
                 onChange={(e) => updatePrefs({ autoSpeak: e.target.checked })}
               />
-              Auto-Read Replies Aloud (Voice TTS)
+              Auto-Read Replies (Voice TTS)
             </label>
+            <select
+              aria-label="Default TTS Speed"
+              value={prefs.playbackRate || 1.0}
+              onChange={(e) => updatePrefs({ playbackRate: Number(e.target.value) })}
+              className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-2.5 py-2 font-mono text-xs font-semibold text-[var(--gvpl-text)]"
+            >
+              {TTS_SPEED_OPTIONS.map((spd) => (
+                <option key={spd} value={spd}>
+                  {spd}x Speed
+                </option>
+              ))}
+            </select>
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-4 py-3 text-xs">
+          <div className="flex items-center gap-2.5">
+            <GraduationCap className="h-4 w-4 text-[var(--gvpl-accent)]" />
+            <div>
+              <div className="font-bold text-[var(--gvpl-text)]">
+                Train My AI — Plant SOP Rules &amp; Learning Memory
+              </div>
+              <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+                {aiLearningRules.filter((r) => r.recordType === 'RULE' && r.enabled).length} active rule(s) &amp;{' '}
+                {aiLearningRules.filter((r) => r.recordType === 'FEEDBACK').length} feedback log(s) applied automatically across Cloud &amp; Offline Brain.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTrainModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-3.5 py-1.5 text-xs font-bold text-white"
+          >
+            <GraduationCap className="h-3.5 w-3.5" />
+            Manage Learning Rules
+          </button>
         </div>
       </div>
 
@@ -1227,6 +1547,8 @@ export const AiSettingsPanel: React.FC = () => {
           })}
         </div>
       </div>
+
+      <TrainAiModal open={trainModalOpen} onClose={() => setTrainModalOpen(false)} />
     </div>
   );
 };

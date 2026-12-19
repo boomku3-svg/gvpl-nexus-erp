@@ -1,10 +1,14 @@
-import { ERP_CONSTANTS, type DiagnosticIssue, type ErpDestination } from '../types/erp';
+import { ERP_CONSTANTS, type AiLearningRuleRecord, type DiagnosticIssue, type ErpDestination } from '../types/erp';
 import {
   buildAllGuidesCompactReference,
   type AiHumorLevel,
   type AiPersonaVibe,
 } from '../data/aiKnowledgeCatalog';
 import type { WorkspaceIntegritySnapshot } from './referentialIntegrity';
+import {
+  buildLearningMemoryPromptBlock,
+  generateOfflineBrainReply,
+} from './aiLearningMemory';
 
 export type AgentActionType =
   | 'NAVIGATE'
@@ -62,6 +66,9 @@ export interface AgentResponse {
   actions: AgentAction[];
   followUps: string[];
   modelUsed: string;
+  isFallbackOffline?: boolean;
+  fallbackReason?: string;
+  modelsAttempted?: string[];
 }
 
 export type ScreenCopilotLanguage =
@@ -88,6 +95,9 @@ export interface ScreenCopilotTurn {
   actions?: AgentAction[];
   followUps?: string[];
   modelUsed?: string;
+  isFallbackOffline?: boolean;
+  fallbackReason?: string;
+  feedback?: 'UP' | 'DOWN';
   imagePreviewUrl?: string;
   error?: boolean;
 }
@@ -292,11 +302,16 @@ Destinations allowed for NAVIGATE / OPEN_EXPLAIN:
 DASHBOARD, TEAM_CHAT, ALERTS_CENTER, AI_ASSISTANT, AI_SETTINGS, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, ACCOUNTS_BILLING, NPD, PACKING_DISPATCH, REPORTS, OPERATIONS_LOG, ENGINEERING_TOOLS, APP_SETTINGS.
 `;
 
-export function buildSystemInstruction(agentEnabled: boolean, persona: DostPersonaOptions): string {
+export function buildSystemInstruction(
+  agentEnabled: boolean,
+  persona: DostPersonaOptions,
+  learningMemoryBlock = ''
+): string {
   const personaText = buildPersonaDirective(persona);
   const guideMap = buildAllGuidesCompactReference();
   const base = [
     personaText,
+    learningMemoryBlock ? `\n${learningMemoryBlock}` : '',
     '',
     'HOW TO GUIDE & EXPLAIN:',
     '- If the user seems confused or asks what to do, how a flow works, "explain", or "guideline", break it down in simple numbered steps with practical shop-floor examples in the active Output Language.',
@@ -306,7 +321,9 @@ export function buildSystemInstruction(agentEnabled: boolean, persona: DostPerso
     'STRICT GROUNDING:',
     '- Always cite exact metrics, item names, PRCs, POs, or numbers from LIVE ERP SNAPSHOT only. Never invent fake numbers.',
     '- Use clean Markdown headings (##), bullets (-), and Markdown tables (| Col | ... |) when reporting.',
-  ].join('\n');
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
 
   if (!agentEnabled) {
     return base + '\nProvide clear, friendly guidance without action tags.';
@@ -317,7 +334,8 @@ export function buildSystemInstruction(agentEnabled: boolean, persona: DostPerso
 export function buildScreenCopilotSystemInstruction(
   agentEnabled: boolean,
   languageMode: ScreenCopilotLanguage,
-  persona: DostPersonaOptions = { vibe: 'FUNNY_DOST', humorLevel: 'PLAYFUL', languageMode }
+  persona: DostPersonaOptions = { vibe: 'FUNNY_DOST', humorLevel: 'PLAYFUL', languageMode },
+  learningMemoryBlock = ''
 ): string {
   const effectivePersona: DostPersonaOptions = { ...persona, languageMode };
   const personaText = buildPersonaDirective(effectivePersona);
@@ -329,6 +347,7 @@ export function buildScreenCopilotSystemInstruction(
 
   const corePrompt = [
     personaText,
+    learningMemoryBlock ? `\n${learningMemoryBlock}` : '',
     '',
     'EMBEDDED SCREEN & WORKFLOW COPILOT MISSION:',
     '1. Screen & Live Data Audit: Read the active screen context, visible viewport text, alerts, and any attached image/slip/photo carefully.',
@@ -462,6 +481,72 @@ async function postGeminiGenerateContent(params: {
   }
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function buildFallbackModelChain(primaryModel: string): string[] {
+  const ordered = [
+    primaryModel || ERP_CONSTANTS.AI_MODELS[0],
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-4-argon',
+  ];
+  return Array.from(new Set(ordered.filter((m) => m && m.trim())));
+}
+
+function isRetryableGeminiError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status;
+  if (status && [404, 408, 429, 500, 502, 503, 504].includes(status)) return true;
+  if (err instanceof Error) {
+    if (err.name === 'AbortError' || err.name === 'TypeError') return true;
+    const msg = err.message.toLowerCase();
+    if (
+      msg.includes('high demand') ||
+      msg.includes('rate limit') ||
+      msg.includes('quota') ||
+      msg.includes('temporarily') ||
+      msg.includes('overloaded') ||
+      msg.includes('timeout') ||
+      msg.includes('network') ||
+      msg.includes('failed to fetch')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeHistoryForPersona(
+  history: Array<{ role: 'user' | 'assistant'; text: string; error?: boolean; isFallbackOffline?: boolean }>,
+  persona: DostPersonaOptions
+): Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> {
+  const isStrictFormal =
+    persona.vibe === 'EXECUTIVE' ||
+    persona.humorLevel === 'OFF' ||
+    (persona.languageMode && persona.languageMode !== 'AUTO');
+
+  const cleanTurns = history
+    .filter((t) => !t.error && t.text.trim().length > 0)
+    .slice(-8)
+    .filter((t) => {
+      // Prevent earlier playful/Hinglish assistant replies from overriding a strict English/Executive shift
+      if (isStrictFormal && t.role === 'assistant') {
+        const lower = t.text.toLowerCase();
+        if (lower.includes('arre boss') || lower.includes('dost quick take')) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+  return cleanTurns.map((t) => ({
+    role: (t.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
+    parts: [{ text: t.text }],
+  }));
+}
+
 async function callWithFallback(params: {
   apiKey: string;
   model: string;
@@ -469,24 +554,41 @@ async function callWithFallback(params: {
   contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }>;
   temperature?: number;
   maxOutputTokens?: number;
-}): Promise<{ rawText: string; modelUsed: string }> {
-  const primaryModel = params.model || ERP_CONSTANTS.AI_MODELS[0];
-  const fallbackModel = 'gemini-3.5-flash-lite';
-  try {
-    const out = await postGeminiGenerateContent({ ...params, model: primaryModel });
-    return { rawText: out.rawText, modelUsed: primaryModel };
-  } catch (err) {
-    const status = (err as { status?: number })?.status;
-    const isAbort = err instanceof Error && err.name === 'AbortError';
-    const shouldFallback =
-      primaryModel !== fallbackModel &&
-      (isAbort || status === 404 || status === 429 || status === 500 || status === 503 || status === 504);
-    if (!shouldFallback) {
-      throw err instanceof Error ? err : new Error('Gemini request failed.');
+}): Promise<{ rawText: string; modelUsed: string; modelsAttempted: string[] }> {
+  const chain = buildFallbackModelChain(params.model);
+  const attempted: string[] = [];
+  let lastErr: Error = new Error('All Gemini models are currently busy.');
+
+  for (let i = 0; i < chain.length; i += 1) {
+    const candidate = chain[i];
+    attempted.push(candidate);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const out = await postGeminiGenerateContent({ ...params, model: candidate });
+        return { rawText: out.rawText, modelUsed: candidate, modelsAttempted: attempted };
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error('Gemini request failed.');
+        if (!isRetryableGeminiError(err)) {
+          throw lastErr;
+        }
+        if (attempt === 0) {
+          const jitter = 220 + Math.floor(Math.random() * 180);
+          await sleepMs(jitter * (i + 1));
+        }
+      }
     }
-    const out = await postGeminiGenerateContent({ ...params, model: fallbackModel });
-    return { rawText: out.rawText, modelUsed: fallbackModel };
   }
+  const enriched = new Error(lastErr.message) as Error & { modelsAttempted?: string[] };
+  enriched.modelsAttempted = attempted;
+  throw enriched;
+}
+
+export interface OfflineFallbackContext {
+  destination?: ErpDestination;
+  screenTitle?: string;
+  snapshot?: WorkspaceIntegritySnapshot;
+  diagnostics?: DiagnosticIssue[];
+  learningRules?: AiLearningRuleRecord[];
 }
 
 export async function callGeminiErpAgent(params: {
@@ -494,29 +596,42 @@ export async function callGeminiErpAgent(params: {
   model: string;
   prompt: string;
   erpContext: string;
-  history?: Array<{ role: 'user' | 'assistant'; text: string; error?: boolean }>;
+  history?: Array<{ role: 'user' | 'assistant'; text: string; error?: boolean; isFallbackOffline?: boolean }>;
   agentEnabled: boolean;
   persona?: DostPersonaOptions;
+  learningRules?: AiLearningRuleRecord[];
+  offlineContext?: OfflineFallbackContext;
+  allowOfflineFallback?: boolean;
 }): Promise<AgentResponse> {
-  const apiKey = params.apiKey.trim();
-  if (!apiKey) {
-    throw new Error('No Gemini API key configured. Add a Personal Device Key or enable Workspace Shared Key in AI Settings.');
-  }
-
   const persona: DostPersonaOptions = params.persona || {
     vibe: 'FUNNY_DOST',
     humorLevel: 'PLAYFUL',
     languageMode: 'AUTO',
   };
+  const allowOffline = params.allowOfflineFallback !== false && Boolean(params.offlineContext);
+  const apiKey = params.apiKey.trim();
 
-  const recentHistory = (params.history || [])
-    .filter((t) => !t.error && t.text.trim().length > 0)
-    .slice(-8)
-    .map((t) => ({
-      role: (t.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
-      parts: [{ text: t.text }],
-    }));
+  if (!apiKey) {
+    if (allowOffline && params.offlineContext) {
+      return generateOfflineBrainReply({
+        prompt: params.prompt,
+        destination: params.offlineContext.destination,
+        screenTitle: params.offlineContext.screenTitle,
+        snapshot: params.offlineContext.snapshot,
+        diagnostics: params.offlineContext.diagnostics,
+        persona,
+        learningRules: params.learningRules || params.offlineContext.learningRules,
+        fallbackReason: 'Local Offline ERP Brain active (no cloud API key configured)',
+      });
+    }
+    throw new Error('No Gemini API key configured. Add a Personal Device Key or enable Workspace Shared Key in AI Settings.');
+  }
 
+  const learningMemoryBlock = buildLearningMemoryPromptBlock(
+    params.learningRules || params.offlineContext?.learningRules || [],
+    params.offlineContext?.destination
+  );
+  const recentHistory = sanitizeHistoryForPersona(params.history || [], persona);
   const overrideHeader = buildTurnOverrideHeader(persona);
   const contents = [
     ...recentHistory,
@@ -526,22 +641,40 @@ export async function callGeminiErpAgent(params: {
     },
   ];
 
-  const { rawText, modelUsed } = await callWithFallback({
-    apiKey,
-    model: params.model,
-    systemInstruction: buildSystemInstruction(params.agentEnabled, persona),
-    contents,
-    temperature: resolveTemperature(persona),
-    maxOutputTokens: 2200,
-  });
+  try {
+    const { rawText, modelUsed, modelsAttempted } = await callWithFallback({
+      apiKey,
+      model: params.model,
+      systemInstruction: buildSystemInstruction(params.agentEnabled, persona, learningMemoryBlock),
+      contents,
+      temperature: resolveTemperature(persona),
+      maxOutputTokens: 2200,
+    });
 
-  const { cleanText, actions, followUps } = parseAgentPayload(rawText);
-  return {
-    text: cleanText,
-    actions,
-    followUps,
-    modelUsed,
-  };
+    const { cleanText, actions, followUps } = parseAgentPayload(rawText);
+    return {
+      text: cleanText,
+      actions,
+      followUps,
+      modelUsed,
+      modelsAttempted,
+    };
+  } catch (err) {
+    if (allowOffline && params.offlineContext) {
+      const reason = err instanceof Error ? err.message : 'Cloud model temporarily busy';
+      return generateOfflineBrainReply({
+        prompt: params.prompt,
+        destination: params.offlineContext.destination,
+        screenTitle: params.offlineContext.screenTitle,
+        snapshot: params.offlineContext.snapshot,
+        diagnostics: params.offlineContext.diagnostics,
+        persona,
+        learningRules: params.learningRules || params.offlineContext.learningRules,
+        fallbackReason: `Cloud busy (${reason.slice(0, 90)}) — answered locally from live ERP data`,
+      });
+    }
+    throw err instanceof Error ? err : new Error('Gemini request failed.');
+  }
 }
 
 export async function testGeminiConnection(apiKey: string, model: string): Promise<{ ok: boolean; message: string }> {
@@ -552,7 +685,8 @@ export async function testGeminiConnection(apiKey: string, model: string): Promi
       prompt: 'Reply with exact text: GVPL DOST AI READY',
       erpContext: 'Connection check',
       agentEnabled: false,
-      persona: { vibe: 'EXECUTIVE', humorLevel: 'OFF' },
+      persona: { vibe: 'EXECUTIVE', humorLevel: 'OFF', languageMode: 'ENGLISH' },
+      allowOfflineFallback: false,
     });
     return { ok: true, message: `Connected (${res.modelUsed}): ${res.text.slice(0, 80)}` };
   } catch (err) {
@@ -570,12 +704,10 @@ export async function callGeminiScreenCopilot(params: {
   agentEnabled: boolean;
   languageMode: ScreenCopilotLanguage;
   persona?: DostPersonaOptions;
+  learningRules?: AiLearningRuleRecord[];
+  offlineContext?: OfflineFallbackContext;
+  allowOfflineFallback?: boolean;
 }): Promise<AgentResponse> {
-  const apiKey = params.apiKey.trim();
-  if (!apiKey) {
-    throw new Error('No Gemini API key configured. Add a Personal Key or enable Workspace Shared Key in AI Settings.');
-  }
-
   const persona: DostPersonaOptions = params.persona
     ? { ...params.persona, languageMode: params.languageMode }
     : {
@@ -583,17 +715,37 @@ export async function callGeminiScreenCopilot(params: {
         humorLevel: 'PLAYFUL',
         languageMode: params.languageMode,
       };
+  const allowOffline = params.allowOfflineFallback !== false && Boolean(params.offlineContext);
+  const apiKey = params.apiKey.trim();
 
-  const systemInstruction = buildScreenCopilotSystemInstruction(params.agentEnabled, params.languageMode, persona);
+  if (!apiKey) {
+    if (allowOffline && params.offlineContext) {
+      return generateOfflineBrainReply({
+        prompt: params.prompt,
+        destination: params.offlineContext.destination,
+        screenTitle: params.offlineContext.screenTitle,
+        snapshot: params.offlineContext.snapshot,
+        diagnostics: params.offlineContext.diagnostics,
+        persona,
+        learningRules: params.learningRules || params.offlineContext.learningRules,
+        fallbackReason: 'Local Offline ERP Brain active (add Gemini key anytime for vision & deep chat)',
+      });
+    }
+    throw new Error('No Gemini API key configured. Add a Personal Key or enable Workspace Shared Key in AI Settings.');
+  }
+
+  const learningMemoryBlock = buildLearningMemoryPromptBlock(
+    params.learningRules || params.offlineContext?.learningRules || [],
+    params.offlineContext?.destination
+  );
+  const systemInstruction = buildScreenCopilotSystemInstruction(
+    params.agentEnabled,
+    params.languageMode,
+    persona,
+    learningMemoryBlock
+  );
   const overrideHeader = buildTurnOverrideHeader(persona);
-
-  const recentHistory = (params.history || [])
-    .filter((t) => !t.error && t.text.trim().length > 0)
-    .slice(-8)
-    .map((t) => ({
-      role: (t.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
-      parts: [{ text: t.text }],
-    }));
+  const recentHistory = sanitizeHistoryForPersona(params.history || [], persona);
 
   const currentParts: Array<Record<string, unknown>> = [
     {
@@ -611,22 +763,40 @@ export async function callGeminiScreenCopilot(params: {
 
   const contents = [...recentHistory, { role: 'user' as const, parts: currentParts }];
 
-  const { rawText, modelUsed } = await callWithFallback({
-    apiKey,
-    model: params.model,
-    systemInstruction,
-    contents,
-    temperature: resolveTemperature(persona),
-    maxOutputTokens: 2400,
-  });
+  try {
+    const { rawText, modelUsed, modelsAttempted } = await callWithFallback({
+      apiKey,
+      model: params.model,
+      systemInstruction,
+      contents,
+      temperature: resolveTemperature(persona),
+      maxOutputTokens: 2400,
+    });
 
-  const { cleanText, actions, followUps } = parseAgentPayload(rawText);
-  return {
-    text: cleanText,
-    actions,
-    followUps,
-    modelUsed,
-  };
+    const { cleanText, actions, followUps } = parseAgentPayload(rawText);
+    return {
+      text: cleanText,
+      actions,
+      followUps,
+      modelUsed,
+      modelsAttempted,
+    };
+  } catch (err) {
+    if (allowOffline && params.offlineContext) {
+      const reason = err instanceof Error ? err.message : 'Cloud model temporarily busy';
+      return generateOfflineBrainReply({
+        prompt: params.prompt,
+        destination: params.offlineContext.destination,
+        screenTitle: params.offlineContext.screenTitle,
+        snapshot: params.offlineContext.snapshot,
+        diagnostics: params.offlineContext.diagnostics,
+        persona,
+        learningRules: params.learningRules || params.offlineContext.learningRules,
+        fallbackReason: `Cloud busy (${reason.slice(0, 90)}) — served by Offline ERP Brain`,
+      });
+    }
+    throw err instanceof Error ? err : new Error('Gemini Screen Copilot failed.');
+  }
 }
 
 export async function translateAiText(params: {

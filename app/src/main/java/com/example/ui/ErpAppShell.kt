@@ -132,7 +132,8 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EngineeringToolsScreen
 import com.example.ui.screens.ExplainSectionDialog
 import com.example.ui.screens.GeminiScreenCopilotSheet
-import com.example.ui.screens.GlobalErpSearchDialog
+import com.example.ui.screens.SmartCommandPaletteDialog
+import com.example.ui.screens.TrainMyAiDialog
 import com.example.ui.screens.InAppUpdateModalDialog
 import com.example.ui.screens.ItemMasterScreen
 import com.example.ui.screens.MaintenanceSuiteScreen
@@ -656,6 +657,7 @@ private fun AdaptiveErpShell(
     var showAiAssistant by remember { mutableStateOf(false) }
     var showScreenCopilot by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
+    var showTrainAiDialog by remember { mutableStateOf(false) }
     var dataHealthDismissed by remember { mutableStateOf(false) }
     var qrLookupQuery by remember { mutableStateOf("") }
     var showFyDropdown by remember { mutableStateOf(false) }
@@ -809,6 +811,19 @@ private fun AdaptiveErpShell(
                                                 )
                                             }
                                         }
+                                    }
+
+                                    // Smart Command Palette & Global Search button
+                                    IconButton(
+                                        onClick = { showGlobalSearch = true },
+                                        modifier = Modifier.testTag("topbar_command_palette_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = GvplIcons.Search,
+                                            contentDescription = "Open Smart Command Palette and Search",
+                                            tint = if (showGlobalSearch) t.accentPrimary else t.textPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
 
                                     // Universal Thermal QR / Barcode Lookup button
@@ -1394,10 +1409,21 @@ private fun AdaptiveErpShell(
     }
 
     if (showGlobalSearch) {
-        GlobalErpSearchDialog(
+        SmartCommandPaletteDialog(
             viewModel = viewModel,
             onNavigate = { dest, subSection -> viewModel.navigateTo(dest, subSection = subSection) },
+            onRunAiPrompt = { promptText -> viewModel.askDostOnScreen(promptText) },
+            onOpenTrainAi = { showTrainAiDialog = true },
+            onOpenAutoFix = { viewModel.openAutoFixDialog() },
+            onOpenGuideline = { viewModel.openExplainDialog() },
             onDismiss = { showGlobalSearch = false }
+        )
+    }
+
+    if (showTrainAiDialog) {
+        TrainMyAiDialog(
+            viewModel = viewModel,
+            onDismiss = { showTrainAiDialog = false }
         )
     }
 

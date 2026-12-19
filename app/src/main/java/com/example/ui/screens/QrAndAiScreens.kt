@@ -2,6 +2,10 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
@@ -49,10 +53,13 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,6 +72,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -76,6 +84,8 @@ import com.example.data.AiHumorLevel
 import com.example.data.AiPersonaVibe
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
+import com.example.data.ErpRemarkDomain
+import com.example.data.OfflineErpBrain
 import com.example.data.ScreenCopilotLanguage
 import com.example.services.PrintAndExportService
 import com.example.ui.components.AiActionPreviewCard
@@ -100,9 +110,12 @@ import com.example.ui.theme.MutedSlateInk
 import com.example.ui.theme.SlatePaperBg
 import com.example.ui.theme.StructuralBorder
 import com.example.ui.theme.TableHeaderSurface
+import com.example.ui.theme.WarmAmber
+import com.example.ui.theme.WarmAmberBg
 import com.example.viewmodel.ErpViewModel
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+import java.util.Locale
 import java.util.concurrent.Executors
 
 @Composable
@@ -332,6 +345,8 @@ fun AiSettingsScreen(
     val session by viewModel.session.collectAsStateWithLifecycle()
     val testResult by viewModel.aiTestResult.collectAsStateWithLifecycle()
     val isTesting by viewModel.aiTesting.collectAsStateWithLifecycle()
+    val learningRules by viewModel.aiLearningRules.collectAsStateWithLifecycle()
+    var showTrainAiDialog by remember { mutableStateOf(false) }
 
     var apiKeyInput by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
     var selectedModel by remember(settings.selectedModel) { mutableStateOf(settings.selectedModel) }
@@ -850,6 +865,76 @@ fun AiSettingsScreen(
                     onCheckedChange = { viewModel.saveDostPreferences(autoSpeak = it) }
                 )
             }
+
+            Spacer(Modifier.height(10.dp))
+            Text("Voice Playback Speed (TTS)", style = MaterialTheme.typography.labelMedium, color = DeepCharcoalInk)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OfflineErpBrain.TTS_SPEED_OPTIONS.forEach { spd ->
+                    val selected = kotlin.math.abs(settings.ttsSpeed - spd) < 0.05f
+                    Surface(
+                        onClick = { viewModel.updateTtsSpeed(spd) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (selected) GvplBlueContainer else CrispCardSurface,
+                        border = BorderStroke(1.dp, if (selected) GvplRoyalBlue else StructuralBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("ai_setting_tts_speed_${spd}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "${spd}x",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (selected) GvplRoyalBlue else DeepCharcoalInk
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        GvplCard(contentPadding = PaddingValues(16.dp)) {
+            val activeRuleCount = learningRules.count { it.enabled && it.recordType == "RULE" }
+            val helpfulCount = learningRules.count { it.recordType == "FEEDBACK" && it.helpfulCount > 0L }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Train My AI — Knowledge Memory", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
+                    Text(
+                        "Teach GVPL Dost custom company SOPs, valve grades, IBR check rules, and remark formats (synced across workspace + local cache).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedSlateInk
+                    )
+                }
+                StatusBadge(label = "$activeRuleCount ACTIVE", tone = BadgeTone.INFO)
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Active Rules: $activeRuleCount | Positive Feedback Signals: $helpfulCount",
+                style = MaterialTheme.typography.labelSmall,
+                color = MutedSlateInk
+            )
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = { showTrainAiDialog = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("open_train_ai_from_settings_btn"),
+                shape = RoundedCornerShape(6.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+            ) {
+                Icon(GvplIcons.TrainCap, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Open Train My AI Panel")
+            }
         }
 
         GvplCard(contentPadding = PaddingValues(16.dp)) {
@@ -894,6 +979,13 @@ fun AiSettingsScreen(
             }
         }
     }
+
+    if (showTrainAiDialog) {
+        TrainMyAiDialog(
+            viewModel = viewModel,
+            onDismiss = { showTrainAiDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -912,13 +1004,156 @@ fun AiAssistantDialog(
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val pendingVoiceReadout by viewModel.pendingVoiceReadout.collectAsStateWithLifecycle()
     val canWrite = com.example.data.AiActionExecutor.canUserWrite(session)
 
     var promptInput by remember { mutableStateOf("") }
     var showCommandPicker by remember { mutableStateOf(false) }
+    var showTrainAiDialog by remember { mutableStateOf(false) }
+    var teachDraft by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+
+    var ttsReady by remember { mutableStateOf(false) }
+    var ttsState by remember { mutableIntStateOf(0) } // 0=IDLE, 1=SPEAKING, 2=PAUSED
+    var speakingMsgId by remember { mutableStateOf<String?>(null) }
+    var ttsChunks by remember { mutableStateOf<List<String>>(emptyList()) }
+    var ttsChunkIndex by remember { mutableIntStateOf(0) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    fun resolveSpeechLocale(text: String): Locale = when (aiSettings.aiLanguage) {
+        ScreenCopilotLanguage.GUJARATI -> Locale("gu", "IN")
+        ScreenCopilotLanguage.MARATHI -> Locale("mr", "IN")
+        ScreenCopilotLanguage.TAMIL -> Locale("ta", "IN")
+        ScreenCopilotLanguage.HINDI, ScreenCopilotLanguage.HINGLISH -> Locale("hi", "IN")
+        ScreenCopilotLanguage.ENGLISH -> Locale("en", "IN")
+        ScreenCopilotLanguage.AUTO -> when {
+            text.any { it in '\u0A80'..'\u0AFF' } -> Locale("gu", "IN")
+            text.any { it in '\u0B80'..'\u0BFF' } -> Locale("ta", "IN")
+            text.any { it in '\u0900'..'\u097F' } -> Locale("hi", "IN")
+            else -> Locale("en", "IN")
+        }
+    }
+
+    val tts = remember {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val res = engine?.setLanguage(Locale("en", "IN"))
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    engine?.language = Locale.US
+                }
+                ttsReady = true
+            }
+        }
+        engine
+    }
+
+    fun speakChunk(msgId: String, chunks: List<String>, index: Int) {
+        if (!ttsReady || index !in chunks.indices) {
+            ttsState = 0
+            speakingMsgId = null
+            ttsChunkIndex = 0
+            return
+        }
+        val chunk = chunks[index]
+        val langResult = tts.setLanguage(resolveSpeechLocale(chunk))
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts.language = Locale.US
+        }
+        tts.setSpeechRate(aiSettings.ttsSpeed)
+        tts.speak(chunk, TextToSpeech.QUEUE_FLUSH, null, "${msgId}|${index}")
+    }
+
+    DisposableEffect(tts) {
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) {
+                mainHandler.post {
+                    val parts = utteranceId?.split("|")
+                    if (ttsState == 1 && parts?.getOrNull(0) == speakingMsgId && parts?.getOrNull(1)?.toIntOrNull() == ttsChunkIndex) {
+                        val nextIdx = ttsChunkIndex + 1
+                        if (nextIdx < ttsChunks.size && speakingMsgId != null) {
+                            ttsChunkIndex = nextIdx
+                            speakChunk(speakingMsgId!!, ttsChunks, nextIdx)
+                        } else {
+                            ttsState = 0
+                            speakingMsgId = null
+                            ttsChunkIndex = 0
+                        }
+                    }
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                mainHandler.post {
+                    ttsState = 0
+                    speakingMsgId = null
+                }
+            }
+        })
+        onDispose {
+            runCatching {
+                tts.stop()
+                tts.shutdown()
+            }
+        }
+    }
+
+    fun stopSpeaking() {
+        runCatching { tts.stop() }
+        ttsState = 0
+        speakingMsgId = null
+        ttsChunks = emptyList()
+        ttsChunkIndex = 0
+    }
+
+    fun speakText(msgId: String, rawText: String) {
+        if (!ttsReady) {
+            viewModel.showMessage("Text-to-Speech initializing...")
+            return
+        }
+        if (speakingMsgId == msgId && ttsState == 1) {
+            runCatching { tts.stop() }
+            ttsState = 2
+            return
+        }
+        if (speakingMsgId == msgId && ttsState == 2 && ttsChunks.isNotEmpty()) {
+            ttsState = 1
+            speakChunk(msgId, ttsChunks, ttsChunkIndex.coerceIn(0, ttsChunks.lastIndex))
+            return
+        }
+        val clean = rawText.replace(Regex("[#*|`_>\\-]"), " ").replace(Regex("\\s+"), " ").trim().take(2600)
+        if (clean.isBlank()) return
+        val chunks = clean.split(Regex("(?<=[.!?।])\\s+")).filter { it.isNotBlank() }.take(12)
+            .ifEmpty { listOf(clean.take(300)) }
+        tts.stop()
+        speakingMsgId = msgId
+        ttsChunks = chunks
+        ttsChunkIndex = 0
+        ttsState = 1
+        speakChunk(msgId, chunks, 0)
+    }
+
+    LaunchedEffect(pendingVoiceReadout, ttsReady) {
+        val pending = pendingVoiceReadout
+        if (pending != null && ttsReady) {
+            val consumed = viewModel.consumePendingVoiceReadout()
+            if (consumed != null) speakText(consumed.first, consumed.second)
+        }
+    }
+
+    LaunchedEffect(aiSettings.autoSpeak, messages.lastOrNull()?.id) {
+        val latest = messages.lastOrNull()
+        if (aiSettings.autoSpeak && latest != null && !latest.isUser && ttsReady && speakingMsgId != latest.id) {
+            speakText(latest.id, latest.content)
+        }
+    }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            stopSpeaking()
+            onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -926,7 +1161,7 @@ fun AiAssistantDialog(
                 .fillMaxWidth()
                 .padding(14.dp)
                 .widthIn(max = 680.dp)
-                .heightIn(min = 440.dp, max = 740.dp),
+                .heightIn(min = 440.dp, max = 760.dp),
             shape = RoundedCornerShape(12.dp),
             color = CrispCardSurface,
             border = BorderStroke(1.dp, StructuralBorder)
@@ -950,48 +1185,51 @@ fun AiAssistantDialog(
                             mood = if (isGenerating) DostMascotMood.THINKING else DostMascotMood.WITTY
                         )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("GVPL Dost Command Center", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
+                            Text("GVPL Dost 3.0 Command Center", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 "${resolvedCreds.model} | ${aiSettings.personaVibe.shortLabel} | ${aiSettings.humorLevel.label} | ${aiSettings.aiLanguage.label}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MutedSlateInk
+                                color = MutedSlateInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        OutlinedButton(
-                            onClick = { showCommandPicker = true },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(6.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        IconButton(
+                            onClick = { showTrainAiDialog = true },
+                            modifier = Modifier.testTag("ai_dialog_train_btn")
                         ) {
-                            Text("108", style = MaterialTheme.typography.labelSmall, color = GvplRoyalBlue)
+                            Icon(GvplIcons.TrainCap, contentDescription = "Train My AI", tint = GvplRoyalBlue, modifier = Modifier.size(19.dp))
                         }
-                        OutlinedButton(
+                        IconButton(onClick = { showCommandPicker = true }) {
+                            Icon(GvplIcons.MoreGrid, contentDescription = "Browse 108 AI Powers", tint = GvplRoyalBlue, modifier = Modifier.size(19.dp))
+                        }
+                        IconButton(
                             onClick = {
                                 onDismiss()
                                 viewModel.openExplainDialog()
                             },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("ai_dialog_guideline_btn"),
-                            shape = RoundedCornerShape(6.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            modifier = Modifier.testTag("ai_dialog_guideline_btn")
                         ) {
-                            Text("Guideline", style = MaterialTheme.typography.labelSmall, color = GvplRoyalBlue)
+                            Icon(GvplIcons.HelpBook, contentDescription = "Guideline", tint = GvplRoyalBlue, modifier = Modifier.size(19.dp))
                         }
-                        OutlinedButton(
+                        IconButton(
                             onClick = {
+                                stopSpeaking()
                                 onDismiss()
                                 onOpenSettings()
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(6.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            }
                         ) {
-                            Text("Settings", style = MaterialTheme.typography.labelSmall, color = GvplRoyalBlue)
+                            Icon(GvplIcons.Configuration, contentDescription = "Open AI Settings", tint = DeepCharcoalInk, modifier = Modifier.size(19.dp))
                         }
-                        IconButton(onClick = onDismiss, modifier = Modifier.testTag("ai_dialog_close_btn")) {
+                        IconButton(
+                            onClick = {
+                                stopSpeaking()
+                                onDismiss()
+                            },
+                            modifier = Modifier.testTag("ai_dialog_close_btn")
+                        ) {
                             Icon(GvplIcons.CloseX, contentDescription = "Close assistant", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
                         }
                     }
@@ -1074,16 +1312,82 @@ fun AiAssistantDialog(
                 }
                 HorizontalDivider(color = StructuralBorder)
 
-                // Quick Brief Chips + 1-Tap Auto-Fix Diagnostic Chip
+                // Voice Playback Bar when active
+                if (ttsState != 0) {
+                    Surface(
+                        color = GvplBlueContainer,
+                        border = BorderStroke(1.dp, GvplBlueBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        val id = speakingMsgId
+                                        if (id != null) {
+                                            if (ttsState == 1) {
+                                                runCatching { tts.stop() }
+                                                ttsState = 2
+                                            } else {
+                                                ttsState = 1
+                                                speakChunk(id, ttsChunks, ttsChunkIndex.coerceIn(0, ttsChunks.lastIndex))
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (ttsState == 1) GvplIcons.PauseBars else GvplIcons.PlayArrow,
+                                        contentDescription = if (ttsState == 1) "Pause voice" else "Resume voice",
+                                        tint = GvplRoyalBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(onClick = { stopSpeaking() }) {
+                                    Icon(GvplIcons.StopSquare, contentDescription = "Stop voice", tint = MutedCrimson, modifier = Modifier.size(16.dp))
+                                }
+                                Text(
+                                    text = if (ttsState == 1) "Speaking ${ttsChunkIndex + 1}/${ttsChunks.size.coerceAtLeast(1)}" else "Paused",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = GvplRoyalBlue
+                                )
+                            }
+                            Surface(
+                                onClick = {
+                                    val opts = OfflineErpBrain.TTS_SPEED_OPTIONS
+                                    val cur = opts.indexOfFirst { kotlin.math.abs(it - aiSettings.ttsSpeed) < 0.05f }.coerceAtLeast(0)
+                                    viewModel.updateTtsSpeed(opts[(cur + 1) % opts.size])
+                                },
+                                shape = RoundedCornerShape(6.dp),
+                                color = CrispCardSurface,
+                                border = BorderStroke(1.dp, GvplBlueBorder),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                    Text("${aiSettings.ttsSpeed}x", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = GvplRoyalBlue)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 1-Click Remark + Voice + Auto-Fix + Quick Brief Chips
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
                         modifier = Modifier
+                            .heightIn(min = 48.dp)
                             .clickable {
                                 onDismiss()
                                 viewModel.openAutoFixDialog()
@@ -1105,10 +1409,35 @@ fun AiAssistantDialog(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "Scan & Auto-Fix ERP (${diagnosticIssues.size})",
+                                text = "Auto-Fix (${diagnosticIssues.size})",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = if (diagnosticIssues.isNotEmpty()) MutedCrimson else ForestGreen
                             )
+                        }
+                    }
+
+                    ErpRemarkDomain.entries.forEach { domain ->
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clickable(enabled = !isGenerating) {
+                                    viewModel.sendAiAssistantPrompt(
+                                        prompt = "Generate a ready-to-save ${domain.label} ERP Remark from live plant metrics and make it clear for voice readout.",
+                                        triggerVoiceOverride = true
+                                    )
+                                },
+                            shape = RoundedCornerShape(6.dp),
+                            color = GvplBlueContainer,
+                            border = BorderStroke(1.dp, GvplBlueBorder)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(GvplIcons.SpeakerAudio, contentDescription = null, tint = GvplRoyalBlue, modifier = Modifier.size(14.dp))
+                                Text("Remark: ${domain.label}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = GvplRoyalBlue)
+                            }
                         }
                     }
 
@@ -1119,19 +1448,22 @@ fun AiAssistantDialog(
                         "Pending Outsource Jobwork Challans check karo"
                     ).forEach { quickPrompt ->
                         Surface(
-                            modifier = Modifier.clickable(enabled = !isGenerating) {
-                                viewModel.sendAiAssistantPrompt(quickPrompt)
-                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clickable(enabled = !isGenerating) {
+                                    viewModel.sendAiAssistantPrompt(quickPrompt)
+                                },
                             shape = RoundedCornerShape(6.dp),
-                            color = GvplBlueContainer,
-                            border = BorderStroke(1.dp, GvplBlueBorder)
+                            color = CrispCardSurface,
+                            border = BorderStroke(1.dp, StructuralBorder)
                         ) {
-                            Text(
-                                text = quickPrompt,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = GvplRoyalBlue,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                Text(
+                                    text = quickPrompt,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = GvplRoyalBlue
+                                )
+                            }
                         }
                     }
                 }
@@ -1147,14 +1479,12 @@ fun AiAssistantDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (messages.isEmpty() && !isGenerating) {
-                        val aiReady = resolvedCreds.useFirebaseAi || resolvedCreds.apiKey.isNotBlank()
                         item {
                             GvplCard(contentPadding = PaddingValues(14.dp)) {
-                                Text("GVPL Dost Ready", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
+                                Text("GVPL Dost 3.0 Ready (Cloud + Offline Brain)", style = MaterialTheme.typography.titleSmall, color = DeepCharcoalInk)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    if (!aiReady) "Enter a Personal Gemini Key or switch to Firebase AI Logic in AI Settings first, then select a quick brief or ask a question about PRCs, shortages, challans, or QC."
-                                    else "Ask in English, Hindi, Hinglish, Gujarati, Marathi, or Tamil using the language pills above. GVPL Dost analyzes live Firestore KPIs and proposes 1-click ERP Action Preview Cards.",
+                                    "Ask in English, Hindi, Hinglish, Gujarati, Marathi, or Tamil, generate voiced ERP Remarks, or teach custom SOP rules via Train AI. Automatic fallback ensures zero downtime.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedSlateInk
                                 )
@@ -1163,14 +1493,23 @@ fun AiAssistantDialog(
                     } else {
                         items(
                             count = messages.size,
-                            key = { idx -> "${idx}_${messages[idx].timestamp}_${messages[idx].isUser}" }
+                            key = { idx -> "${idx}_${messages[idx].id}" }
                         ) { idx ->
                             val msg = messages[idx]
+                            val isMsgSpeaking = speakingMsgId == msg.id && ttsState == 1
+                            val isMsgPaused = speakingMsgId == msg.id && ttsState == 2
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (msg.isUser) GvplBlueContainer else CrispCardSurface,
-                                border = BorderStroke(1.dp, if (msg.isUser) GvplBlueBorder else StructuralBorder)
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        msg.isUser -> GvplBlueBorder
+                                        msg.isFallbackOffline -> WarmAmber.copy(alpha = 0.55f)
+                                        else -> StructuralBorder
+                                    }
+                                )
                             ) {
                                 Column(modifier = Modifier.padding(12.dp)) {
                                     Row(
@@ -1181,24 +1520,139 @@ fun AiAssistantDialog(
                                         Text(
                                             text = if (msg.isUser) "You" else "GVPL Dost (${msg.modelUsed.ifBlank { resolvedCreds.model }})",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = if (msg.isUser) GvplRoyalBlue else ForestGreen
+                                            color = when {
+                                                msg.isUser -> GvplRoyalBlue
+                                                msg.isFallbackOffline -> WarmAmber
+                                                else -> ForestGreen
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(msg.timestamp, style = MaterialTheme.typography.labelSmall, color = MutedSlateInk)
-                                            if (!msg.isUser) {
-                                                IconButton(
-                                                    onClick = {
-                                                        val html = "<html><body style='font-family:sans-serif;padding:18px;'><h2>${company.companyName} - Operational AI Brief</h2><pre style='white-space:pre-wrap;font-family:sans-serif;'>${msg.content}</pre></body></html>"
-                                                        PrintAndExportService.printHtmlDocument(context, "GVPL_Operational_Brief", html)
-                                                    }
+                                        Text(msg.timestamp, style = MaterialTheme.typography.labelSmall, color = MutedSlateInk)
+                                    }
+
+                                    if (!msg.isUser && msg.isFallbackOffline) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = WarmAmberBg,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = msg.fallbackReason.ifBlank { "Offline Brain response from live ERP data" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = WarmAmber,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                TextButton(
+                                                    onClick = { viewModel.retryLastAssistantTurn() },
+                                                    modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
-                                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print AI brief", tint = DeepCharcoalInk, modifier = Modifier.size(16.dp))
+                                                    Text("Retry Cloud", color = GvplRoyalBlue, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                                                 }
                                             }
                                         }
                                     }
+
                                     Spacer(Modifier.height(6.dp))
                                     Text(msg.content, style = MaterialTheme.typography.bodySmall, color = DeepCharcoalInk)
+
+                                    if (!msg.isUser) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = { speakText(msg.id, msg.content) },
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = when {
+                                                        isMsgSpeaking -> GvplIcons.PauseBars
+                                                        isMsgPaused -> GvplIcons.PlayArrow
+                                                        else -> GvplIcons.SpeakerAudio
+                                                    },
+                                                    contentDescription = "Voice readout",
+                                                    tint = GvplRoyalBlue,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    when {
+                                                        isMsgSpeaking -> "Pause"
+                                                        isMsgPaused -> "Resume"
+                                                        else -> "Speak"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = GvplRoyalBlue
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    viewModel.recordAiMessageFeedback(
+                                                        messageId = msg.id,
+                                                        isScreenCopilot = false,
+                                                        helpful = true,
+                                                        titleHint = "Assistant Reply",
+                                                        contentPreview = msg.content
+                                                    )
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(GvplIcons.ThumbUp, contentDescription = "Helpful", tint = if (msg.feedback == "UP") ForestGreen else MutedSlateInk, modifier = Modifier.size(14.dp))
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    viewModel.recordAiMessageFeedback(
+                                                        messageId = msg.id,
+                                                        isScreenCopilot = false,
+                                                        helpful = false,
+                                                        titleHint = "Assistant Correction",
+                                                        contentPreview = msg.content
+                                                    )
+                                                    teachDraft = Triple("SOP Correction", "", "ALL")
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(GvplIcons.ThumbDown, contentDescription = "Needs Improvement", tint = if (msg.feedback == "DOWN") WarmAmber else MutedSlateInk, modifier = Modifier.size(14.dp))
+                                            }
+                                            OutlinedButton(
+                                                onClick = { teachDraft = Triple("SOP / Rule", "", "ALL") },
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(GvplIcons.TrainCap, contentDescription = "Teach AI", tint = GvplRoyalBlue, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Teach AI", style = MaterialTheme.typography.labelSmall, color = GvplRoyalBlue)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val html = "<html><body style='font-family:sans-serif;padding:18px;'><h2>${company.companyName} - Operational AI Brief</h2><pre style='white-space:pre-wrap;font-family:sans-serif;'>${msg.content}</pre></body></html>"
+                                                    PrintAndExportService.printHtmlDocument(context, "GVPL_Operational_Brief", html)
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(GvplIcons.PrintDoc, contentDescription = "Print AI brief", tint = DeepCharcoalInk, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Print", style = MaterialTheme.typography.labelSmall, color = DeepCharcoalInk)
+                                            }
+                                        }
+                                    }
 
                                     if (!msg.isUser && msg.actions.isNotEmpty()) {
                                         Spacer(Modifier.height(10.dp))
@@ -1308,7 +1762,7 @@ fun AiAssistantDialog(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("ai_prompt_input"),
-                        placeholder = { Text("Ask GVPL Dost about PRCs, shortages, QC, dispatch...") },
+                        placeholder = { Text("Ask GVPL Dost about PRCs, remarks, shortages, QC...") },
                         singleLine = true,
                         shape = RoundedCornerShape(6.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1349,6 +1803,24 @@ fun AiAssistantDialog(
                 }
             },
             onDismiss = { showCommandPicker = false }
+        )
+    }
+
+    if (showTrainAiDialog) {
+        TrainMyAiDialog(
+            viewModel = viewModel,
+            onDismiss = { showTrainAiDialog = false }
+        )
+    }
+
+    val activeTeach = teachDraft
+    if (activeTeach != null) {
+        TeachAiDialog(
+            viewModel = viewModel,
+            initialTitle = activeTeach.first,
+            initialInstruction = activeTeach.second,
+            initialModuleScope = activeTeach.third,
+            onDismiss = { teachDraft = null }
         )
     }
 }

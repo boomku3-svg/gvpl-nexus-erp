@@ -522,6 +522,49 @@ object GvplIcons {
         }
     }
 
+    val PlayArrow: ImageVector by lazy {
+        geometricIcon("PlayArrow") {
+            moveTo(7f, 5f); lineTo(19f, 12f); lineTo(7f, 19f); close()
+        }
+    }
+
+    val PauseBars: ImageVector by lazy {
+        geometricIcon("PauseBars") {
+            moveTo(7f, 5f); lineTo(10f, 5f); lineTo(10f, 19f); lineTo(7f, 19f); close()
+            moveTo(14f, 5f); lineTo(17f, 5f); lineTo(17f, 19f); lineTo(14f, 19f); close()
+        }
+    }
+
+    val StopSquare: ImageVector by lazy {
+        geometricIcon("StopSquare") {
+            moveTo(6f, 6f); lineTo(18f, 6f); lineTo(18f, 18f); lineTo(6f, 18f); close()
+        }
+    }
+
+    val ThumbUp: ImageVector by lazy {
+        geometricIcon("ThumbUp") {
+            moveTo(7f, 10f); lineTo(7f, 20f); lineTo(4f, 20f); lineTo(4f, 10f); close()
+            moveTo(7f, 10f); lineTo(11.5f, 4f); lineTo(13.5f, 4.8f); lineTo(12.2f, 9.5f)
+            lineTo(19f, 9.5f); lineTo(20f, 11.5f); lineTo(18.5f, 19f); lineTo(17f, 20f); lineTo(7f, 20f)
+        }
+    }
+
+    val ThumbDown: ImageVector by lazy {
+        geometricIcon("ThumbDown") {
+            moveTo(7f, 4f); lineTo(7f, 14f); lineTo(4f, 14f); lineTo(4f, 4f); close()
+            moveTo(7f, 14f); lineTo(11.5f, 20f); lineTo(13.5f, 19.2f); lineTo(12.2f, 14.5f)
+            lineTo(19f, 14.5f); lineTo(20f, 12.5f); lineTo(18.5f, 5f); lineTo(17f, 4f); lineTo(7f, 4f)
+        }
+    }
+
+    val TrainCap: ImageVector by lazy {
+        geometricIcon("TrainCap") {
+            moveTo(2f, 9f); lineTo(12f, 4.5f); lineTo(22f, 9f); lineTo(12f, 13.5f); close()
+            moveTo(6f, 11.2f); lineTo(6f, 16.5f); curveTo(8.5f, 18.5f, 15.5f, 18.5f, 18f, 16.5f); lineTo(18f, 11.2f)
+            moveTo(21f, 9.5f); lineTo(21f, 16f)
+        }
+    }
+
     val PlusAdd: ImageVector get() = Plus
     val Download: ImageVector get() = ExportCsv
     val DescriptionDoc: ImageVector get() = AuditHistory

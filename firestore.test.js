@@ -3027,6 +3027,55 @@ test("PRC accepts requiredMaterialsJson, processRouteJson, and issuedQty updates
   );
 });
 
+test("AI Learning Memory (Train My AI) allows active members to add/update/delete own rules and blocks outsiders", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_learning_memory").doc("RULE_IBR_01").set({
+      recordType: "RULE",
+      category: "SOP_RULE",
+      title: "Always verify IBR Heat No before Machining",
+      instruction: "Check Heat No against IBR MTC Vault before Finish Machining on A105 gate valves.",
+      moduleScope: "PRODUCTION",
+      languageHint: "ENGLISH",
+      enabled: true,
+      helpfulCount: 1,
+      unhelpfulCount: 0,
+      createdByName: "Staff User",
+      updatedByName: "Staff User",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_learning_memory").doc("RULE_IBR_01").get()
+  );
+
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_learning_memory").doc("RULE_IBR_01").update({
+      helpfulCount: 2,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  await assertFails(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_learning_memory").doc("RULE_IBR_01").get()
+  );
+
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_learning_memory").doc("RULE_IBR_01").delete()
+  );
+});
+
+
 
 
 

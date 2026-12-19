@@ -1158,6 +1158,24 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidAiLearningMemory(data) {
+      return data.recordType in ['RULE', 'FEEDBACK'] &&
+        data.category in ['SOP_RULE', 'TERMINOLOGY', 'REMARK_TEMPLATE', 'WORKFLOW_SHORTCUT', 'CORRECTION', 'FEEDBACK_LOG'] &&
+        reqString(data, 'title', 1, 160) &&
+        reqString(data, 'instruction', 1, 1500) &&
+        optString(data, 'moduleScope', 80) &&
+        optString(data, 'languageHint', 40) &&
+        data.enabled is bool &&
+        (!('helpfulCount' in data) || isNonNegNumber(data.helpfulCount)) &&
+        (!('unhelpfulCount' in data) || isNonNegNumber(data.unhelpfulCount)) &&
+        optString(data, 'createdByName', 120) &&
+        optString(data, 'updatedByName', 120) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // --- WORKSPACE ROOT ---
     match /workspaces/{workspaceId} {
       allow get: if isSignedIn() && isValidId(workspaceId) &&
@@ -1546,6 +1564,26 @@ service cloud.firestore {
           (!('createdBy' in existing()) || existing().createdBy == '' || incoming().createdBy == existing().createdBy) &&
           (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // --- WORKSPACE TRAIN MY AI LEARNING MEMORY & FEEDBACK ---
+      match /ai_learning_memory/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId) || request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (isActiveMember(workspaceId) || request.auth.uid in resource.data.memberUids);
+        allow create: if isSignedIn() && isValidId(docId) &&
+          isActiveMember(workspaceId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['recordType', 'category', 'title', 'instruction', 'enabled', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['recordType', 'category', 'title', 'instruction', 'moduleScope', 'languageHint', 'enabled', 'helpfulCount', 'unhelpfulCount', 'createdByName', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidAiLearningMemory(incoming());
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isActiveMember(workspaceId) &&
+          isValidAiLearningMemory(incoming()) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['recordType', 'category', 'title', 'instruction', 'moduleScope', 'languageHint', 'enabled', 'helpfulCount', 'unhelpfulCount', 'createdByName', 'updatedByName', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) &&
+          (isWorkspaceAdmin(workspaceId) || (isActiveMember(workspaceId) && existing().createdBy == request.auth.uid));
       }
 
       // --- ACCOUNTS, GST BILLING, EXPORT INVOICE & PARTY LEDGER VOUCHERS ---

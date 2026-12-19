@@ -18,6 +18,8 @@ export const AI_LANGUAGE_OPTIONS: AiLanguageOption[] = [
   { value: 'TAMIL', label: 'Tamil', shortLabel: 'TA', locale: 'ta-IN' },
 ];
 
+export const TTS_SPEED_OPTIONS = [0.8, 1.0, 1.25, 1.5] as const;
+
 const VALID_LANGUAGES = new Set<ScreenCopilotLanguage>(AI_LANGUAGE_OPTIONS.map((o) => o.value));
 
 export interface DostUserPrefs {
@@ -25,6 +27,7 @@ export interface DostUserPrefs {
   humorLevel: AiHumorLevel;
   language: ScreenCopilotLanguage;
   autoSpeak: boolean;
+  playbackRate: number;
   favoriteCommandIds: string[];
   recentPrompts: string[];
 }
@@ -37,6 +40,7 @@ const DEFAULT_PREFS: DostUserPrefs = {
   humorLevel: 'PLAYFUL',
   language: 'AUTO',
   autoSpeak: false,
+  playbackRate: 1.0,
   favoriteCommandIds: [
     'cmd_low_stock',
     'cmd_explain_screen',
@@ -52,11 +56,15 @@ export function loadDostPrefs(): DostUserPrefs {
     if (!raw) return DEFAULT_PREFS;
     const parsed = JSON.parse(raw) as Partial<DostUserPrefs>;
     const lang = parsed.language && VALID_LANGUAGES.has(parsed.language) ? parsed.language : DEFAULT_PREFS.language;
+    const rate = typeof parsed.playbackRate === 'number' && parsed.playbackRate >= 0.6 && parsed.playbackRate <= 2.0
+      ? parsed.playbackRate
+      : DEFAULT_PREFS.playbackRate;
     return {
       vibe: parsed.vibe || DEFAULT_PREFS.vibe,
       humorLevel: parsed.humorLevel || DEFAULT_PREFS.humorLevel,
       language: lang,
       autoSpeak: Boolean(parsed.autoSpeak),
+      playbackRate: rate,
       favoriteCommandIds: Array.isArray(parsed.favoriteCommandIds)
         ? parsed.favoriteCommandIds.filter((x) => typeof x === 'string')
         : DEFAULT_PREFS.favoriteCommandIds,
@@ -152,24 +160,98 @@ export function isTtsSupported(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window;
 }
 
+let activeSpeechSessionId = 0;
+
+function splitIntoSpeechChunks(text: string, maxLen = 210): string[] {
+  const sentences = text.split(/(?<=[.!?।])\s+/);
+  const chunks: string[] = [];
+  let current = '';
+  for (const s of sentences) {
+    const clean = s.trim();
+    if (!clean) continue;
+    if ((current + ' ' + clean).trim().length <= maxLen) {
+      current = (current + ' ' + clean).trim();
+    } else {
+      if (current) chunks.push(current);
+      if (clean.length <= maxLen) {
+        current = clean;
+      } else {
+        const words = clean.split(/\s+/);
+        let buf = '';
+        for (const w of words) {
+          if ((buf + ' ' + w).trim().length <= maxLen) {
+            buf = (buf + ' ' + w).trim();
+          } else {
+            if (buf) chunks.push(buf);
+            buf = w;
+          }
+        }
+        current = buf;
+      }
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.length ? chunks : [text.slice(0, maxLen)];
+}
+
 export function speakText(
   rawText: string,
-  options?: { lang?: string; onEnd?: () => void }
+  options?: { lang?: string; rate?: number; onEnd?: () => void }
 ): boolean {
   if (!isTtsSupported()) return false;
   try {
+    activeSpeechSessionId += 1;
+    const sessionId = activeSpeechSessionId;
     window.speechSynthesis.cancel();
     const cleaned = stripMarkdownForSpeech(rawText);
     if (!cleaned) return false;
-    const utterance = new SpeechSynthesisUtterance(cleaned);
-    utterance.lang = options?.lang || 'en-IN';
-    utterance.rate = 1.02;
-    utterance.pitch = 1.0;
-    if (options?.onEnd) {
-      utterance.onend = options.onEnd;
-      utterance.onerror = options.onEnd;
-    }
-    window.speechSynthesis.speak(utterance);
+
+    const chunks = splitIntoSpeechChunks(cleaned);
+    const targetLang = options?.lang || 'en-IN';
+    const targetRate = typeof options?.rate === 'number' ? options.rate : loadDostPrefs().playbackRate || 1.0;
+
+    const speakChunkAt = (idx: number) => {
+      if (sessionId !== activeSpeechSessionId) return;
+      if (idx >= chunks.length) {
+        options?.onEnd?.();
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(chunks[idx]);
+      utterance.lang = targetLang;
+      utterance.rate = targetRate;
+      utterance.pitch = 1.0;
+      utterance.onend = () => {
+        if (sessionId !== activeSpeechSessionId) return;
+        speakChunkAt(idx + 1);
+      };
+      utterance.onerror = () => {
+        if (sessionId !== activeSpeechSessionId) return;
+        options?.onEnd?.();
+      };
+      window.speechSynthesis.speak(utterance);
+    };
+
+    speakChunkAt(0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function pauseSpeaking(): boolean {
+  if (!isTtsSupported()) return false;
+  try {
+    window.speechSynthesis.pause();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resumeSpeaking(): boolean {
+  if (!isTtsSupported()) return false;
+  try {
+    window.speechSynthesis.resume();
     return true;
   } catch {
     return false;
@@ -177,6 +259,7 @@ export function speakText(
 }
 
 export function stopSpeaking(): void {
+  activeSpeechSessionId += 1;
   if (isTtsSupported()) {
     try {
       window.speechSynthesis.cancel();

@@ -10,6 +10,7 @@ import com.google.firebase.firestore.ServerTimestamp
 object ErpConstants {
     const val WORKSPACE_ID = "gvpl-main"
     const val BOOTSTRAPPED_ADMIN_EMAIL = "boomku3@gmail.com"
+    const val COLLECTION_AI_LEARNING_MEMORY = "ai_learning_memory"
 
     val FINANCIAL_YEARS: List<String> get() = FinancialYearHelper.buildAvailableFys(emptyList(), null)
 
@@ -2434,6 +2435,73 @@ fun FactoryExpenseRecord.toCreateMap(uid: String, members: List<String>): Map<St
     "createdAt" to FieldValue.serverTimestamp(),
     "updatedAt" to FieldValue.serverTimestamp()
 )
+
+enum class AiLearningCategory(val id: String, val label: String) {
+    SOP_RULE("SOP_RULE", "Company / Plant SOP Rule"),
+    TERMINOLOGY("TERMINOLOGY", "Valve Terminology & Grades"),
+    REMARK_TEMPLATE("REMARK_TEMPLATE", "ERP Remark Template"),
+    WORKFLOW_SHORTCUT("WORKFLOW_SHORTCUT", "Workflow Shortcut"),
+    CORRECTION("CORRECTION", "AI Correction Note"),
+    FEEDBACK_LOG("FEEDBACK_LOG", "Feedback Signal");
+
+    companion object {
+        fun fromId(raw: String): AiLearningCategory =
+            entries.firstOrNull { it.id.equals(raw.trim(), ignoreCase = true) } ?: SOP_RULE
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AiLearningRuleRecord(
+    @DocumentId val id: String = "",
+    val recordType: String = "RULE", // RULE | FEEDBACK
+    val category: String = "SOP_RULE",
+    val title: String = "",
+    val instruction: String = "",
+    val moduleScope: String = "ALL",
+    val languageHint: String = "AUTO",
+    val enabled: Boolean = true,
+    val helpfulCount: Long = 0L,
+    val unhelpfulCount: Long = 0L,
+    val createdByName: String = "",
+    val updatedByName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun AiLearningRuleRecord.toCreateMap(uid: String, members: List<String>, actorName: String): Map<String, Any> = mapOf(
+    "recordType" to if (recordType == "FEEDBACK") "FEEDBACK" else "RULE",
+    "category" to AiLearningCategory.fromId(category).id,
+    "title" to title.trim().ifBlank { "GVPL SOP Rule" }.take(160),
+    "instruction" to instruction.trim().ifBlank { title.trim().ifBlank { "Follow GVPL plant SOP." } }.take(1500),
+    "moduleScope" to moduleScope.trim().ifBlank { "ALL" }.take(80),
+    "languageHint" to languageHint.trim().ifBlank { "AUTO" }.take(40),
+    "enabled" to enabled,
+    "helpfulCount" to helpfulCount.coerceAtLeast(0L),
+    "unhelpfulCount" to unhelpfulCount.coerceAtLeast(0L),
+    "createdByName" to createdByName.ifBlank { actorName }.trim().take(120),
+    "updatedByName" to actorName.trim().take(120),
+    "memberUids" to members.ifEmpty { listOf(uid) },
+    "createdBy" to uid,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+)
+
+fun AiLearningRuleRecord.toUpdateMap(actorName: String): Map<String, Any> = mapOf(
+    "recordType" to if (recordType == "FEEDBACK") "FEEDBACK" else "RULE",
+    "category" to AiLearningCategory.fromId(category).id,
+    "title" to title.trim().ifBlank { "GVPL SOP Rule" }.take(160),
+    "instruction" to instruction.trim().ifBlank { title.trim().ifBlank { "Follow GVPL plant SOP." } }.take(1500),
+    "moduleScope" to moduleScope.trim().ifBlank { "ALL" }.take(80),
+    "languageHint" to languageHint.trim().ifBlank { "AUTO" }.take(40),
+    "enabled" to enabled,
+    "helpfulCount" to helpfulCount.coerceAtLeast(0L),
+    "unhelpfulCount" to unhelpfulCount.coerceAtLeast(0L),
+    "updatedByName" to actorName.trim().take(120)
+)
+
 
 
 
