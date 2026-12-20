@@ -159,6 +159,7 @@ const ErpWorkspaceShell: React.FC = () => {
     syncStatus,
     syncErrors,
     pendingSyncCount,
+    fromCacheCount,
     sanitizedRecordCount,
     sanitizedCollections,
     lastSyncedAt,
@@ -569,6 +570,8 @@ const ErpWorkspaceShell: React.FC = () => {
                     className={`w-2 h-2 rounded-full ${
                       syncStatus === 'ERROR'
                         ? 'bg-rose-500'
+                        : syncStatus === 'LIVE' && fromCacheCount > 0
+                        ? 'bg-amber-500'
                         : syncStatus === 'LIVE'
                         ? 'bg-emerald-500'
                         : 'bg-amber-500 animate-pulse'
@@ -576,6 +579,8 @@ const ErpWorkspaceShell: React.FC = () => {
                   />
                   {syncStatus === 'ERROR'
                     ? `Sync Warning (${Object.keys(syncErrors).length})`
+                    : syncStatus === 'LIVE' && fromCacheCount > 0
+                    ? `Offline Cache (${fromCacheCount} col) • ${onlineCount} Online`
                     : syncStatus === 'LIVE'
                     ? `Cloud Live • ${onlineCount} Online`
                     : pendingSyncCount > 0

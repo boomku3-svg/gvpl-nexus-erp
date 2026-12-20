@@ -204,6 +204,117 @@ object ItemCountersSync {
         }
     }
 
+    /**
+     * Computes authoritative live stockQty per normalized itemName from all Store transactions,
+     * completed Final Inspection QC lots (FG additions), and non-cancelled Delivery Challans (FG deductions).
+     * Items with zero ledger movements evaluate to 0.0 rather than retaining stale stock.
+     */
+    fun computeExpectedStockByItem(
+        storeTxns: List<StoreTxnRecord>,
+        qcRecords: List<QcRecord> = emptyList(),
+        dispatchRecords: List<DispatchRecord> = emptyList()
+    ): Map<String, Double> {
+        val map = mutableMapOf<String, Double>()
+        fun add(itemName: String?, delta: Double) {
+            val k = norm(itemName)
+            if (k.isBlank() || !delta.isFinite() || delta == 0.0) return
+            map[k] = StoreCatalog.round3((map[k] ?: 0.0) + delta)
+        }
+
+        storeTxns.forEach { txn ->
+            if (txn.txnType == "STORE_LOCATION") return@forEach
+            if (txn.txnType == "INSPECTION") {
+                if (txn.status.equals("COMPLETED", ignoreCase = true) && txn.itemName.isNotBlank()) {
+                    val hasLinkedGrnWithAccepted = storeTxns.any { g ->
+                        g.txnType == "GRN" &&
+                            (norm(g.docNo) == norm(txn.challanInvNo) || g.id == txn.id) &&
+                            g.acceptedQty > 0.0
+                    }
+                    val nonOk = (txn.rejectedQty + txn.missedQty + txn.scrapQty).coerceAtLeast(0.0)
+                    if (!hasLinkedGrnWithAccepted && nonOk > 0.0) {
+                        add(txn.itemName, -nonOk)
+                    }
+                }
+                return@forEach
+            }
+
+            val lines = StoreCatalog.parseStoreLineItems(txn)
+            var remainingRet = if (txn.txnType == "OUT_CHALLAN" || txn.txnType == "RM_ISSUE" || txn.txnType == "TOOL_ISSUE") {
+                txn.returnQty.coerceAtLeast(0.0)
+            } else 0.0
+
+            if (lines.isNotEmpty()) {
+                lines.forEach { ln ->
+                    val retHere = if (txn.txnType == "OUT_CHALLAN" || txn.txnType == "RM_ISSUE" || txn.txnType == "TOOL_ISSUE") {
+                        minOf(ln.qty, remainingRet).also { used ->
+                            remainingRet = (remainingRet - used).coerceAtLeast(0.0)
+                        }
+                    } else 0.0
+
+                    when (txn.txnType) {
+                        "OPENING_STOCK" -> add(ln.itemName, ln.qty)
+                        "GRN" -> {
+                            val isQuarantined = txn.status.equals("PENDING", ignoreCase = true) && txn.acceptedQty <= 0.0
+                            if (!isQuarantined) {
+                                val effectiveQty = if (lines.size == 1 && txn.acceptedQty > 0.0) txn.acceptedQty else ln.qty
+                                add(ln.itemName, effectiveQty)
+                            }
+                        }
+                        "RM_ISSUE", "TOOL_ISSUE", "OUT_CHALLAN" -> {
+                            add(ln.itemName, -(ln.qty - retHere).coerceAtLeast(0.0))
+                        }
+                        "MANUAL_REJECTION" -> add(ln.itemName, -ln.qty)
+                        "STOCK_VERIFICATION" -> add(ln.itemName, ln.qty - txn.stockBefore)
+                        "STOCK_ADJUSTMENT" -> add(ln.itemName, ln.qty)
+                    }
+                }
+            } else if (txn.itemName.isNotBlank()) {
+                when (txn.txnType) {
+                    "OPENING_STOCK" -> add(txn.itemName, txn.qty)
+                    "GRN" -> {
+                        val isQuarantined = txn.status.equals("PENDING", ignoreCase = true) && txn.acceptedQty <= 0.0
+                        if (!isQuarantined) {
+                            add(txn.itemName, if (txn.acceptedQty > 0.0) txn.acceptedQty else txn.qty)
+                        }
+                    }
+                    "RM_ISSUE", "TOOL_ISSUE", "OUT_CHALLAN" -> {
+                        add(txn.itemName, -(txn.qty - txn.returnQty).coerceAtLeast(0.0))
+                    }
+                    "MANUAL_REJECTION" -> add(txn.itemName, -txn.qty)
+                    "STOCK_VERIFICATION" -> {
+                        val physical = if (txn.acceptedQty > 0.0) txn.acceptedQty else txn.qty
+                        add(txn.itemName, physical - txn.stockBefore)
+                    }
+                    "STOCK_ADJUSTMENT" -> add(txn.itemName, txn.qty)
+                }
+            }
+        }
+
+        qcRecords.forEach { qc ->
+            if (GvplQualityCatalog.effectiveModule(qc) != "FINAL_INSPECTION") return@forEach
+            if (!qc.subStatus.equals("COMPLETED", ignoreCase = true)) return@forEach
+            if (qc.acceptedQty > 0.0 && qc.productName.isNotBlank()) {
+                add(qc.productName, qc.acceptedQty)
+            }
+        }
+
+        dispatchRecords.forEach { dc ->
+            if (GvplSalesCatalog.effectiveDispatchType(dc) != "DELIVERY_CHALLAN" ||
+                dc.status.equals("CANCELLED", ignoreCase = true)
+            ) return@forEach
+            val lines = GvplSalesCatalog.parseSalesLines(dc.itemsJson)
+            if (lines.isNotEmpty()) {
+                lines.forEach { ln ->
+                    if (ln.itemName.isNotBlank() && ln.qty > 0.0) add(ln.itemName, -ln.qty)
+                }
+            } else if (dc.productName.isNotBlank() && dc.totalQty > 0.0) {
+                add(dc.productName, -dc.totalQty)
+            }
+        }
+
+        return map.mapValues { (_, v) -> StoreCatalog.round3(v.coerceAtLeast(0.0)) }
+    }
+
     fun evaluateSalesOrderCompletionUpdates(
         salesDocs: List<SalesDocRecord>,
         dispatchRecords: List<DispatchRecord>

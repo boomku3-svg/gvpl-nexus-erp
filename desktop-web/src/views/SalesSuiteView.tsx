@@ -114,7 +114,6 @@ export const SalesSuiteView: React.FC = () => {
     allPurchaseDocs,
     saveRecord,
     deleteRecord,
-    applyItemStockDeltas,
     syncItemOperationalCounters,
     canWriteModule,
     canModifyModule,
@@ -654,7 +653,10 @@ export const SalesSuiteView: React.FC = () => {
     notify(`Saved Packing ${payload.dispatchNo}`, 'success');
   };
 
-  const reconcileDispatchesAndSalesOrders = async (nextDispatches: DispatchRecord[]) => {
+  const reconcileDispatchesAndSalesOrders = async (
+    nextDispatches: DispatchRecord[],
+    reconcileStockItemNames?: string[]
+  ) => {
     const soUpdates = evaluateSalesOrderCompletionUpdates(allSalesDocs, nextDispatches);
     const nextSalesDocs = [...allSalesDocs];
     for (const { so, nextStatus } of soUpdates) {
@@ -669,7 +671,11 @@ export const SalesSuiteView: React.FC = () => {
       const idx = nextSalesDocs.findIndex((s) => s.id === soId);
       if (idx >= 0) nextSalesDocs[idx] = { ...nextSalesDocs[idx], status: nextStatus };
     }
-    await syncItemOperationalCounters({ dispatchRecords: nextDispatches, salesDocs: nextSalesDocs });
+    await syncItemOperationalCounters({
+      dispatchRecords: nextDispatches,
+      salesDocs: nextSalesDocs,
+      reconcileStockItemNames,
+    });
   };
 
   const handleSaveChallan = async (
@@ -681,7 +687,7 @@ export const SalesSuiteView: React.FC = () => {
       ? allDispatchRecords.find((d) => d.id === existingId) || dispatches.find((d) => d.id === existingId) || null
       : null;
 
-    await saveRecord(
+    const savedId = await saveRecord(
       FIRESTORE_COLLECTIONS.DISPATCHES,
       existingId,
       payload,
@@ -691,28 +697,22 @@ export const SalesSuiteView: React.FC = () => {
 
     const nextDispatches = existingId
       ? allDispatchRecords.map((d) => (d.id === existingId ? { ...d, ...payload } : d))
-      : [{ id: `tmp_${payload.dispatchNo}`, ...payload } as DispatchRecord, ...allDispatchRecords];
+      : [{ id: savedId || `tmp_${payload.dispatchNo}`, ...payload } as DispatchRecord, ...allDispatchRecords];
 
     if (syncStockAndOrder) {
-      const deltas: Record<string, number> = {};
-      if (prevChallan && prevChallan.status !== 'CANCELLED') {
-        const prevLines = parseSalesLines(prevChallan.itemsJson);
-        if (prevLines.length > 0) {
-          prevLines.forEach((l) => {
-            if (l.itemName && l.qty > 0) deltas[l.itemName] = (deltas[l.itemName] || 0) + l.qty;
-          });
-        } else if (prevChallan.productName && prevChallan.totalQty > 0) {
-          deltas[prevChallan.productName] = (deltas[prevChallan.productName] || 0) + prevChallan.totalQty;
-        }
-      }
-      if (payload.status !== 'CANCELLED') {
-        const nextLines = parseSalesLines(payload.itemsJson);
-        nextLines.forEach((l) => {
-          if (l.itemName && l.qty > 0) deltas[l.itemName] = (deltas[l.itemName] || 0) - l.qty;
-        });
-      }
-      await applyItemStockDeltas(deltas);
-      await reconcileDispatchesAndSalesOrders(nextDispatches);
+      const affectedItems = Array.from(
+        new Set(
+          [
+            ...(prevChallan ? parseSalesLines(prevChallan.itemsJson).map((l) => l.itemName) : []),
+            prevChallan?.productName || '',
+            ...parseSalesLines(payload.itemsJson).map((l) => l.itemName),
+            payload.productName || '',
+          ]
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      );
+      await reconcileDispatchesAndSalesOrders(nextDispatches, affectedItems);
     }
 
     notify(`Saved Delivery Challan ${payload.dispatchNo}`, 'success');
@@ -726,20 +726,15 @@ export const SalesSuiteView: React.FC = () => {
       c.dispatchNo,
       {
         onCommit: async () => {
-          if (c.status !== 'CANCELLED') {
-            const deltas: Record<string, number> = {};
-            const dcLines = parseSalesLines(c.itemsJson);
-            if (dcLines.length > 0) {
-              dcLines.forEach((l) => {
-                if (l.itemName && l.qty > 0) deltas[l.itemName] = (deltas[l.itemName] || 0) + l.qty;
-              });
-            } else if (c.productName && c.totalQty > 0) {
-              deltas[c.productName] = (deltas[c.productName] || 0) + c.totalQty;
-            }
-            await applyItemStockDeltas(deltas);
-          }
+          const affectedItems = Array.from(
+            new Set(
+              [...parseSalesLines(c.itemsJson).map((l) => l.itemName), c.productName || '']
+                .map((s) => s.trim())
+                .filter(Boolean)
+            )
+          );
           const nextDispatches = allDispatchRecords.filter((d) => d.id !== c.id);
-          await reconcileDispatchesAndSalesOrders(nextDispatches);
+          await reconcileDispatchesAndSalesOrders(nextDispatches, affectedItems);
           notify(`Deleted ${c.dispatchNo} and restored FG stock.`, 'success');
         },
       }

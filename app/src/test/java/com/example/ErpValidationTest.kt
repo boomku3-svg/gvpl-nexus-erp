@@ -1,12 +1,18 @@
 package com.example
 
 import com.example.data.DispatchRecord
+import com.example.data.ErpDiagnostics
 import com.example.data.ErpValidation
+import com.example.data.ItemCountersSync
+import com.example.data.ItemRecord
 import com.example.data.PartyRecord
 import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
+import com.example.data.QcRecord
 import com.example.data.SalesDocRecord
 import com.example.data.SalesLineItem
+import com.example.data.StoreTxnRecord
+import com.example.data.WorkspaceIntegritySnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -123,5 +129,91 @@ class ErpValidationTest {
         assertEquals("Registered", ErpValidation.sanitizeRegistrationType("Registerd"))
         assertEquals("Un-Registered", ErpValidation.sanitizeRegistrationType("Un-Registerd"))
         assertEquals("Composition", ErpValidation.sanitizeRegistrationType("Composition"))
+    }
+
+    @Test
+    fun authoritativeStockRecalculationRespectsQuarantineAndResetsDeletedPhantomStock() {
+        val txns = listOf(
+            StoreTxnRecord(
+                id = "grn-q",
+                txnType = "GRN",
+                docNo = "GRN/26-27/1",
+                itemName = "15MM BODY A105",
+                qty = 500.0,
+                acceptedQty = 0.0,
+                status = "PENDING"
+            ),
+            StoreTxnRecord(
+                id = "grn-v",
+                txnType = "GRN",
+                docNo = "GRN/26-27/2",
+                itemName = "15MM BODY A105",
+                qty = 500.0,
+                acceptedQty = 480.0,
+                status = "VERIFIED"
+            ),
+            StoreTxnRecord(
+                id = "iss-1",
+                txnType = "RM_ISSUE",
+                docNo = "ISS/26-27/1",
+                itemName = "15MM BODY A105",
+                qty = 100.0,
+                returnQty = 20.0,
+                status = "COMPLETED"
+            ),
+            StoreTxnRecord(
+                id = "adj-1",
+                txnType = "STOCK_ADJUSTMENT",
+                docNo = "ADJ/26-27/1",
+                itemName = "15MM BODY A105",
+                qty = 10.0,
+                status = "COMPLETED"
+            )
+        )
+        val qcs = listOf(
+            QcRecord(
+                id = "fir-1",
+                qcModule = "FINAL_INSPECTION",
+                testCategory = "FINAL_INSPECTION",
+                subStatus = "COMPLETED",
+                productName = "15MM GATE VALVE",
+                acceptedQty = 25.0
+            )
+        )
+        val dcs = listOf(
+            DispatchRecord(
+                id = "dc-1",
+                recordType = "DELIVERY_CHALLAN",
+                status = "DISPATCHED",
+                productName = "15MM GATE VALVE",
+                totalQty = 10.0
+            )
+        )
+
+        val stockMap = ItemCountersSync.computeExpectedStockByItem(txns, qcs, dcs)
+        assertEquals(410.0, stockMap["15mm body a105"] ?: 0.0, 0.001)
+        assertEquals(15.0, stockMap["15mm gate valve"] ?: 0.0, 0.001)
+
+        // When all store entries are deleted, ErpDiagnostics must flag phantom stock (e.g. 1081.0) and patch to 0.0
+        val emptyMap = ItemCountersSync.computeExpectedStockByItem(emptyList(), emptyList(), emptyList())
+        assertEquals(0.0, emptyMap["25mm round bar"] ?: 0.0, 0.001)
+
+        val issues = ErpDiagnostics.scanErpHealth(
+            WorkspaceIntegritySnapshot(
+                items = listOf(
+                    ItemRecord(
+                        id = "item-phantom",
+                        itemCode = "RM-1081",
+                        itemName = "25MM ROUND BAR",
+                        uom = "NOS",
+                        stockQty = 1081.0
+                    )
+                )
+            )
+        )
+        val drift = issues.firstOrNull { it.id == "stock-drift-item-phantom" }
+        assertNotNull(drift)
+        assertTrue(drift!!.autoFixable)
+        assertEquals(0.0, drift.patches.first().fields["stockQty"] as Double, 0.001)
     }
 }

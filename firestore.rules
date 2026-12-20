@@ -60,11 +60,46 @@ service cloud.firestore {
       );
     }
 
+    function permKeyVal(perms, k) {
+      return (k in perms && perms[k] is string) ? perms[k] : '';
+    }
+
+    function modulePermStr(perms, moduleKey, actionChar) {
+      return moduleKey == 'Quality & NDT'
+        ? (
+          permKeyVal(perms, 'Quality & NDT') + ',' +
+          permKeyVal(perms, 'gen:quality:inward_qc') + ',' +
+          permKeyVal(perms, 'gen:quality:final_inspection') + ',' +
+          permKeyVal(perms, 'gen:quality:hydro_ndt') + ',' +
+          permKeyVal(perms, 'gen:quality:vendor_inspection') + ',' +
+          permKeyVal(perms, 'gen:quality:line_inspection') +
+          (actionChar != 'D' ? (',' + permKeyVal(perms, 'quality')) : '')
+        )
+        : moduleKey == 'Store'
+          ? (
+            permKeyVal(perms, 'Store') + ',' +
+            permKeyVal(perms, 'gen:store:grn') + ',' +
+            permKeyVal(perms, 'gen:store:inspection') + ',' +
+            permKeyVal(perms, 'gen:store:rm_issue') + ',' +
+            permKeyVal(perms, 'gen:store:stock_register') + ',' +
+            permKeyVal(perms, 'gen:store:tool_issue') +
+            (actionChar != 'D' ? (',' + permKeyVal(perms, 'store')) : '')
+          )
+          : moduleKey == 'Purchase'
+            ? (permKeyVal(perms, 'Purchase') + ',' + permKeyVal(perms, 'gen:purchase:po') + ',' + permKeyVal(perms, 'gen:purchase:indent'))
+            : moduleKey == 'Production'
+              ? (permKeyVal(perms, 'Production') + ',' + permKeyVal(perms, 'gen:production:prc') + ',' + permKeyVal(perms, 'gen:production:outsource'))
+              : moduleKey == 'Packing & Dispatch'
+                ? (permKeyVal(perms, 'Packing & Dispatch') + ',' + permKeyVal(perms, 'gen:sales:sales_order') + ',' + permKeyVal(perms, 'gen:sales:delivery_challan'))
+                : permKeyVal(perms, moduleKey);
+    }
+
     function permFlagMatches(perms, isGranular, moduleKey, actionChar) {
-      let p = ((moduleKey in perms) && perms[moduleKey] is string) ? perms[moduleKey] : '';
+      let p = modulePermStr(perms, moduleKey, actionChar);
+      let hasAny = p.matches('.*[RWMDA].*');
       return isGranular
         ? p.matches('.*' + actionChar + '.*')
-        : (p != '' ? p.matches('.*' + actionChar + '.*') : (actionChar != 'D'));
+        : (hasAny ? p.matches('.*' + actionChar + '.*') : (actionChar != 'D'));
     }
 
     function memberPermAllows(perms, moduleKey, actionChar) {
@@ -658,7 +693,7 @@ service cloud.firestore {
     }
 
     function isValidStoreTxn(data) {
-      return data.txnType in ['STORE_LOCATION', 'GRN', 'RM_ISSUE', 'TOOL_ISSUE', 'INSPECTION', 'OUT_CHALLAN', 'MANUAL_REJECTION', 'OPENING_STOCK', 'STOCK_VERIFICATION'] &&
+      return data.txnType in ['STORE_LOCATION', 'GRN', 'RM_ISSUE', 'TOOL_ISSUE', 'INSPECTION', 'OUT_CHALLAN', 'MANUAL_REJECTION', 'OPENING_STOCK', 'STOCK_VERIFICATION', 'STOCK_ADJUSTMENT'] &&
         data.status in ['PENDING', 'ISSUED', 'COMPLETED', 'PENDING_RETURN', 'VERIFIED', 'REJECTED', 'ACTIVE'] &&
         data.docNo is string && data.docNo.size() >= 1 && data.docNo.size() <= 60 &&
         data.txnDate is string && data.txnDate.size() >= 4 && data.txnDate.size() <= 32 &&
@@ -1623,7 +1658,11 @@ service cloud.firestore {
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Quality & NDT', 'D');
+        allow delete: if isSignedIn() && isValidId(docId) && (
+          canModuleAction(workspaceId, 'Quality & NDT', 'D') ||
+          ((existing().testCategory == 'INWARD_QC' || existing().get('qcModule', '') == 'INWARD_QC') &&
+            canModuleAction(workspaceId, 'Store', 'D'))
+        );
       }
 
       // --- SALES SUITE (ENQUIRY, QUOTATION, SALES ORDER) ---
@@ -1939,7 +1978,10 @@ service cloud.firestore {
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['recordType', 'docNo', 'entryDate', 'entryTime', 'partyName', 'vehicleNo', 'driverName', 'driverPhone', 'lrNo', 'refDocNo', 'itemName', 'alloyGrade', 'qty', 'uom', 'grossWeightKg', 'tareWeightKg', 'netWeightKg', 'ratePerUnit', 'totalValue', 'expectedReturnDate', 'actualReturnDate', 'systemQty', 'physicalQty', 'varianceQty', 'approvalStatus', 'approvedBy', 'status', 'remark', 'memberUids', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+        allow delete: if isSignedIn() && isValidId(docId) && (
+          isWorkspaceAdmin(workspaceId) ||
+          (existing().recordType == 'SCRAP_REGISTER' && canModuleAction(workspaceId, 'Store', 'D'))
+        );
       }
 
       // --- PHASE 4: FOUNDRY PATTERNS, FORGING DIES, FIXTURES & TOOL ROOM CONSUMPTION ---

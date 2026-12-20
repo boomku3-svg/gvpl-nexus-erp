@@ -357,25 +357,49 @@ export const StoreGrnFormModal: React.FC<{
         remark: remark.trim(),
       };
 
-      await saveRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, editing?.id || null, payload, 'Store GRN', docNo.trim());
+      const savedId = await saveRecord(
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        editing?.id || null,
+        payload,
+        'Store GRN',
+        docNo.trim()
+      );
 
-      // Cross-module automatic sync for new GRN: hold stock in QC Quarantine (do NOT credit usable stock yet),
-      // still update linked Purchase Order receiveQty/status and pendingQcQty counters immediately.
+      // Cross-module automatic sync: keep GRN held in Inward QC Quarantine until QC/Inspection passes,
+      // and deterministically recalculate linked Purchase Order receiveQty/pendingQty/status + item counters.
+      const savedGrn: StoreTxnRecord = {
+        id: savedId || editing?.id || `grn_${Date.now()}`,
+        memberUids: editing?.memberUids || [],
+        createdBy: editing?.createdBy || '',
+        ...payload,
+      };
+      const nextStoreTxns = editing
+        ? allStoreTxns.map((t) => (t.id === savedGrn.id ? { ...t, ...savedGrn } : t))
+        : [savedGrn, ...allStoreTxns];
+      const affectedItems = Array.from(
+        new Set(
+          [
+            ...(editing ? parseStoreLineItems(editing).map((l) => l.itemName) : []),
+            ...(editing?.itemName ? [editing.itemName] : []),
+            ...activeLines.map((l) => l.itemName),
+            summaryItem,
+          ]
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      );
+      const poTarget = selectedPoNo.trim() || first.poNo || '';
+      if (poTarget) {
+        await applyGrnToPurchaseOrder(poTarget, [], nextStoreTxns);
+      }
+      if (editing && editing.poNo && editing.poNo.trim().toLowerCase() !== poTarget.toLowerCase()) {
+        await applyGrnToPurchaseOrder(editing.poNo, [], nextStoreTxns);
+      }
+      await syncItemOperationalCounters({
+        storeTxns: nextStoreTxns,
+        reconcileStockItemNames: affectedItems,
+      });
       if (!editing) {
-        const poTarget = selectedPoNo.trim() || first.poNo || '';
-        if (poTarget) {
-          await applyGrnToPurchaseOrder(
-            poTarget,
-            activeLines.map((l) => ({ itemName: l.itemName, qty: Number(l.qty) || 0 }))
-          );
-        }
-        const optimisticGrn: StoreTxnRecord = {
-          id: `grn_${Date.now()}`,
-          memberUids: [],
-          createdBy: '',
-          ...payload,
-        };
-        await syncItemOperationalCounters({ storeTxns: [...allStoreTxns, optimisticGrn] });
         notify(`GRN ${docNo.trim()} logged into Inward QC Quarantine. Stock releases to Store once QC approves.`, 'success');
       }
       clearLocalDraft(grnSessionKey);
@@ -669,7 +693,7 @@ export const StoreIssueFormModal: React.FC<{
     members,
     financialYear,
     saveRecord,
-    adjustItemStock,
+    syncItemOperationalCounters,
     navigateToMasterCreator,
     notify,
   } = useErp();
@@ -893,47 +917,58 @@ export const StoreIssueFormModal: React.FC<{
     try {
       const matchItem = matchItemCheck;
       let totalIssued = 0;
+      const createdTxns: StoreTxnRecord[] = [];
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];
         totalIssued += e.qty;
         const entryDocNo = entries.length === 1 ? docNo.trim() : `${docNo.trim()}-${i + 1}`;
-        await saveRecord(
+        const txnPayload = {
+          txnType: mode,
+          docNo: entryDocNo,
+          txnDate: formatDateDmy(txnDate || todayIsoDate()),
+          grnType: '',
+          partyName: '',
+          poNo: '',
+          prcNo: selectedPrc?.prcNo || prcNo.trim(),
+          challanInvNo: '',
+          challanInvDate: '',
+          itemName: itemName.trim(),
+          itemCategory: matchItem?.itemType || (mode === 'TOOL_ISSUE' ? 'CONSUMABLE' : 'RAW_MATERIAL'),
+          uom: matchItem?.uom || 'NOS',
+          location: e.location,
+          rack: e.rack,
+          heatBatchNo: e.heatBatchNo,
+          qty: e.qty,
+          returnQty: 0,
+          acceptedQty: 0,
+          rejectedQty: 0,
+          stockBefore: matchItem?.stockQty || 0,
+          price: matchItem?.price || 0,
+          returnable,
+          finalStore: false,
+          issuedTo: issuedTo.trim(),
+          lineItemsText: '',
+          status: returnable ? 'PENDING_RETURN' : 'ISSUED',
+          remark: remark.trim(),
+        };
+        const savedId = await saveRecord(
           FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
           null,
-          {
-            txnType: mode,
-            docNo: entryDocNo,
-            txnDate: formatDateDmy(txnDate || todayIsoDate()),
-            grnType: '',
-            partyName: '',
-            poNo: '',
-            prcNo: selectedPrc?.prcNo || prcNo.trim(),
-            challanInvNo: '',
-            challanInvDate: '',
-            itemName: itemName.trim(),
-            itemCategory: matchItem?.itemType || (mode === 'TOOL_ISSUE' ? 'CONSUMABLE' : 'RAW_MATERIAL'),
-            uom: matchItem?.uom || 'NOS',
-            location: e.location,
-            rack: e.rack,
-            heatBatchNo: e.heatBatchNo,
-            qty: e.qty,
-            returnQty: 0,
-            acceptedQty: 0,
-            rejectedQty: 0,
-            stockBefore: matchItem?.stockQty || 0,
-            price: matchItem?.price || 0,
-            returnable,
-            finalStore: false,
-            issuedTo: issuedTo.trim(),
-            lineItemsText: '',
-            status: returnable ? 'PENDING_RETURN' : 'ISSUED',
-            remark: remark.trim(),
-          },
+          txnPayload,
           mode === 'TOOL_ISSUE' ? 'Tool Issue' : 'RM/SF Issue',
           entryDocNo
         );
+        createdTxns.push({
+          id: savedId || `iss_${Date.now()}_${i}`,
+          memberUids: [],
+          createdBy: '',
+          ...txnPayload,
+        });
       }
-      await adjustItemStock(itemName.trim(), -totalIssued);
+      await syncItemOperationalCounters({
+        storeTxns: [...createdTxns, ...allStoreTxns],
+        reconcileStockItemNames: [itemName.trim()],
+      });
       if (mode === 'RM_ISSUE' && selectedPrc && totalIssued > 0) {
         const baseMats = [...buildDefaultPrcMaterials(selectedPrc, items, bomDefinitions)];
         const mIdx = baseMats.findIndex((m) => m.itemName.trim().toLowerCase() === itemName.trim().toLowerCase());
@@ -1288,7 +1323,7 @@ export const StoreReturnModal: React.FC<{
   target: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ target, onClose }) => {
-  const { saveRecord, adjustItemStock, notify } = useErp();
+  const { saveRecord, notify } = useErp();
   const [returnNow, setReturnNow] = useState('');
   const [returnedDate, setReturnedDate] = useState(todayIsoDate());
   const [remark, setRemark] = useState('');
@@ -1337,20 +1372,6 @@ export const StoreReturnModal: React.FC<{
         target.txnType === 'OUT_CHALLAN' ? 'Out Challan Return' : 'Store Return',
         target.docNo
       );
-      const lines = parseStoreLineItems(target);
-      if (lines.length === 1) {
-        await adjustItemStock(lines[0].itemName, q);
-      } else if (lines.length > 1) {
-        let rem = q;
-        for (const ln of lines) {
-          if (rem <= 0) break;
-          const part = Math.min(ln.qty, rem);
-          rem = Number((rem - part).toFixed(3));
-          if (part > 0) await adjustItemStock(ln.itemName, part);
-        }
-      } else if (target.itemName) {
-        await adjustItemStock(target.itemName, q);
-      }
       notify(`Returned ${q} of ${target.itemName} to store stock.`, 'success');
       onClose();
     } catch (err) {
@@ -1405,7 +1426,6 @@ export const StoreInspectionModal: React.FC<{
     isAdmin,
     saveRecord,
     logAdminAudit,
-    applyItemStockDeltas,
     syncItemOperationalCounters,
     confirmAction,
     notify,
@@ -1531,69 +1551,14 @@ export const StoreInspectionModal: React.FC<{
         target.docNo
       );
 
-      // Reconcile matching GRN Quarantine status & Item Master stock atomically (or net delta on Admin Override)
+      // Reconcile matching GRN Quarantine status & authoritative Item Master stock atomically
       const linkedGrn = allStoreTxns.find(
         (g) =>
           g.txnType === 'GRN' &&
           (g.id === target.id || (target.challanInvNo && g.docNo.toLowerCase() === target.challanInvNo.toLowerCase()))
       );
-      const deltas: Record<string, number> = {};
-      const nonStoreDeduct = Number((rej + missed + scrap).toFixed(3));
-      const releaseLinesToDelta = (rec: StoreTxnRecord, totalAccepted: number) => {
-        const lines = parseStoreLineItems(rec);
-        if (lines.length > 1 && Math.abs(totalAccepted - (rec.qty || 0)) <= 0.001) {
-          lines.forEach((ln) => {
-            if (ln.itemName && ln.qty > 0) deltas[ln.itemName] = (deltas[ln.itemName] || 0) + ln.qty;
-          });
-        } else if (lines.length === 1 && lines[0].itemName) {
-          deltas[lines[0].itemName] = (deltas[lines[0].itemName] || 0) + totalAccepted;
-        } else if (rec.itemName) {
-          deltas[rec.itemName] = (deltas[rec.itemName] || 0) + totalAccepted;
-        }
-      };
-
-      const optimisticList = [...allStoreTxns];
-      if (isCompleted) {
-        if (linkedGrn) {
-          const updatedGrn: StoreTxnRecord = {
-            ...linkedGrn,
-            acceptedQty: ok,
-            missedQty: missed,
-            rejectedQty: rej,
-            scrapQty: scrap,
-            location: cleanLoc,
-            rack: cleanRack,
-            status: 'COMPLETED',
-          };
-          if (linkedGrn.id !== target.id) {
-            await saveRecord(
-              FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
-              linkedGrn.id,
-              updatedGrn as unknown as Record<string, unknown>,
-              'Store GRN QC Release',
-              linkedGrn.docNo
-            );
-          }
-          const idx = optimisticList.findIndex((x) => x.id === linkedGrn.id);
-          if (idx >= 0) optimisticList[idx] = updatedGrn;
-          const deltaOk = Number((ok - prevOk).toFixed(3));
-          if (deltaOk !== 0 && linkedGrn.itemName) {
-            deltas[linkedGrn.itemName] = (deltas[linkedGrn.itemName] || 0) + deltaOk;
-          }
-        } else if (target.txnType === 'GRN') {
-          const deltaOk = Number((ok - prevOk).toFixed(3));
-          if (deltaOk !== 0 && target.itemName) {
-            deltas[target.itemName] = (deltas[target.itemName] || 0) + deltaOk;
-          }
-        } else {
-          const netRestoreOrDeduct = Number((prevNonStore - nonStoreDeduct).toFixed(3));
-          if (netRestoreOrDeduct !== 0 && target.itemName) {
-            deltas[target.itemName] = (deltas[target.itemName] || 0) + netRestoreOrDeduct;
-          }
-        }
-      } else if (linkedGrn) {
-        const wasQuarantined =
-          String(linkedGrn.status || '').toUpperCase() === 'PENDING' && (Number(linkedGrn.acceptedQty) || 0) <= 0;
+      let optimisticList = allStoreTxns.map((x) => (x.id === updatedInspection.id ? updatedInspection : x));
+      if (linkedGrn) {
         const updatedGrn: StoreTxnRecord = {
           ...linkedGrn,
           acceptedQty: ok,
@@ -1613,27 +1578,23 @@ export const StoreInspectionModal: React.FC<{
             linkedGrn.docNo
           );
         }
-        const idx = optimisticList.findIndex((x) => x.id === linkedGrn.id);
-        if (idx >= 0) optimisticList[idx] = updatedGrn;
-        if (wasQuarantined && ok > 0) {
-          releaseLinesToDelta(linkedGrn, ok);
-        } else if (!wasQuarantined && nonStoreDeduct > 0 && linkedGrn.itemName) {
-          deltas[linkedGrn.itemName] = (deltas[linkedGrn.itemName] || 0) - nonStoreDeduct;
-        }
-      } else if (target.txnType === 'GRN') {
-        const wasQuarantined =
-          String(target.status || '').toUpperCase() === 'PENDING' && (Number(target.acceptedQty) || 0) <= 0;
-        if (wasQuarantined && ok > 0) releaseLinesToDelta(target, ok);
-        else if (!wasQuarantined && nonStoreDeduct > 0 && target.itemName) {
-          deltas[target.itemName] = (deltas[target.itemName] || 0) - nonStoreDeduct;
-        }
-      } else if (nonStoreDeduct > 0 && target.itemName) {
-        deltas[target.itemName] = (deltas[target.itemName] || 0) - nonStoreDeduct;
+        optimisticList = optimisticList.map((x) => (x.id === linkedGrn.id ? updatedGrn : x));
       }
-
-      if (Object.keys(deltas).length > 0) {
-        await applyItemStockDeltas(deltas);
-      }
+      const affectedItems = Array.from(
+        new Set(
+          [
+            target.itemName,
+            ...parseStoreLineItems(target).map((l) => l.itemName),
+            ...(linkedGrn ? [linkedGrn.itemName, ...parseStoreLineItems(linkedGrn).map((l) => l.itemName)] : []),
+          ]
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      );
+      await syncItemOperationalCounters({
+        storeTxns: optimisticList,
+        reconcileStockItemNames: affectedItems,
+      });
       const hasExistingScrap = gateAndAuditRecords.some(
         (g) => g.recordType === 'SCRAP_REGISTER' && g.refDocNo.trim().toLowerCase() === target.docNo.trim().toLowerCase()
       );

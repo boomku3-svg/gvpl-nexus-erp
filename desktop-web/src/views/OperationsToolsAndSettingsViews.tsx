@@ -440,8 +440,11 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
     currentMember,
     syncStatus,
     syncErrors,
+    pendingSyncCount,
+    fromCacheCount,
     lastSyncedAt,
     resyncAll,
+    clearLocalCacheAndReload,
     configMasters,
     parties,
     items,
@@ -592,8 +595,15 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
               </div>
             ))}
           </div>
-          <div className="text-[11px] text-[var(--gvpl-text-sec)] flex items-center justify-between">
+          <div className="text-[11px] text-[var(--gvpl-text-sec)] flex flex-wrap items-center justify-between gap-2">
             <span>Workspace Members: <strong>{members.length}</strong></span>
+            <span>
+              Cache Mode:{' '}
+              <strong className={fromCacheCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                {fromCacheCount > 0 ? `Offline Cache (${fromCacheCount} col)` : 'Server Live'}
+              </strong>
+            </span>
+            <span>Pending Writes: <strong>{pendingSyncCount}</strong></span>
             <span>Last Sync: <span className="font-mono">{lastSyncedAt || 'Connecting...'}</span></span>
           </div>
           {syncErrorEntries.length > 0 && (
@@ -605,14 +615,23 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
               ))}
             </div>
           )}
-          <button
-            type="button"
-            onClick={() => void resyncAll()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] text-xs font-semibold hover:opacity-90"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Force Re-Sync All Collections
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void resyncAll()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] text-xs font-semibold hover:opacity-90"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Force Re-Sync All Collections
+            </button>
+            <button
+              type="button"
+              onClick={() => void clearLocalCacheAndReload()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-semibold hover:bg-amber-500/20"
+            >
+              Clear Local Cache &amp; Reload Server
+            </button>
+          </div>
         </div>
       </div>
 
@@ -725,29 +744,44 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
             DB: {firebaseConfig?.databaseId || '-'}
           </div>
           <div className="text-[var(--gvpl-text-sec)]">
-            Signed in as <strong>{user?.email}</strong> ({currentMember?.role?.toUpperCase() || 'ACTIVE'})
+            Signed in as <strong>{user?.email || '-'}</strong> (Role: <strong>{currentMember?.role?.toUpperCase() || 'ACTIVE'}</strong>)
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              void (async () => {
-                const ok = await confirmAction({
-                  title: 'Reset Local Firebase Config?',
-                  message: 'Clear locally saved Firebase Web Config and reopen setup?',
-                  confirmLabel: 'Yes, Reset',
-                  cancelLabel: 'No, Cancel',
-                  tone: 'danger',
-                });
-                if (ok) {
-                  clearStoredFirebaseConfig();
-                  window.location.reload();
-                }
-              })();
-            }}
-            className="mt-2 px-3 py-1.5 rounded border border-rose-300 text-rose-600 dark:text-rose-300 text-xs font-medium"
-          >
-            Reset Local Firebase Config
-          </button>
+          <div className="text-[var(--gvpl-text-sec)]">
+            Cache Mode:{' '}
+            <strong className={fromCacheCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}>
+              {fromCacheCount > 0 ? `Offline Cache (${fromCacheCount} collections)` : 'Server Live'}
+            </strong>
+          </div>
+          <div className="flex flex-wrap gap-2 mt-2">
+            <button
+              type="button"
+              onClick={() => void clearLocalCacheAndReload()}
+              className="px-3 py-1.5 rounded border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-medium"
+            >
+              Clear Local Cache &amp; Reload Server
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  const ok = await confirmAction({
+                    title: 'Reset Local Firebase Config?',
+                    message: 'Clear locally saved Firebase Web Config and reopen setup?',
+                    confirmLabel: 'Yes, Reset',
+                    cancelLabel: 'No, Cancel',
+                    tone: 'danger',
+                  });
+                  if (ok) {
+                    clearStoredFirebaseConfig();
+                    window.location.reload();
+                  }
+                })();
+              }}
+              className="px-3 py-1.5 rounded border border-rose-300 text-rose-600 dark:text-rose-300 text-xs font-medium"
+            >
+              Reset Local Firebase Config
+            </button>
+          </div>
         </div>
       </div>
 

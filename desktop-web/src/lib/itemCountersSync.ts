@@ -204,6 +204,140 @@ export function computeExpectedItemCounters(input: ItemCountersInput): Map<strin
 }
 
 /**
+ * Computes authoritative live stockQty per normalized itemName from all Store transactions,
+ * completed Final Inspection QC lots (FG additions), and non-cancelled Delivery Challans (FG deductions).
+ * Items with zero ledger movements evaluate to 0.000 rather than retaining stale stock.
+ */
+export function computeExpectedStockByItem(
+  storeTxns: StoreTxnRecord[],
+  qcRecords: QcRecord[] = [],
+  dispatchRecords: DispatchRecord[] = []
+): Map<string, number> {
+  const map = new Map<string, number>();
+  const add = (itemName: string | undefined, delta: number) => {
+    const k = norm(itemName);
+    if (!k || !Number.isFinite(delta) || delta === 0) return;
+    map.set(k, Number(((map.get(k) || 0) + delta).toFixed(3)));
+  };
+
+  for (const txn of storeTxns) {
+    if (txn.txnType === 'STORE_LOCATION') continue;
+    if (txn.txnType === 'INSPECTION') {
+      if ((txn.status || '').toUpperCase() === 'COMPLETED' && txn.itemName) {
+        const hasLinkedGrnWithAccepted = storeTxns.some(
+          (g) =>
+            g.txnType === 'GRN' &&
+            (norm(g.docNo) === norm(txn.challanInvNo) || g.id === txn.id) &&
+            (Number(g.acceptedQty) || 0) > 0
+        );
+        const nonOk = Math.max(
+          0,
+          (Number(txn.rejectedQty) || 0) + (Number(txn.missedQty) || 0) + (Number(txn.scrapQty) || 0)
+        );
+        if (!hasLinkedGrnWithAccepted && nonOk > 0) {
+          add(txn.itemName, -nonOk);
+        }
+      }
+      continue;
+    }
+
+    let handledLines = false;
+    let remainingRet =
+      txn.txnType === 'OUT_CHALLAN' || txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE'
+        ? Math.max(0, Number(txn.returnQty) || 0)
+        : 0;
+
+    if (txn.lineItemsText && txn.lineItemsText.trim().startsWith('[')) {
+      try {
+        const lines = JSON.parse(txn.lineItemsText) as Array<{ itemName?: string; qty?: number }>;
+        if (Array.isArray(lines) && lines.length > 0) {
+          handledLines = true;
+          for (const ln of lines) {
+            const q = Number(ln.qty) || 0;
+            const retHere =
+              txn.txnType === 'OUT_CHALLAN' || txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE'
+                ? Math.min(q, remainingRet)
+                : 0;
+            if (retHere > 0) remainingRet = Math.max(0, remainingRet - retHere);
+
+            if (txn.txnType === 'OPENING_STOCK') {
+              add(ln.itemName, q);
+            } else if (txn.txnType === 'GRN') {
+              const isQuarantined = (txn.status || '').toUpperCase() === 'PENDING' && Number(txn.acceptedQty || 0) <= 0;
+              if (!isQuarantined) {
+                const eff = lines.length === 1 && Number(txn.acceptedQty || 0) > 0 ? Number(txn.acceptedQty) : q;
+                add(ln.itemName, eff);
+              }
+            } else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'OUT_CHALLAN') {
+              add(ln.itemName, -Math.max(0, q - retHere));
+            } else if (txn.txnType === 'MANUAL_REJECTION') {
+              add(ln.itemName, -q);
+            } else if (txn.txnType === 'STOCK_VERIFICATION') {
+              add(ln.itemName, q - (Number(txn.stockBefore) || 0));
+            } else if (txn.txnType === 'STOCK_ADJUSTMENT') {
+              add(ln.itemName, q);
+            }
+          }
+        }
+      } catch {
+        handledLines = false;
+      }
+    }
+
+    if (!handledLines && txn.itemName) {
+      const q = Number(txn.qty) || 0;
+      const ret = Number(txn.returnQty) || 0;
+      if (txn.txnType === 'OPENING_STOCK') {
+        add(txn.itemName, q);
+      } else if (txn.txnType === 'GRN') {
+        const isQuarantined = (txn.status || '').toUpperCase() === 'PENDING' && Number(txn.acceptedQty || 0) <= 0;
+        if (!isQuarantined) {
+          add(txn.itemName, Number(txn.acceptedQty || 0) > 0 ? Number(txn.acceptedQty) : q);
+        }
+      } else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'OUT_CHALLAN') {
+        add(txn.itemName, -Math.max(0, q - ret));
+      } else if (txn.txnType === 'MANUAL_REJECTION') {
+        add(txn.itemName, -q);
+      } else if (txn.txnType === 'STOCK_VERIFICATION') {
+        const physical = Number(txn.acceptedQty || 0) > 0 ? Number(txn.acceptedQty) : q;
+        add(txn.itemName, physical - (Number(txn.stockBefore) || 0));
+      } else if (txn.txnType === 'STOCK_ADJUSTMENT') {
+        add(txn.itemName, q);
+      }
+    }
+  }
+
+  for (const qc of qcRecords) {
+    const mod = (qc.qcModule || qc.testCategory || '').toUpperCase();
+    if (mod !== 'FINAL_INSPECTION') continue;
+    if ((qc.subStatus || '').toUpperCase() !== 'COMPLETED') continue;
+    const acc = Number(qc.acceptedQty) || 0;
+    if (acc > 0 && qc.productName) {
+      add(qc.productName, acc);
+    }
+  }
+
+  for (const dc of dispatchRecords) {
+    if (dc.recordType !== 'DELIVERY_CHALLAN' || (dc.status || '').toUpperCase() === 'CANCELLED') continue;
+    const lines = parseSalesLines(dc.itemsJson);
+    if (lines.length > 0) {
+      for (const ln of lines) {
+        const q = Number(ln.qty) || 0;
+        if (ln.itemName && q > 0) add(ln.itemName, -q);
+      }
+    } else if (dc.productName && (Number(dc.totalQty) || 0) > 0) {
+      add(dc.productName, -(Number(dc.totalQty) || 0));
+    }
+  }
+
+  const clamped = new Map<string, number>();
+  map.forEach((v, k) => {
+    clamped.set(k, round3(Math.max(0, v)));
+  });
+  return clamped;
+}
+
+/**
  * Evaluates all Sales Orders against linked Delivery Challans and returns SOs whose status should be COMPLETED or APPROVED.
  */
 export function evaluateSalesOrderCompletionUpdates(

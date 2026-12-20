@@ -124,6 +124,8 @@ fun AppSettingsScreen(
     val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
+    val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val fromCacheCount by viewModel.fromCacheCollectionCount.collectAsStateWithLifecycle()
 
     var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
     var showFyRolloverConfirm by remember { mutableStateOf(false) }
@@ -934,27 +936,64 @@ fun AppSettingsScreen(
                                 )
                             }
                         }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = t.pageBackground,
+                            border = BorderStroke(1.dp, t.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Cloud Account & Cache Diagnostics",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = t.textPrimary
+                                )
+                                Text(
+                                    text = "Signed-in Email: ${viewModel.signedInEmail.ifBlank { session.member?.email.orEmpty().ifBlank { "-" } }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = t.textSecondary
+                                )
+                                Text(
+                                    text = "Role: ${session.member?.role?.uppercase() ?: "UNKNOWN"} • Active: ${session.member?.active == true}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = t.textSecondary
+                                )
+                                Text(
+                                    text = "Database ID: ${viewModel.firestoreDatabaseId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = t.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Cache Mode: ${if (fromCacheCount > 0) "Offline Cache ($fromCacheCount collections)" else "Server Live"} • Pending Writes: $pendingSyncCount",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (fromCacheCount > 0 || pendingSyncCount > 0) t.warningInk else t.successInk
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(
-                                onClick = {
-                                    val updDir = File(context.cacheDir, "updates")
-                                    val expDir = File(context.cacheDir, "exports")
-                                    var freed = 0
-                                    updDir.listFiles()?.forEach { if (it.delete()) freed++ }
-                                    expDir.listFiles()?.forEach { if (it.delete()) freed++ }
-                                    viewModel.showMessage("Cleared $freed cached APK / export files.")
-                                },
+                                onClick = { viewModel.clearLocalCacheAndResync(context.cacheDir) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("settings_clear_cache_btn"),
                                 shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(1.dp, t.border)
+                                border = BorderStroke(1.dp, t.warningInk)
                             ) {
-                                Text("Clear Local Cache", color = t.textPrimary)
+                                Text(
+                                    text = "Clear Cache & Reload Server",
+                                    color = t.warningInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             OutlinedButton(
                                 onClick = { showResetConfirm = true },

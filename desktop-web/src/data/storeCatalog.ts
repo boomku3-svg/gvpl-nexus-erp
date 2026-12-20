@@ -195,6 +195,8 @@ export function nextStoreDocNo(
       return nextFyScopedDocNo('OPN', safeFy, docNos);
     case 'STOCK_VERIFICATION':
       return nextFyScopedDocNo('VER', safeFy, docNos);
+    case 'STOCK_ADJUSTMENT':
+      return nextFyScopedDocNo('ADJ', safeFy, docNos);
     case 'INSPECTION':
       return nextPrefixedSeq(docNos, 'INS', 5);
     case 'STORE_LOCATION':
@@ -368,6 +370,8 @@ export function computeBatchStockForItem(
       addDelta(t.location, t.rack, t.heatBatchNo, -(t.qty || 0));
     } else if (t.txnType === 'STOCK_VERIFICATION') {
       addDelta(t.location, t.rack, t.heatBatchNo, (t.qty || 0) - (t.stockBefore || 0));
+    } else if (t.txnType === 'STOCK_ADJUSTMENT') {
+      addDelta(t.location, t.rack, t.heatBatchNo, t.qty || 0);
     } else if (t.txnType === 'INSPECTION' && statusUpper === 'COMPLETED') {
       const hasLinkedGrnWithAccepted = storeTxns.some(
         (g) =>
@@ -543,6 +547,21 @@ export function computeItemHistoryLedger(
         location: t.rack || t.location || '-',
         heatBatchNo: t.heatBatchNo || '-',
         remark: t.remark || `Verified ${t.stockBefore} -> ${t.qty}`,
+      });
+    } else if (t.txnType === 'STOCK_ADJUSTMENT') {
+      const diff = Number(t.qty) || 0;
+      rawEvents.push({
+        id: t.id,
+        txnType: t.txnType,
+        transTypeLabel: 'Stock Audit Adjustment',
+        docNo: t.docNo,
+        txnDate: t.txnDate,
+        sortKey: ms,
+        inward: diff > 0 ? diff : 0,
+        outward: diff < 0 ? Math.abs(diff) : 0,
+        location: t.rack || t.location || '-',
+        heatBatchNo: t.heatBatchNo || '-',
+        remark: t.remark || `Audit adjustment ${diff >= 0 ? '+' : ''}${diff}`,
       });
     } else if (t.txnType === 'INSPECTION' && statusUpper === 'COMPLETED') {
       const hasLinkedGrnWithAccepted = storeTxns.some(

@@ -128,7 +128,6 @@ export const StoreView: React.FC = () => {
     deleteRecord,
     deleteStoreTxnWithReversal,
     saveRecord,
-    applyItemStockDeltas,
     syncItemOperationalCounters,
     seedStoreDefaults,
     showSampleAndDefaultLoaders,
@@ -295,17 +294,16 @@ export const StoreView: React.FC = () => {
         grn.docNo
       );
       if (wasQuarantined) {
-        const deltas: Record<string, number> = {};
-        lines.forEach((ln) => {
-          if (ln.itemName && ln.qty > 0) {
-            deltas[ln.itemName] = (deltas[ln.itemName] || 0) + ln.qty;
-          }
-        });
-        if (Object.keys(deltas).length > 0) {
-          await applyItemStockDeltas(deltas);
-        }
+        const affectedItems = Array.from(
+          new Set(
+            [grn.itemName, ...lines.map((ln) => ln.itemName)]
+              .map((s) => s.trim())
+              .filter(Boolean)
+          )
+        );
         await syncItemOperationalCounters({
           storeTxns: storeTxns.map((t) => (t.id === grn.id ? updatedGrn : t)),
+          reconcileStockItemNames: affectedItems,
         });
       }
       notify(`GRN ${grn.docNo} marked Completed${wasQuarantined ? ' and released to Store stock' : ''}.`, 'success');
@@ -1350,7 +1348,7 @@ export const StoreView: React.FC = () => {
                           )}
                           <button
                             type="button"
-                            onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, ins.id, 'Inspection', ins.docNo)}
+                            onClick={() => void deleteStoreTxnWithReversal(ins, 'Inspection')}
                             className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
                           >
                             <Trash2 className="w-3.5 h-3.5" />

@@ -80,12 +80,14 @@ import {
   type IbrPrefillDraft,
 } from '../types/erp';
 import type { QualitySectionKey } from '../lib/qualityHelpers';
+import { effectiveQcModule, parseQualityDetails } from '../lib/qualityHelpers';
 import { requiresManagementApproval } from '../lib/enterpriseEngines';
 import { computeFyRolloverPreview, daysUntilDate, fmtInr, todayDisplayDate } from '../lib/phase4Engines';
 import { computeAutoDuePmRows, effectiveRecordType } from '../lib/maintenanceHelpers';
-import { computeDueDays } from '../lib/salesHelpers';
-import { computeExpectedItemCounters } from '../lib/itemCountersSync';
+import { computeDueDays, parseSalesLines } from '../lib/salesHelpers';
+import { computeExpectedItemCounters, computeExpectedStockByItem } from '../lib/itemCountersSync';
 import {
+  clearFirestoreLocalCache,
   clearGoogleDriveToken,
   connectGoogleDrivePopup,
   getSavedGoogleDriveLink,
@@ -113,7 +115,7 @@ import {
   type PermissionAction,
 } from '../data/userMasterCatalog';
 import { authenticGvplSamplePurchaseOrders, parsePurchaseLineItems, serializePurchaseLineItems } from '../data/purchaseCatalog';
-import { authenticGvplStoreDefaults } from '../data/storeCatalog';
+import { authenticGvplStoreDefaults, parseStoreLineItems } from '../data/storeCatalog';
 import {
   authenticGvplSampleChallans,
   authenticGvplSamplePrcs,
@@ -292,10 +294,12 @@ interface ErpContextValue {
   syncStatus: 'SYNCING' | 'LIVE' | 'ERROR';
   syncErrors: Record<string, string>;
   pendingSyncCount: number;
+  fromCacheCount: number;
   sanitizedRecordCount: number;
   sanitizedCollections: Record<string, number>;
   lastSyncedAt: string | null;
   resyncAll: () => Promise<void>;
+  clearLocalCacheAndReload: () => Promise<void>;
   unreadChatCount: number;
   unreadByThread: Record<string, number>;
   markChatThreadRead: (threadKey: string) => void;
@@ -411,10 +415,13 @@ interface ErpContextValue {
     salesDocs?: SalesDocRecord[];
     dispatchRecords?: DispatchRecord[];
     storeTxns?: StoreTxnRecord[];
+    reconcileStockItemNames?: string[];
+    reconcileAllStock?: boolean;
   }) => Promise<void>;
   applyGrnToPurchaseOrder: (
     poNo: string,
-    receivedLines: Array<{ itemName: string; qty: number }>
+    receivedLines: Array<{ itemName: string; qty: number }>,
+    storeTxnsOverride?: StoreTxnRecord[]
   ) => Promise<void>;
 }
 
@@ -640,16 +647,49 @@ function sanitizePayloadForCollection(collectionName: string, raw: Record<string
   return out;
 }
 
-function formatCloudError(err: unknown, fallback: string): string {
+function formatCloudError(
+  err: unknown,
+  fallback: string,
+  meta?: { email?: string | null; role?: string | null; databaseId?: string | null; collectionName?: string | null }
+): string {
   const raw = err instanceof Error ? err.message : fallback;
   const lower = raw.toLowerCase();
+  const diagParts = [
+    meta?.email ? `User: ${meta.email}` : '',
+    meta?.role ? `Role: ${meta.role}` : '',
+    meta?.databaseId ? `DB: ${meta.databaseId}` : '',
+    meta?.collectionName ? `Collection: ${meta.collectionName}` : '',
+  ].filter(Boolean);
+  const diagSuffix = diagParts.length > 0 ? ` [${diagParts.join(' | ')}]` : '';
   if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
-    return `Cloud write blocked (${raw}). Verify all required fields and your GVPL workspace role, or tap Force Re-Sync.`;
+    return `Cloud write blocked (${raw})${diagSuffix}. Verify required fields & workspace role, or tap Force Re-Sync / Clear Cache.`;
   }
   if (lower.includes('unavailable') || lower.includes('network') || lower.includes('offline')) {
-    return `Cloud connection unreachable (${raw}). Check internet access and try again.`;
+    return `Cloud connection unreachable (${raw})${diagSuffix}. Check internet access and try again.`;
   }
-  return raw || fallback;
+  return `${raw || fallback}${diagSuffix}`;
+}
+
+function extractItemNamesFromRecord(collectionName: string, rec: Record<string, unknown> | undefined | null): string[] {
+  if (!rec) return [];
+  const names = new Set<string>();
+  const add = (v: unknown) => {
+    const s = typeof v === 'string' ? v.trim() : '';
+    if (s) names.add(s);
+  };
+  if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS) {
+    const st = rec as unknown as StoreTxnRecord;
+    parseStoreLineItems(st).forEach((ln) => add(ln.itemName));
+    add(st.itemName);
+  } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
+    add((rec as unknown as QcRecord).productName);
+  } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
+    const dsp = rec as unknown as DispatchRecord;
+    parseSalesLines(dsp.itemsJson).forEach((ln) => add(ln.itemName));
+    add(dsp.productName);
+    add(dsp.boxDetailsText);
+  }
+  return Array.from(names);
 }
 
 function loadChatReadMap(): Record<string, number> {
@@ -848,6 +888,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
   const [pendingWriteCollections, setPendingWriteCollections] = useState<Record<string, number>>({});
+  const [fromCacheCollections, setFromCacheCollections] = useState<Record<string, boolean>>({});
   const [sanitizedCollections, setSanitizedCollections] = useState<Record<string, number>>({});
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [chatReadMap, setChatReadMap] = useState<Record<string, number>>(loadChatReadMap);
@@ -1123,15 +1164,26 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setSyncErrors({});
       setPendingWriteCollections({});
+      setFromCacheCollections({});
       setSanitizedCollections({});
       setAccessStatus('ACTIVE');
 
-      const recordSyncOk = (key: string, pendingCount = 0) => {
+      const recordSyncOk = (key: string, pendingCount = 0, fromCache = false) => {
         const now = Date.now();
         if (now - lastSyncUiUpdateRef.current >= 2000) {
           lastSyncUiUpdateRef.current = now;
           setLastSyncedAt(nowDisplayTime());
         }
+        setFromCacheCollections((prev) => {
+          if (!fromCache && !(key in prev)) return prev;
+          if (!fromCache) {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          }
+          if (prev[key] === true) return prev;
+          return { ...prev, [key]: true };
+        });
         setPendingWriteCollections((prev) => {
           if (pendingCount <= 0 && !(key in prev)) return prev;
           if (pendingCount <= 0) {
@@ -1163,7 +1215,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           { includeMetadataChanges: true },
           (snap) => {
             if (snap.exists()) setWorkspace({ id: snap.id, ...(snap.data() as Omit<WorkspaceMeta, 'id'>) });
-            recordSyncOk('workspace', snap.metadata.hasPendingWrites ? 1 : 0);
+            recordSyncOk('workspace', snap.metadata.hasPendingWrites ? 1 : 0, snap.metadata.fromCache);
           },
           (err) => recordSyncErr('workspace', err)
         )
@@ -1178,7 +1230,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WorkspaceMember, 'id'>) }));
             setMembers(list);
             const pCount = snap.docs.filter((d) => d.metadata.hasPendingWrites).length;
-            recordSyncOk(FIRESTORE_COLLECTIONS.MEMBERS, pCount || (snap.metadata.hasPendingWrites ? 1 : 0));
+            recordSyncOk(
+              FIRESTORE_COLLECTIONS.MEMBERS,
+              pCount || (snap.metadata.hasPendingWrites ? 1 : 0),
+              snap.metadata.fromCache
+            );
           },
           (err) => recordSyncErr(FIRESTORE_COLLECTIONS.MEMBERS, err)
         )
@@ -1217,7 +1273,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 if (prev[colName] === fixedCount) return prev;
                 return { ...prev, [colName]: fixedCount };
               });
-              recordSyncOk(colName, pendingCount || (snap.metadata.hasPendingWrites ? 1 : 0));
+              recordSyncOk(colName, pendingCount || (snap.metadata.hasPendingWrites ? 1 : 0), snap.metadata.fromCache);
             },
             (err) => recordSyncErr(colName, err)
           )
@@ -1636,21 +1692,71 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!handles || !user) return;
     notify('Force re-syncing live GVPL Cloud workspace from server...', 'info');
     try {
-      await Promise.allSettled([
-        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS)),
-        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.PARTIES)),
-        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.PURCHASE_ORDERS)),
-        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS)),
-        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.QC_RECORDS)),
-        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.PRCS)),
-        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS)),
-      ]);
+      const cols = [
+        FIRESTORE_COLLECTIONS.COMPANY_INFO,
+        FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+        FIRESTORE_COLLECTIONS.MEMBERS,
+        FIRESTORE_COLLECTIONS.EMPLOYEES,
+        FIRESTORE_COLLECTIONS.PARTIES,
+        FIRESTORE_COLLECTIONS.ITEMS,
+        FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+        FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        FIRESTORE_COLLECTIONS.PRCS,
+        FIRESTORE_COLLECTIONS.PROCESS_LOGS,
+        FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
+        FIRESTORE_COLLECTIONS.QC_RECORDS,
+        FIRESTORE_COLLECTIONS.SALES_DOCS,
+        FIRESTORE_COLLECTIONS.DISPATCHES,
+        FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE,
+        FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+        FIRESTORE_COLLECTIONS.AUDIT_LOGS,
+        FIRESTORE_COLLECTIONS.TEAM_MESSAGES,
+        FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+        FIRESTORE_COLLECTIONS.VALVE_SERIALS,
+        FIRESTORE_COLLECTIONS.BOM_DEFINITIONS,
+        FIRESTORE_COLLECTIONS.CAPA_RECORDS,
+        FIRESTORE_COLLECTIONS.VENDOR_RATES,
+        FIRESTORE_COLLECTIONS.FACTORY_EXPENSES,
+        FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS,
+        FIRESTORE_COLLECTIONS.TOOLING_ASSETS,
+        FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS,
+        FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS,
+        FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS,
+        FIRESTORE_COLLECTIONS.IBR_MTCS,
+        FIRESTORE_COLLECTIONS.IBR_LOGS,
+        FIRESTORE_COLLECTIONS.IBR_MOVES,
+        FIRESTORE_COLLECTIONS.IBR_ORDERS,
+      ];
+      await Promise.allSettled(cols.map((c) => getDocsFromServer(wsCol(handles.db, c))));
       await bootstrapAndSubscribe(handles, user, true);
       setLastSyncedAt(nowDisplayTime());
-      notify('Force Cloud Re-Sync complete.', 'success');
+      notify('Force Cloud Re-Sync complete across all collections.', 'success');
     } catch (err) {
-      notify(formatCloudError(err, 'Force Re-Sync failed.'), 'error');
+      notify(
+        formatCloudError(err, 'Force Re-Sync failed.', {
+          email: user?.email,
+          role: currentMember?.role,
+          databaseId: firebaseConfig?.databaseId,
+        }),
+        'error'
+      );
     }
+  };
+
+  const clearLocalCacheAndReload = async (): Promise<void> => {
+    const ok = await confirmAction({
+      title: 'Clear Local Cache & Reload Server?',
+      message:
+        'This clears cached offline data on this device and reloads all ERP records live from Firebase Server. Cloud records remain 100% safe.',
+      confirmLabel: 'Yes, Clear & Reload',
+      cancelLabel: 'No, Cancel',
+      tone: 'warning',
+    });
+    if (!ok) return;
+    flushPendingDeletes();
+    clearListeners();
+    await clearFirestoreLocalCache();
+    window.location.reload();
   };
 
   const markChatThreadRead = (threadKey: string) => {
@@ -1669,6 +1775,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const pendingSyncCount = useMemo(
     () => Object.values(pendingWriteCollections).reduce((sum, n) => sum + n, 0),
     [pendingWriteCollections]
+  );
+
+  const fromCacheCount = useMemo(
+    () => Object.values(fromCacheCollections).filter(Boolean).length,
+    [fromCacheCollections]
   );
 
   const syncStatus: 'SYNCING' | 'LIVE' | 'ERROR' = useMemo(() => {
@@ -1842,17 +1953,31 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
 
       const targetId = id || slugId(collectionName.replace(/_/g, '').slice(0, 4));
+      const ref = doc(wsCol(handles.db, collectionName), targetId);
       if (id) {
-        const ref = doc(wsCol(handles.db, collectionName), targetId);
-        await updateDoc(ref, {
-          ...clean,
-          memberUids: membersList,
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          await updateDoc(ref, {
+            ...clean,
+            memberUids: membersList,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (updateErr) {
+          const code = (updateErr as { code?: string })?.code;
+          if (code === 'not-found') {
+            await setDoc(ref, {
+              ...clean,
+              memberUids: membersList,
+              createdBy: user.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            throw updateErr;
+          }
+        }
         await writeAudit(handles.db, user, moduleLabel, 'UPDATE', docRefLabel, `Updated ${docRefLabel} from Desktop`);
         notify(`${docRefLabel} updated in cloud.`, 'success');
       } else {
-        const ref = doc(wsCol(handles.db, collectionName), targetId);
         await setDoc(ref, {
           ...clean,
           memberUids: membersList,
@@ -1869,22 +1994,43 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
         const nextDocs = upsertDoc(rawPurchaseDocs, { ...(clean as unknown as PurchaseDocRecord), id: targetId });
-        void syncItemOperationalCounters({ purchaseDocs: nextDocs });
+        await syncItemOperationalCounters({ purchaseDocs: nextDocs });
       } else if (collectionName === FIRESTORE_COLLECTIONS.PRCS) {
         const nextPrcs = upsertDoc(rawPrcOrders, { ...(clean as unknown as PrcRecord), id: targetId });
-        void syncItemOperationalCounters({ prcOrders: nextPrcs });
+        await syncItemOperationalCounters({ prcOrders: nextPrcs });
       } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
+        const prevDoc = id ? rawQcRecords.find((x) => x.id === id) : undefined;
         const nextQc = upsertDoc(rawQcRecords, { ...(clean as unknown as QcRecord), id: targetId });
-        void syncItemOperationalCounters({ qcRecords: nextQc });
+        const affectedItems = Array.from(
+          new Set([
+            ...extractItemNamesFromRecord(collectionName, prevDoc as unknown as Record<string, unknown>),
+            ...extractItemNamesFromRecord(collectionName, clean),
+          ])
+        );
+        await syncItemOperationalCounters({ qcRecords: nextQc, reconcileStockItemNames: affectedItems });
       } else if (collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS) {
         const nextSales = upsertDoc(rawSalesDocs, { ...(clean as unknown as SalesDocRecord), id: targetId });
-        void syncItemOperationalCounters({ salesDocs: nextSales });
+        await syncItemOperationalCounters({ salesDocs: nextSales });
       } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
+        const prevDoc = id ? rawDispatchRecords.find((x) => x.id === id) : undefined;
         const nextDispatches = upsertDoc(rawDispatchRecords, { ...(clean as unknown as DispatchRecord), id: targetId });
-        void syncItemOperationalCounters({ dispatchRecords: nextDispatches });
-      } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS && clean.txnType === 'GRN') {
+        const affectedItems = Array.from(
+          new Set([
+            ...extractItemNamesFromRecord(collectionName, prevDoc as unknown as Record<string, unknown>),
+            ...extractItemNamesFromRecord(collectionName, clean),
+          ])
+        );
+        await syncItemOperationalCounters({ dispatchRecords: nextDispatches, reconcileStockItemNames: affectedItems });
+      } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS) {
+        const prevDoc = id ? rawStoreTxns.find((x) => x.id === id) : undefined;
         const nextTxns = upsertDoc(rawStoreTxns, { ...(clean as unknown as StoreTxnRecord), id: targetId });
-        void syncItemOperationalCounters({ storeTxns: nextTxns });
+        const affectedItems = Array.from(
+          new Set([
+            ...extractItemNamesFromRecord(collectionName, prevDoc as unknown as Record<string, unknown>),
+            ...extractItemNamesFromRecord(collectionName, clean),
+          ])
+        );
+        await syncItemOperationalCounters({ storeTxns: nextTxns, reconcileStockItemNames: affectedItems });
       }
 
       // When saving an Employee, keep linked Cloud Member role, permissions & active status synchronized
@@ -1925,7 +2071,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return targetId;
     } catch (err) {
-      const msg = formatCloudError(err, `Failed to save ${docRefLabel}.`);
+      const msg = formatCloudError(err, `Failed to save ${docRefLabel}.`, {
+        email: user?.email,
+        role: currentMember?.role,
+        databaseId: firebaseConfig?.databaseId,
+        collectionName,
+      });
       notify(msg, 'error');
       throw new Error(msg);
     }
@@ -2365,29 +2516,27 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       }
       if (requireConfirm) {
-        const reversesStock = collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS;
+        const reversesStock =
+          collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS ||
+          collectionName === FIRESTORE_COLLECTIONS.DISPATCHES ||
+          collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS;
         const ok = await confirmAction({
           title: 'Delete Record?',
           message: reversesStock
-            ? `Are you sure you want to delete "${label}"? This will also reverse its stock/ledger effect. After clicking Yes, you still have 3 seconds to undo.`
-            : `Are you sure you want to delete "${label}"? After clicking Yes, you still have 3 seconds to undo.`,
-          confirmLabel: 'Yes, Delete',
+            ? `Are you sure you want to permanently delete "${label}"? This will immediately delete it from Firebase Cloud and recalculate stock & linked records.`
+            : `Are you sure you want to permanently delete "${label}" from Firebase Cloud?`,
+          confirmLabel: 'Yes, Delete Now',
           cancelLabel: 'No, Cancel',
           tone: 'danger',
         });
         if (!ok) return false;
       }
-      if (pendingDeleteTimersRef.current.has(token)) {
-        return false;
-      }
-      const expiresAt = Date.now() + 3000;
-      const timerId = window.setTimeout(() => {
-        pendingDeleteTimersRef.current.delete(token);
+      setPendingDeletes((prev) => [...prev, { token, collectionName, id, label, expiresAt: Date.now() }]);
+      try {
+        await commitFn();
+      } finally {
         setPendingDeletes((prev) => prev.filter((p) => p.token !== token));
-        void commitFn();
-      }, 3000);
-      pendingDeleteTimersRef.current.set(token, { timerId, label, commitFn });
-      setPendingDeletes((prev) => [...prev, { token, collectionName, id, label, expiresAt }]);
+      }
       return true;
     },
     [confirmAction]
@@ -2530,6 +2679,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       docRefLabel,
       async () => {
       try {
+        const removedStoreTxn =
+          collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS
+            ? rawStoreTxns.find((x) => x.id === id)
+            : undefined;
+        const removedQc =
+          collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS
+            ? rawQcRecords.find((x) => x.id === id)
+            : undefined;
+        const removedDispatch =
+          collectionName === FIRESTORE_COLLECTIONS.DISPATCHES
+            ? rawDispatchRecords.find((x) => x.id === id)
+            : undefined;
         await deleteDoc(doc(wsCol(db, collectionName), id));
         await writeAudit(
           db,
@@ -2542,17 +2703,35 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : `Deleted ${docRefLabel} from Desktop`
         );
         if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
-          void syncItemOperationalCounters({ purchaseDocs: rawPurchaseDocs.filter((x) => x.id !== id) });
+          await syncItemOperationalCounters({ purchaseDocs: rawPurchaseDocs.filter((x) => x.id !== id) });
         } else if (collectionName === FIRESTORE_COLLECTIONS.PRCS) {
-          void syncItemOperationalCounters({ prcOrders: rawPrcOrders.filter((x) => x.id !== id) });
+          await syncItemOperationalCounters({ prcOrders: rawPrcOrders.filter((x) => x.id !== id) });
         } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
-          void syncItemOperationalCounters({ qcRecords: rawQcRecords.filter((x) => x.id !== id) });
+          await syncItemOperationalCounters({
+            qcRecords: rawQcRecords.filter((x) => x.id !== id),
+            reconcileStockItemNames: extractItemNamesFromRecord(
+              collectionName,
+              removedQc as unknown as Record<string, unknown>
+            ),
+          });
         } else if (collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS) {
-          void syncItemOperationalCounters({ salesDocs: rawSalesDocs.filter((x) => x.id !== id) });
+          await syncItemOperationalCounters({ salesDocs: rawSalesDocs.filter((x) => x.id !== id) });
         } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
-          void syncItemOperationalCounters({ dispatchRecords: rawDispatchRecords.filter((x) => x.id !== id) });
+          await syncItemOperationalCounters({
+            dispatchRecords: rawDispatchRecords.filter((x) => x.id !== id),
+            reconcileStockItemNames: extractItemNamesFromRecord(
+              collectionName,
+              removedDispatch as unknown as Record<string, unknown>
+            ),
+          });
         } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS) {
-          void syncItemOperationalCounters({ storeTxns: rawStoreTxns.filter((x) => x.id !== id) });
+          await syncItemOperationalCounters({
+            storeTxns: rawStoreTxns.filter((x) => x.id !== id),
+            reconcileStockItemNames: extractItemNamesFromRecord(
+              collectionName,
+              removedStoreTxn as unknown as Record<string, unknown>
+            ),
+          });
         }
         if (onCommit) {
           await onCommit();
@@ -2562,7 +2741,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'info'
         );
       } catch (err) {
-        const msg = formatCloudError(err, `Failed to delete ${docRefLabel}.`);
+        const msg = formatCloudError(err, `Failed to delete ${docRefLabel}.`, {
+          email: actor?.email,
+          role: currentMember?.role,
+          databaseId: firebaseConfig?.databaseId,
+          collectionName,
+        });
         notify(msg, 'error');
       }
     }, !isAdminForceOverride);
@@ -2650,68 +2834,86 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const actor = user;
     return scheduleDeferredDelete(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, txn.id, txn.docNo, async () => {
       try {
-        // Reverse item stock impact before deleting using accumulated delta map per item
-        const lines: Array<{ itemName: string; qty: number }> = [];
-        if (txn.lineItemsText && txn.lineItemsText.trim().startsWith('[')) {
-          try {
-            const arr = JSON.parse(txn.lineItemsText) as Array<{ itemName?: string; qty?: number }>;
-            arr.forEach((l) => {
-              if (l.itemName && Number(l.qty)) lines.push({ itemName: l.itemName, qty: Number(l.qty) });
-            });
-          } catch {
-            // ignore
-          }
-        }
-        if (lines.length === 0 && txn.itemName) {
-          lines.push({ itemName: txn.itemName, qty: Number(txn.qty) || 0 });
-        }
-        const stockDeltas: Record<string, number> = {};
-        const addDelta = (name: string, d: number) => {
-          const key = name.trim().toLowerCase();
-          if (!key || !d) return;
-          stockDeltas[key] = Number(((stockDeltas[key] || 0) + d).toFixed(3));
-        };
-        if (txn.txnType === 'STOCK_VERIFICATION' && txn.itemName) {
-          const varianceDelta = Number(((Number(txn.stockBefore) || 0) - (Number(txn.qty) || 0)).toFixed(3));
-          if (varianceDelta !== 0) addDelta(txn.itemName, varianceDelta);
-        } else {
-          for (const ln of lines) {
-            const netOut = Math.max(0, ln.qty - (Number(txn.returnQty) || 0));
-            if (txn.txnType === 'GRN') {
-              const isQuarantined =
-                String(txn.status || '').toUpperCase() === 'PENDING' && (Number(txn.acceptedQty) || 0) <= 0;
-              if (!isQuarantined) {
-                const credited =
-                  (Number(txn.acceptedQty) || 0) > 0 && lines.length <= 1 ? Number(txn.acceptedQty) : ln.qty;
-                addDelta(ln.itemName, -credited);
-              }
-            } else if (txn.txnType === 'OPENING_STOCK') {
-              addDelta(ln.itemName, -ln.qty);
-            } else if (
-              txn.txnType === 'RM_ISSUE' ||
-              txn.txnType === 'TOOL_ISSUE' ||
-              txn.txnType === 'MANUAL_REJECTION' ||
-              txn.txnType === 'OUT_CHALLAN'
-            ) {
-              addDelta(ln.itemName, netOut);
-            }
-          }
-        }
-        if (Object.keys(stockDeltas).length > 0) {
-          await applyItemStockDeltas(stockDeltas);
-        }
-        if (txn.txnType === 'GRN' && txn.poNo) {
-          await applyGrnToPurchaseOrder(
-            txn.poNo,
-            lines.map((l) => ({ itemName: l.itemName, qty: -l.qty }))
-          );
-        }
+        const docKey = txn.docNo.trim().toLowerCase();
+        const iirDocKey = `iir/${docKey.replace(/^gi\//, '')}`;
+        const affectedItems = new Set<string>(
+          extractItemNamesFromRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, txn as unknown as Record<string, unknown>)
+        );
+
+        const siblingIirs =
+          txn.txnType === 'GRN'
+            ? rawStoreTxns.filter(
+                (s) =>
+                  s.id !== txn.id &&
+                  s.txnType === 'INSPECTION' &&
+                  ((s.challanInvNo || '').trim().toLowerCase() === docKey || s.docNo.trim().toLowerCase() === iirDocKey)
+              )
+            : [];
+        siblingIirs.forEach((s) =>
+          extractItemNamesFromRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, s as unknown as Record<string, unknown>).forEach(
+            (n) => affectedItems.add(n)
+          )
+        );
+
+        const linkedQcs =
+          txn.txnType === 'GRN'
+            ? rawQcRecords.filter(
+                (q) =>
+                  effectiveQcModule(q) === 'INWARD_QC' &&
+                  ((q.refDocNo || '').trim().toLowerCase() === docKey || parseQualityDetails(q.detailsJson).grnId === txn.id)
+              )
+            : [];
+        linkedQcs.forEach((q) => {
+          if (q.productName.trim()) affectedItems.add(q.productName.trim());
+        });
+
+        const scrapRefKeys = new Set<string>([docKey, ...siblingIirs.map((s) => s.docNo.trim().toLowerCase())]);
+        const linkedScraps = rawGateAndAuditRecords.filter(
+          (g) => g.recordType === 'SCRAP_REGISTER' && scrapRefKeys.has((g.refDocNo || '').trim().toLowerCase())
+        );
+
         await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), txn.id));
-        await writeAudit(db, actor, moduleLabel, 'DELETE', txn.docNo, `Deleted & reversed stock for ${txn.txnType} ${txn.docNo}`);
-        void syncItemOperationalCounters({ storeTxns: rawStoreTxns.filter((t) => t.id !== txn.id) });
-        notify(`${txn.docNo} deleted and stock balances reversed.`, 'info');
+        for (const s of siblingIirs) {
+          await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), s.id));
+        }
+        for (const q of linkedQcs) {
+          await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.QC_RECORDS), q.id));
+        }
+        for (const g of linkedScraps) {
+          await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS), g.id));
+        }
+
+        const removedStoreIds = new Set<string>([txn.id, ...siblingIirs.map((s) => s.id)]);
+        const removedQcIds = new Set<string>(linkedQcs.map((q) => q.id));
+        const remainingStoreTxns = rawStoreTxns.filter((t) => !removedStoreIds.has(t.id));
+        const remainingQcRecords = rawQcRecords.filter((q) => !removedQcIds.has(q.id));
+
+        if (txn.txnType === 'GRN' && txn.poNo) {
+          await applyGrnToPurchaseOrder(txn.poNo, [], remainingStoreTxns);
+        }
+
+        await syncItemOperationalCounters({
+          storeTxns: remainingStoreTxns,
+          qcRecords: remainingQcRecords,
+          reconcileStockItemNames: Array.from(affectedItems),
+        });
+
+        await writeAudit(
+          db,
+          actor,
+          moduleLabel,
+          'DELETE',
+          txn.docNo,
+          `Deleted ${txn.txnType} ${txn.docNo} (removed ${siblingIirs.length} IIR, ${linkedQcs.length} Inward QC) & recalculated ledger stock`
+        );
+        notify(`${txn.docNo} deleted and stock ledger recalculated.`, 'info');
       } catch (err) {
-        const msg = formatCloudError(err, `Failed to reverse & delete ${txn.docNo}.`);
+        const msg = formatCloudError(err, `Failed to reverse & delete ${txn.docNo}.`, {
+          email: actor?.email,
+          role: currentMember?.role,
+          databaseId: firebaseConfig?.databaseId,
+          collectionName: FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+        });
         notify(msg, 'error');
       }
     });
@@ -3355,17 +3557,35 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     salesDocs?: SalesDocRecord[];
     dispatchRecords?: DispatchRecord[];
     storeTxns?: StoreTxnRecord[];
+    reconcileStockItemNames?: string[];
+    reconcileAllStock?: boolean;
   }): Promise<void> => {
     if (!handles || !user || !canWrite) return;
+    const effectivePurchaseDocs = overrides?.purchaseDocs ?? rawPurchaseDocs;
+    const effectivePrcs = overrides?.prcOrders ?? rawPrcOrders;
+    const effectiveQcRecords = overrides?.qcRecords ?? rawQcRecords;
+    const effectiveSalesDocs = overrides?.salesDocs ?? rawSalesDocs;
+    const effectiveDispatches = overrides?.dispatchRecords ?? rawDispatchRecords;
+    const effectiveStoreTxns = overrides?.storeTxns ?? rawStoreTxns;
+
     const expected = computeExpectedItemCounters({
       items,
-      purchaseDocs: overrides?.purchaseDocs ?? rawPurchaseDocs,
-      prcOrders: overrides?.prcOrders ?? rawPrcOrders,
-      qcRecords: overrides?.qcRecords ?? rawQcRecords,
-      salesDocs: overrides?.salesDocs ?? rawSalesDocs,
-      dispatchRecords: overrides?.dispatchRecords ?? rawDispatchRecords,
-      storeTxns: overrides?.storeTxns ?? rawStoreTxns,
+      purchaseDocs: effectivePurchaseDocs,
+      prcOrders: effectivePrcs,
+      qcRecords: effectiveQcRecords,
+      salesDocs: effectiveSalesDocs,
+      dispatchRecords: effectiveDispatches,
+      storeTxns: effectiveStoreTxns,
     });
+
+    const targetNameSet = new Set(
+      (overrides?.reconcileStockItemNames ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean)
+    );
+    const shouldReconcileStock = Boolean(overrides?.reconcileAllStock || targetNameSet.size > 0);
+    const expectedStock = shouldReconcileStock
+      ? computeExpectedStockByItem(effectiveStoreTxns, effectiveQcRecords, effectiveDispatches)
+      : null;
+
     for (const it of items) {
       const exp = expected.get(it.id);
       if (!exp) continue;
@@ -3374,14 +3594,25 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (Math.abs((it.wipQty || 0) - exp.wipQty) > 0.001) patch.wipQty = exp.wipQty;
       if (Math.abs((it.pendingQcQty || 0) - exp.pendingQcQty) > 0.001) patch.pendingQcQty = exp.pendingQcQty;
       if (Math.abs((it.demandQty || 0) - exp.demandQty) > 0.001) patch.demandQty = exp.demandQty;
+
+      if (expectedStock) {
+        const nameKey = it.itemName.trim().toLowerCase();
+        if (overrides?.reconcileAllStock || targetNameSet.has(nameKey)) {
+          const expStock = expectedStock.get(nameKey) ?? 0;
+          if (Math.abs((it.stockQty || 0) - expStock) > 0.001) {
+            patch.stockQty = expStock;
+          }
+        }
+      }
+
       if (Object.keys(patch).length === 0) continue;
       try {
         await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS), it.id), {
           ...patch,
           updatedAt: serverTimestamp(),
         });
-      } catch {
-        // non-fatal sync helper
+      } catch (err) {
+        console.warn('[GVPL Stock Sync]', it.itemName, err);
       }
     }
   };
@@ -3408,22 +3639,45 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const applyGrnToPurchaseOrder = async (
     poNo: string,
-    receivedLines: Array<{ itemName: string; qty: number }>
+    _receivedLines: Array<{ itemName: string; qty: number }>,
+    storeTxnsOverride?: StoreTxnRecord[]
   ): Promise<void> => {
     if (!handles || !user || !canWrite || !poNo.trim()) return;
     const po = rawPurchaseDocs.find(
       (d) => d.docType === 'PO' && d.docNo.trim().toLowerCase() === poNo.trim().toLowerCase()
     );
     if (!po) return;
+    const activeTxns = storeTxnsOverride ?? rawStoreTxns;
+    const receivedByItem = new Map<string, number>();
+    let totalReceivedDirect = 0;
+    for (const grn of activeTxns) {
+      if (grn.txnType !== 'GRN') continue;
+      if ((grn.poNo || '').trim().toLowerCase() !== po.docNo.trim().toLowerCase()) continue;
+      const gLines = parseStoreLineItems(grn);
+      if (gLines.length > 0) {
+        for (const gl of gLines) {
+          const k = gl.itemName.trim().toLowerCase();
+          const q = Number(gl.qty) || 0;
+          if (k && q > 0) {
+            receivedByItem.set(k, Number(((receivedByItem.get(k) || 0) + q).toFixed(3)));
+            totalReceivedDirect = Number((totalReceivedDirect + q).toFixed(3));
+          }
+        }
+      } else if (grn.itemName.trim()) {
+        const k = grn.itemName.trim().toLowerCase();
+        const q = Number(grn.qty) || 0;
+        if (q > 0) {
+          receivedByItem.set(k, Number(((receivedByItem.get(k) || 0) + q).toFixed(3)));
+          totalReceivedDirect = Number((totalReceivedDirect + q).toFixed(3));
+        }
+      }
+    }
+
     const poLines = parsePurchaseLineItems(po);
     const updatedLines = poLines.map((ln) => {
-      const inc = receivedLines
-        .filter((r) => r.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase())
-        .reduce((s, r) => s + (Number(r.qty) || 0), 0);
-      if (inc === 0) return ln;
-      return { ...ln, receiveQty: Math.max(0, Number(((ln.receiveQty || 0) + inc).toFixed(3))) };
+      const exactRecv = receivedByItem.get(ln.itemName.trim().toLowerCase()) ?? 0;
+      return { ...ln, receiveQty: exactRecv };
     });
-    const totalAdded = receivedLines.reduce((s, r) => s + (Number(r.qty) || 0), 0);
     const totalOrder = updatedLines.length
       ? updatedLines.reduce((s, l) => s + (Number(l.qty) || 0), 0)
       : po.orderQty || 0;
@@ -3431,7 +3685,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       0,
       updatedLines.length
         ? updatedLines.reduce((s, l) => s + (Number(l.receiveQty) || 0), 0)
-        : (po.receiveQty || 0) + totalAdded
+        : totalReceivedDirect
     );
     const pendingQty = Math.max(0, Number((totalOrder - totalRecv).toFixed(3)));
     const nextStatus =
@@ -3460,7 +3714,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           : d
       );
-      void syncItemOperationalCounters({ purchaseDocs: updatedDocs });
+      await syncItemOperationalCounters({ purchaseDocs: updatedDocs, storeTxns: activeTxns });
     } catch {
       // non-fatal sync helper
     }
@@ -4246,10 +4500,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncStatus,
     syncErrors,
     pendingSyncCount,
+    fromCacheCount,
     sanitizedRecordCount: Object.values(sanitizedCollections).reduce((sum, n) => sum + n, 0),
     sanitizedCollections,
     lastSyncedAt,
     resyncAll,
+    clearLocalCacheAndReload,
     unreadChatCount,
     unreadByThread,
     markChatThreadRead,

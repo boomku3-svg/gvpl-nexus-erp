@@ -548,7 +548,8 @@ export interface StoreTxnRecord {
     | 'OUT_CHALLAN'
     | 'MANUAL_REJECTION'
     | 'OPENING_STOCK'
-    | 'STOCK_VERIFICATION';
+    | 'STOCK_VERIFICATION'
+    | 'STOCK_ADJUSTMENT';
   docNo: string;
   txnDate: string;
   grnType?: string;

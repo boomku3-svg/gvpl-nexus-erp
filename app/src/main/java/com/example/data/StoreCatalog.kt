@@ -274,6 +274,7 @@ object StoreCatalog {
                     }
                     "MANUAL_REJECTION" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, -ln.qty)
                     "STOCK_VERIFICATION" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, ln.qty - t.stockBefore)
+                    "STOCK_ADJUSTMENT" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, ln.qty)
                 }
             }
         }
@@ -370,6 +371,11 @@ object StoreCatalog {
                         val diff = round3(ln.qty - t.stockBefore)
                         if (diff >= 0) inward = diff else outward = abs(diff)
                         "Stock Verification"
+                    }
+                    "STOCK_ADJUSTMENT" -> {
+                        val diff = round3(ln.qty)
+                        if (diff >= 0) inward = diff else outward = abs(diff)
+                        "Stock Audit Adjustment"
                     }
                     else -> t.txnType
                 }

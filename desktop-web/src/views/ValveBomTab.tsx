@@ -10,7 +10,7 @@ import { ItemDetailWorkbenchModal } from './ItemDetailWorkbenchModal';
 const fmt = (n: number) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export const ValveBomTab: React.FC = () => {
-  const { bomDefinitions, items, prcOrders, canWrite, isAdmin, saveRecord, deleteRecord, adjustItemStock, notify } = useErp();
+  const { bomDefinitions, items, prcOrders, allStoreTxns, canWrite, isAdmin, saveRecord, deleteRecord, syncItemOperationalCounters, notify } = useErp();
   const [search, setSearch] = useState('');
   const [editBom, setEditBom] = useState<BomDefinitionRecord | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -118,39 +118,49 @@ export const ValveBomTab: React.FC = () => {
     if (!explodeBom || !targetPrc || exploded.length === 0) return;
     const today = formatDmy(new Date());
     let issued = 0;
+    const createdTxns: Array<Record<string, unknown> & { id: string }> = [];
+    const affectedItems: string[] = [];
     for (let i = 0; i < exploded.length; i++) {
       const row = exploded[i];
       const docNo = `BOM-ISS/${targetPrc.prcNo.slice(-8)}/${i + 1}`;
-      await saveRecord(
+      const txnPayload = {
+        txnType: 'RM_ISSUE',
+        docNo,
+        txnDate: today,
+        partyName: targetPrc.customerName || 'Inhouse Production',
+        poNo: '',
+        prcNo: targetPrc.prcNo,
+        itemName: row.line.partName,
+        itemCategory: row.line.componentType,
+        uom: row.line.uom || 'NOS',
+        location: 'Main Store',
+        rack: 'RM A-1',
+        heatBatchNo: targetPrc.heatNo || '',
+        qty: row.requiredQty,
+        stockBefore: row.availableStock,
+        price: row.line.unitCost,
+        issuedTo: 'Production Floor',
+        status: 'COMPLETED',
+        remark: `Auto-issued from BOM ${explodeBom.drawingNo} (${explodeBom.drawingRev}) for ${targetPrc.prcNo}`,
+      };
+      const savedId = await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         null,
-        {
-          txnType: 'RM_ISSUE',
-          docNo,
-          txnDate: today,
-          partyName: targetPrc.customerName || 'Inhouse Production',
-          poNo: '',
-          prcNo: targetPrc.prcNo,
-          itemName: row.line.partName,
-          itemCategory: row.line.componentType,
-          uom: row.line.uom || 'NOS',
-          location: 'Main Store',
-          rack: 'RM A-1',
-          heatBatchNo: targetPrc.heatNo || '',
-          qty: row.requiredQty,
-          stockBefore: row.availableStock,
-          price: row.line.unitCost,
-          issuedTo: 'Production Floor',
-          status: 'COMPLETED',
-          remark: `Auto-issued from BOM ${explodeBom.drawingNo} (${explodeBom.drawingRev}) for ${targetPrc.prcNo}`,
-        },
+        txnPayload,
         'Store',
         docNo
       );
-      if (row.matchedItemId) {
-        await adjustItemStock(row.line.partName, -row.requiredQty);
+      createdTxns.push({ id: savedId || `bomiss_${Date.now()}_${i}`, memberUids: [], createdBy: '', ...txnPayload });
+      if (row.line.partName?.trim()) {
+        affectedItems.push(row.line.partName.trim());
       }
       issued++;
+    }
+    if (affectedItems.length > 0) {
+      await syncItemOperationalCounters({
+        storeTxns: [...(createdTxns as unknown as typeof allStoreTxns), ...allStoreTxns],
+        reconcileStockItemNames: Array.from(new Set(affectedItems)),
+      });
     }
     setExplodeBom(null);
     notify(`Issued ${issued} BOM materials from Store for ${targetPrc.prcNo}.`, 'success');

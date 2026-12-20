@@ -526,7 +526,7 @@ export const StockVerifyModal: React.FC<{
   item: ItemRecord | null;
   onClose: () => void;
 }> = ({ item, onClose }) => {
-  const { allStoreTxns, financialYear, saveRecord, adjustItemStock, notify } = useErp();
+  const { allStoreTxns, financialYear, saveRecord, notify } = useErp();
   const [physicalQty, setPhysicalQty] = useState('0');
   const [rack, setRack] = useState('RM A-1');
   const [remark, setRemark] = useState('');
@@ -590,7 +590,6 @@ export const StockVerifyModal: React.FC<{
         'Stock Verification',
         docNo
       );
-      await adjustItemStock(item.itemName, 0, phys);
       notify(`Verified ${item.itemName}: Register ${item.stockQty} → Physical ${phys}.`, 'success');
       onClose();
     } finally {
@@ -637,7 +636,7 @@ export const StockVerifyModal: React.FC<{
 
 // ---------------- 5. MANUAL REJECTION MODAL ----------------
 export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const { allStoreTxns, items, financialYear, saveRecord, adjustItemStock, notify } = useErp();
+  const { allStoreTxns, items, financialYear, saveRecord, syncItemOperationalCounters, notify } = useErp();
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [qrInput, setQrInput] = useState('');
   const [camOpen, setCamOpen] = useState(false);
@@ -724,48 +723,57 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
       const match = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
       const baseDocNo = nextStoreDocNo(allStoreTxns, 'MANUAL_REJECTION', financialYear);
       const dateStr = formatDateDmy(txnDate || todayIsoDate());
-      let totalRej = 0;
+      const createdRejections: StoreTxnRecord[] = [];
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];
-        totalRej += e.qty;
         const docNo = entries.length === 1 ? baseDocNo : `${baseDocNo}-${i + 1}`;
-        await saveRecord(
+        const payload = {
+          txnType: 'MANUAL_REJECTION' as const,
+          docNo,
+          txnDate: dateStr,
+          grnType: '',
+          partyName: '',
+          poNo: '',
+          prcNo: '',
+          challanInvNo: '',
+          challanInvDate: '',
+          itemName: itemName.trim(),
+          itemCategory: match?.itemType || 'RAW_MATERIAL',
+          uom: match?.uom || 'NOS',
+          location: e.location,
+          rack: e.rack,
+          heatBatchNo: e.heatBatchNo,
+          qty: e.qty,
+          returnQty: 0,
+          acceptedQty: 0,
+          rejectedQty: e.qty,
+          stockBefore: match?.stockQty || 0,
+          price: match?.price || 0,
+          returnable: false,
+          finalStore: false,
+          issuedTo: '',
+          lineItemsText: '',
+          status: 'REJECTED',
+          remark: remark.trim(),
+        };
+        const savedId = await saveRecord(
           FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
           null,
-          {
-            txnType: 'MANUAL_REJECTION',
-            docNo,
-            txnDate: dateStr,
-            grnType: '',
-            partyName: '',
-            poNo: '',
-            prcNo: '',
-            challanInvNo: '',
-            challanInvDate: '',
-            itemName: itemName.trim(),
-            itemCategory: match?.itemType || 'RAW_MATERIAL',
-            uom: match?.uom || 'NOS',
-            location: e.location,
-            rack: e.rack,
-            heatBatchNo: e.heatBatchNo,
-            qty: e.qty,
-            returnQty: 0,
-            acceptedQty: 0,
-            rejectedQty: e.qty,
-            stockBefore: match?.stockQty || 0,
-            price: match?.price || 0,
-            returnable: false,
-            finalStore: false,
-            issuedTo: '',
-            lineItemsText: '',
-            status: 'REJECTED',
-            remark: remark.trim(),
-          },
+          payload,
           'Manual Rejection',
           docNo
         );
+        createdRejections.push({
+          id: savedId || `rej_${Date.now()}_${i}`,
+          memberUids: [],
+          createdBy: '',
+          ...payload,
+        });
       }
-      await adjustItemStock(itemName.trim(), -totalRej);
+      await syncItemOperationalCounters({
+        storeTxns: [...createdRejections, ...allStoreTxns],
+        reconcileStockItemNames: [itemName.trim()],
+      });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to log rejection.');
@@ -911,7 +919,7 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
 
 // ---------------- 6. OPENING STOCK MODAL ----------------
 export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const { allStoreTxns, items, financialYear, saveRecord, adjustItemStock, navigateToMasterCreator } = useErp();
+  const { allStoreTxns, items, financialYear, saveRecord, navigateToMasterCreator } = useErp();
   const [itemName, setItemName] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [rack, setRack] = useState('RM A-1');
@@ -997,7 +1005,6 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
         'Opening Stock',
         docNo
       );
-      await adjustItemStock(itemName.trim(), q);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save opening stock.');
@@ -1079,7 +1086,7 @@ export const OutChallanModal: React.FC<{
   editing: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ open, editing, onClose }) => {
-  const { allStoreTxns, parties, items, financialYear, saveRecord, applyItemStockDeltas, notify } = useErp();
+  const { allStoreTxns, parties, items, financialYear, saveRecord, notify } = useErp();
   const [docNo, setDocNo] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [partyName, setPartyName] = useState('');
@@ -1310,14 +1317,6 @@ export const OutChallanModal: React.FC<{
         'Out Challan',
         docNo.trim()
       );
-      if (!editing) {
-        const deltas: Record<string, number> = {};
-        for (const ln of lines) {
-          const qVal = Number(ln.qty) || 0;
-          if (ln.itemName && qVal !== 0) deltas[ln.itemName] = (deltas[ln.itemName] || 0) - qVal;
-        }
-        await applyItemStockDeltas(deltas);
-      }
       clearLocalDraft(outSessionKey);
       setDraftRestoredAt(null);
       onClose();

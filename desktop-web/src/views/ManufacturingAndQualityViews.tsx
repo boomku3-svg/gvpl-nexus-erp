@@ -38,7 +38,6 @@ const HydroNdtSubView: React.FC = () => {
     canDeleteModule,
     saveRecord,
     deleteRecord,
-    adjustItemStock,
     navigateToMasterCreator,
     notify,
   } = useErp();
@@ -209,9 +208,6 @@ const HydroNdtSubView: React.FC = () => {
                             matchedPrc.prcNo
                           );
                         }
-                        if (row.productName?.trim()) {
-                          await adjustItemStock(row.productName.trim(), -qty);
-                        }
                       }
                     },
                   })
@@ -260,6 +256,13 @@ const HydroNdtSubView: React.FC = () => {
                       productName: productName.trim(),
                       customerName: customerName.trim(),
                       testCategory,
+                      qcModule: testCategory,
+                      subStatus:
+                        testCategory === 'FINAL_INSPECTION'
+                          ? result === 'PASS' || result === 'FAIL'
+                            ? 'COMPLETED'
+                            : 'INPROGRESS'
+                          : editing?.subStatus || '',
                       testMethod: testMethod.trim() || 'HYDROSTATIC_SHELL',
                       standardSpec: standardSpec.trim() || 'API 598 / ASME B16.34',
                       shellPressureBar: Number(shellPressureBar) || 0,
@@ -278,7 +281,7 @@ const HydroNdtSubView: React.FC = () => {
                     reportNo.trim()
                   );
 
-                  // Sync Final Inspection Accepted Qty into PRC pendingQcQty & FG stock (transition-safe delta)
+                  // Sync Final Inspection Accepted Qty into PRC pendingQcQty (FG stock is reconciled authoritatively by saveRecord)
                   const prevPassAcc =
                     editing && editing.testCategory === 'FINAL_INSPECTION' && editing.result === 'PASS'
                       ? Number(editing.acceptedQty || 0)
@@ -306,7 +309,6 @@ const HydroNdtSubView: React.FC = () => {
                         matchedPrc.prcNo
                       );
                     }
-                    await adjustItemStock(productName.trim(), deltaAcc);
                   }
                   setOpen(false);
                 } catch (err) {
@@ -399,7 +401,6 @@ export const DispatchView: React.FC = () => {
     canDeleteModule,
     saveRecord,
     deleteRecord,
-    adjustItemStock,
     setDestination,
     notify,
   } = useErp();
@@ -556,23 +557,7 @@ export const DispatchView: React.FC = () => {
             {(canDeleteDisp || isAdmin) && (
               <button
                 type="button"
-                onClick={() =>
-                  void deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, row.id, 'Dispatch', row.dispatchNo, {
-                    onCommit: async () => {
-                      const prevQty = Number(row.totalQty || 0);
-                      const wasDeducted = row.status === 'DISPATCHED';
-                      if (wasDeducted && prevQty > 0) {
-                        const matchedPrc = prcOrders.find(
-                          (p) => p.prcNo.toLowerCase() === (row.prcNo || '').trim().toLowerCase()
-                        );
-                        const targetItemName = matchedPrc?.productName || row.boxDetailsText || '';
-                        if (targetItemName.trim()) {
-                          await adjustItemStock(targetItemName.trim(), prevQty);
-                        }
-                      }
-                    },
-                  })
-                }
+                onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, row.id, 'Dispatch', row.dispatchNo)}
                 className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -609,10 +594,17 @@ export const DispatchView: React.FC = () => {
                   const matchedPrc = prcOrders.find(
                     (p) => p.prcNo.toLowerCase() === prcNo.trim().toLowerCase()
                   );
+                  const resolvedProductName = (
+                    matchedPrc?.productName ||
+                    editing?.productName ||
+                    editing?.boxDetailsText ||
+                    ''
+                  ).trim();
                   await saveRecord(
                     FIRESTORE_COLLECTIONS.DISPATCHES,
                     editing?.id || null,
                     {
+                      recordType: status === 'DISPATCHED' ? 'DELIVERY_CHALLAN' : 'PACKING',
                       dispatchNo: dispatchNo.trim(),
                       dispatchDate: safeDate,
                       targetDate: editing?.targetDate || safeDate,
@@ -628,7 +620,8 @@ export const DispatchView: React.FC = () => {
                       transportName: transportName.trim(),
                       vehicleNo: editing?.vehicleNo || '',
                       lrNo: lrNo.trim(),
-                      boxDetailsText: editing?.boxDetailsText || matchedPrc?.productName || '',
+                      productName: resolvedProductName,
+                      boxDetailsText: editing?.boxDetailsText || resolvedProductName,
                       status,
                       remark: editing?.remark || '',
                       photoProofDataUrl,
@@ -636,15 +629,6 @@ export const DispatchView: React.FC = () => {
                     'Dispatch',
                     dispatchNo.trim()
                   );
-
-                  // Deduct FG stock when transitioning to DISPATCHED (transition-safe delta)
-                  const prevDispatchedQty = editing?.status === 'DISPATCHED' ? Number(editing.totalQty || 0) : 0;
-                  const nextDispatchedQty = status === 'DISPATCHED' ? safeTotalQty : 0;
-                  const deltaOut = nextDispatchedQty - prevDispatchedQty;
-                  const targetItemName = matchedPrc?.productName || editing?.boxDetailsText || '';
-                  if (deltaOut !== 0 && targetItemName.trim()) {
-                    await adjustItemStock(targetItemName.trim(), -deltaOut);
-                  }
                   setOpen(false);
                 } catch (err) {
                   setFormError(err instanceof Error ? err.message : 'Failed to save dispatch.');

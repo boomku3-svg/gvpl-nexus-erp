@@ -99,8 +99,6 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     saveRecord,
     logAdminAudit,
     deleteRecord,
-    adjustItemStock,
-    applyItemStockDeltas,
     syncItemOperationalCounters,
     notify,
   } = useErp();
@@ -848,28 +846,29 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         shortQty,
         parameters,
       });
-      await handleSaveQcDoc(
+      const qcPayload: Partial<QcRecord> = {
+        ...(existingQc || {}),
+        reportNo,
+        inspectionDate: existingQc?.inspectionDate || todayIsoDate(),
+        qcModule: 'INWARD_QC',
+        subStatus: 'INWARD_DONE',
+        testCategory: 'INWARD_QC',
+        testMethod: 'INWARD_GATE_QC',
+        refDocNo: liveGrn.docNo,
+        productName: liveGrn.itemName || 'GRN Item',
+        partyName: liveGrn.partyName || 'Vendor',
+        batchNo: liveGrn.heatBatchNo,
+        inspectedQty: liveGrn.qty,
+        acceptedQty: okQty,
+        rejectedQty: rejQty,
+        result: rejQty > 0 && okQty === 0 ? 'FAIL' : 'PASS',
+        detailsJson: details,
+        reportImageThumb,
+        remarks: remark,
+      };
+      const savedQcId = await handleSaveQcDocWithId(
         adminOverride && existingQcId ? existingQcId : null,
-        {
-          ...(existingQc || {}),
-          reportNo,
-          inspectionDate: existingQc?.inspectionDate || todayIsoDate(),
-          qcModule: 'INWARD_QC',
-          subStatus: 'INWARD_DONE',
-          testCategory: 'INWARD_QC',
-          testMethod: 'INWARD_GATE_QC',
-          refDocNo: liveGrn.docNo,
-          productName: liveGrn.itemName,
-          partyName: liveGrn.partyName,
-          batchNo: liveGrn.heatBatchNo,
-          inspectedQty: liveGrn.qty,
-          acceptedQty: okQty,
-          rejectedQty: rejQty,
-          result: rejQty > 0 && okQty === 0 ? 'FAIL' : 'PASS',
-          detailsJson: details,
-          reportImageThumb,
-          remarks: remark,
-        },
+        qcPayload,
         'Inward QC'
       );
       const prevOkQty = Number(existingQc?.acceptedQty ?? liveGrn.acceptedQty ?? 0);
@@ -881,6 +880,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         ...liveGrn,
         acceptedQty: okQty,
         rejectedQty: rejQty,
+        missedQty: shortQty,
         rack: location || liveGrn.rack,
         status: 'VERIFIED',
         remark: remark || liveGrn.remark,
@@ -896,46 +896,12 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       }
 
       if (adminOverride) {
-        const deltaOk = Number((okQty - prevOkQty).toFixed(3));
-        if (deltaOk !== 0 && liveGrn.itemName) {
-          await adjustItemStock(liveGrn.itemName, deltaOk);
-        }
         await logAdminAudit(
           'Quality & NDT',
           'ADMIN_OVERRIDE',
           reportNo,
           `Admin overrode Inward QC ${reportNo} for GRN ${liveGrn.docNo} (OK: ${prevOkQty} -> ${okQty})`
         );
-      } else if (wasQuarantined) {
-        // Strict QC Quarantine release: credit approved OK qty to usable Store stock
-        let creditedViaLines = false;
-        if (liveGrn.lineItemsText && liveGrn.lineItemsText.trim().startsWith('[') && Math.abs(okQty - Number(liveGrn.qty || 0)) <= 0.001) {
-          try {
-            const parsedLines = JSON.parse(liveGrn.lineItemsText) as Array<{ itemName?: string; qty?: number }>;
-            if (Array.isArray(parsedLines) && parsedLines.length > 0) {
-              const deltas: Record<string, number> = {};
-              for (const ln of parsedLines) {
-                const qVal = Number(ln.qty) || 0;
-                if (ln.itemName && qVal > 0) deltas[ln.itemName] = (deltas[ln.itemName] || 0) + qVal;
-              }
-              if (Object.keys(deltas).length > 0) {
-                await applyItemStockDeltas(deltas);
-                creditedViaLines = true;
-              }
-            }
-          } catch {
-            creditedViaLines = false;
-          }
-        }
-        if (!creditedViaLines && okQty > 0 && liveGrn.itemName) {
-          await adjustItemStock(liveGrn.itemName, okQty);
-        }
-      } else {
-        // Legacy pre-quarantine GRN already credited stock at receipt; only apply rejection/shortage delta
-        const stockDelta = okQty - Number(liveGrn.qty || 0);
-        if (stockDelta !== 0) {
-          await adjustItemStock(liveGrn.itemName, stockDelta);
-        }
       }
 
       const linkedIirTxns = storeTxns.filter(
@@ -972,7 +938,33 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       const nextStoreTxns = storeTxns.map((s) =>
         s.id === liveGrn.id ? updatedGrn : updatedIirMap.get(s.id) || s
       );
-      await syncItemOperationalCounters({ storeTxns: nextStoreTxns });
+      const optimisticQc = {
+        ...(qcPayload as QcRecord),
+        id: savedQcId || existingQc?.id || `iqc_${Date.now()}`,
+      };
+      const nextQcRecords =
+        adminOverride && existingQcId
+          ? allQcRecords.map((q) => (q.id === existingQcId ? { ...q, ...optimisticQc } : q))
+          : [optimisticQc, ...allQcRecords];
+      let parsedItemNames: string[] = [];
+      if (liveGrn.lineItemsText && liveGrn.lineItemsText.trim().startsWith('[')) {
+        try {
+          const parsedLines = JSON.parse(liveGrn.lineItemsText) as Array<{ itemName?: string }>;
+          if (Array.isArray(parsedLines)) {
+            parsedItemNames = parsedLines.map((ln) => (ln.itemName || '').trim()).filter(Boolean);
+          }
+        } catch {
+          parsedItemNames = [];
+        }
+      }
+      const affectedItems = Array.from(
+        new Set([...parsedItemNames, liveGrn.itemName?.trim() || ''].filter(Boolean))
+      );
+      await syncItemOperationalCounters({
+        storeTxns: nextStoreTxns,
+        qcRecords: nextQcRecords,
+        reconcileStockItemNames: affectedItems,
+      });
       notify(
         adminOverride
           ? `Admin Override saved for Inward QC ${reportNo} (Net Stock Delta: ${Number((okQty - prevOkQty).toFixed(3))}).`
@@ -1060,9 +1052,6 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
             : p
         );
       }
-      if (deltaOk !== 0 && liveLot.productName) {
-        await applyItemStockDeltas({ [liveLot.productName]: deltaOk });
-      }
       if (isAlreadyDone && adminOverride) {
         await logAdminAudit(
           'Quality & NDT',
@@ -1071,7 +1060,11 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
           `Admin overrode Final Inspection ${liveLot.reportNo} (OK: ${prevOk} -> ${okQty}, Rej: ${prevRej} -> ${rejQty})`
         );
       }
-      await syncItemOperationalCounters({ qcRecords: nextQcs, prcOrders: nextPrcs });
+      await syncItemOperationalCounters({
+        qcRecords: nextQcs,
+        prcOrders: nextPrcs,
+        reconcileStockItemNames: liveLot.productName?.trim() ? [liveLot.productName.trim()] : undefined,
+      });
       notify(
         isAlreadyDone && adminOverride
           ? `Admin Override saved for ${liveLot.reportNo}. Net FG stock delta: ${deltaOk >= 0 ? '+' : ''}${deltaOk}.`

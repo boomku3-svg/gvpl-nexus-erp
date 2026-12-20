@@ -595,6 +595,7 @@ private fun AdaptiveErpShell(
     val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val streamError by viewModel.streamError.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val fromCacheCount by viewModel.fromCacheCollectionCount.collectAsStateWithLifecycle()
     val isForceSyncing by viewModel.isForceSyncing.collectAsStateWithLifecycle()
     val sanitizedDocWarningCount by viewModel.sanitizedDocWarningCount.collectAsStateWithLifecycle()
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
@@ -777,15 +778,16 @@ private fun AdaptiveErpShell(
                                     }
                                 },
                                 actions = {
-                                    // Live Cloud Pending Writes Indicator + Force Server Sync (48dp target)
+                                    // Live Cloud Pending Writes / Offline Cache Indicator + Force Server Sync (48dp target)
+                                    val syncWarn = pendingSyncCount > 0 || fromCacheCount > 0
                                     Surface(
                                         onClick = { viewModel.forceCloudResync() },
                                         enabled = !isForceSyncing,
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (pendingSyncCount > 0) t.warningBg else t.successBg,
+                                        color = if (syncWarn) t.warningBg else t.successBg,
                                         border = BorderStroke(
                                             1.dp,
-                                            if (pendingSyncCount > 0) t.warningInk.copy(alpha = 0.5f) else t.successInk.copy(alpha = 0.35f)
+                                            if (syncWarn) t.warningInk.copy(alpha = 0.5f) else t.successInk.copy(alpha = 0.35f)
                                         ),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
@@ -807,7 +809,7 @@ private fun AdaptiveErpShell(
                                                 Icon(
                                                     imageVector = GvplIcons.RefreshSync,
                                                     contentDescription = "Force Sync Cloud Data",
-                                                    tint = if (pendingSyncCount > 0) t.warningInk else t.successInk,
+                                                    tint = if (syncWarn) t.warningInk else t.successInk,
                                                     modifier = Modifier.size(15.dp)
                                                 )
                                             }
@@ -815,10 +817,11 @@ private fun AdaptiveErpShell(
                                                 text = when {
                                                     isForceSyncing -> "Syncing"
                                                     pendingSyncCount > 0 -> "Sync ($pendingSyncCount)"
+                                                    fromCacheCount > 0 -> "Offline Cache"
                                                     else -> "Synced"
                                                 },
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = if (pendingSyncCount > 0) t.warningInk else t.successInk
+                                                color = if (syncWarn) t.warningInk else t.successInk
                                             )
                                         }
                                     }

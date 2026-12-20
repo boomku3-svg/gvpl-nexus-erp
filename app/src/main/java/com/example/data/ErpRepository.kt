@@ -40,12 +40,16 @@ data class WorkspaceSession(
     val errorMessage: String? = null
 )
 
-class ErpRepository(private val defaultDb: FirebaseFirestore) {
+class ErpRepository(
+    private val defaultDb: FirebaseFirestore,
+    private val databaseId: String = "ai-studio-android-gvplnexu-0c2161f7-7f86-4ec8-aa61-03b5102a4491"
+) {
 
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        ),
+        context.applicationContext.getString(R.string.firestore_database_id)
     )
 
     private val activeDbFlow = MutableStateFlow(defaultDb)
@@ -58,11 +62,16 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
     private val _pendingWriteCollections = MutableStateFlow<Map<String, Int>>(emptyMap())
     val pendingWriteCollections: StateFlow<Map<String, Int>> = _pendingWriteCollections.asStateFlow()
 
+    private val _fromCacheCollections = MutableStateFlow<Set<String>>(emptySet())
+    val fromCacheCollections: StateFlow<Set<String>> = _fromCacheCollections.asStateFlow()
+
     private val _isForceSyncing = MutableStateFlow(false)
     val isForceSyncing: StateFlow<Boolean> = _isForceSyncing.asStateFlow()
 
     private val db: FirebaseFirestore get() = activeDbFlow.value
 
+    fun getDatabaseId(): String = databaseId
+    fun getSignedInEmail(): String = auth.currentUser?.email.orEmpty()
     fun getActiveFirestore(): FirebaseFirestore = activeDbFlow.value
     fun getDefaultFirestore(): FirebaseFirestore = defaultDb
 
@@ -283,6 +292,13 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
                             _pendingWriteCollections.value = currPending - collectionName
                         } else if (pendingForCol > 0 && currPending[collectionName] != pendingForCol) {
                             _pendingWriteCollections.value = currPending + (collectionName to pendingForCol)
+                        }
+                        val isFromCache = snap.metadata.isFromCache
+                        val currCache = _fromCacheCollections.value
+                        if (isFromCache && collectionName !in currCache) {
+                            _fromCacheCollections.value = currCache + collectionName
+                        } else if (!isFromCache && collectionName in currCache) {
+                            _fromCacheCollections.value = currCache - collectionName
                         }
                         var badCount = 0
                         val list = snap.documents.mapNotNull { doc ->
@@ -712,7 +728,10 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
                 runCatching { db.waitForPendingWrites().await() }
             }
             val keyCollections = listOf(
+                "company_info",
                 "config_masters",
+                "employees",
+                "members",
                 "parties",
                 "items",
                 "purchase_orders",
@@ -723,13 +742,33 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
                 "qc_records",
                 "sales_docs",
                 "dispatches",
+                "shift_attendance",
+                "machine_downtime",
+                "audit_logs",
+                "team_messages",
                 "finance_vouchers",
-                "gate_and_audit_records"
+                "valve_serials",
+                "bom_definitions",
+                "capa_records",
+                "vendor_rates",
+                "factory_expenses",
+                "gate_and_audit_records",
+                "tooling_assets",
+                "qa_compliance_records",
+                "crm_and_service_records",
+                "banking_compliance_records",
+                "ibr_mtcs",
+                "ibr_logs",
+                "ibr_moves",
+                "ibr_orders"
             )
             var refreshedCount = 0
             keyCollections.forEach { col ->
-                val snap = workspaceRef.collection(col).get(Source.SERVER).await()
-                refreshedCount += snap.size()
+                val res = runCatching { workspaceRef.collection(col).get(Source.SERVER).await() }.getOrNull()
+                if (res != null) {
+                    refreshedCount += res.size()
+                    _fromCacheCollections.value = _fromCacheCollections.value - col
+                }
             }
             Result.success(refreshedCount)
         } catch (e: CancellationException) {
@@ -739,6 +778,54 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
             Result.failure(e)
         } finally {
             _isForceSyncing.value = false
+        }
+    }
+
+    suspend fun clearFirestorePersistenceCache(): Result<Unit> {
+        return try {
+            requireUserId()
+            _isForceSyncing.value = true
+            val current = db
+            val app = current.app
+            val isPrimary = _activeProfileName.value == "PRIMARY"
+            runCatching { current.terminate().await() }
+            runCatching { current.clearPersistence().await() }
+            _pendingWriteCollections.value = emptyMap()
+            _fromCacheCollections.value = emptySet()
+            if (isPrimary) {
+                activeDbFlow.value = FirebaseFirestore.getInstance(app, databaseId)
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            _isForceSyncing.value = false
+        }
+    }
+
+    fun formatCloudError(
+        error: Throwable,
+        fallback: String = "Cloud operation failed",
+        role: String? = null,
+        collectionName: String? = null
+    ): String {
+        val fsErr = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        val email = auth.currentUser?.email ?: "not signed in"
+        val roleTag = role?.ifBlank { null } ?: "unknown"
+        val colTag = collectionName?.ifBlank { null } ?: "workspace"
+        return when (fsErr?.code) {
+            FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                "Permission denied on $colTag (User: $email | Role: $roleTag | DB: $databaseId). Verify User Master active status and Firebase Rules."
+            FirebaseFirestoreException.Code.NOT_FOUND ->
+                "Document not found in $colTag (DB: $databaseId). Try Force Sync or Clear Cache."
+            FirebaseFirestoreException.Code.UNAVAILABLE ->
+                "Network unavailable (User: $email | DB: $databaseId). Reading cached data until online."
+            else ->
+                fsErr?.localizedMessage ?: error.localizedMessage ?: fallback
         }
     }
 
@@ -760,7 +847,8 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
                 Result.success(docRef.id)
             } else {
                 val docRef = col.document(docId)
-                val existingSnap = docRef.get().await()
+                val existingSnap = runCatching { docRef.get(Source.SERVER).await() }
+                    .getOrElse { docRef.get().await() }
                 if (existingSnap.exists() && updateFields != null) {
                     val safeUpdate = updateFields.toMutableMap().apply {
                         remove("id")
@@ -769,7 +857,15 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
                         put("memberUids", members)
                         put("updatedAt", FieldValue.serverTimestamp())
                     }
-                    docRef.update(safeUpdate).await()
+                    try {
+                        docRef.update(safeUpdate).await()
+                    } catch (e: FirebaseFirestoreException) {
+                        if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                            docRef.set(createPayload(uid, members)).await()
+                        } else {
+                            throw e
+                        }
+                    }
                 } else {
                     docRef.set(createPayload(uid, members)).await()
                 }

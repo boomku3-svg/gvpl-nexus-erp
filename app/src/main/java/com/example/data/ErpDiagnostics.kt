@@ -6,45 +6,6 @@ object ErpDiagnostics {
 
     private fun norm(v: String?): String = v.orEmpty().trim().lowercase()
 
-    private fun computeLedgerStockByItem(storeTxns: List<StoreTxnRecord>): Map<String, Double> {
-        val map = mutableMapOf<String, Double>()
-        fun add(itemName: String?, delta: Double) {
-            val k = norm(itemName)
-            if (k.isBlank()) return
-            map[k] = StoreCatalog.round3((map[k] ?: 0.0) + delta)
-        }
-
-        storeTxns.forEach { txn ->
-            if (txn.txnType == "STORE_LOCATION" || txn.txnType == "INSPECTION") return@forEach
-            val lines = StoreCatalog.parseStoreLineItems(txn)
-            if (lines.isNotEmpty()) {
-                lines.forEach { ln ->
-                    when (txn.txnType) {
-                        "OPENING_STOCK" -> add(ln.itemName, ln.qty)
-                        "GRN" -> {
-                            // Quarantined PENDING GRNs have not entered usable Store stock yet
-                            val isQuarantined = txn.status.equals("PENDING", true) && txn.acceptedQty <= 0.0
-                            if (!isQuarantined) {
-                                val effectiveQty = if (lines.size == 1 && txn.acceptedQty > 0.0) txn.acceptedQty else ln.qty
-                                add(ln.itemName, effectiveQty)
-                            }
-                        }
-                        "RM_ISSUE", "TOOL_ISSUE", "MANUAL_REJECTION", "OUT_CHALLAN" -> {
-                            val netOut = (ln.qty - txn.returnQty).coerceAtLeast(0.0)
-                            add(ln.itemName, -netOut)
-                        }
-                        "STOCK_VERIFICATION" -> {
-                            map[norm(ln.itemName)] = StoreCatalog.round3(ln.qty.coerceAtLeast(0.0))
-                        }
-                    }
-                }
-            } else if (txn.txnType == "STOCK_VERIFICATION" && txn.acceptedQty > 0.0) {
-                map[norm(txn.itemName)] = StoreCatalog.round3(txn.acceptedQty)
-            }
-        }
-        return map
-    }
-
     fun scanErpHealth(snapshot: WorkspaceIntegritySnapshot): List<DiagnosticIssue> {
         val issues = mutableListOf<DiagnosticIssue>()
 
@@ -151,11 +112,14 @@ object ErpDiagnostics {
             }
         }
 
-        // 2. Store Ledger vs Item.stockQty drift
-        val ledgerMap = computeLedgerStockByItem(snapshot.storeTxns)
+        // 2. Authoritative Ledger (Store + FIR + Delivery Challan) vs Item.stockQty drift (0.0 when no movements exist)
+        val ledgerMap = ItemCountersSync.computeExpectedStockByItem(
+            storeTxns = snapshot.storeTxns,
+            qcRecords = snapshot.qcRecords,
+            dispatchRecords = snapshot.dispatchRecords
+        )
         snapshot.items.forEach { item ->
-            val ledgerVal = ledgerMap[norm(item.itemName)] ?: return@forEach
-            val safeLedger = ledgerVal.coerceAtLeast(0.0)
+            val safeLedger = (ledgerMap[norm(item.itemName)] ?: 0.0).coerceAtLeast(0.0)
             if (abs(item.stockQty - safeLedger) > 0.01) {
                 issues.add(
                     DiagnosticIssue(
@@ -163,7 +127,7 @@ object ErpDiagnostics {
                         severity = DiagnosticSeverity.CRITICAL,
                         category = DiagnosticCategory.STOCK_LEDGER,
                         title = "Stock mismatch: ${item.itemName}",
-                        description = "Item Master shows ${item.stockQty} ${item.uom}, Store ledger nets to $safeLedger ${item.uom}.",
+                        description = "Item Master shows ${item.stockQty} ${item.uom}, Store + QC + Dispatch ledgers net to $safeLedger ${item.uom}.",
                         beforeSummary = "stockQty: ${item.stockQty} ${item.uom}",
                         afterSummary = "stockQty: $safeLedger ${item.uom}",
                         autoFixable = true,

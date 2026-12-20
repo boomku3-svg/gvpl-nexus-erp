@@ -1,5 +1,9 @@
 import { parsePurchaseLineItems, serializePurchaseLineItems } from '../data/purchaseCatalog';
-import { computeExpectedItemCounters, evaluateSalesOrderCompletionUpdates } from './itemCountersSync';
+import {
+  computeExpectedItemCounters,
+  computeExpectedStockByItem,
+  evaluateSalesOrderCompletionUpdates,
+} from './itemCountersSync';
 import {
   FIRESTORE_COLLECTIONS,
   type ConfigMasterRecord,
@@ -30,64 +34,6 @@ export interface DiagnosticsInput {
 
 function norm(v?: string | null): string {
   return (v || '').trim().toLowerCase();
-}
-
-/**
- * Computes net expected ledger stock change per normalized item name from all Store transactions.
- */
-function computeLedgerStockByItem(storeTxns: StoreTxnRecord[]): Map<string, number> {
-  const map = new Map<string, number>();
-  const add = (itemName: string | undefined, delta: number) => {
-    const k = norm(itemName);
-    if (!k) return;
-    map.set(k, Number(((map.get(k) || 0) + delta).toFixed(3)));
-  };
-
-  for (const txn of storeTxns) {
-    if (txn.txnType === 'STORE_LOCATION') continue;
-    let handledLines = false;
-    if (txn.lineItemsText && txn.lineItemsText.trim().startsWith('[')) {
-      try {
-        const lines = JSON.parse(txn.lineItemsText) as Array<{ itemName?: string; qty?: number }>;
-        if (Array.isArray(lines) && lines.length > 0) {
-          handledLines = true;
-          for (const ln of lines) {
-            const q = Number(ln.qty) || 0;
-            if (txn.txnType === 'OPENING_STOCK') add(ln.itemName, q);
-            else if (txn.txnType === 'GRN') {
-              const isQuarantined = (txn.status || '').toUpperCase() === 'PENDING' && Number(txn.acceptedQty || 0) <= 0;
-              if (!isQuarantined) {
-                const eff = lines.length === 1 && Number(txn.acceptedQty || 0) > 0 ? Number(txn.acceptedQty) : q;
-                add(ln.itemName, eff);
-              }
-            } else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'MANUAL_REJECTION' || txn.txnType === 'OUT_CHALLAN') {
-              const ret = Number(txn.returnQty) || 0;
-              add(ln.itemName, -(Math.max(0, q - ret)));
-            }
-          }
-        }
-      } catch {
-        handledLines = false;
-      }
-    }
-    if (!handledLines) {
-      const q = Number(txn.qty) || 0;
-      const ret = Number(txn.returnQty) || 0;
-      if (txn.txnType === 'OPENING_STOCK') add(txn.itemName, q);
-      else if (txn.txnType === 'GRN') {
-        const isQuarantined = (txn.status || '').toUpperCase() === 'PENDING' && Number(txn.acceptedQty || 0) <= 0;
-        if (!isQuarantined) {
-          add(txn.itemName, Number(txn.acceptedQty || 0) > 0 ? Number(txn.acceptedQty) : q);
-        }
-      } else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'MANUAL_REJECTION' || txn.txnType === 'OUT_CHALLAN') {
-        add(txn.itemName, -(Math.max(0, q - ret)));
-      } else if (txn.txnType === 'STOCK_VERIFICATION' && typeof txn.acceptedQty === 'number' && txn.acceptedQty > 0) {
-        // physical verification snapshot
-        map.set(norm(txn.itemName), Number(txn.acceptedQty.toFixed(3)));
-      }
-    }
-  }
-  return map;
 }
 
 export function scanErpHealth(input: DiagnosticsInput): DiagnosticIssue[] {
@@ -212,11 +158,14 @@ export function scanErpHealth(input: DiagnosticsInput): DiagnosticIssue[] {
     }
   }
 
-  // 2. Store Ledger vs Item.stockQty drift (only flag items that actually have Store ledger entries)
-  const ledgerMap = computeLedgerStockByItem(input.storeTxns);
+  // 2. Authoritative Ledger (Store + FIR + Delivery Challan) vs Item.stockQty drift (0.000 when no movements exist)
+  const ledgerMap = computeExpectedStockByItem(
+    input.storeTxns,
+    input.qcRecords || [],
+    input.dispatchRecords || []
+  );
   for (const item of input.items) {
-    const ledgerVal = ledgerMap.get(norm(item.itemName));
-    if (ledgerVal === undefined) continue;
+    const ledgerVal = ledgerMap.get(norm(item.itemName)) ?? 0;
     const safeLedger = Math.max(0, Number(ledgerVal.toFixed(3)));
     if (Math.abs((item.stockQty || 0) - safeLedger) > 0.01) {
       issues.push({
@@ -224,7 +173,7 @@ export function scanErpHealth(input: DiagnosticsInput): DiagnosticIssue[] {
         severity: 'CRITICAL',
         category: 'STOCK_LEDGER',
         title: `Stock mismatch: ${item.itemName}`,
-        description: `Item Master shows ${item.stockQty} ${item.uom}, but Store Transactions net to ${safeLedger} ${item.uom}.`,
+        description: `Item Master shows ${item.stockQty} ${item.uom}, but Store + QC + Dispatch ledgers net to ${safeLedger} ${item.uom}.`,
         beforeSummary: `stockQty: ${item.stockQty} ${item.uom}`,
         afterSummary: `stockQty: ${safeLedger} ${item.uom}`,
         autoFixable: true,

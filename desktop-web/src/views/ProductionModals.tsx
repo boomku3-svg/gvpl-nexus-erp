@@ -1078,7 +1078,6 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
     allQcRecords,
     financialYear,
     saveRecord,
-    adjustItemStock,
     syncItemOperationalCounters,
     navigateToMasterCreator,
     notify,
@@ -1292,7 +1291,6 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
           'Store Scrap Auto-Post',
           scrapDocNo
         );
-        await adjustItemStock(scrapItemName, bhukkiNum);
       }
 
       // Strict Job-Work QC Gate: auto-queue Vendor Inspection QC ticket for received OK batch

@@ -81,7 +81,7 @@ export const MaintenanceSuiteView: React.FC = () => {
     allPurchaseDocs,
     saveRecord,
     deleteRecord,
-    applyItemStockDeltas,
+    syncItemOperationalCounters,
     canWriteModule,
     canModifyModule,
     canDeleteModule,
@@ -343,8 +343,13 @@ export const MaintenanceSuiteView: React.FC = () => {
       }
     }
 
-    if (Object.keys(stockDeltas).length > 0) {
-      await applyItemStockDeltas(stockDeltas);
+    const reconciledNames = Object.keys(stockDeltas);
+    if (reconciledNames.length > 0 || workingPurchaseDocs.length !== allPurchaseDocs.length) {
+      await syncItemOperationalCounters({
+        storeTxns: workingStoreTxns,
+        purchaseDocs: workingPurchaseDocs,
+        reconcileStockItemNames: reconciledNames,
+      });
     }
   };
 

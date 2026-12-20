@@ -9,8 +9,18 @@ import {
   validateGrnAgainstPo,
   validateSingleQtyWithinCap,
 } from '../src/lib/erpValidation';
+import { computeExpectedStockByItem } from '../src/lib/itemCountersSync';
+import { scanErpHealth } from '../src/lib/erpDiagnostics';
 import { authenticGvplParties } from '../src/data/gvplCatalogs';
-import type { PartyRecord, PurchaseDocRecord, SalesDocRecord } from '../src/types/erp';
+import type {
+  DispatchRecord,
+  ItemRecord,
+  PartyRecord,
+  PurchaseDocRecord,
+  QcRecord,
+  SalesDocRecord,
+  StoreTxnRecord,
+} from '../src/types/erp';
 
 test('ERP strict breakdown validation blocks 5000 OK + 100 Rej + 200 Short on 500 GRN', () => {
   const over = validateBreakdownWithinLimit(
@@ -109,3 +119,105 @@ test('Account Master Party Settings resolves defaults and seeded parties use typ
     assert.notEqual(p.registrationType, 'Un-Registerd');
   }
 });
+
+test('Authoritative stock ledger recalculation respects quarantine GRNs, FIR+DC, adjustments, and resets deleted phantom stock to 0', () => {
+  const txns = [
+    // Quarantined GRN (PENDING with 0 accepted) contributes 0 usable stock
+    {
+      id: 'grn-q',
+      txnType: 'GRN',
+      docNo: 'GRN/26-27/1',
+      itemName: '15MM BODY A105',
+      qty: 500,
+      acceptedQty: 0,
+      status: 'PENDING',
+    },
+    // Verified GRN contributes acceptedQty (480 out of 500)
+    {
+      id: 'grn-v',
+      txnType: 'GRN',
+      docNo: 'GRN/26-27/2',
+      itemName: '15MM BODY A105',
+      qty: 500,
+      acceptedQty: 480,
+      status: 'VERIFIED',
+    },
+    // Issue 100 with 20 returned -> -80
+    {
+      id: 'iss-1',
+      txnType: 'RM_ISSUE',
+      docNo: 'ISS/26-27/1',
+      itemName: '15MM BODY A105',
+      qty: 100,
+      returnQty: 20,
+      status: 'COMPLETED',
+    },
+    // Stock adjustment +10
+    {
+      id: 'adj-1',
+      txnType: 'STOCK_ADJUSTMENT',
+      docNo: 'ADJ/26-27/1',
+      itemName: '15MM BODY A105',
+      qty: 10,
+      status: 'COMPLETED',
+    },
+  ] as StoreTxnRecord[];
+
+  const qcs = [
+    {
+      id: 'fir-1',
+      qcModule: 'FINAL_INSPECTION',
+      testCategory: 'FINAL_INSPECTION',
+      subStatus: 'COMPLETED',
+      productName: '15MM GATE VALVE',
+      acceptedQty: 25,
+    },
+  ] as QcRecord[];
+
+  const dcs = [
+    {
+      id: 'dc-1',
+      recordType: 'DELIVERY_CHALLAN',
+      status: 'DISPATCHED',
+      productName: '15MM GATE VALVE',
+      totalQty: 10,
+    },
+  ] as DispatchRecord[];
+
+  const stockMap = computeExpectedStockByItem(txns, qcs, dcs);
+  assert.equal(stockMap.get('15mm body a105'), 410);
+  assert.equal(stockMap.get('15mm gate valve'), 15);
+
+  // When all store entries are deleted, diagnostics flags stale phantom stock (e.g. 1081 NOS) and resets to 0
+  const emptyLedgerMap = computeExpectedStockByItem([], [], []);
+  assert.equal(emptyLedgerMap.get('15mm body a105') ?? 0, 0);
+
+  const items = [
+    {
+      id: 'item-phantom',
+      itemCode: 'RM-1081',
+      itemName: '25MM ROUND BAR',
+      uom: 'NOS',
+      stockQty: 1081,
+    },
+  ] as ItemRecord[];
+
+  const issues = scanErpHealth({
+    items,
+    parties: [],
+    configMasters: [],
+    purchaseDocs: [],
+    storeTxns: [],
+    prcOrders: [],
+    outsourceChallans: [],
+    qcRecords: [],
+    salesDocs: [],
+    dispatchRecords: [],
+  });
+
+  const drift = issues.find((i) => i.id === 'stock-drift-item-phantom');
+  assert.ok(drift);
+  assert.equal(drift.autoFixable, true);
+  assert.equal(drift.patches[0].fields.stockQty, 0);
+});
+

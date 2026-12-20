@@ -1,10 +1,12 @@
 import { initializeApp, getApps, deleteApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, type Auth, type User } from 'firebase/auth';
 import {
+  clearIndexedDbPersistence,
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  terminate,
   type Firestore,
 } from 'firebase/firestore';
 import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
@@ -133,6 +135,23 @@ export async function initFirebaseHandles(config: FirebaseWebConfig): Promise<Fi
   }
   activeHandles = { app, auth, db, config };
   return activeHandles;
+}
+
+export async function clearFirestoreLocalCache(): Promise<void> {
+  const handlesToClear = activeHandles;
+  activeHandles = null;
+  if (handlesToClear?.db) {
+    try {
+      await terminate(handlesToClear.db);
+    } catch {
+      // ignore if already terminated
+    }
+    try {
+      await clearIndexedDbPersistence(handlesToClear.db);
+    } catch {
+      // ignore if persistence already cleared or active in another tab
+    }
+  }
 }
 
 const DRIVE_TOKEN_KEY = 'gvpl_gdrive_token_v1';
