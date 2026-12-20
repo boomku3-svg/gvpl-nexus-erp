@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.BomDefinitionRecord
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
+import com.example.data.ErpValidation
 import com.example.data.GvplQualityCatalog
 import com.example.data.ItemRecord
 import com.example.data.ItemWorkbenchCatalog
@@ -75,15 +76,16 @@ fun InwardQcInspectDialog(
         onDismiss = onDismiss,
         confirmEnabled = !isLocked || isAdmin,
         onConfirm = {
-            val ok = okQtyText.toDoubleOrNull() ?: -1.0
-            val rej = rejectQtyText.toDoubleOrNull() ?: 0.0
-            val sh = shortQtyText.toDoubleOrNull() ?: 0.0
-            if (ok < 0.0 || rej < 0.0 || sh < 0.0) {
-                errorText = "Quantities cannot be negative."
-                return@ErpFormDialog
-            }
-            if ((ok + rej + sh) <= 0.0) {
-                errorText = "Enter Ok, Reject, or Short quantity."
+            val ok = if (okQtyText.isBlank()) 0.0 else okQtyText.toDoubleOrNull() ?: -1.0
+            val rej = if (rejectQtyText.isBlank()) 0.0 else rejectQtyText.toDoubleOrNull() ?: -1.0
+            val sh = if (shortQtyText.isBlank()) 0.0 else shortQtyText.toDoubleOrNull() ?: -1.0
+            val check = ErpValidation.validateBreakdownWithinLimit(
+                parts = listOf("Ok Qty" to ok, "Reject Qty" to rej, "Short Qty" to sh),
+                maxQty = grn.qty,
+                docLabel = "GRN Qty"
+            )
+            if (!check.valid) {
+                errorText = check.error
                 return@ErpFormDialog
             }
             if (isLocked) {
@@ -133,6 +135,20 @@ fun InwardQcInspectDialog(
             ErpTextField(rejectQtyText, { rejectQtyText = it; errorText = null }, "Reject Qty", modifier = Modifier.weight(1f))
             ErpTextField(shortQtyText, { shortQtyText = it; errorText = null }, "Short Qty", modifier = Modifier.weight(1f))
         }
+        val liveCheck = ErpValidation.validateBreakdownWithinLimit(
+            parts = listOf(
+                "Ok Qty" to (if (okQtyText.isBlank()) 0.0 else okQtyText.toDoubleOrNull() ?: -1.0),
+                "Reject Qty" to (if (rejectQtyText.isBlank()) 0.0 else rejectQtyText.toDoubleOrNull() ?: -1.0),
+                "Short Qty" to (if (shortQtyText.isBlank()) 0.0 else shortQtyText.toDoubleOrNull() ?: -1.0)
+            ),
+            maxQty = grn.qty,
+            docLabel = "GRN Qty"
+        )
+        Text(
+            text = "Checked Total: ${ErpFormatters.qty(liveCheck.sum)} / GRN ${ErpFormatters.qty(grn.qty)} | Remaining: ${ErpFormatters.qty(liveCheck.remaining)} ${grn.uom}",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (liveCheck.valid) t.successInk else t.dangerInk
+        )
         ErpTextField(location, { location = it }, "Store Location / Rack")
         ErpTextField(remark, { remark = it }, "QC Inspection Remark", singleLine = false, minLines = 2)
     }
@@ -515,6 +531,7 @@ fun VendorInspectionDialog(
     var samplingQtyText by remember { mutableStateOf("5") }
     var result by remember { mutableStateOf("PASS") }
     var remarks by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
     var paramRows by remember(challan.id, challan.productName, challan.processName, itemsList, bomDefinitions) {
         val wb = ItemWorkbenchCatalog.resolveWorkbench(challan.productName, itemsList, bomDefinitions)
         val wbRows = ItemWorkbenchCatalog.toQcParameterRows(wb?.inspectionParams.orEmpty(), challan.processName)
@@ -531,8 +548,17 @@ fun VendorInspectionDialog(
         confirmLabel = "Save Inspection",
         onDismiss = onDismiss,
         onConfirm = {
-            val sQty = samplingQtyText.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 1.0
             val qty = if (challan.okQty > 0) challan.okQty else challan.challanQty
+            val sQty = samplingQtyText.toDoubleOrNull() ?: 0.0
+            val capErr = if (qty > 0.0) {
+                ErpValidation.validateSingleQtyWithinCap(sQty, qty, "Sampling Qty", "Inspected Qty")
+            } else if (sQty <= 0.0) {
+                "Sampling Qty must be greater than 0."
+            } else null
+            if (capErr != null) {
+                errorText = capErr
+                return@ErpFormDialog
+            }
             val det = QualityDetails(
                 challanNo = challan.challanNo,
                 challanDate = challan.challanDate,
@@ -564,6 +590,7 @@ fun VendorInspectionDialog(
             )
         }
     ) {
+        QualityDialogErrorBanner(errorText)
         Surface(shape = RoundedCornerShape(6.dp), color = t.headerSurface, border = BorderStroke(1.dp, t.border), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("${challan.productName} (${challan.processName})", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
@@ -572,7 +599,7 @@ fun VendorInspectionDialog(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(inspDate, { inspDate = it }, "Date *", modifier = Modifier.weight(1f))
-            ErpTextField(samplingQtyText, { samplingQtyText = it }, "Sampling Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(samplingQtyText, { samplingQtyText = it; errorText = null }, "Sampling Qty *", modifier = Modifier.weight(1f))
         }
         QualityParameterRowsEditor(rows = paramRows, gaugeOptions = gaugeOptions, multiSample = true, onChange = { paramRows = it })
         ErpDropdownField("Result", result, listOf("PASS", "HOLD", "FAIL"), { result = it })
@@ -635,7 +662,16 @@ fun PdiInspectionDialog(
                 errorText = "Rev No. is required."
                 return@ErpFormDialog
             }
-            val sQty = samplingQtyText.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 1.0
+            val sQty = samplingQtyText.toDoubleOrNull() ?: 0.0
+            val capErr = if (soQty > 0.0) {
+                ErpValidation.validateSingleQtyWithinCap(sQty, soQty, "Sampling Qty", "SO Qty")
+            } else if (sQty <= 0.0) {
+                "Sampling Qty must be greater than 0."
+            } else null
+            if (capErr != null) {
+                errorText = capErr
+                return@ErpFormDialog
+            }
             val det = QualityDetails(
                 soNo = soNo,
                 soDate = soDate,
@@ -684,7 +720,7 @@ fun PdiInspectionDialog(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(revNo, { revNo = it; errorText = null }, "Rev No. *", modifier = Modifier.weight(1f))
-            ErpTextField(samplingQtyText, { samplingQtyText = it }, "Sampling Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(samplingQtyText, { samplingQtyText = it; errorText = null }, "Sampling Qty *", modifier = Modifier.weight(1f))
         }
         QualityParameterRowsEditor(rows = paramRows, gaugeOptions = gaugeOptions, multiSample = true, onChange = { paramRows = it })
         ErpDropdownField("Result", result, listOf("PASS", "HOLD", "FAIL"), { result = it })
@@ -713,8 +749,13 @@ fun FinalInspectionAddLotDialog(
         onDismiss = onDismiss,
         onConfirm = {
             val q = lotQtyText.toDoubleOrNull() ?: 0.0
-            if (q <= 0.0) {
-                errorText = "Enter a valid positive Lot Qty."
+            val capErr = if (pendingQty > 0.0) {
+                ErpValidation.validateSingleQtyWithinCap(q, pendingQty, "Lot Qty", "Pending Qty")
+            } else if (q <= 0.0) {
+                "Enter a valid positive Lot Qty."
+            } else null
+            if (capErr != null) {
+                errorText = capErr
                 return@ErpFormDialog
             }
             val det = QualityDetails(lotNo = nextFirNo, processFrom = prc.currentStage.ifBlank { "Assembly" }, movementQty = 0.0)
@@ -748,7 +789,7 @@ fun FinalInspectionAddLotDialog(
         Surface(shape = RoundedCornerShape(6.dp), color = t.headerSurface, border = BorderStroke(1.dp, t.border), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Product: ${prc.productName}", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
-                Text("PRC No: ${prc.prcNo} | Process From: ${prc.currentStage.ifBlank { "Assembly" }}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                Text("PRC No: ${prc.prcNo} | Pending Qty: ${ErpFormatters.qty(pendingQty)} | Stage: ${prc.currentStage.ifBlank { "Assembly" }}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -765,6 +806,7 @@ fun FinalInspectionCompleteDialog(
     onDismiss: () -> Unit,
     onComplete: (acceptedQty: Double, rejectedQty: Double, remark: String, adminOverride: Boolean) -> Unit
 ) {
+    val t = LocalGvplTheme.current
     val isLocked = lot.subStatus.equals("COMPLETED", ignoreCase = true)
     var pendingOverridePair by remember(lot.id) { mutableStateOf<Pair<Double, Double>?>(null) }
     var accText by remember(lot.id) { mutableStateOf(if (isLocked) lot.acceptedQty.toString() else lot.inspectedQty.toString()) }
@@ -778,10 +820,15 @@ fun FinalInspectionCompleteDialog(
         onDismiss = onDismiss,
         confirmEnabled = !isLocked || isAdmin,
         onConfirm = {
-            val acc = accText.toDoubleOrNull() ?: -1.0
-            val rej = rejText.toDoubleOrNull() ?: 0.0
-            if (acc < 0.0 || rej < 0.0 || (acc + rej) <= 0.0) {
-                errorText = "Enter valid Accepted / Rejected quantities."
+            val acc = if (accText.isBlank()) 0.0 else accText.toDoubleOrNull() ?: -1.0
+            val rej = if (rejText.isBlank()) 0.0 else rejText.toDoubleOrNull() ?: -1.0
+            val check = ErpValidation.validateBreakdownWithinLimit(
+                parts = listOf("Accepted Qty" to acc, "Rejected Qty" to rej),
+                maxQty = lot.inspectedQty,
+                docLabel = "Lot Qty"
+            )
+            if (!check.valid) {
+                errorText = check.error
                 return@ErpFormDialog
             }
             if (isLocked) {
@@ -797,6 +844,19 @@ fun FinalInspectionCompleteDialog(
             ErpTextField(accText, { accText = it; errorText = null }, "Accepted / Ok Qty *", modifier = Modifier.weight(1f))
             ErpTextField(rejText, { rejText = it; errorText = null }, "Rejected Qty", modifier = Modifier.weight(1f))
         }
+        val liveCheck = ErpValidation.validateBreakdownWithinLimit(
+            parts = listOf(
+                "Accepted Qty" to (if (accText.isBlank()) 0.0 else accText.toDoubleOrNull() ?: -1.0),
+                "Rejected Qty" to (if (rejText.isBlank()) 0.0 else rejText.toDoubleOrNull() ?: -1.0)
+            ),
+            maxQty = lot.inspectedQty,
+            docLabel = "Lot Qty"
+        )
+        Text(
+            text = "Checked: ${ErpFormatters.qty(liveCheck.sum)} / Lot ${ErpFormatters.qty(lot.inspectedQty)} | Remaining: ${ErpFormatters.qty(liveCheck.remaining)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (liveCheck.valid) t.successInk else t.dangerInk
+        )
         ErpTextField(remark, { remark = it }, "Final Inspection Remark", singleLine = false, minLines = 2)
     }
     pendingOverridePair?.let { (acc, rej) ->

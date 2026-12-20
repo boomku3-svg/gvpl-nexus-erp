@@ -227,8 +227,17 @@ service cloud.firestore {
           r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
             permFlagMatches(perms, isGranular, 'Item Master', 'M') ||
             permFlagMatches(perms, isGranular, 'Store', 'W') ||
+            permFlagMatches(perms, isGranular, 'Store', 'M') ||
             permFlagMatches(perms, isGranular, 'Purchase', 'W') ||
+            permFlagMatches(perms, isGranular, 'Purchase', 'M') ||
+            permFlagMatches(perms, isGranular, 'Production', 'W') ||
+            permFlagMatches(perms, isGranular, 'Production', 'M') ||
+            permFlagMatches(perms, isGranular, 'Quality & NDT', 'W') ||
+            permFlagMatches(perms, isGranular, 'Quality & NDT', 'M') ||
+            permFlagMatches(perms, isGranular, 'Maintenance', 'W') ||
+            permFlagMatches(perms, isGranular, 'Maintenance', 'M') ||
             permFlagMatches(perms, isGranular, 'Packing & Dispatch', 'W') ||
+            permFlagMatches(perms, isGranular, 'Packing & Dispatch', 'M') ||
             permFlagMatches(perms, isGranular, 'NPD', 'M')
           )
         )
@@ -241,6 +250,137 @@ service cloud.firestore {
         isSignedIn() &&
         exists(path) &&
         memberDocCanUpdateItem(get(path).data)
+      );
+    }
+
+    function memberDocAllowsStoreCreate(m, txnType) {
+      let perms = m.get('permissions', {});
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
+      let r = m.role is string ? m.role.lower() : '';
+      return m.active == true && (
+        r == 'admin' || (
+          r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
+            permFlagMatches(perms, isGranular, 'Store', 'W') ||
+            (txnType in ['INSPECTION', 'MANUAL_REJECTION', 'OUT_CHALLAN'] &&
+              (permFlagMatches(perms, isGranular, 'Quality & NDT', 'W') || permFlagMatches(perms, isGranular, 'Quality & NDT', 'M')))
+          )
+        )
+      );
+    }
+
+    function canStoreTxnCreate(workspaceId, txnType) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(path) &&
+        memberDocAllowsStoreCreate(get(path).data, txnType)
+      );
+    }
+
+    function memberDocAllowsStoreUpdate(m, exTxnType, inTxnType) {
+      let perms = m.get('permissions', {});
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
+      let r = m.role is string ? m.role.lower() : '';
+      return m.active == true && (
+        r == 'admin' || (
+          r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
+            permFlagMatches(perms, isGranular, 'Store', 'M') ||
+            permFlagMatches(perms, isGranular, 'Store', 'W') ||
+            (exTxnType in ['GRN', 'INSPECTION', 'MANUAL_REJECTION', 'OUT_CHALLAN'] &&
+              inTxnType in ['GRN', 'INSPECTION', 'MANUAL_REJECTION', 'OUT_CHALLAN'] &&
+              (permFlagMatches(perms, isGranular, 'Quality & NDT', 'M') || permFlagMatches(perms, isGranular, 'Quality & NDT', 'W')))
+          )
+        )
+      );
+    }
+
+    function canStoreTxnUpdate(workspaceId, exTxnType, inTxnType) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(path) &&
+        memberDocAllowsStoreUpdate(get(path).data, exTxnType, inTxnType)
+      );
+    }
+
+    function memberDocAllowsQcWrite(m, testCategory, actionChar) {
+      let perms = m.get('permissions', {});
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
+      let r = m.role is string ? m.role.lower() : '';
+      return m.active == true && (
+        r == 'admin' || (
+          r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
+            permFlagMatches(perms, isGranular, 'Quality & NDT', actionChar) ||
+            (testCategory == 'INWARD_QC' &&
+              (permFlagMatches(perms, isGranular, 'Store', 'W') || permFlagMatches(perms, isGranular, 'Store', 'M')))
+          )
+        )
+      );
+    }
+
+    function canQcRecordWrite(workspaceId, testCategory, actionChar) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(path) &&
+        memberDocAllowsQcWrite(get(path).data, testCategory, actionChar)
+      );
+    }
+
+    function memberDocAllowsPrcUpdate(m, diffKeys) {
+      let perms = m.get('permissions', {});
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
+      let r = m.role is string ? m.role.lower() : '';
+      return m.active == true && (
+        r == 'admin' || (
+          r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
+            permFlagMatches(perms, isGranular, 'Production', 'M') ||
+            permFlagMatches(perms, isGranular, 'Production', 'W') ||
+            (diffKeys.hasOnly(['completedQty', 'rejectedQty', 'pendingQcQty', 'stageStockQty', 'status', 'currentStage', 'processRouteJson', 'updatedAt']) &&
+              (permFlagMatches(perms, isGranular, 'Quality & NDT', 'M') || permFlagMatches(perms, isGranular, 'Quality & NDT', 'W'))) ||
+            (diffKeys.hasOnly(['issuedQty', 'requiredMaterialsJson', 'updatedAt']) &&
+              (permFlagMatches(perms, isGranular, 'Store', 'W') || permFlagMatches(perms, isGranular, 'Store', 'M')))
+          )
+        )
+      );
+    }
+
+    function canPrcUpdate(workspaceId, diffKeys) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(path) &&
+        memberDocAllowsPrcUpdate(get(path).data, diffKeys)
+      );
+    }
+
+    function memberDocAllowsPoUpdate(m, existingDocType, diffKeys) {
+      let perms = m.get('permissions', {});
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
+      let r = m.role is string ? m.role.lower() : '';
+      return m.active == true && (
+        r == 'admin' || (
+          r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
+            permFlagMatches(perms, isGranular, 'Purchase', 'M') ||
+            (existingDocType == 'PO' &&
+              diffKeys.hasOnly(['receiveQty', 'pendingQty', 'status', 'lineItemsText', 'updatedAt']) &&
+              (permFlagMatches(perms, isGranular, 'Store', 'W') || permFlagMatches(perms, isGranular, 'Store', 'M')))
+          )
+        )
+      );
+    }
+
+    function canPoUpdate(workspaceId, existingDocType, diffKeys) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(path) &&
+        memberDocAllowsPoUpdate(get(path).data, existingDocType, diffKeys)
       );
     }
 
@@ -443,6 +583,13 @@ service cloud.firestore {
         optString(data, 'extraContacts', 2500) &&
         optString(data, 'gstDetails', 2500) &&
         optString(data, 'vendorProcesses', 1500) &&
+        optString(data, 'ledgerGroup', 100) &&
+        optBool(data, 'tdsApplicable') &&
+        optNumber(data, 'tdsPercent') &&
+        data.get('tdsPercent', 0) >= 0 && data.get('tdsPercent', 0) <= 100 &&
+        optBool(data, 'tcsApplicable') &&
+        optNumber(data, 'tcsPercent') &&
+        data.get('tcsPercent', 0) >= 0 && data.get('tcsPercent', 0) <= 100 &&
         data.active is bool &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
@@ -1332,7 +1479,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['partyType', 'companyName', 'currency', 'active', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['partyType', 'partyCode', 'companyName', 'salesExecutive', 'contactPerson', 'designation', 'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency', 'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'extraContacts', 'gstDetails', 'vendorProcesses', 'active', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['partyType', 'partyCode', 'companyName', 'salesExecutive', 'contactPerson', 'designation', 'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency', 'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'extraContacts', 'gstDetails', 'vendorProcesses', 'ledgerGroup', 'tdsApplicable', 'tdsPercent', 'tcsApplicable', 'tcsPercent', 'active', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidParty(incoming()) &&
           canModuleAction(workspaceId, 'Account Master', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1340,7 +1487,7 @@ service cloud.firestore {
           canModuleAction(workspaceId, 'Account Master', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['partyType', 'partyCode', 'companyName', 'salesExecutive', 'contactPerson', 'designation', 'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency', 'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'extraContacts', 'gstDetails', 'vendorProcesses', 'active', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['partyType', 'partyCode', 'companyName', 'salesExecutive', 'contactPerson', 'designation', 'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency', 'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'extraContacts', 'gstDetails', 'vendorProcesses', 'ledgerGroup', 'tdsApplicable', 'tdsPercent', 'tcsApplicable', 'tcsPercent', 'active', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Account Master', 'D');
       }
 
@@ -1375,7 +1522,7 @@ service cloud.firestore {
           canModuleAction(workspaceId, 'Purchase', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidPurchaseDoc(incoming()) &&
-          canModuleAction(workspaceId, 'Purchase', 'M') &&
+          canPoUpdate(workspaceId, existing().docType, incoming().diff(existing()).affectedKeys()) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           (isWorkspaceAdmin(workspaceId) || existing().status != 'COMPLETED') &&
@@ -1392,10 +1539,10 @@ service cloud.firestore {
           incoming().keys().hasAll(['txnType', 'docNo', 'txnDate', 'itemName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'missedQty', 'scrapQty', 'returnedDate', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidStoreTxn(incoming()) &&
-          canModuleAction(workspaceId, 'Store', 'W');
+          canStoreTxnCreate(workspaceId, incoming().txnType);
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidStoreTxn(incoming()) &&
-          canModuleAction(workspaceId, 'Store', 'M') &&
+          canStoreTxnUpdate(workspaceId, existing().txnType, incoming().txnType) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'missedQty', 'scrapQty', 'returnedDate', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'updatedAt']);
@@ -1414,7 +1561,7 @@ service cloud.firestore {
           canModuleAction(workspaceId, 'Production', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidPrc(incoming()) &&
-          (canModuleAction(workspaceId, 'Production', 'M') || canModuleAction(workspaceId, 'Production', 'W')) &&
+          canPrcUpdate(workspaceId, incoming().diff(existing()).affectedKeys()) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           (isWorkspaceAdmin(workspaceId) || existing().status != 'SHORT_CLOSED') &&
@@ -1469,10 +1616,10 @@ service cloud.firestore {
           incoming().keys().hasAll(['reportNo', 'inspectionDate', 'productName', 'testCategory', 'testMethod', 'result', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidQcRecord(incoming()) &&
-          canModuleAction(workspaceId, 'Quality & NDT', 'W');
+          canQcRecordWrite(workspaceId, incoming().testCategory, 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidQcRecord(incoming()) &&
-          canModuleAction(workspaceId, 'Quality & NDT', 'M') &&
+          canQcRecordWrite(workspaceId, incoming().testCategory, 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'updatedAt']);

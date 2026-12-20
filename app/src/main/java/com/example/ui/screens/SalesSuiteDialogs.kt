@@ -40,6 +40,7 @@ import com.example.data.ChallanBatchRow
 import com.example.data.ComponentAvailabilityRow
 import com.example.data.ConfigMasterRecord
 import com.example.data.DispatchRecord
+import com.example.data.ErpValidation
 import com.example.data.FinanceVoucherRecord
 import com.example.data.GvplSalesCatalog
 import com.example.data.ItemRecord
@@ -1310,6 +1311,7 @@ fun DeliveryChallanFormDialog(
     var showSoImportPicker by remember { mutableStateOf(false) }
     var quickAddTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
     var creditOverrideApproved by remember { mutableStateOf(false) }
+    var errorText by remember(initial?.id) { mutableStateOf<String?>(null) }
 
     val challanOrderEst = remember(lines) { lines.sumOf { it.qty * it.price } }
     val creditStatus = remember(customerName, allParties, allFinanceVouchers, challanOrderEst) {
@@ -1346,6 +1348,30 @@ fun DeliveryChallanFormDialog(
         onDismiss = onDismiss,
         confirmEnabled = customerName.isNotBlank() && lines.isNotEmpty(),
         onConfirm = {
+            if (lines.any { it.qty <= 0.0 }) {
+                errorText = "All challan item quantities must be greater than 0."
+                return@ErpFormDialog
+            }
+            if (soNo.isNotBlank()) {
+                val targetSo = salesOrders.firstOrNull { it.docType == "SALES_ORDER" && it.docNo.equals(soNo.trim(), true) }
+                if (targetSo != null) {
+                    val alreadyDisp = ErpValidation.computeAlreadyDispatchedForSo(
+                        soNo = targetSo.docNo,
+                        existingDispatches = allDispatches,
+                        excludeDispatchId = initial?.id.orEmpty()
+                    )
+                    val soErr = ErpValidation.validateDeliveryChallanAgainstSo(
+                        dcLines = lines.map { it.itemName to it.qty },
+                        so = targetSo,
+                        soLines = GvplSalesCatalog.parseSalesLines(targetSo.itemsJson),
+                        alreadyDispatchedByItem = alreadyDisp
+                    )
+                    if (soErr != null) {
+                        errorText = soErr
+                        return@ErpFormDialog
+                    }
+                }
+            }
             val totalQty = lines.sumOf { it.qty }
             val breached = creditStatus?.isBreached == true
             val creditTag = when {
@@ -1387,6 +1413,21 @@ fun DeliveryChallanFormDialog(
             onDismiss()
         }
     ) {
+        if (!errorText.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerBg,
+                border = BorderStroke(1.dp, t.dangerBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorText!!,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
         if (openOrders.isNotEmpty() && !isEditing) {
             OutlinedButton(
                 onClick = { showSoImportPicker = true },
@@ -1568,6 +1609,7 @@ fun DeliveryChallanFormDialog(
             onSaveItem = onSaveItem,
             onSaveParty = onSaveParty,
             onSave = { updatedLine ->
+                errorText = null
                 lines = if (editingLineIndex != null) {
                     lines.mapIndexed { i, l -> if (i == editingLineIndex) updatedLine else l }
                 } else {

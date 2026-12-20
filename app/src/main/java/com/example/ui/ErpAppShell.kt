@@ -594,6 +594,8 @@ private fun AdaptiveErpShell(
     val session by viewModel.session.collectAsStateWithLifecycle()
     val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val streamError by viewModel.streamError.collectAsStateWithLifecycle()
+    val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val isForceSyncing by viewModel.isForceSyncing.collectAsStateWithLifecycle()
     val sanitizedDocWarningCount by viewModel.sanitizedDocWarningCount.collectAsStateWithLifecycle()
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
@@ -775,10 +777,57 @@ private fun AdaptiveErpShell(
                                     }
                                 },
                                 actions = {
+                                    // Live Cloud Pending Writes Indicator + Force Server Sync (48dp target)
+                                    Surface(
+                                        onClick = { viewModel.forceCloudResync() },
+                                        enabled = !isForceSyncing,
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (pendingSyncCount > 0) t.warningBg else t.successBg,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (pendingSyncCount > 0) t.warningInk.copy(alpha = 0.5f) else t.successInk.copy(alpha = 0.35f)
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .padding(end = 4.dp)
+                                            .testTag("topbar_force_sync_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (isForceSyncing) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(14.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = t.accentPrimary
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = GvplIcons.RefreshSync,
+                                                    contentDescription = "Force Sync Cloud Data",
+                                                    tint = if (pendingSyncCount > 0) t.warningInk else t.successInk,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = when {
+                                                    isForceSyncing -> "Syncing"
+                                                    pendingSyncCount > 0 -> "Sync ($pendingSyncCount)"
+                                                    else -> "Synced"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = if (pendingSyncCount > 0) t.warningInk else t.successInk
+                                            )
+                                        }
+                                    }
+
                                     // 1-Tap PC / Mobile / Auto Mode Switcher
                                     if (appSettings.showTopBarQuickModeToggle) {
                                         Surface(
                                             modifier = Modifier
+                                                .heightIn(min = 48.dp)
                                                 .clickable {
                                                     val next = when (appSettings.displayMode) {
                                                         DisplayMode.AUTO -> DisplayMode.PC

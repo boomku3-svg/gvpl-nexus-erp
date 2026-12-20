@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.ErpDestination
+import com.example.data.ErpValidation
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
@@ -232,8 +233,11 @@ fun PurchaseOrderFormDialog(
             onSelect = { chosen ->
                 partyName = chosen
                 val p = parties.firstOrNull { it.companyName.equals(chosen, ignoreCase = true) }
-                if (p != null && p.gstin.isNotBlank()) {
-                    gstin = p.gstin
+                if (p != null) {
+                    if (p.gstin.isNotBlank()) gstin = p.gstin
+                    val taxDefaults = ErpValidation.resolvePartyTaxDefaults(p)
+                    tdsPercentText = if (taxDefaults.tdsApplicable && taxDefaults.tdsPercent > 0.0) taxDefaults.tdsPercent.toString() else "0"
+                    tcsPercentText = if (taxDefaults.tcsApplicable && taxDefaults.tcsPercent > 0.0) taxDefaults.tcsPercent.toString() else "0"
                 }
             },
             allowCustom = true,
@@ -381,6 +385,14 @@ fun PurchaseOrderFormDialog(
             ErpTextField(tcsPercentText, { tcsPercentText = it }, "TCS %", modifier = Modifier.weight(1f))
             ErpTextField(tdsPercentText, { tdsPercentText = it }, "TDS %", modifier = Modifier.weight(1f))
         }
+        matchedParty?.let { mp ->
+            val resolved = ErpValidation.resolvePartyTaxDefaults(mp)
+            Text(
+                text = "Party Settings (${resolved.ledgerGroup}): TDS ${if (resolved.tdsApplicable) "${resolved.tdsPercent}%" else "Off"} • TCS ${if (resolved.tcsApplicable) "${resolved.tcsPercent}%" else "Off"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = t.textMeta
+            )
+        }
 
         Surface(
             shape = RoundedCornerShape(6.dp),
@@ -486,6 +498,9 @@ fun PurchaseOrderFormDialog(
                 onQuickAddParty(newParty)
                 partyName = newParty.companyName
                 if (newParty.gstin.isNotBlank()) gstin = newParty.gstin
+                val taxDefaults = ErpValidation.resolvePartyTaxDefaults(newParty)
+                tdsPercentText = if (taxDefaults.tdsApplicable && taxDefaults.tdsPercent > 0.0) taxDefaults.tdsPercent.toString() else "0"
+                tcsPercentText = if (taxDefaults.tcsApplicable && taxDefaults.tcsPercent > 0.0) taxDefaults.tcsPercent.toString() else "0"
                 quickPartyType = null
             }
         )

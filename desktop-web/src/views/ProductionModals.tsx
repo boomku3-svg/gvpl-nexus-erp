@@ -11,6 +11,7 @@ import {
 } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 import { todayIsoDate } from '../lib/csv';
+import { roundQty, validateBreakdownWithinLimit } from '../lib/erpValidation';
 import {
   clearLocalDraft,
   DraftRestoredBanner,
@@ -290,8 +291,16 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
       notify(msg, 'error');
       return;
     }
-    const parsedQty = Math.max(0, Number(qty) || 0);
-    const parsedDone = Math.max(0, Number(completedQty) || 0);
+    const parsedQty = Number(qty) || 0;
+    const parsedDone = Number(completedQty) || 0;
+    if (parsedQty <= 0) {
+      setFormError('Order Qty must be greater than 0.');
+      return;
+    }
+    if (parsedDone < 0 || parsedDone > parsedQty + 0.001) {
+      setFormError(`Completed Qty (${parsedDone}) cannot be negative or exceed Order Qty (${parsedQty}).`);
+      return;
+    }
     setFormError(null);
     setSaving(true);
     try {
@@ -1133,18 +1142,28 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
 
   const handleReceive = async () => {
     if (saving) return;
-    const addOk = Math.max(0, Number(okQty) || 0);
-    const addRej = Math.max(0, Number(rejQty) || 0);
-    const addWp = Math.max(0, Number(wpReturnQty) || 0);
-    if (addOk + addRej + addWp <= 0) {
-      setFormError('Enter OK Qty, Rejection Qty, or W.P. Return Qty greater than 0.');
+    const addOk = Number(okQty) || 0;
+    const addRej = Number(rejQty) || 0;
+    const addWp = Number(wpReturnQty) || 0;
+    const maxPending = Math.max(0, roundQty(Number(challan.pendingQty ?? (challan.challanQty - (challan.okQty || 0) - (challan.rejQty || 0) - (challan.wpReturnQty || 0)))));
+    const check = validateBreakdownWithinLimit(
+      [
+        { label: 'OK Qty', value: addOk },
+        { label: 'Rejection Qty', value: addRej },
+        { label: 'W.P. Return Qty', value: addWp },
+      ],
+      maxPending,
+      'Challan Pending Qty'
+    );
+    if (!check.valid) {
+      setFormError(check.error);
       return;
     }
 
-    const totalOk = Number(((challan.okQty || 0) + addOk).toFixed(3));
-    const totalRej = Number(((challan.rejQty || 0) + addRej).toFixed(3));
-    const totalWp = Number(((challan.wpReturnQty || 0) + addWp).toFixed(3));
-    const pendingQty = Math.max(0, Number((challan.challanQty - totalOk - totalRej - totalWp).toFixed(3)));
+    const totalOk = roundQty((challan.okQty || 0) + addOk);
+    const totalRej = roundQty((challan.rejQty || 0) + addRej);
+    const totalWp = roundQty((challan.wpReturnQty || 0) + addWp);
+    const pendingQty = Math.max(0, roundQty(challan.challanQty - totalOk - totalRej - totalWp));
     const nextStatus: OutsourceChallanRecord['status'] = pendingQty <= 0 ? 'COMPLETED' : 'PENDING';
 
     setFormError(null);

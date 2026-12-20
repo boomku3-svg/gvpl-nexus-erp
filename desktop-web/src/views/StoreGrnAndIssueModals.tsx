@@ -22,6 +22,11 @@ import {
 } from '../data/productionCatalog';
 import { FIRESTORE_COLLECTIONS, type PrcRecord, type PurchaseDocRecord, type StoreTxnRecord } from '../types/erp';
 import { nextFyScopedDocNo } from '../lib/financialYear';
+import {
+  roundQty,
+  validateBreakdownWithinLimit,
+  validateGrnAgainstPo,
+} from '../lib/erpValidation';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   clearLocalDraft,
@@ -294,6 +299,27 @@ export const StoreGrnFormModal: React.FC<{
     if (activeLines.length === 0) {
       setError('Add at least one item line with GRN Qty > 0.');
       return;
+    }
+    if (lines.some((l) => Number(l.qty) < 0 || Number(l.price) < 0)) {
+      setError('GRN line quantities and prices cannot be negative.');
+      return;
+    }
+    const poTargetNo = (selectedPoNo.trim() || activeLines[0]?.poNo || '').trim();
+    if (!editing && poTargetNo) {
+      const matchedPo = approvedPos.find(
+        (po) => po.docNo.trim().toLowerCase() === poTargetNo.toLowerCase()
+      );
+      if (matchedPo) {
+        const poErr = validateGrnAgainstPo(
+          activeLines.map((l) => ({ itemName: l.itemName, qty: Number(l.qty) || 0 })),
+          matchedPo,
+          parsePurchaseLineItems(matchedPo)
+        );
+        if (poErr) {
+          setError(poErr);
+          return;
+        }
+      }
     }
     setSaving(true);
     setError(null);
@@ -819,27 +845,53 @@ export const StoreIssueFormModal: React.FC<{
       return;
     }
     const entries: Array<{ location: string; rack: string; heatBatchNo: string; qty: number }> = [];
-    batches.forEach((b) => {
-      const q = Number(batchQtyMap[b.key] || 0);
-      if (q > 0) entries.push({ location: b.location, rack: b.rack, heatBatchNo: b.heatBatchNo, qty: q });
-    });
-    if (entries.length === 0 && Number(manualQty) > 0) {
-      entries.push({
-        location: 'Main Store',
-        rack: 'RM A-1',
-        heatBatchNo: manualBatch.trim() || 'GENERAL',
-        qty: Number(manualQty),
-      });
+    for (const b of batches) {
+      const rawVal = batchQtyMap[b.key];
+      if (rawVal !== undefined && rawVal.trim() !== '') {
+        const q = Number(rawVal);
+        if (!Number.isFinite(q) || q < 0) {
+          setError(`Issue Qty for batch ${b.heatBatchNo || b.rack} cannot be negative.`);
+          return;
+        }
+        if (q > 0) {
+          if (b.stockQty > 0 && q > b.stockQty + 0.001) {
+            setError(`Issue Qty (${q}) for batch ${b.heatBatchNo || b.rack} exceeds available batch stock (${b.stockQty}).`);
+            return;
+          }
+          entries.push({ location: b.location, rack: b.rack, heatBatchNo: b.heatBatchNo, qty: q });
+        }
+      }
+    }
+    if (entries.length === 0 && manualQty.trim() !== '') {
+      const mq = Number(manualQty);
+      if (!Number.isFinite(mq) || mq < 0) {
+        setError('Issue Qty cannot be negative.');
+        return;
+      }
+      if (mq > 0) {
+        entries.push({
+          location: 'Main Store',
+          rack: 'RM A-1',
+          heatBatchNo: manualBatch.trim() || 'GENERAL',
+          qty: mq,
+        });
+      }
     }
     if (entries.length === 0) {
       setError('Enter Issue Qty > 0 for at least one batch row.');
+      return;
+    }
+    const matchItemCheck = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
+    const plannedIssueTotal = roundQty(entries.reduce((s, e) => s + e.qty, 0));
+    if (matchItemCheck && Number(matchItemCheck.stockQty || 0) > 0 && plannedIssueTotal > Number(matchItemCheck.stockQty || 0) + 0.001) {
+      setError(`Total Issue Qty (${plannedIssueTotal}) exceeds available Store stock (${matchItemCheck.stockQty}) for ${matchItemCheck.itemName}.`);
       return;
     }
 
     setSaving(true);
     setError(null);
     try {
-      const matchItem = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
+      const matchItem = matchItemCheck;
       let totalIssued = 0;
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];
@@ -1345,6 +1397,7 @@ export const StoreInspectionModal: React.FC<{
 }> = ({ target, onClose }) => {
   const {
     allStoreTxns,
+    allQcRecords,
     gateAndAuditRecords,
     items,
     financialYear,
@@ -1413,19 +1466,32 @@ export const StoreInspectionModal: React.FC<{
       setError(`Inspection ${target.docNo} is already completed and locked against duplicate updates.`);
       return;
     }
-    const ok = Math.max(0, Number(okQty) || 0);
-    const missed = Math.max(0, Number(missedQty) || 0);
-    const rej = Math.max(0, Number(rejQty) || 0);
-    const scrap = Math.max(0, Number(scrapQty) || 0);
-    const sum = Number((ok + missed + rej + scrap).toFixed(3));
-    if (sum <= 0) {
-      setError('Enter valid Accepted / Missed / Return / Scrap quantities.');
+    const rawOk = Number(okQty || 0);
+    const rawMissed = Number(missedQty || 0);
+    const rawRej = Number(rejQty || 0);
+    const rawScrap = Number(scrapQty || 0);
+    if (rawOk < 0 || rawMissed < 0 || rawRej < 0 || rawScrap < 0) {
+      setError('Inspection quantities (Accepted / Missed / Return / Scrap) cannot be negative.');
       return;
     }
-    if ((target.qty || 0) > 0 && sum > (target.qty || 0) + 0.001) {
-      setError(`Split total (${sum}) exceeds Received Qty (${target.qty}).`);
+    const splitCheck = validateBreakdownWithinLimit(
+      [
+        { label: 'Accepted', value: rawOk },
+        { label: 'Missed', value: rawMissed },
+        { label: 'Return/Rej', value: rawRej },
+        { label: 'Scrap', value: rawScrap },
+      ],
+      Number(target.qty || 0),
+      'Received Qty'
+    );
+    if (!splitCheck.valid) {
+      setError(splitCheck.error || 'Invalid split quantities.');
       return;
     }
+    const ok = roundQty(rawOk);
+    const missed = roundQty(rawMissed);
+    const rej = roundQty(rawRej);
+    const scrap = roundQty(rawScrap);
     const prevOk = Number(target.acceptedQty || 0);
     const prevNonStore = Number(
       ((target.rejectedQty || 0) + (target.missedQty || 0) + (target.scrapQty || 0)).toFixed(3)
@@ -1626,6 +1692,59 @@ export const StoreInspectionModal: React.FC<{
       }
       const inspIdx = optimisticList.findIndex((x) => x.id === target.id);
       if (inspIdx >= 0) optimisticList[inspIdx] = updatedInspection;
+
+      // Sync unified Inward QC record so Quality & Store share one completion state
+      const grnRefDocNo = (linkedGrn?.docNo || (target.txnType === 'GRN' ? target.docNo : target.challanInvNo) || '').trim();
+      if (linkedGrn || target.txnType === 'GRN') {
+        const existingInwardQc = allQcRecords.find(
+          (q) =>
+            (q.qcModule === 'INWARD_QC' || q.testCategory === 'INWARD_QC') &&
+            ((q.refDocNo || '').trim().toLowerCase() === grnRefDocNo.toLowerCase() ||
+              (q.refDocNo || '').trim().toLowerCase() === (target.docNo || '').trim().toLowerCase())
+        );
+        const inwardReportNo =
+          existingInwardQc?.reportNo ||
+          nextFyScopedDocNo(
+            'IQC',
+            financialYear,
+            allQcRecords.map((q) => q.reportNo),
+            3
+          );
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.QC_RECORDS,
+          existingInwardQc?.id || null,
+          {
+            reportNo: inwardReportNo,
+            inspectionDate: formattedDate,
+            qcModule: 'INWARD_QC',
+            subStatus: 'INWARD_DONE',
+            testCategory: 'INWARD_QC',
+            testMethod: 'STORE_INSPECTION_SYNC',
+            refDocNo: grnRefDocNo || target.docNo,
+            productName: linkedGrn?.itemName || target.itemName,
+            partyName: linkedGrn?.partyName || target.partyName,
+            batchNo: linkedGrn?.heatBatchNo || target.heatBatchNo,
+            inspectedQty: Number(linkedGrn?.qty || target.qty || 0),
+            acceptedQty: ok,
+            rejectedQty: roundQty(rej + scrap),
+            result: rej + scrap > 0 && ok === 0 ? 'FAIL' : 'PASS',
+            detailsJson: JSON.stringify({
+              grnId: linkedGrn?.id || target.id,
+              grnType: linkedGrn?.grnType || target.grnType,
+              poNo: linkedGrn?.poNo || target.poNo,
+              challanNo: linkedGrn?.challanInvNo || target.challanInvNo,
+              location: `${cleanLoc} / ${cleanRack}`,
+              uom: linkedGrn?.uom || target.uom,
+              shortQty: missed,
+              scrapQty: scrap,
+            }),
+            remarks: remark.trim() || `Synced from Store Inspection ${target.docNo}`,
+          },
+          'Inward QC Sync',
+          inwardReportNo
+        );
+      }
+
       await syncItemOperationalCounters({ storeTxns: optimisticList });
 
       notify(
@@ -1697,6 +1816,17 @@ export const StoreInspectionModal: React.FC<{
         <Field label="Return / Rej Qty" value={rejQty} onChange={setRejQty} type="number" />
         <Field label="Scrap Qty" value={scrapQty} onChange={setScrapQty} type="number" />
       </div>
+      {(() => {
+        const entered = roundQty((Number(okQty) || 0) + (Number(missedQty) || 0) + (Number(rejQty) || 0) + (Number(scrapQty) || 0));
+        const maxQ = Number(target.qty || 0);
+        const over = maxQ > 0 && entered > maxQ + 0.001;
+        return (
+          <div className={`px-3 py-1.5 rounded-md border text-[11px] font-mono flex items-center justify-between ${over ? 'bg-rose-500/10 border-rose-500/40 text-rose-600' : 'bg-[var(--gvpl-header)] border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]'}`}>
+            <span>Split Total: <strong>{entered}</strong> / Received: <strong>{maxQ}</strong></span>
+            <span>{over ? `Over by ${roundQty(entered - maxQ)}` : `Remaining: ${roundQty(Math.max(0, maxQ - entered))}`}</span>
+          </div>
+        );
+      })()}
       <TextAreaField label="Inspection Remark" value={remark} onChange={setRemark} rows={2} />
     </Modal>
   );

@@ -8,6 +8,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class AccessStatus {
     LOADING,
@@ -51,6 +54,12 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
 
     private val _sanitizedDocCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val sanitizedDocCounts: StateFlow<Map<String, Int>> = _sanitizedDocCounts.asStateFlow()
+
+    private val _pendingWriteCollections = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val pendingWriteCollections: StateFlow<Map<String, Int>> = _pendingWriteCollections.asStateFlow()
+
+    private val _isForceSyncing = MutableStateFlow(false)
+    val isForceSyncing: StateFlow<Boolean> = _isForceSyncing.asStateFlow()
 
     private val db: FirebaseFirestore get() = activeDbFlow.value
 
@@ -265,8 +274,16 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
             emitAll(
                 currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
                     .collection(collectionName)
-                    .snapshots()
+                    .snapshots(MetadataChanges.INCLUDE)
                     .map { snap ->
+                        val pendingDocs = snap.documents.count { it.metadata.hasPendingWrites() }
+                        val pendingForCol = if (pendingDocs > 0) pendingDocs else if (snap.metadata.hasPendingWrites()) 1 else 0
+                        val currPending = _pendingWriteCollections.value
+                        if (pendingForCol == 0 && collectionName in currPending) {
+                            _pendingWriteCollections.value = currPending - collectionName
+                        } else if (pendingForCol > 0 && currPending[collectionName] != pendingForCol) {
+                            _pendingWriteCollections.value = currPending + (collectionName to pendingForCol)
+                        }
                         var badCount = 0
                         val list = snap.documents.mapNotNull { doc ->
                             when (clazz) {
@@ -683,6 +700,45 @@ class ErpRepository(private val defaultDb: FirebaseFirestore) {
             (list + uid).distinct()
         } catch (_: Exception) {
             listOf(uid)
+        }
+    }
+
+    suspend fun forceServerResync(): Result<Int> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/force_resync"
+        return try {
+            requireUserId()
+            _isForceSyncing.value = true
+            withTimeoutOrNull(6000L) {
+                runCatching { db.waitForPendingWrites().await() }
+            }
+            val keyCollections = listOf(
+                "config_masters",
+                "parties",
+                "items",
+                "purchase_orders",
+                "store_transactions",
+                "prcs",
+                "process_logs",
+                "outsource_challans",
+                "qc_records",
+                "sales_docs",
+                "dispatches",
+                "finance_vouchers",
+                "gate_and_audit_records"
+            )
+            var refreshedCount = 0
+            keyCollections.forEach { col ->
+                val snap = workspaceRef.collection(col).get(Source.SERVER).await()
+                refreshedCount += snap.size()
+            }
+            Result.success(refreshedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        } finally {
+            _isForceSyncing.value = false
         }
     }
 

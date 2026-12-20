@@ -19,6 +19,7 @@ import {
   TextAreaField,
 } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { roundQty, validateDeliveryChallanAgainstSo } from '../lib/erpValidation';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   clearLocalDraft,
@@ -2031,7 +2032,7 @@ export const DeliveryChallanModal: React.FC<{
     syncStockAndOrder: boolean
   ) => Promise<void>;
 }> = ({ open, initial, defaultNo, salesOrders, onClose, onSave }) => {
-  const { parties, configMasters, qcRecords, financeVouchers, isAdmin } = useErp();
+  const { parties, configMasters, qcRecords, financeVouchers, dispatchRecords, isAdmin } = useErp();
 
   const [dispatchNo, setDispatchNo] = useState(defaultNo);
   const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
@@ -2274,6 +2275,32 @@ export const DeliveryChallanModal: React.FC<{
     if (lines.length === 0) {
       setError('Import a Sales Order or add at least one dispatched Finish Goods item.');
       return;
+    }
+    if (lines.some((l) => !Number.isFinite(l.qty) || l.qty <= 0)) {
+      setError('Every Delivery Challan line item must have Qty greater than 0.');
+      return;
+    }
+    if (soNo.trim()) {
+      const linkedSo = salesOrders.find((s) => s.docNo.trim().toLowerCase() === soNo.trim().toLowerCase());
+      if (linkedSo) {
+        const soLines = parseSalesLines(linkedSo.itemsJson);
+        const alreadyDispatched: Record<string, number> = {};
+        dispatchRecords.forEach((dc) => {
+          if (dc.id === initial?.id) return;
+          if (dc.recordType === 'PACKING') return;
+          if (String(dc.status || '').toUpperCase() === 'CANCELLED') return;
+          if ((dc.soNo || '').trim().toLowerCase() !== soNo.trim().toLowerCase()) return;
+          parseSalesLines(dc.itemsJson).forEach((dLine) => {
+            const k = dLine.itemName.trim().toLowerCase();
+            if (k) alreadyDispatched[k] = roundQty((alreadyDispatched[k] || 0) + (Number(dLine.qty) || 0));
+          });
+        });
+        const soErr = validateDeliveryChallanAgainstSo(lines, linkedSo, soLines, alreadyDispatched);
+        if (soErr) {
+          setError(soErr);
+          return;
+        }
+      }
     }
     setError(null);
     setSaving(true);

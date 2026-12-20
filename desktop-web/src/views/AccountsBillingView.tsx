@@ -25,6 +25,7 @@ import {
   loadLocalDraft,
   useDraftAutoSave,
 } from '../lib/formDrafts';
+import { resolvePartyTaxDefaults } from '../lib/erpValidation';
 
 type AccountsTab =
   | 'SALES_INVOICES'
@@ -78,6 +79,8 @@ export const AccountsBillingView: React.FC = () => {
   const [qty, setQty] = useState('10');
   const [rate, setRate] = useState('1250');
   const [gstPct, setGstPct] = useState('18');
+  const [tdsPct, setTdsPct] = useState('0');
+  const [tcsPct, setTcsPct] = useState('0');
   const [ewayBillNo, setEwayBillNo] = useState('');
   const [vehicleNo, setVehicleNo] = useState('');
   const [transportName, setTransportName] = useState('');
@@ -99,6 +102,8 @@ export const AccountsBillingView: React.FC = () => {
     qty: '10',
     rate: '1250',
     gstPct: '18',
+    tdsPct: '0',
+    tcsPct: '0',
     ewayBillNo: '',
     vehicleNo: '',
     transportName: '',
@@ -117,6 +122,8 @@ export const AccountsBillingView: React.FC = () => {
     setQty(v.qty);
     setRate(v.rate);
     setGstPct(v.gstPct);
+    setTdsPct(v.tdsPct || '0');
+    setTcsPct(v.tcsPct || '0');
     setEwayBillNo(v.ewayBillNo);
     setVehicleNo(v.vehicleNo);
     setTransportName(v.transportName);
@@ -151,6 +158,8 @@ export const AccountsBillingView: React.FC = () => {
       qty,
       rate,
       gstPct,
+      tdsPct,
+      tcsPct,
       ewayBillNo,
       vehicleNo,
       transportName,
@@ -168,6 +177,8 @@ export const AccountsBillingView: React.FC = () => {
       qty,
       rate,
       gstPct,
+      tdsPct,
+      tcsPct,
       ewayBillNo,
       vehicleNo,
       transportName,
@@ -268,7 +279,10 @@ export const AccountsBillingView: React.FC = () => {
     const lineQty = Math.max(1, Number(dc.totalQty || 1));
     const sub = lineQty * unitRate;
     const tax = (sub * effectiveGst) / 100;
-    const net = sub + tax;
+    const partyTax = resolvePartyTaxDefaults(party);
+    const tcsAmt = partyTax.tcsApplicable ? Number(((sub * partyTax.tcsPercent) / 100).toFixed(2)) : 0;
+    const tdsAmt = partyTax.tdsApplicable ? Number(((sub * partyTax.tdsPercent) / 100).toFixed(2)) : 0;
+    const net = Number((sub + tax + tcsAmt - tdsAmt).toFixed(2));
     const today = formatDmy(new Date());
     const invNo = nextVoucherNo(allFinanceVouchers, 'SALES_INVOICE', financialYear);
     await saveRecord(
@@ -305,8 +319,8 @@ export const AccountsBillingView: React.FC = () => {
         cgstAmount: isInter ? 0 : tax / 2,
         sgstAmount: isInter ? 0 : tax / 2,
         igstAmount: isInter ? tax : 0,
-        tcsAmount: 0,
-        tdsAmount: 0,
+        tcsAmount: tcsAmt,
+        tdsAmount: tdsAmt,
         roundOffAmount: 0,
         netAmount: net,
         paidAmount: 0,
@@ -335,9 +349,13 @@ export const AccountsBillingView: React.FC = () => {
     const gVal = isDirectPay ? 0 : Math.max(0, Number(gstPct || 18));
     const sub = qVal * rVal;
     const tax = (sub * gVal) / 100;
+    const tcsRate = isDirectPay ? 0 : Math.max(0, Math.min(100, Number(tcsPct || 0)));
+    const tdsRate = isDirectPay ? 0 : Math.max(0, Math.min(100, Number(tdsPct || 0)));
+    const tcsAmt = Number(((sub * tcsRate) / 100).toFixed(2));
+    const tdsAmt = Number(((sub * tdsRate) / 100).toFixed(2));
     const compState = (companyInfo?.gstin || '24').slice(0, 2);
     const isInter = !isDirectPay && partyGstin.trim().length >= 2 && partyGstin.trim().slice(0, 2) !== compState;
-    const net = sub + tax;
+    const net = Number(Math.max(0, sub + tax + tcsAmt - tdsAmt).toFixed(2));
 
     await saveRecord(
       FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
@@ -363,8 +381,8 @@ export const AccountsBillingView: React.FC = () => {
         cgstAmount: isInter || isDirectPay ? 0 : tax / 2,
         sgstAmount: isInter || isDirectPay ? 0 : tax / 2,
         igstAmount: isInter && !isDirectPay ? tax : 0,
-        tcsAmount: 0,
-        tdsAmount: 0,
+        tcsAmount: tcsAmt,
+        tdsAmount: tdsAmt,
         roundOffAmount: 0,
         netAmount: net,
         paidAmount: isDirectPay ? net : 0,
@@ -873,7 +891,12 @@ export const AccountsBillingView: React.FC = () => {
                 onChange={(e) => {
                   setPartyName(e.target.value);
                   const found = parties.find((p) => p.companyName.toUpperCase() === e.target.value.toUpperCase());
-                  if (found) setPartyGstin(found.gstin || '');
+                  if (found) {
+                    setPartyGstin(found.gstin || '');
+                    const taxDefaults = resolvePartyTaxDefaults(found);
+                    setTdsPct(String(taxDefaults.tdsPercent));
+                    setTcsPct(String(taxDefaults.tcsPercent));
+                  }
                 }}
                 className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               />
@@ -909,6 +932,10 @@ export const AccountsBillingView: React.FC = () => {
                 <div><label className="font-semibold">Qty</label><input value={qty} onChange={(e) => setQty(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
                 <div><label className="font-semibold">Rate (INR)</label><input value={rate} onChange={(e) => setRate(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
                 <div><label className="font-semibold">GST %</label><input value={gstPct} onChange={(e) => setGstPct(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div><label className="font-semibold">TDS (-) %</label><input type="number" step="0.01" value={tdsPct} onChange={(e) => setTdsPct(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+                <div><label className="font-semibold">TCS (+) %</label><input type="number" step="0.01" value={tcsPct} onChange={(e) => setTcsPct(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div><label className="font-semibold">E-Way Bill No</label><input value={ewayBillNo} onChange={(e) => setEwayBillNo(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>

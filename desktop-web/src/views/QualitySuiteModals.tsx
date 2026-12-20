@@ -11,6 +11,7 @@ import {
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 import { useErp } from '../context/ErpContext';
 import { todayIsoDate } from '../lib/csv';
+import { roundQty, validateBreakdownWithinLimit, validateSingleQtyWithinCap } from '../lib/erpValidation';
 import { resolveWorkbenchForProduct, workbenchParamsToQcRows } from '../lib/itemWorkbench';
 import {
   computeNextDueDate,
@@ -222,11 +223,20 @@ export const InwardQcInspectModal: React.FC<{
             saving={saving}
             label={isOverride ? 'Confirm Admin Override' : 'Complete Inward QC'}
             onClick={async () => {
-              const ok = Math.max(0, Number(okQty) || 0);
-              const rej = Math.max(0, Number(rejQty) || 0);
-              const sh = Math.max(0, Number(shortQty) || 0);
-              if (ok + rej + sh <= 0) {
-                setErr('Enter Accepted, Rejected, or Short quantity.');
+              const ok = Number(okQty) || 0;
+              const rej = Number(rejQty) || 0;
+              const sh = Number(shortQty) || 0;
+              const check = validateBreakdownWithinLimit(
+                [
+                  { label: 'OK Qty', value: ok },
+                  { label: 'Rejected Qty', value: rej },
+                  { label: 'Short Qty', value: sh },
+                ],
+                Number(grn.qty) || 0,
+                'GRN Qty'
+              );
+              if (!check.valid) {
+                setErr(check.error);
                 return;
               }
               if (isOverride) {
@@ -253,9 +263,9 @@ export const InwardQcInspectModal: React.FC<{
                   existingQcId: existingQc?.id,
                   adminOverride: isOverride,
                   reportNo: activeReportNo,
-                  okQty: ok,
-                  rejQty: rej,
-                  shortQty: sh,
+                  okQty: roundQty(ok),
+                  rejQty: roundQty(rej),
+                  shortQty: roundQty(sh),
                   location: location.trim(),
                   remark: remark.trim(),
                   parameters: params.filter((p) => p.parameter.trim() || p.reading.trim()),
@@ -284,6 +294,30 @@ export const InwardQcInspectModal: React.FC<{
         <div><span className="text-[var(--gvpl-text-meta)]">PO / Batch:</span> <strong className="block font-mono">{grn.poNo || '-'} / {grn.heatBatchNo || '-'}</strong></div>
         <div><span className="text-[var(--gvpl-text-meta)]">GRN Qty:</span> <strong className="block font-mono text-[var(--gvpl-accent)]">{grn.qty} {grn.uom}</strong></div>
       </div>
+      {(() => {
+        const preview = validateBreakdownWithinLimit(
+          [
+            { label: 'OK Qty', value: Number(okQty) || 0 },
+            { label: 'Rejected Qty', value: Number(rejQty) || 0 },
+            { label: 'Short Qty', value: Number(shortQty) || 0 },
+          ],
+          Number(grn.qty) || 0,
+          'GRN Qty'
+        );
+        const isOver = preview.remaining < -0.001;
+        return (
+          <div
+            className={`px-3 py-2 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 font-mono ${
+              isOver
+                ? 'border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                : 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+            }`}
+          >
+            <span>Entered Total: <strong>{preview.sum}</strong> / {roundQty(Number(grn.qty) || 0)} {grn.uom}</span>
+            <span>{isOver ? `Exceeds by ${roundQty(-preview.remaining)}` : `Balance Uninspected: ${Math.max(0, preview.remaining)}`}</span>
+          </div>
+        );
+      })()}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
         <Field label="OK (Accepted) Qty *" value={okQty} onChange={setOkQty} type="number" mono />
         <Field label="Rejected Qty" value={rejQty} onChange={setRejQty} type="number" mono />
@@ -841,6 +875,25 @@ export const VendorInspectionModal: React.FC<{
             saving={saving}
             label="Save Vendor Inspection"
             onClick={async () => {
+              const acc = Number(acceptedQty) || 0;
+              const rej = Number(rejectedQty) || 0;
+              const samp = Number(samplingQty) || 0;
+              const check = validateBreakdownWithinLimit(
+                [
+                  { label: 'Accepted Qty', value: acc },
+                  { label: 'Rejected Qty', value: rej },
+                ],
+                Number(challan.challanQty) || 0,
+                'Challan Qty'
+              );
+              if (!check.valid) {
+                setErr(check.error);
+                return;
+              }
+              if (samp < 0 || samp > (Number(challan.challanQty) || 0) + 0.001) {
+                setErr(`Sampling Qty cannot be negative or exceed Challan Qty (${challan.challanQty}).`);
+                return;
+              }
               setErr(null);
               setSaving(true);
               try {
@@ -862,10 +915,10 @@ export const VendorInspectionModal: React.FC<{
                   partyName: challan.vendorName,
                   processName: challan.processName,
                   batchNo: challan.batchNo,
-                  samplingQty: Number(samplingQty) || 5,
+                  samplingQty: samp || 5,
                   inspectedQty: challan.challanQty,
-                  acceptedQty: Number(acceptedQty) || 0,
-                  rejectedQty: Number(rejectedQty) || 0,
+                  acceptedQty: roundQty(acc),
+                  rejectedQty: roundQty(rej),
                   result,
                   detailsJson: serializeQualityDetails(details),
                   reportImageThumb: thumb,
@@ -973,6 +1026,17 @@ export const PdiInspectionModal: React.FC<{
             saving={saving}
             label="Complete PDI"
             onClick={async () => {
+              const cleared = Number(acceptedQty) || 0;
+              const samp = Number(samplingQty) || 0;
+              const errMsg = validateSingleQtyWithinCap(cleared, Number(prc.qty) || 0, 'Cleared Qty', 'PRC Qty');
+              if (errMsg) {
+                setErr(errMsg);
+                return;
+              }
+              if (samp < 0 || samp > (Number(prc.qty) || 0) + 0.001) {
+                setErr(`Sampling Qty cannot exceed PRC Qty (${prc.qty}).`);
+                return;
+              }
               setErr(null);
               setSaving(true);
               try {
@@ -996,10 +1060,10 @@ export const PdiInspectionModal: React.FC<{
                   partyName: prc.customerName,
                   batchNo: prc.batchNo,
                   heatNo: prc.heatNo,
-                  samplingQty: Number(samplingQty) || 5,
+                  samplingQty: samp || 5,
                   inspectedQty: prc.qty,
-                  acceptedQty: Number(acceptedQty) || 0,
-                  rejectedQty: Math.max(0, prc.qty - (Number(acceptedQty) || 0)),
+                  acceptedQty: roundQty(cleared),
+                  rejectedQty: Math.max(0, roundQty((Number(prc.qty) || 0) - cleared)),
                   result,
                   detailsJson: serializeQualityDetails(details),
                   remarks: remarks.trim(),
@@ -1078,8 +1142,9 @@ export const FinalInspectionLotModal: React.FC<{
             label="Start FIR Lot"
             onClick={async () => {
               const q = Number(lotQty) || 0;
-              if (q <= 0) {
-                setErr('Lot Qty must be > 0.');
+              const capErr = validateSingleQtyWithinCap(q, Math.max(0, pendingQty), 'Lot Qty', 'PRC Pending Qty');
+              if (capErr) {
+                setErr(capErr);
                 return;
               }
               setErr(null);
@@ -1179,10 +1244,19 @@ export const FinalInspectionCompleteModal: React.FC<{
                 setErr(`Final Inspection ${lot.reportNo} is already completed and locked.`);
                 return;
               }
-              const ok = Math.max(0, Number(okQty) || 0);
-              const rej = Math.max(0, Number(rejQty) || 0);
-              if (ok + rej <= 0) {
-                setErr('Enter OK or Rejected Qty.');
+              const ok = Number(okQty) || 0;
+              const rej = Number(rejQty) || 0;
+              const lotMax = Number(lot.inspectedQty) > 0 ? Number(lot.inspectedQty) : ok + rej;
+              const check = validateBreakdownWithinLimit(
+                [
+                  { label: 'Accepted (OK) Qty', value: ok },
+                  { label: 'Rejected Qty', value: rej },
+                ],
+                lotMax,
+                'Lot Qty'
+              );
+              if (!check.valid) {
+                setErr(check.error);
                 return;
               }
               if (isCompleted && isAdmin) {
@@ -1200,7 +1274,7 @@ export const FinalInspectionCompleteModal: React.FC<{
               setErr(null);
               setSaving(true);
               try {
-                await onComplete(lot, ok, rej, remarks.trim(), isCompleted && isAdmin);
+                await onComplete(lot, roundQty(ok), roundQty(rej), remarks.trim(), isCompleted && isAdmin);
                 onClose();
               } catch (e) {
                 setErr(e instanceof Error ? e.message : 'Failed to complete FIR');

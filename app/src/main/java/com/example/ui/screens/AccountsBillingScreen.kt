@@ -52,7 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.EnterpriseEngines
+import com.example.data.ErpValidation
 import com.example.data.FinanceVoucherRecord
+import com.example.data.PartyRecord
 import com.example.services.ShareAndLabelService
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
@@ -561,7 +563,7 @@ fun AccountsBillingScreen(viewModel: ErpViewModel) {
             fy = fy,
             existingVouchers = allVouchers,
             companyGstin = company.gstin,
-            parties = parties.map { it.companyName to it.gstin },
+            parties = parties,
             onDismiss = { showCreateDialog = null },
             onSave = { rec ->
                 viewModel.saveFinanceVoucher(rec)
@@ -682,14 +684,16 @@ private fun CreateVoucherDialog(
     fy: String,
     existingVouchers: List<FinanceVoucherRecord>,
     companyGstin: String,
-    parties: List<Pair<String, String>>,
+    parties: List<PartyRecord>,
     onDismiss: () -> Unit,
     onSave: (FinanceVoucherRecord) -> Unit
 ) {
     val today = remember { SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date()) }
+    val initParty = parties.firstOrNull()
+    val initDefaults = remember(initParty) { ErpValidation.resolvePartyTaxDefaults(initParty) }
     var voucherType by remember { mutableStateOf(initialType) }
-    var partyName by remember { mutableStateOf(parties.firstOrNull()?.first ?: "") }
-    var partyGstin by remember { mutableStateOf(parties.firstOrNull()?.second ?: "") }
+    var partyName by remember { mutableStateOf(initParty?.companyName ?: "") }
+    var partyGstin by remember { mutableStateOf(initParty?.gstin ?: "") }
     var refDocNo by remember { mutableStateOf("") }
     var soOrPoNo by remember { mutableStateOf("") }
     var itemDesc by remember { mutableStateOf("Industrial Valve Supply") }
@@ -697,11 +701,24 @@ private fun CreateVoucherDialog(
     var qtyStr by remember { mutableStateOf("10") }
     var rateStr by remember { mutableStateOf("1250") }
     var gstPctStr by remember { mutableStateOf("18") }
+    var tdsPctStr by remember {
+        mutableStateOf(if (initDefaults.tdsApplicable && initDefaults.tdsPercent > 0.0) initDefaults.tdsPercent.toString() else "0")
+    }
+    var tcsPctStr by remember {
+        mutableStateOf(if (initDefaults.tcsApplicable && initDefaults.tcsPercent > 0.0) initDefaults.tcsPercent.toString() else "0")
+    }
     var ewayNo by remember { mutableStateOf("") }
     var vehicleNo by remember { mutableStateOf("") }
     var paymentMode by remember { mutableStateOf("NEFT / RTGS") }
     var paymentRef by remember { mutableStateOf("") }
     var remark by remember { mutableStateOf("") }
+
+    val matchedParty = remember(parties, partyName) {
+        parties.firstOrNull { it.companyName.equals(partyName.trim(), true) }
+    }
+    val partyDefaults = remember(matchedParty) {
+        ErpValidation.resolvePartyTaxDefaults(matchedParty)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -718,9 +735,19 @@ private fun CreateVoucherDialog(
                 }
                 OutlinedTextField(value = partyName, onValueChange = {
                     partyName = it
-                    parties.firstOrNull { p -> p.first.equals(it, true) }?.let { found -> partyGstin = found.second }
+                    parties.firstOrNull { p -> p.companyName.equals(it.trim(), true) }?.let { found ->
+                        partyGstin = found.gstin
+                        val d = ErpValidation.resolvePartyTaxDefaults(found)
+                        tdsPctStr = if (d.tdsApplicable && d.tdsPercent > 0.0) d.tdsPercent.toString() else "0"
+                        tcsPctStr = if (d.tcsApplicable && d.tcsPercent > 0.0) d.tcsPercent.toString() else "0"
+                    }
                 }, label = { Text("Party Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = partyGstin, onValueChange = { partyGstin = it.uppercase() }, label = { Text("Party GSTIN") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = "Group: ${partyDefaults.ledgerGroup} | Party TDS: ${if (partyDefaults.tdsApplicable) "${partyDefaults.tdsPercent}%" else "Off"} | TCS: ${if (partyDefaults.tcsApplicable) "${partyDefaults.tcsPercent}%" else "Off"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LocalGvplTheme.current.textMeta
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = refDocNo, onValueChange = { refDocNo = it }, label = { Text("DC / GRN No") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = soOrPoNo, onValueChange = { soOrPoNo = it }, label = { Text("SO / PO No") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -732,6 +759,10 @@ private fun CreateVoucherDialog(
                         OutlinedTextField(value = qtyStr, onValueChange = { qtyStr = it }, label = { Text("Qty") }, singleLine = true, modifier = Modifier.weight(1f))
                         OutlinedTextField(value = rateStr, onValueChange = { rateStr = it }, label = { Text("Rate") }, singleLine = true, modifier = Modifier.weight(1f))
                         OutlinedTextField(value = gstPctStr, onValueChange = { gstPctStr = it }, label = { Text("GST %") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = tdsPctStr, onValueChange = { tdsPctStr = it }, label = { Text("TDS %") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = tcsPctStr, onValueChange = { tcsPctStr = it }, label = { Text("TCS %") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = ewayNo, onValueChange = { ewayNo = it }, label = { Text("E-Way Bill No") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -756,12 +787,16 @@ private fun CreateVoucherDialog(
                     val qty = if (isDirectPay) 1.0 else qtyStr.toDoubleOrNull()?.coerceAtLeast(0.01) ?: 1.0
                     val rate = rateStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
                     val gstPct = if (isDirectPay) 0.0 else gstPctStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 18.0
+                    val tdsPct = if (isDirectPay) 0.0 else (tdsPctStr.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 100.0)
+                    val tcsPct = if (isDirectPay) 0.0 else (tcsPctStr.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 100.0)
                     val line = EnterpriseEngines.VoucherLineItem(itemDesc, hsnCode, "NOS", qty, rate, gstPct)
                     val sub = line.taxableValue
                     val tax = line.taxAmount
+                    val tdsAmt = kotlin.math.round(sub * tdsPct) / 100.0
+                    val tcsAmt = kotlin.math.round((sub + tax) * tcsPct) / 100.0
                     val compState = companyGstin.ifBlank { "24" }.take(2)
                     val isInter = !isDirectPay && partyGstin.length >= 2 && partyGstin.take(2) != compState
-                    val net = sub + tax
+                    val net = kotlin.math.round((sub + tax + tcsAmt - tdsAmt).coerceAtLeast(0.0) * 100.0) / 100.0
                     onSave(
                         FinanceVoucherRecord(
                             voucherType = voucherType,
@@ -770,7 +805,7 @@ private fun CreateVoucherDialog(
                             dueDate = EnterpriseEngines.addDaysToDate(today, 30),
                             partyName = partyName.trim(),
                             partyGstin = partyGstin.trim(),
-                            partyType = if (voucherType in listOf("PURCHASE_BILL", "PAYMENT", "DEBIT_NOTE")) "SUPPLIER" else "CUSTOMER",
+                            partyType = matchedParty?.partyType ?: if (voucherType in listOf("PURCHASE_BILL", "PAYMENT", "DEBIT_NOTE")) "SUPPLIER" else "CUSTOMER",
                             gstType = if (isDirectPay) "EXEMPT" else if (isInter) "IGST" else "CGST_SGST",
                             refDocNo = refDocNo.trim(),
                             soOrPoNo = soOrPoNo.trim(),
@@ -781,6 +816,8 @@ private fun CreateVoucherDialog(
                             cgstAmount = if (isInter || isDirectPay) 0.0 else tax / 2.0,
                             sgstAmount = if (isInter || isDirectPay) 0.0 else tax / 2.0,
                             igstAmount = if (isInter && !isDirectPay) tax else 0.0,
+                            tcsAmount = tcsAmt,
+                            tdsAmount = tdsAmt,
                             netAmount = net,
                             paidAmount = if (isDirectPay) net else 0.0,
                             balanceAmount = if (isDirectPay) 0.0 else net,

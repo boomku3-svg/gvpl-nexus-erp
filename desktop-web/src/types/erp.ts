@@ -446,6 +446,11 @@ export interface PartyRecord {
   extraContacts: string;
   gstDetails: string;
   vendorProcesses: string;
+  ledgerGroup?: string;
+  tdsApplicable?: boolean;
+  tdsPercent?: number;
+  tcsApplicable?: boolean;
+  tcsPercent?: number;
   active: boolean;
   memberUids: string[];
   createdBy: string;

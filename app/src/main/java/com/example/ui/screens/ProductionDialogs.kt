@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.ConfigMasterRecord
 import com.example.data.ErpDestination
+import com.example.data.ErpValidation
 import com.example.data.ItemRecord
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PartyRecord
@@ -72,6 +73,7 @@ fun PrcEditorDialog(
     var instruction by remember { mutableStateOf(initial?.instruction ?: "") }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     val customerOptions = remember(parties) {
         buildList {
@@ -107,6 +109,15 @@ fun PrcEditorDialog(
         confirmEnabled = prcNo.isNotBlank() && productName.isNotBlank(),
         onConfirm = {
             val qVal = qty.toDoubleOrNull() ?: 0.0
+            val doneVal = if (completedQty.isBlank()) 0.0 else completedQty.toDoubleOrNull() ?: -1.0
+            if (qVal <= 0.0) {
+                errorText = "Order Qty must be greater than 0."
+                return@ErpFormDialog
+            }
+            if (doneVal < 0.0 || doneVal > qVal + 0.001) {
+                errorText = "Done Qty (${ErpValidation.roundQty(doneVal)}) cannot exceed Order Qty (${ErpValidation.roundQty(qVal)})."
+                return@ErpFormDialog
+            }
             val matchedItem = itemsList.firstOrNull { it.itemName.equals(productName.trim(), ignoreCase = true) }
             onSave(
                 (initial ?: PrcRecord()).copy(
@@ -124,7 +135,7 @@ fun PrcEditorDialog(
                     batchNo = batchNo.trim(),
                     heatNo = heatNo.trim(),
                     qty = qVal,
-                    completedQty = completedQty.toDoubleOrNull() ?: 0.0,
+                    completedQty = doneVal,
                     currentStage = currentStage,
                     stageStockQty = if (isEdit) initial!!.stageStockQty else qVal,
                     status = status,
@@ -136,6 +147,7 @@ fun PrcEditorDialog(
             )
         }
     ) {
+        ProductionDialogErrorBanner(errorText)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ErpTextField(prcNo, { prcNo = it }, "PRC No. *", modifier = Modifier.weight(1f))
             ErpTextField(prcDate, { prcDate = it }, "PRC Date *", modifier = Modifier.weight(1f))
@@ -165,8 +177,8 @@ fun PrcEditorDialog(
             testTag = "prc_product_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpTextField(qty, { qty = it }, "Order Qty *", modifier = Modifier.weight(1f))
-            ErpTextField(completedQty, { completedQty = it }, "Done Qty", modifier = Modifier.weight(1f))
+            ErpTextField(qty, { qty = it; errorText = null }, "Order Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(completedQty, { completedQty = it; errorText = null }, "Done Qty", modifier = Modifier.weight(1f))
             ErpTextField(revisionNo, { revisionNo = it }, "Rev.", modifier = Modifier.weight(0.7f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -509,14 +521,18 @@ fun ReceiveJobworkDialog(
     var scrapWt by remember { mutableStateOf(challan.scrapWeight.toString()) }
     var netWtAfter by remember { mutableStateOf(String.format(java.util.Locale.US, "%.2f", initWt)) }
     var remark by remember { mutableStateOf("") }
+    var errorText by remember(challan.id) { mutableStateOf<String?>(null) }
 
     val wtBeforeNum = netWtBefore.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
     val wtAfterNum = netWtAfter.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
     val bhukkiNum = scrapWt.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
     val computedLossKg = (wtBeforeNum - wtAfterNum - bhukkiNum).coerceAtLeast(0.0)
     val lossPct = if (wtBeforeNum > 0.0) (computedLossKg / wtBeforeNum) * 100.0 else 0.0
-    val okNum = okQty.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-    val rejNum = rejQty.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val okVal = if (okQty.isBlank()) 0.0 else okQty.toDoubleOrNull() ?: -1.0
+    val rejVal = if (rejQty.isBlank()) 0.0 else rejQty.toDoubleOrNull() ?: -1.0
+    val wpVal = if (wpReturn.isBlank()) 0.0 else wpReturn.toDoubleOrNull() ?: -1.0
+    val okNum = okVal.coerceAtLeast(0.0)
+    val rejNum = rejVal.coerceAtLeast(0.0)
     val yieldPct = if ((okNum + rejNum) > 0.0) (okNum / (okNum + rejNum)) * 100.0 else 100.0
     val highLossAlert = wtBeforeNum > 0.0 && lossPct > 5.0
 
@@ -524,12 +540,21 @@ fun ReceiveJobworkDialog(
         title = "Receive Jobwork — ${challan.challanNo}",
         confirmLabel = "Record Inward & Queue QC",
         onDismiss = onDismiss,
-        confirmEnabled = ((okQty.toDoubleOrNull() ?: 0.0) + (rejQty.toDoubleOrNull() ?: 0.0) + (wpReturn.toDoubleOrNull() ?: 0.0)) > 0.0,
+        confirmEnabled = true,
         onConfirm = {
+            val check = ErpValidation.validateBreakdownWithinLimit(
+                parts = listOf("OK Qty" to okVal, "Rej Qty" to rejVal, "W.P. Return" to wpVal),
+                maxQty = challan.pendingQty,
+                docLabel = "Pending Challan Qty"
+            )
+            if (!check.valid) {
+                errorText = check.error
+                return@ErpFormDialog
+            }
             onConfirm(
-                okNum,
-                rejNum,
-                wpReturn.toDoubleOrNull() ?: 0.0,
+                okVal,
+                rejVal,
+                wpVal,
                 nextProcess,
                 wtBeforeNum,
                 bhukkiNum,
@@ -540,14 +565,15 @@ fun ReceiveJobworkDialog(
         }
     ) {
         val t = LocalGvplTheme.current
+        ProductionDialogErrorBanner(errorText)
         Text(
             "${challan.vendorName} • ${challan.prcNo} (${challan.processName}) • Pending: ${challan.pendingQty.toInt()}",
             style = MaterialTheme.typography.labelMedium
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpTextField(okQty, { okQty = it }, "OK Qty *", modifier = Modifier.weight(1f))
-            ErpTextField(rejQty, { rejQty = it }, "Rej Qty", modifier = Modifier.weight(1f))
-            ErpTextField(wpReturn, { wpReturn = it }, "W.P. Ret", modifier = Modifier.weight(1f))
+            ErpTextField(okQty, { okQty = it; errorText = null }, "OK Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(rejQty, { rejQty = it; errorText = null }, "Rej Qty", modifier = Modifier.weight(1f))
+            ErpTextField(wpReturn, { wpReturn = it; errorText = null }, "W.P. Ret", modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ErpTextField(netWtBefore, { netWtBefore = it }, "Issued Wt Before (Kg)", modifier = Modifier.weight(1f))
@@ -688,5 +714,24 @@ fun ReasonMasterDialog(
         )
         ErpTextField(code, { code = it }, "Reason Code *")
         ErpTextField(name, { name = it }, "Reason Description *")
+    }
+}
+
+@Composable
+private fun ProductionDialogErrorBanner(message: String?) {
+    if (message.isNullOrBlank()) return
+    val t = LocalGvplTheme.current
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = t.dangerBg,
+        border = BorderStroke(1.dp, t.dangerBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = t.dangerInk,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        )
     }
 }

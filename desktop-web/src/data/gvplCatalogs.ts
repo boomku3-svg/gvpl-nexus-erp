@@ -11,10 +11,10 @@ export const INDIAN_STATES = [
 ];
 
 export const REGISTRATION_TYPES = [
-  'Registerd',
+  'Registered',
   'Composition',
   'Overseas',
-  'Un-Registerd',
+  'Un-Registered',
 ];
 
 const GST_STATE_CODES: Record<string, string> = {
@@ -288,7 +288,7 @@ function party(partial: Partial<NewPartyRecord> & { partyType: PartyRecord['part
     gstin: partial.gstin || '',
     pan: partial.pan || '',
     creditDays: partial.creditDays ?? 30,
-    registrationType: partial.registrationType || 'Registerd',
+    registrationType: partial.registrationType || 'Registered',
     currency: partial.currency || 'INR',
     distanceKm: partial.distanceKm ?? 0,
     country: partial.country || 'India',

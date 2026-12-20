@@ -33,6 +33,7 @@ import { SearchableSelect, type SearchableOption } from '../components/Searchabl
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
+import { roundQty, validateBreakdownWithinLimit } from '../lib/erpValidation';
 import { safeLower } from '../lib/cloudSanitizer';
 import { nextFyScopedDocNo } from '../lib/financialYear';
 import { nextPurchaseDocNo, parsePurchaseLineItems, serializePurchaseLineItems } from '../data/purchaseCatalog';
@@ -464,10 +465,19 @@ export const ProductionView: React.FC = () => {
 
   const handleSubmitQrAction = async () => {
     if (!activeQrPrc || !canWrite || qrSaving) return;
-    const acc = Math.max(0, Number(qrAcceptedQty) || 0);
-    const rej = Math.max(0, Number(qrRejectedQty) || 0);
-    if (acc + rej <= 0) {
-      notify('Enter an Accepted or Rejected quantity greater than 0.', 'error');
+    const acc = Number(qrAcceptedQty) || 0;
+    const rej = Number(qrRejectedQty) || 0;
+    const remainingPrc = Math.max(0, roundQty((activeQrPrc.qty || 0) - (activeQrPrc.completedQty || 0) - (activeQrPrc.rejectedQty || 0)));
+    const check = validateBreakdownWithinLimit(
+      [
+        { label: 'Accepted Qty', value: acc },
+        { label: 'Rejected Qty', value: rej },
+      ],
+      remainingPrc > 0 ? remainingPrc : Number(activeQrPrc.qty || 0),
+      'Remaining PRC Qty'
+    );
+    if (!check.valid) {
+      notify(check.error || 'Invalid quantity.', 'error');
       return;
     }
 

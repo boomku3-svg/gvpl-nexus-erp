@@ -8,6 +8,7 @@ import {
   Phone,
   Plus,
   Receipt,
+  Settings,
   Sparkles,
   Trash2,
   Users,
@@ -45,6 +46,7 @@ import {
   loadLocalDraft,
   useDraftAutoSave,
 } from '../lib/formDrafts';
+import { defaultLedgerGroupForPartyType, resolvePartyTaxDefaults } from '../lib/erpValidation';
 
 type PrimaryTab = 'CUSTOMER' | 'SUPPLIER' | 'VENDOR';
 type CustomerSubTab = 'CUSTOMER' | 'LEAD';
@@ -80,7 +82,7 @@ export const AccountMasterView: React.FC = () => {
   const [whatsapp, setWhatsapp] = useState('');
   const [email, setEmail] = useState('');
   const [creditDays, setCreditDays] = useState('30');
-  const [registrationType, setRegistrationType] = useState('Registerd');
+  const [registrationType, setRegistrationType] = useState('Registered');
   const [gstin, setGstin] = useState('');
   const [pan, setPan] = useState('');
   const [distanceKm, setDistanceKm] = useState('0');
@@ -155,6 +157,21 @@ export const AccountMasterView: React.FC = () => {
     remark: '',
   });
 
+  // Party Settings modal state (Ledger Group, TDS, TCS)
+  const [settingsParty, setSettingsParty] = useState<PartyRecord | null>(null);
+  const [psLedgerGroup, setPsLedgerGroup] = useState('Sundry Debtors');
+  const [psTdsApplicable, setPsTdsApplicable] = useState(false);
+  const [psTdsPercent, setPsTdsPercent] = useState('0');
+  const [psTcsApplicable, setPsTcsApplicable] = useState(false);
+  const [psTcsPercent, setPsTcsPercent] = useState('0');
+
+  const ledgerGroupOptions = useMemo(() => {
+    const fromConfig = configMasters
+      .filter((c) => c.masterType === 'GROUP' && c.name.trim())
+      .map((c) => c.name.trim());
+    return Array.from(new Set(['Sundry Debtors', 'Sundry Creditors', ...fromConfig]));
+  }, [configMasters]);
+
   const activePartyType: PartyRecord['partyType'] = primaryTab === 'CUSTOMER' ? customerSubTab : primaryTab;
   const isCustomerOrLead = activePartyType === 'CUSTOMER' || activePartyType === 'LEAD';
 
@@ -196,7 +213,7 @@ export const AccountMasterView: React.FC = () => {
     whatsapp: p?.whatsapp || '',
     email: p?.email || '',
     creditDays: String(p?.creditDays ?? 30),
-    registrationType: p?.registrationType || 'Registerd',
+    registrationType: p?.registrationType === 'Registerd' ? 'Registered' : p?.registrationType === 'Un-Registerd' ? 'Un-Registered' : (p?.registrationType || 'Registered'),
     gstin: p?.gstin || '',
     pan: p?.pan || '',
     distanceKm: String(p?.distanceKm ?? 0),
@@ -337,6 +354,11 @@ export const AccountMasterView: React.FC = () => {
         extraContacts: editing?.extraContacts || '',
         gstDetails: editing?.gstDetails || '',
         vendorProcesses: editing?.vendorProcesses || '',
+        ledgerGroup: editing?.ledgerGroup || defaultLedgerGroupForPartyType(editing?.partyType || activePartyType),
+        tdsApplicable: editing?.tdsApplicable ?? false,
+        tdsPercent: editing?.tdsPercent ?? 0,
+        tcsApplicable: editing?.tcsApplicable ?? false,
+        tcsPercent: editing?.tcsPercent ?? 0,
         active: editing?.active ?? true,
       };
       await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, editing?.id || null, payload, 'Account Master', `${payload.partyType}: ${payload.companyName}`);
@@ -500,6 +522,23 @@ export const AccountMasterView: React.FC = () => {
               className="p-1.5 rounded-full bg-slate-500/15 text-slate-700 dark:text-slate-300 hover:bg-slate-500/25"
             >
               <Receipt className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Party Settings (Unit Ledger Group, TDS & TCS)"
+              onClick={() => {
+                setSubError(null);
+                const resolved = resolvePartyTaxDefaults(row);
+                setPsLedgerGroup(resolved.ledgerGroup);
+                setPsTdsApplicable(resolved.tdsApplicable);
+                setPsTdsPercent(String(resolved.tdsPercent));
+                setPsTcsApplicable(resolved.tcsApplicable);
+                setPsTcsPercent(String(resolved.tcsPercent));
+                setSettingsParty(row);
+              }}
+              className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/25"
+            >
+              <Settings className="w-3.5 h-3.5" />
             </button>
             {row.partyType === 'VENDOR' && (
               <button
@@ -1013,6 +1052,132 @@ export const AccountMasterView: React.FC = () => {
             </div>
           )}
         </div>
+      </Modal>
+
+      {/* Party Settings Modal (Ledger Group, TDS, TCS) */}
+      <Modal
+        open={Boolean(settingsParty)}
+        onClose={() => !savingSub && setSettingsParty(null)}
+        title={`Party Settings — ${settingsParty?.companyName || ''}`}
+        subtitle="Configure default Unit Ledger Group, TDS & TCS auto-applied in Purchase Orders and Finance Vouchers"
+        maxWidthClass="max-w-lg"
+        footer={
+          <>
+            <button type="button" disabled={savingSub} onClick={() => setSettingsParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">
+              Cancel
+            </button>
+            {canWrite && settingsParty && (
+              <SaveActionButton
+                saving={savingSub}
+                label="Save Settings"
+                onClick={async () => {
+                  const tdsPct = psTdsApplicable ? Math.max(0, Math.min(100, Number(psTdsPercent) || 0)) : 0;
+                  const tcsPct = psTcsApplicable ? Math.max(0, Math.min(100, Number(psTcsPercent) || 0)) : 0;
+                  if (psTdsApplicable && (Number(psTdsPercent) < 0 || Number(psTdsPercent) > 100)) {
+                    setSubError('TDS % must be between 0 and 100.');
+                    return;
+                  }
+                  if (psTcsApplicable && (Number(psTcsPercent) < 0 || Number(psTcsPercent) > 100)) {
+                    setSubError('TCS % must be between 0 and 100.');
+                    return;
+                  }
+                  setSubError(null);
+                  setSavingSub(true);
+                  try {
+                    const { id, memberUids: _m, createdBy: _c, ...rest } = settingsParty;
+                    await saveRecord(
+                      FIRESTORE_COLLECTIONS.PARTIES,
+                      id,
+                      {
+                        ...rest,
+                        ledgerGroup: psLedgerGroup.trim() || defaultLedgerGroupForPartyType(settingsParty.partyType),
+                        tdsApplicable: psTdsApplicable,
+                        tdsPercent: tdsPct,
+                        tcsApplicable: psTcsApplicable,
+                        tcsPercent: tcsPct,
+                      },
+                      'Account Master',
+                      `Party Settings: ${settingsParty.companyName}`
+                    );
+                    setSettingsParty(null);
+                  } catch (err) {
+                    setSubError(err instanceof Error ? err.message : 'Failed to save party settings.');
+                  } finally {
+                    setSavingSub(false);
+                  }
+                }}
+              />
+            )}
+          </>
+        }
+      >
+        <InlineFormError message={subError} />
+        {settingsParty && (
+          <div className="space-y-4 text-xs">
+            <SearchableSelect
+              label="Ledger Group *"
+              value={psLedgerGroup}
+              options={ledgerGroupOptions.map((g) => ({ value: g, label: g }))}
+              onChange={setPsLedgerGroup}
+              placeholder="Select Ledger Group..."
+              allowCustom
+            />
+            <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]/50 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-[var(--gvpl-text)]">TDS Applicable</div>
+                  <div className="text-[11px] text-[var(--gvpl-text-meta)]">Auto-deducted in Purchase Orders &amp; Purchase Bills</div>
+                </div>
+                <SelectField
+                  label="TDS"
+                  value={psTdsApplicable ? 'YES' : 'NO'}
+                  options={['NO', 'YES']}
+                  onChange={(v) => {
+                    const yes = v === 'YES';
+                    setPsTdsApplicable(yes);
+                    if (!yes) setPsTdsPercent('0');
+                  }}
+                />
+              </div>
+              {psTdsApplicable && (
+                <Field
+                  label="Default TDS %"
+                  value={psTdsPercent}
+                  onChange={setPsTdsPercent}
+                  type="number"
+                  placeholder="e.g. 0.1 or 1 or 2"
+                />
+              )}
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]/50 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-[var(--gvpl-text)]">TCS Applicable</div>
+                  <div className="text-[11px] text-[var(--gvpl-text-meta)]">Auto-added in Sales Invoices &amp; Purchase Orders</div>
+                </div>
+                <SelectField
+                  label="TCS"
+                  value={psTcsApplicable ? 'YES' : 'NO'}
+                  options={['NO', 'YES']}
+                  onChange={(v) => {
+                    const yes = v === 'YES';
+                    setPsTcsApplicable(yes);
+                    if (!yes) setPsTcsPercent('0');
+                  }}
+                />
+              </div>
+              {psTcsApplicable && (
+                <Field
+                  label="Default TCS %"
+                  value={psTcsPercent}
+                  onChange={setPsTcsPercent}
+                  type="number"
+                  placeholder="e.g. 0.1 or 1"
+                />
+              )}
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

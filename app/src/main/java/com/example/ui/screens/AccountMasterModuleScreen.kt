@@ -23,12 +23,15 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -129,6 +132,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
     var contactsParty by remember { mutableStateOf<PartyRecord?>(null) }
     var gstParty by remember { mutableStateOf<PartyRecord?>(null) }
     var vendorProcessParty by remember { mutableStateOf<PartyRecord?>(null) }
+    var settingsParty by remember { mutableStateOf<PartyRecord?>(null) }
 
     LaunchedEffect(effectivePartyType) {
         searchQuery = ""
@@ -374,6 +378,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                         canDelete = canDeleteAccount,
                         onContacts = { contactsParty = it },
                         onGstDetails = { gstParty = it },
+                        onPartySettings = { settingsParty = it },
                         onVendorProcesses = { vendorProcessParty = it },
                         onConvertLead = { viewModel.convertLeadToCustomer(it) },
                         onEdit = { editingParty = it },
@@ -399,6 +404,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                         onWhatsApp = { launchWhatsApp(context, party.whatsapp.ifBlank { party.mobile }) },
                         onContacts = { contactsParty = party },
                         onGstDetails = { gstParty = party },
+                        onPartySettings = { settingsParty = party },
                         onVendorProcesses = { vendorProcessParty = party },
                         onConvertLead = { viewModel.convertLeadToCustomer(party) },
                         onEdit = { editingParty = party },
@@ -494,6 +500,18 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
             }
         )
     }
+
+    settingsParty?.let { target ->
+        PartySettingsDialog(
+            party = target,
+            configMasters = configMasters,
+            onDismiss = { settingsParty = null },
+            onSave = { updated ->
+                viewModel.saveParty(updated)
+                settingsParty = null
+            }
+        )
+    }
 }
 
 @Composable
@@ -566,6 +584,7 @@ private fun AccountSpreadsheetTable(
     canDelete: Boolean,
     onContacts: (PartyRecord) -> Unit,
     onGstDetails: (PartyRecord) -> Unit,
+    onPartySettings: (PartyRecord) -> Unit,
     onVendorProcesses: (PartyRecord) -> Unit,
     onConvertLead: (PartyRecord) -> Unit,
     onEdit: (PartyRecord) -> Unit,
@@ -574,7 +593,7 @@ private fun AccountSpreadsheetTable(
     val t = LocalGvplTheme.current
     val hasExpanded = expandedRowId != null && records.any { it.id == expandedRowId }
     val actionWidth = if (hasExpanded) {
-        if (partyType == "VENDOR" || partyType == "LEAD") 216.dp else 180.dp
+        if (partyType == "VENDOR" || partyType == "LEAD") 252.dp else 216.dp
     } else {
         64.dp
     }
@@ -692,6 +711,15 @@ private fun AccountSpreadsheetTable(
                                     onClick = { onGstDetails(rec) },
                                     modifier = Modifier.testTag("party_gst_${rec.id}")
                                 )
+                                // Indigo: Party Settings (Group / TDS / TCS)
+                                CircularRowActionIcon(
+                                    icon = Icons.Default.Tune,
+                                    contentDescription = "Party settings",
+                                    bgColor = Color(0xFF4F46E5),
+                                    iconTint = Color.White,
+                                    onClick = { onPartySettings(rec) },
+                                    modifier = Modifier.testTag("party_settings_${rec.id}")
+                                )
                                 // Orange: Edit
                                 if (canEdit) {
                                     CircularRowActionIcon(
@@ -772,11 +800,13 @@ private fun CircularRowActionIcon(
     bgColor: Color,
     iconTint: Color,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    visualSize: Dp = 30.dp
 ) {
     Box(
         modifier = modifier
-            .size(30.dp)
+            .minimumInteractiveComponentSize()
+            .size(visualSize)
             .clip(CircleShape)
             .background(bgColor)
             .clickable(onClick = onClick),
@@ -801,6 +831,7 @@ private fun AccountMobileCard(
     onWhatsApp: () -> Unit,
     onContacts: () -> Unit,
     onGstDetails: () -> Unit,
+    onPartySettings: () -> Unit,
     onVendorProcesses: () -> Unit,
     onConvertLead: () -> Unit,
     onEdit: () -> Unit,
@@ -860,7 +891,8 @@ private fun AccountMobileCard(
                         bgColor = Color(0xFFF59E0B),
                         iconTint = Color.White,
                         onClick = onEdit,
-                        modifier = Modifier.size(34.dp).testTag("card_edit_party_${party.id}")
+                        visualSize = 34.dp,
+                        modifier = Modifier.testTag("card_edit_party_${party.id}")
                     )
                 }
                 if (canDelete) {
@@ -870,7 +902,8 @@ private fun AccountMobileCard(
                         bgColor = Color(0xFFEF4444),
                         iconTint = Color.White,
                         onClick = onDelete,
-                        modifier = Modifier.size(34.dp).testTag("card_delete_party_${party.id}")
+                        visualSize = 34.dp,
+                        modifier = Modifier.testTag("card_delete_party_${party.id}")
                     )
                 }
             }
@@ -944,6 +977,12 @@ private fun AccountMobileCard(
                 onClick = onGstDetails,
                 modifier = Modifier.testTag("card_gst_${party.id}")
             )
+            MobileQuickChip(
+                label = if (party.tdsApplicable || party.tcsApplicable) "Party Settings (Tax)" else "Party Settings",
+                accent = Color(0xFF4F46E5),
+                onClick = onPartySettings,
+                modifier = Modifier.testTag("card_party_settings_${party.id}")
+            )
             if (party.partyType == "VENDOR") {
                 MobileQuickChip(
                     label = if (processItems.isNotEmpty()) "Processes (${processItems.size})" else "Processes",
@@ -967,6 +1006,7 @@ private fun MobileQuickChip(
     val t = LocalGvplTheme.current
     Surface(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .heightIn(min = 36.dp)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(6.dp),

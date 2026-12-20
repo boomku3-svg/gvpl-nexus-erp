@@ -716,6 +716,7 @@ fun StoreModuleScreen(
             parties = parties,
             itemsList = itemsList,
             locations = locations,
+            purchaseDocs = allPurchaseDocs,
             configMasters = configMasters,
             onQuickAddItem = { viewModel.saveItem(it) },
             onQuickAddParty = { viewModel.saveParty(it) },

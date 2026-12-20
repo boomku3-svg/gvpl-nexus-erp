@@ -7,6 +7,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -290,6 +291,7 @@ interface ErpContextValue {
   // Live Sync Diagnostics & Chat Unread State
   syncStatus: 'SYNCING' | 'LIVE' | 'ERROR';
   syncErrors: Record<string, string>;
+  pendingSyncCount: number;
   sanitizedRecordCount: number;
   sanitizedCollections: Record<string, number>;
   lastSyncedAt: string | null;
@@ -447,7 +449,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'partyType', 'partyCode', 'companyName', 'salesExecutive', 'contactPerson', 'designation',
     'mobile', 'whatsapp', 'email', 'gstin', 'pan', 'creditDays', 'registrationType', 'currency',
     'distanceKm', 'country', 'state', 'city', 'pincode', 'address', 'extraContacts', 'gstDetails',
-    'vendorProcesses', 'active',
+    'vendorProcesses', 'ledgerGroup', 'tdsApplicable', 'tdsPercent', 'tcsApplicable', 'tcsPercent', 'active',
   ]),
   [FIRESTORE_COLLECTIONS.ITEMS]: new Set([
     'itemType', 'itemCode', 'itemName', 'category', 'groupName', 'materialGrade', 'uom', 'hsnCode',
@@ -845,6 +847,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
+  const [pendingWriteCollections, setPendingWriteCollections] = useState<Record<string, number>>({});
   const [sanitizedCollections, setSanitizedCollections] = useState<Record<string, number>>({});
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [chatReadMap, setChatReadMap] = useState<Record<string, number>>(loadChatReadMap);
@@ -1119,15 +1122,26 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       setSyncErrors({});
+      setPendingWriteCollections({});
       setSanitizedCollections({});
       setAccessStatus('ACTIVE');
 
-      const recordSyncOk = (key: string) => {
+      const recordSyncOk = (key: string, pendingCount = 0) => {
         const now = Date.now();
         if (now - lastSyncUiUpdateRef.current >= 2000) {
           lastSyncUiUpdateRef.current = now;
           setLastSyncedAt(nowDisplayTime());
         }
+        setPendingWriteCollections((prev) => {
+          if (pendingCount <= 0 && !(key in prev)) return prev;
+          if (pendingCount <= 0) {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          }
+          if (prev[key] === pendingCount) return prev;
+          return { ...prev, [key]: pendingCount };
+        });
         setSyncErrors((prev) => {
           if (!(key in prev)) return prev;
           const next = { ...prev };
@@ -1146,9 +1160,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubsRef.current.push(
         onSnapshot(
           wsDoc(db),
+          { includeMetadataChanges: true },
           (snap) => {
             if (snap.exists()) setWorkspace({ id: snap.id, ...(snap.data() as Omit<WorkspaceMeta, 'id'>) });
-            recordSyncOk('workspace');
+            recordSyncOk('workspace', snap.metadata.hasPendingWrites ? 1 : 0);
           },
           (err) => recordSyncErr('workspace', err)
         )
@@ -1158,10 +1173,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubsRef.current.push(
         onSnapshot(
           wsCol(db, FIRESTORE_COLLECTIONS.MEMBERS),
+          { includeMetadataChanges: true },
           (snap) => {
             const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WorkspaceMember, 'id'>) }));
             setMembers(list);
-            recordSyncOk(FIRESTORE_COLLECTIONS.MEMBERS);
+            const pCount = snap.docs.filter((d) => d.metadata.hasPendingWrites).length;
+            recordSyncOk(FIRESTORE_COLLECTIONS.MEMBERS, pCount || (snap.metadata.hasPendingWrites ? 1 : 0));
           },
           (err) => recordSyncErr(FIRESTORE_COLLECTIONS.MEMBERS, err)
         )
@@ -1176,9 +1193,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         unsubsRef.current.push(
           onSnapshot(
             wsCol(db, colName),
+            { includeMetadataChanges: true },
             (snap) => {
               let fixedCount = 0;
+              let pendingCount = 0;
               const normalized = snap.docs.map((d) => {
+                if (d.metadata.hasPendingWrites) pendingCount += 1;
                 const rawData = (d.data() || {}) as Record<string, unknown>;
                 const { doc: sanitized, hadFixes } = sanitizeFirestoreDoc<T>(colName, d.id, rawData);
                 if (hadFixes) fixedCount += 1;
@@ -1197,7 +1217,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 if (prev[colName] === fixedCount) return prev;
                 return { ...prev, [colName]: fixedCount };
               });
-              recordSyncOk(colName);
+              recordSyncOk(colName, pendingCount || (snap.metadata.hasPendingWrites ? 1 : 0));
             },
             (err) => recordSyncErr(colName, err)
           )
@@ -1614,9 +1634,23 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const resyncAll = async () => {
     if (!handles || !user) return;
-    notify('Re-syncing live GVPL Cloud workspace...', 'info');
-    await bootstrapAndSubscribe(handles, user, true);
-    notify('Live Cloud listeners refreshed.', 'success');
+    notify('Force re-syncing live GVPL Cloud workspace from server...', 'info');
+    try {
+      await Promise.allSettled([
+        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS)),
+        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.PARTIES)),
+        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.PURCHASE_ORDERS)),
+        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS)),
+        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.QC_RECORDS)),
+        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.PRCS)),
+        getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS)),
+      ]);
+      await bootstrapAndSubscribe(handles, user, true);
+      setLastSyncedAt(nowDisplayTime());
+      notify('Force Cloud Re-Sync complete.', 'success');
+    } catch (err) {
+      notify(formatCloudError(err, 'Force Re-Sync failed.'), 'error');
+    }
   };
 
   const markChatThreadRead = (threadKey: string) => {
@@ -1632,11 +1666,17 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  const pendingSyncCount = useMemo(
+    () => Object.values(pendingWriteCollections).reduce((sum, n) => sum + n, 0),
+    [pendingWriteCollections]
+  );
+
   const syncStatus: 'SYNCING' | 'LIVE' | 'ERROR' = useMemo(() => {
     if (Object.keys(syncErrors).length > 0) return 'ERROR';
+    if (pendingSyncCount > 0) return 'SYNCING';
     if (lastSyncedAt) return 'LIVE';
     return 'SYNCING';
-  }, [syncErrors, lastSyncedAt]);
+  }, [syncErrors, pendingSyncCount, lastSyncedAt]);
 
   const saveCompanyInfo = async (info: Omit<CompanyInfo, 'id' | 'memberUids' | 'createdBy'>) => {
     if (!handles || !user) {
@@ -4205,6 +4245,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     forceDeleteBlockedRecord,
     syncStatus,
     syncErrors,
+    pendingSyncCount,
     sanitizedRecordCount: Object.values(sanitizedCollections).reduce((sum, n) => sum + n, 0),
     sanitizedCollections,
     lastSyncedAt,

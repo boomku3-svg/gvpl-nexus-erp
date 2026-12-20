@@ -203,8 +203,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       storeTxns.filter(
         (t) =>
           t.txnType === 'GRN' &&
-          t.status !== 'VERIFIED' &&
-          t.status !== 'INSPECTED' &&
+          !['VERIFIED', 'INSPECTED', 'COMPLETED'].includes(String(t.status || '').toUpperCase()) &&
           !inspectedGrnDocNos.has((t.docNo || '').trim().toLowerCase())
       ),
     [storeTxns, inspectedGrnDocNos]
@@ -803,6 +802,16 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       reportImageThumb,
     } = input;
     const liveGrn = storeTxns.find((s) => s.id === grn.id) || grn;
+    const totalQc = Number(((Number(okQty) || 0) + (Number(rejQty) || 0) + (Number(shortQty) || 0)).toFixed(3));
+    const maxGrnQty = Number(liveGrn.qty || 0);
+    if (okQty < 0 || rejQty < 0 || shortQty < 0 || totalQc <= 0) {
+      notify('Enter valid non-negative OK / Rejected / Short quantities greater than 0.', 'error');
+      return;
+    }
+    if (maxGrnQty > 0 && totalQc > maxGrnQty + 0.001) {
+      notify(`Total OK (${okQty}) + Rej (${rejQty}) + Short (${shortQty}) = ${totalQc} exceeds GRN Qty (${maxGrnQty}).`, 'error');
+      return;
+    }
     const existingQc = existingQcId ? allQcRecords.find((q) => q.id === existingQcId) : undefined;
     const alreadyDoneQc = allQcRecords.some(
       (q) =>
@@ -813,6 +822,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       !adminOverride &&
       (alreadyDoneQc ||
         String(liveGrn.status || '').toUpperCase() === 'VERIFIED' ||
+        String(liveGrn.status || '').toUpperCase() === 'INSPECTED' ||
         String(liveGrn.status || '').toUpperCase() === 'COMPLETED')
     ) {
       notify(`Inward QC for GRN ${liveGrn.docNo} is already completed and locked.`, 'info');
@@ -928,7 +938,40 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         }
       }
 
-      const nextStoreTxns = storeTxns.map((s) => (s.id === liveGrn.id ? updatedGrn : s));
+      const linkedIirTxns = storeTxns.filter(
+        (s) =>
+          s.txnType === 'INSPECTION' &&
+          ((s.challanInvNo || '').trim().toLowerCase() === (liveGrn.docNo || '').trim().toLowerCase() ||
+            ((s.poNo || '').trim() &&
+              (s.poNo || '').trim().toLowerCase() === (liveGrn.poNo || '').trim().toLowerCase() &&
+              (s.itemName || '').trim().toLowerCase() === (liveGrn.itemName || '').trim().toLowerCase() &&
+              (s.heatBatchNo || '').trim().toLowerCase() === (liveGrn.heatBatchNo || '').trim().toLowerCase()))
+      );
+      const updatedIirMap = new Map<string, StoreTxnRecord>();
+      for (const iir of linkedIirTxns) {
+        if (!iir.id) continue;
+        const nextIir: StoreTxnRecord = {
+          ...iir,
+          acceptedQty: okQty,
+          rejectedQty: rejQty,
+          missedQty: shortQty,
+          location: location || iir.location,
+          status: 'COMPLETED',
+          remark: remark || iir.remark,
+        };
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+          iir.id,
+          { ...nextIir },
+          'Store Inspection',
+          iir.docNo
+        );
+        updatedIirMap.set(iir.id, nextIir);
+      }
+
+      const nextStoreTxns = storeTxns.map((s) =>
+        s.id === liveGrn.id ? updatedGrn : updatedIirMap.get(s.id) || s
+      );
       await syncItemOperationalCounters({ storeTxns: nextStoreTxns });
       notify(
         adminOverride

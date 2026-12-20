@@ -158,6 +158,7 @@ const ErpWorkspaceShell: React.FC = () => {
     notify,
     syncStatus,
     syncErrors,
+    pendingSyncCount,
     sanitizedRecordCount,
     sanitizedCollections,
     lastSyncedAt,
@@ -577,6 +578,8 @@ const ErpWorkspaceShell: React.FC = () => {
                     ? `Sync Warning (${Object.keys(syncErrors).length})`
                     : syncStatus === 'LIVE'
                     ? `Cloud Live • ${onlineCount} Online`
+                    : pendingSyncCount > 0
+                    ? `Syncing (${pendingSyncCount} pending)...`
                     : 'Syncing Cloud...'}
                   {lastSyncedAt && syncStatus === 'LIVE' ? ` • ${lastSyncedAt}` : ''}
                 </span>
@@ -611,9 +614,10 @@ const ErpWorkspaceShell: React.FC = () => {
               type="button"
               onClick={() => void resyncAll()}
               title="Force Re-Sync Live Cloud Data"
-              className="p-2 rounded-md border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)]"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] text-xs font-semibold text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)]"
             >
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'SYNCING' ? 'animate-spin text-amber-500' : ''}`} />
+              <span className="hidden xl:inline">Force Sync</span>
             </button>
 
             <button

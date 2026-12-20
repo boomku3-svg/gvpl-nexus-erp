@@ -28,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,6 +53,7 @@ import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
+import com.example.data.ErpValidation
 import com.example.data.GstinVerifyResult
 import com.example.data.GvplAccountCatalog
 import com.example.data.GvplConfigCatalog
@@ -994,6 +996,169 @@ fun VendorProcessesDialog(
             Icon(GvplIcons.Plus, contentDescription = null, tint = t.successInk, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text("Assign Process", color = t.successInk)
+        }
+    }
+}
+
+@Composable
+fun PartySettingsDialog(
+    party: PartyRecord,
+    configMasters: List<ConfigMasterRecord>,
+    onDismiss: () -> Unit,
+    onSave: (PartyRecord) -> Unit
+) {
+    val t = LocalGvplTheme.current
+    val initialDefaults = remember(party.id, party.partyType, party.ledgerGroup, party.tdsApplicable, party.tdsPercent, party.tcsApplicable, party.tcsPercent) {
+        ErpValidation.resolvePartyTaxDefaults(party)
+    }
+    var ledgerGroup by remember(party.id) { mutableStateOf(initialDefaults.ledgerGroup) }
+    var tdsApplicable by remember(party.id) { mutableStateOf(initialDefaults.tdsApplicable) }
+    var tdsPercentText by remember(party.id) {
+        mutableStateOf(if (initialDefaults.tdsPercent > 0.0) formatCleanNum(initialDefaults.tdsPercent) else "")
+    }
+    var tcsApplicable by remember(party.id) { mutableStateOf(initialDefaults.tcsApplicable) }
+    var tcsPercentText by remember(party.id) {
+        mutableStateOf(if (initialDefaults.tcsPercent > 0.0) formatCleanNum(initialDefaults.tcsPercent) else "")
+    }
+    var errorText by remember(party.id) { mutableStateOf<String?>(null) }
+
+    val groupOptions = remember(configMasters, party.partyType) {
+        val defaults = listOf(
+            ErpValidation.defaultLedgerGroupForPartyType(party.partyType),
+            "Sundry Debtors",
+            "Sundry Creditors",
+            "Branch / Divisions",
+            "Current Assets",
+            "Current Liabilities",
+            "Direct Expenses",
+            "Indirect Expenses"
+        )
+        val fromConfig = configMasters
+            .filter { it.masterType.equals("LEDGER_GROUP", true) || it.masterType.equals("GROUP", true) }
+            .mapNotNull { it.name.trim().takeIf(String::isNotBlank) }
+        (defaults + fromConfig).distinct().map { SearchableOption(it, it, "Ledger Account Group") }
+    }
+
+    ErpFormDialog(
+        title = "Party Settings — ${party.companyName}",
+        confirmLabel = "Save Settings",
+        onDismiss = onDismiss,
+        confirmEnabled = ledgerGroup.isNotBlank(),
+        onConfirm = {
+            val tdsVal = if (tdsApplicable) (tdsPercentText.toDoubleOrNull() ?: -1.0) else 0.0
+            val tcsVal = if (tcsApplicable) (tcsPercentText.toDoubleOrNull() ?: -1.0) else 0.0
+            if (tdsApplicable && (tdsVal < 0.0 || tdsVal > 100.0)) {
+                errorText = "Enter valid TDS % between 0 and 100."
+                return@ErpFormDialog
+            }
+            if (tcsApplicable && (tcsVal < 0.0 || tcsVal > 100.0)) {
+                errorText = "Enter valid TCS % between 0 and 100."
+                return@ErpFormDialog
+            }
+            onSave(
+                party.copy(
+                    ledgerGroup = ledgerGroup.trim().ifBlank { ErpValidation.defaultLedgerGroupForPartyType(party.partyType) },
+                    tdsApplicable = tdsApplicable,
+                    tdsPercent = if (tdsApplicable) tdsVal else 0.0,
+                    tcsApplicable = tcsApplicable,
+                    tcsPercent = if (tcsApplicable) tcsVal else 0.0
+                )
+            )
+        }
+    ) {
+        if (!errorText.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerBg,
+                border = BorderStroke(1.dp, t.dangerBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorText!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = t.headerSurface,
+            border = BorderStroke(1.dp, t.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Accounting & Tax Defaults (${party.partyType})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                Text("Auto-applied when creating Purchase Orders, Bills, and Finance Vouchers.", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+            }
+        }
+        ErpSearchableDropdownField(
+            label = "Unit Ledger Group *",
+            selectedValue = ledgerGroup,
+            options = groupOptions,
+            onSelect = { ledgerGroup = it },
+            allowCustom = true,
+            testTag = "party_settings_group_picker"
+        )
+        HorizontalDivider(color = t.border)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("TDS Applicable", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+                Text("Deduct Tax at Source by default on bills/POs", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+            }
+            Switch(
+                checked = tdsApplicable,
+                onCheckedChange = {
+                    tdsApplicable = it
+                    errorText = null
+                    if (it && tdsPercentText.isBlank()) tdsPercentText = "1"
+                },
+                modifier = Modifier.testTag("party_settings_tds_switch")
+            )
+        }
+        if (tdsApplicable) {
+            ErpTextField(
+                value = tdsPercentText,
+                onValueChange = { tdsPercentText = it.filter { ch -> ch.isDigit() || ch == '.' }; errorText = null },
+                label = "Default TDS %",
+                placeholder = "e.g. 1.0 or 2.0",
+                keyboardType = KeyboardType.Decimal,
+                modifier = Modifier.testTag("party_settings_tds_pct_input")
+            )
+        }
+        HorizontalDivider(color = t.border)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("TCS Applicable", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+                Text("Collect Tax at Source by default on invoices/POs", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+            }
+            Switch(
+                checked = tcsApplicable,
+                onCheckedChange = {
+                    tcsApplicable = it
+                    errorText = null
+                    if (it && tcsPercentText.isBlank()) tcsPercentText = "0.1"
+                },
+                modifier = Modifier.testTag("party_settings_tcs_switch")
+            )
+        }
+        if (tcsApplicable) {
+            ErpTextField(
+                value = tcsPercentText,
+                onValueChange = { tcsPercentText = it.filter { ch -> ch.isDigit() || ch == '.' }; errorText = null },
+                label = "Default TCS %",
+                placeholder = "e.g. 0.1 or 1.0",
+                keyboardType = KeyboardType.Decimal,
+                modifier = Modifier.testTag("party_settings_tcs_pct_input")
+            )
         }
     }
 }

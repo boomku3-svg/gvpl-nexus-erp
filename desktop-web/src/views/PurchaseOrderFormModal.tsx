@@ -35,6 +35,7 @@ import {
   loadLocalDraft,
   useDraftAutoSave,
 } from '../lib/formDrafts';
+import { resolvePartyTaxDefaults } from '../lib/erpValidation';
 
 function toQuickAddItemType(label: string): 'RAW_MATERIAL' | 'SEMI_FINISH' | 'FINISH_GOODS' | 'CONSUMABLE' | 'PACKING_MATERIAL' {
   const up = label.toUpperCase();
@@ -160,6 +161,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
     }
     if (prefill) {
       const matched = parties.find((p) => p.companyName.toLowerCase() === (prefill.partyName || '').toLowerCase());
+      const taxDefaults = resolvePartyTaxDefaults(matched);
       return {
         docNo: nextPurchaseDocNo(allPurchaseDocs, 'PO', financialYear),
         docDate: todayIsoDate(),
@@ -170,8 +172,8 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
         indentRefNo: prefill.indentRefNo || '',
         deliveryAddress: defaultDelAddr,
         deliveryPincode: defaultPin,
-        tcsPercent: '0',
-        tdsPercent: '0',
+        tcsPercent: String(taxDefaults.tcsPercent),
+        tdsPercent: String(taxDefaults.tdsPercent),
         remark: prefill.remark || '',
         termsText: prefill.termsText || getDefaultPurchaseTerms(configMasters),
         lines: prefill.lines,
@@ -659,7 +661,14 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
               onChange={(v) => {
                 setPartyName(v);
                 const found = parties.find((p) => p.companyName.toLowerCase() === v.trim().toLowerCase());
-                if (found) setGstin(found.gstin || '');
+                if (found) {
+                  setGstin(found.gstin || '');
+                  if (!editing) {
+                    const taxDefaults = resolvePartyTaxDefaults(found);
+                    setTdsPercent(String(taxDefaults.tdsPercent));
+                    setTcsPercent(String(taxDefaults.tcsPercent));
+                  }
+                }
               }}
               placeholder="Search & select Party..."
               searchPlaceholder="Search supplier / party name, city, GSTIN..."
@@ -855,7 +864,14 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
                 </>
               )}
               <tr className="border-t border-[var(--gvpl-border)]">
-                <td className="px-3 py-1.5 font-medium">TCS (+)</td>
+                <td className="px-3 py-1.5 font-medium">
+                  TCS (+)
+                  {selectedParty?.tcsApplicable && (
+                    <span className="ml-2 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                      (Auto-applied from Party Settings: {selectedParty.tcsPercent || 0}%)
+                    </span>
+                  )}
+                </td>
                 <td className="px-2 py-1">
                   <input
                     type="number"
@@ -869,7 +885,14 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
                 <td className="px-3 py-1.5 text-right font-mono">{totals.tcsAmount.toFixed(2)}</td>
               </tr>
               <tr className="border-t border-[var(--gvpl-border)]">
-                <td className="px-3 py-1.5 font-medium">TDS (-)</td>
+                <td className="px-3 py-1.5 font-medium">
+                  TDS (-)
+                  {selectedParty?.tdsApplicable && (
+                    <span className="ml-2 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                      (Auto-applied from Party Settings: {selectedParty.tdsPercent || 0}%)
+                    </span>
+                  )}
+                </td>
                 <td className="px-2 py-1">
                   <input
                     type="number"

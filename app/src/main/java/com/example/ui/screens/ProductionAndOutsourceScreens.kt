@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ConfigMasterRecord
 import com.example.data.ErpDestination
+import com.example.data.ErpValidation
 import com.example.data.IbrEngine
 import com.example.data.IbrPrefillDraft
 import com.example.data.IbrSubTab
@@ -175,6 +176,7 @@ fun ProductionScreen(
     var qrShift by remember { mutableStateOf("DAY SHIFT") }
     var qrReason by remember { mutableStateOf("") }
     var qrRemark by remember { mutableStateOf("") }
+    var qrErrorText by remember { mutableStateOf<String?>(null) }
 
     // Dialog states
     var editingPrc by remember { mutableStateOf<PrcRecord?>(null) }
@@ -933,7 +935,7 @@ fun ProductionScreen(
                                 "MOVEMENT" to "Movement"
                             ),
                             selectedKey = qrActionTab,
-                            onSelect = { qrActionTab = it },
+                            onSelect = { qrActionTab = it; qrErrorText = null },
                             testTagPrefix = "qr_action"
                         )
                     }
@@ -1025,9 +1027,9 @@ fun ProductionScreen(
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    ErpTextField(qrOkQty, { qrOkQty = it }, if (qrActionTab == "CHALLAN_REQUEST") "Challan Qty *" else "OK Qty *", modifier = Modifier.weight(1f))
+                                    ErpTextField(qrOkQty, { qrOkQty = it; qrErrorText = null }, if (qrActionTab == "CHALLAN_REQUEST") "Challan Qty *" else "OK Qty *", modifier = Modifier.weight(1f))
                                     if (qrActionTab != "CHALLAN_REQUEST") {
-                                        ErpTextField(qrRejQty, { qrRejQty = it }, "Rej Qty", modifier = Modifier.weight(1f))
+                                        ErpTextField(qrRejQty, { qrRejQty = it; qrErrorText = null }, "Rej Qty", modifier = Modifier.weight(1f))
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
@@ -1065,13 +1067,44 @@ fun ProductionScreen(
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 ErpTextField(qrRemark, { qrRemark = it }, "Shop-Floor Remark")
+                                if (!qrErrorText.isNullOrBlank()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = t.dangerBg,
+                                        border = BorderStroke(1.dp, t.dangerBorder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = qrErrorText!!,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                            color = t.dangerInk,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
                                 if (canWrite) {
                                     Spacer(Modifier.height(10.dp))
                                     Button(
                                         onClick = {
-                                            val ok = qrOkQty.toDoubleOrNull() ?: 0.0
-                                            val rej = qrRejQty.toDoubleOrNull() ?: 0.0
+                                            val ok = if (qrOkQty.isBlank()) 0.0 else qrOkQty.toDoubleOrNull() ?: -1.0
+                                            val rej = if (qrRejQty.isBlank()) 0.0 else qrRejQty.toDoubleOrNull() ?: -1.0
+                                            val stageCap = if (selectedPrc.stageStockQty > 0.0) {
+                                                selectedPrc.stageStockQty
+                                            } else {
+                                                (selectedPrc.qty - selectedPrc.completedQty).coerceAtLeast(0.0)
+                                            }
                                             if (qrActionTab == "CHALLAN_REQUEST") {
+                                                val err = if (stageCap > 0.0) {
+                                                    ErpValidation.validateSingleQtyWithinCap(ok, stageCap, "Challan Qty", "Stage Available Qty")
+                                                } else if (ok <= 0.0) {
+                                                    "Challan Qty must be greater than 0."
+                                                } else null
+                                                if (err != null) {
+                                                    qrErrorText = err
+                                                    return@Button
+                                                }
+                                                qrErrorText = null
                                                 viewModel.recordStageLogAndAdvance(
                                                     prc = selectedPrc,
                                                     actionType = "CHALLAN_REQUEST",
@@ -1088,6 +1121,21 @@ fun ProductionScreen(
                                                 editingChallan = null
                                                 showChallanDialog = true
                                             } else {
+                                                if (stageCap > 0.0) {
+                                                    val check = ErpValidation.validateBreakdownWithinLimit(
+                                                        parts = listOf("OK Qty" to ok, "Rej Qty" to rej),
+                                                        maxQty = stageCap,
+                                                        docLabel = "Stage Available Qty"
+                                                    )
+                                                    if (!check.valid) {
+                                                        qrErrorText = check.error
+                                                        return@Button
+                                                    }
+                                                } else if (ok < 0.0 || rej < 0.0 || (ok + rej) <= 0.0) {
+                                                    qrErrorText = "Enter valid non-negative OK or Rej quantity."
+                                                    return@Button
+                                                }
+                                                qrErrorText = null
                                                 val parts = qrReason.split(" - ")
                                                 val rCode = if (parts.size > 1) parts[0].trim() else ""
                                                 val rText = if (parts.size > 1) parts.drop(1).joinToString(" - ").trim() else qrReason.trim()

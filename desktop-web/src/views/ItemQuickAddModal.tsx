@@ -405,7 +405,7 @@ export const ItemQuickAddModal: React.FC<{
             gstin: extraC.trim().toUpperCase(),
             pan: '',
             creditDays: 30,
-            registrationType: extraC.trim() ? 'Registerd' : 'Un-Registerd',
+            registrationType: extraC.trim() ? 'Registered' : 'Un-Registered',
             currency: 'INR',
             distanceKm: 0,
             country: 'India',

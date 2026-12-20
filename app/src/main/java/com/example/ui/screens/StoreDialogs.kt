@@ -35,6 +35,7 @@ import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
 import com.example.data.ErpDestination
+import com.example.data.ErpValidation
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.IbrEngine
 import com.example.data.ItemRecord
@@ -125,6 +126,7 @@ fun StoreGrnDialog(
     parties: List<PartyRecord>,
     itemsList: List<ItemRecord>,
     locations: List<StoreTxnRecord>,
+    purchaseDocs: List<PurchaseDocRecord> = emptyList(),
     configMasters: List<ConfigMasterRecord> = emptyList(),
     onQuickAddItem: (ItemRecord) -> Unit = {},
     onQuickAddParty: (PartyRecord) -> Unit = {},
@@ -159,6 +161,15 @@ fun StoreGrnDialog(
     var price by remember { mutableStateOf((editing?.price ?: firstPoLine?.rate ?: 0.0).let { if (it == 0.0) "" else it.toString() }) }
     var remark by remember { mutableStateOf(editing?.remark ?: fromPo?.remark ?: "") }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val effectivePo = remember(fromPo, poNo, purchaseDocs) {
+        fromPo ?: if (poNo.isNotBlank()) {
+            purchaseDocs.firstOrNull { it.docType == "PO" && it.docNo.equals(poNo.trim(), true) }
+        } else null
+    }
+    val effectivePoLines = remember(effectivePo) {
+        effectivePo?.let { GvplPurchaseCatalog.parsePurchaseLineItems(it) }.orEmpty()
+    }
 
     val itemOptions = remember(itemsList) {
         itemsList.sortedBy { it.itemName }.map {
@@ -197,9 +208,24 @@ fun StoreGrnDialog(
         },
         confirmLabel = "Save GRN",
         onDismiss = onDismiss,
-        confirmEnabled = docNo.isNotBlank() && itemName.isNotBlank() && (qty.toDoubleOrNull() ?: 0.0) > 0.0,
+        confirmEnabled = docNo.isNotBlank() && itemName.isNotBlank(),
         onConfirm = {
             val q = qty.toDoubleOrNull() ?: 0.0
+            if (q <= 0.0) {
+                errorText = "Received Qty must be greater than 0."
+                return@ErpFormDialog
+            }
+            if (editing == null && effectivePo != null) {
+                val poErr = ErpValidation.validateGrnAgainstPo(
+                    lines = listOf(itemName.trim() to q),
+                    po = effectivePo,
+                    poLines = effectivePoLines
+                )
+                if (poErr != null) {
+                    errorText = poErr
+                    return@ErpFormDialog
+                }
+            }
             val r = price.toDoubleOrNull() ?: 0.0
             val matchedItem = itemsList.firstOrNull { it.itemName.equals(itemName.trim(), true) }
             val ln = StoreLineItem(
@@ -242,6 +268,7 @@ fun StoreGrnDialog(
             )
         }
     ) {
+        StoreDialogErrorBanner(errorText)
         if (editing == null) {
             val tGrn = LocalGvplTheme.current
             Surface(
@@ -264,7 +291,7 @@ fun StoreGrnDialog(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpDropdownField("GRN Type", grnType, StoreCatalog.GRN_TYPES, { grnType = it }, modifier = Modifier.weight(1f))
-            ErpTextField(poNo, { poNo = it }, "PO No.", modifier = Modifier.weight(1f))
+            ErpTextField(poNo, { poNo = it; errorText = null }, "PO No.", modifier = Modifier.weight(1f))
         }
         ErpSearchableDropdownField(
             label = "Search Supplier / Party",
@@ -297,8 +324,18 @@ fun StoreGrnDialog(
             testTag = "grn_item_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(qty, { qty = it }, "Received Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(qty, { qty = it; errorText = null }, "Received Qty *", modifier = Modifier.weight(1f))
             ErpTextField(price, { price = it }, "Unit Rate", modifier = Modifier.weight(1f))
+        }
+        if (effectivePo != null && editing == null) {
+            val matchedLine = effectivePoLines.firstOrNull { it.itemName.trim().equals(itemName.trim(), true) }
+            val pendCap = matchedLine?.let { (it.qty - it.receiveQty).coerceAtLeast(0.0) }
+                ?: if (effectivePo.pendingQty > 0.0) effectivePo.pendingQty else (effectivePo.orderQty - effectivePo.receiveQty).coerceAtLeast(0.0)
+            Text(
+                text = "PO ${effectivePo.docNo} Pending Limit: ${ErpFormatters.qty(pendCap)} $uom",
+                style = MaterialTheme.typography.labelSmall,
+                color = LocalGvplTheme.current.accentPrimary
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(heatBatchNo, { heatBatchNo = it }, "Batch / Heat No.", modifier = Modifier.weight(1f))
@@ -387,6 +424,7 @@ fun StoreIssueDialog(
     var qrBanner by remember { mutableStateOf<String?>(null) }
     var showQrScanner by remember { mutableStateOf(false) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     val itemOptions = remember(itemsList) {
         itemsList.sortedBy { it.itemName }.map {
@@ -419,10 +457,34 @@ fun StoreIssueDialog(
         title = if (mode == "TOOL_ISSUE") "Issue Tool / Consumable" else "Issue RM / Semi-Finish",
         confirmLabel = "Confirm Issue",
         onDismiss = onDismiss,
-        confirmEnabled = itemName.isNotBlank() && (qty.toDoubleOrNull() ?: 0.0) > 0.0,
+        confirmEnabled = itemName.isNotBlank(),
         onConfirm = {
             val q = qty.toDoubleOrNull() ?: 0.0
+            if (q <= 0.0) {
+                errorText = "Issue Qty must be greater than 0."
+                return@ErpFormDialog
+            }
             val matched = itemsList.firstOrNull { it.itemName.equals(itemName.trim(), true) }
+            if (matched != null) {
+                val stkErr = ErpValidation.validateSingleQtyWithinCap(q, matched.stockQty, "Issue Qty", "Available Stock")
+                if (stkErr != null) {
+                    errorText = stkErr
+                    return@ErpFormDialog
+                }
+            }
+            if (batchRows.isNotEmpty() && heatBatchNo.isNotBlank()) {
+                val matchedBatch = batchRows.firstOrNull {
+                    it.heatBatchNo.equals(heatBatchNo.trim(), true) &&
+                        (rack.isBlank() || it.rack.equals(rack.trim(), true))
+                }
+                if (matchedBatch != null) {
+                    val batchErr = ErpValidation.validateSingleQtyWithinCap(q, matchedBatch.availableQty, "Issue Qty", "Batch Available Qty")
+                    if (batchErr != null) {
+                        errorText = batchErr
+                        return@ErpFormDialog
+                    }
+                }
+            }
             onSave(
                 StoreTxnRecord(
                     txnType = mode,
@@ -444,6 +506,7 @@ fun StoreIssueDialog(
             )
         }
     ) {
+        StoreDialogErrorBanner(errorText)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(docNo, { docNo = it }, "Issue No. *", modifier = Modifier.weight(1f))
             ErpTextField(txnDate, { txnDate = it }, "Date *", modifier = Modifier.weight(1f))
@@ -611,8 +674,8 @@ fun StoreIssueDialog(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(qty, { qty = it }, "Issue Qty *", modifier = Modifier.weight(1f))
-            ErpTextField(heatBatchNo, { heatBatchNo = it }, "Batch / Heat No.", modifier = Modifier.weight(1f))
+            ErpTextField(qty, { qty = it; errorText = null }, "Issue Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(heatBatchNo, { heatBatchNo = it; errorText = null }, "Batch / Heat No.", modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(location, { location = it }, "Store Area", modifier = Modifier.weight(1f))
@@ -756,12 +819,28 @@ fun StoreInspectionDialog(
         }
     }
 
-    val okVal = okQty.toDoubleOrNull() ?: 0.0
-    val missVal = missedQty.toDoubleOrNull() ?: 0.0
-    val rejVal = rejQty.toDoubleOrNull() ?: 0.0
-    val scrapVal = scrapQty.toDoubleOrNull() ?: 0.0
-    val totalChecked = StoreCatalog.round3(okVal + missVal + rejVal + scrapVal)
-    val isValid = totalChecked > 0.0 && (target.qty <= 0.0 || totalChecked <= target.qty + 0.001)
+    val okVal = if (okQty.isBlank()) 0.0 else okQty.toDoubleOrNull() ?: -1.0
+    val missVal = if (missedQty.isBlank()) 0.0 else missedQty.toDoubleOrNull() ?: -1.0
+    val rejVal = if (rejQty.isBlank()) 0.0 else rejQty.toDoubleOrNull() ?: -1.0
+    val scrapVal = if (scrapQty.isBlank()) 0.0 else scrapQty.toDoubleOrNull() ?: -1.0
+    val breakdownCheck = if (target.qty > 0.0) {
+        ErpValidation.validateBreakdownWithinLimit(
+            parts = listOf("Accepted Qty" to okVal, "Missed Qty" to missVal, "Rejected Qty" to rejVal, "Scrap Qty" to scrapVal),
+            maxQty = target.qty,
+            docLabel = "Received Qty"
+        )
+    } else {
+        val noNeg = okVal >= 0.0 && missVal >= 0.0 && rejVal >= 0.0 && scrapVal >= 0.0
+        val sumPos = (okVal + missVal + rejVal + scrapVal) > 0.0
+        com.example.data.QtyBreakdownCheck(
+            valid = noNeg && sumPos,
+            sum = StoreCatalog.round3(maxOf(0.0, okVal) + maxOf(0.0, missVal) + maxOf(0.0, rejVal) + maxOf(0.0, scrapVal)),
+            remaining = 0.0,
+            error = if (!noNeg) "Quantities cannot be negative." else if (!sumPos) "Enter at least one quantity greater than 0." else null
+        )
+    }
+    val totalChecked = breakdownCheck.sum
+    val isValid = breakdownCheck.valid
 
     ErpFormDialog(
         title = if (isLockedCompleted) "Admin Override Inspection — ${target.docNo}" else "Store Inspection — ${target.docNo}",
@@ -776,6 +855,9 @@ fun StoreInspectionDialog(
             }
         }
     ) {
+        if (!isValid) {
+            StoreDialogErrorBanner(breakdownCheck.error)
+        }
         if (isLockedCompleted) {
             Surface(
                 shape = RoundedCornerShape(6.dp),
@@ -819,6 +901,11 @@ fun StoreInspectionDialog(
             ErpTextField(rejQty, { rejQty = it }, "Return / Rej Qty", modifier = Modifier.weight(1f))
             ErpTextField(scrapQty, { scrapQty = it }, "Scrap Qty", modifier = Modifier.weight(1f))
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            MetricPill("Checked", ErpFormatters.qty(totalChecked), if (isValid) ForestGreen else MutedCrimson, Modifier.weight(1f))
+            MetricPill("Received", ErpFormatters.qty(target.qty), GvplRoyalBlue, Modifier.weight(1f))
+            MetricPill("Remaining", ErpFormatters.qty(breakdownCheck.remaining), t.textPrimary, Modifier.weight(1f))
+        }
         ErpSearchableDropdownField(
             label = "Destination Rack / Location",
             selectedValue = rack,
@@ -834,13 +921,6 @@ fun StoreInspectionDialog(
         )
         ErpTextField(location, { location = it }, "Store Area / Location Name")
         ErpTextField(remark, { remark = it }, "QC Inspection Notes", singleLine = false, minLines = 2)
-        if (!isValid && target.qty > 0.0) {
-            Text(
-                "Total (${ErpFormatters.qty(totalChecked)}) cannot exceed received ${ErpFormatters.qty(target.qty)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MutedCrimson
-            )
-        }
         OutlinedButton(
             onClick = {
                 if (isLockedCompleted) {
@@ -1348,3 +1428,25 @@ fun ItemHistoryDialog(
         }
     }
 }
+
+@Composable
+private fun StoreDialogErrorBanner(message: String?) {
+    if (message.isNullOrBlank()) return
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MutedCrimson.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, MutedCrimson.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("store_dialog_error_banner")
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MutedCrimson,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        )
+    }
+}
+
