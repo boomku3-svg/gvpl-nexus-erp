@@ -807,30 +807,6 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (resolver) resolver(confirmed);
   }, []);
 
-  const requestFinancialYearChange = useCallback(
-    async (targetFy: string): Promise<boolean> => {
-      const cleanFy = targetFy.trim();
-      if (!cleanFy || cleanFy === financialYear) return false;
-      const calFy = computeIndianFy();
-      const extraNote =
-        cleanFy !== calFy
-          ? `\n\nNote: FY ${cleanFy} is not the current Financial Year (FY ${calFy}).`
-          : '';
-      const ok = await confirmAction({
-        title: 'Change Financial Year?',
-        message: `Do you want to change Financial Year from FY ${financialYear} to FY ${cleanFy}?\nTransactions will filter to FY ${cleanFy} while Masters and Stock remain persistent.${extraNote}`,
-        confirmLabel: 'Yes, Change FY',
-        cancelLabel: 'No, Stay',
-        tone: cleanFy !== calFy ? 'warning' : 'primary',
-      });
-      if (!ok) return false;
-      setFinancialYear(cleanFy);
-      notify(`Switched view to FY ${cleanFy} (Masters & Stock remain safe).`, 'info');
-      return true;
-    },
-    [financialYear, confirmAction, notify]
-  );
-
   const [personalAiKey, setPersonalAiKey] = useState<string>(initialAiPrefs.apiKey);
   const [personalAiModel, setPersonalAiModel] = useState<string>(initialAiPrefs.model);
   const [aiKeyPreference, setAiKeyPreference] = useState<AiKeyPreference>(initialAiPrefs.preference);
@@ -920,6 +896,30 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const notify = useCallback((text: string, tone: 'info' | 'success' | 'error' = 'info') => {
     pushErpToast(text, tone);
   }, []);
+
+  const requestFinancialYearChange = useCallback(
+    async (targetFy: string): Promise<boolean> => {
+      const cleanFy = targetFy.trim();
+      if (!cleanFy || cleanFy === financialYear) return false;
+      const calFy = computeIndianFy();
+      const extraNote =
+        cleanFy !== calFy
+          ? `\n\nNote: FY ${cleanFy} is not the current Financial Year (FY ${calFy}).`
+          : '';
+      const ok = await confirmAction({
+        title: 'Change Financial Year?',
+        message: `Do you want to change Financial Year from FY ${financialYear} to FY ${cleanFy}?\nTransactions will filter to FY ${cleanFy} while Masters and Stock remain persistent.${extraNote}`,
+        confirmLabel: 'Yes, Change FY',
+        cancelLabel: 'No, Stay',
+        tone: cleanFy !== calFy ? 'warning' : 'primary',
+      });
+      if (!ok) return false;
+      setFinancialYear(cleanFy);
+      notify(`Switched view to FY ${cleanFy} (Masters & Stock remain safe).`, 'info');
+      return true;
+    },
+    [financialYear, confirmAction, notify]
+  );
 
   const flushPendingDeletes = useCallback(() => {
     const entries = Array.from(pendingDeleteTimersRef.current.values());
