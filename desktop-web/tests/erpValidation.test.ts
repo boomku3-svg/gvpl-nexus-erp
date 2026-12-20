@@ -2,13 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  computeUnpackedPrcBatches,
   defaultLedgerGroupForPartyType,
+  evaluateDeliveryChallanGate,
+  evaluatePackingGate,
   resolvePartyTaxDefaults,
   validateBreakdownWithinLimit,
   validateDeliveryChallanAgainstSo,
   validateGrnAgainstPo,
   validateSingleQtyWithinCap,
 } from '../src/lib/erpValidation';
+import { computeMrpRows } from '../src/data/productionCatalog';
 import { computeExpectedStockByItem } from '../src/lib/itemCountersSync';
 import { scanErpHealth } from '../src/lib/erpDiagnostics';
 import { authenticGvplParties } from '../src/data/gvplCatalogs';
@@ -16,6 +20,7 @@ import type {
   DispatchRecord,
   ItemRecord,
   PartyRecord,
+  PrcRecord,
   PurchaseDocRecord,
   QcRecord,
   SalesDocRecord,
@@ -220,4 +225,212 @@ test('Authoritative stock ledger recalculation respects quarantine GRNs, FIR+DC,
   assert.equal(drift.autoFixable, true);
   assert.equal(drift.patches[0].fields.stockQty, 0);
 });
+
+test('Packing and Delivery Challan gates block reusing packed PRC batches and missing stock or Final QC PASS', () => {
+  const fgName = '15MM GATE VALVE 800# A-105';
+  const fgItem = {
+    id: 'fg-1',
+    itemCode: 'FG-15GV',
+    itemName: fgName,
+    itemType: 'FINISH_GOODS',
+    stockQty: 0,
+    demandQty: 25,
+  } as ItemRecord;
+  const prc = {
+    id: 'prc-1',
+    prcNo: 'PRC/26-27/1',
+    batchNo: 'B-2601',
+    productName: fgName,
+    qty: 25,
+    completedQty: 25,
+    status: 'COMPLETED',
+  } as PrcRecord;
+  const qcPass = {
+    id: 'qc-1',
+    qcModule: 'FINAL_INSPECTION',
+    testCategory: 'FINAL_INSPECTION',
+    result: 'PASS',
+    productName: fgName,
+    acceptedQty: 25,
+    inspectedQty: 25,
+  } as QcRecord;
+  const existingPacking = {
+    id: 'pk-1',
+    recordType: 'PACKING',
+    dispatchNo: 'PK/26-27/1',
+    soNo: 'SO/26-27/1',
+    prcNo: 'PRC/26-27/1',
+    productName: fgName,
+    totalQty: 25,
+    batchDetailsJson: JSON.stringify([{ batchNo: 'B-2601', currentStock: 25, packingQty: 25 }]),
+    status: 'PACKED',
+  } as DispatchRecord;
+  const existingDc = {
+    id: 'dc-1',
+    recordType: 'DELIVERY_CHALLAN',
+    dispatchNo: 'DC/26-27/1',
+    soNo: 'SO/26-27/1',
+    prcNo: 'PRC/26-27/1',
+    productName: fgName,
+    totalQty: 25,
+    itemsJson: JSON.stringify([{ itemName: fgName, qty: 25 }]),
+    batchDetailsJson: JSON.stringify([{ batchNo: 'B-2601', boxQty: 25 }]),
+    status: 'DISPATCHED',
+  } as DispatchRecord;
+
+  const dispatches = [existingPacking, existingDc];
+  const unpacked = computeUnpackedPrcBatches(fgName, [fgItem], [prc], dispatches);
+  assert.equal(unpacked.length, 0);
+
+  const packErr = evaluatePackingGate({
+    productName: fgName,
+    packingQty: 10,
+    batches: [{ batchNo: 'B-2601', currentStock: 25, packingQty: 10 }],
+    items: [fgItem],
+    prcs: [prc],
+    qcRecords: [qcPass],
+    dispatches,
+  });
+  assert.ok(packErr);
+  assert.match(packErr || '', /0 unpacked/i);
+
+  const dcErrors = evaluateDeliveryChallanGate({
+    dcLines: [{ itemName: fgName, qty: 10 }],
+    items: [fgItem],
+    qcRecords: [qcPass],
+    dispatches,
+  });
+  assert.ok(dcErrors.some((e) => e.includes('Stock Gate Blocked')));
+  assert.ok(dcErrors.some((e) => e.includes('QC Gate Blocked')));
+});
+
+test('Editing an existing Delivery Challan credits back previous qty and does not self-block', () => {
+  const fgName = '15MM GATE VALVE 800# A-105';
+  const fgItem = {
+    id: 'fg-1',
+    itemCode: 'FG-15GV',
+    itemName: fgName,
+    itemType: 'FINISH_GOODS',
+    stockQty: 0,
+  } as ItemRecord;
+  const qcPass = {
+    id: 'qc-1',
+    qcModule: 'HYDRO_NDT',
+    testCategory: 'HYDRO_PNEUMATIC',
+    result: 'PASS',
+    productName: fgName,
+    acceptedQty: 25,
+    inspectedQty: 25,
+  } as QcRecord;
+  const existingDc = {
+    id: 'dc-1',
+    recordType: 'DELIVERY_CHALLAN',
+    dispatchNo: 'DC/26-27/1',
+    soNo: 'SO/26-27/1',
+    productName: fgName,
+    totalQty: 25,
+    itemsJson: JSON.stringify([{ itemName: fgName, qty: 25 }]),
+    status: 'DISPATCHED',
+  } as DispatchRecord;
+
+  const dcErrors = evaluateDeliveryChallanGate({
+    dcLines: [{ itemName: fgName, qty: 25 }],
+    items: [fgItem],
+    qcRecords: [qcPass],
+    dispatches: [existingDc],
+    excludeDispatchId: 'dc-1',
+  });
+  assert.deepEqual(dcErrors, []);
+});
+
+test('MRP zeros completed Sales Order demand and deducts packed PRC qty, while keeping pending SO demand accurate', () => {
+  const fgName = '15MM GATE VALVE 800# A-105';
+  const bodyName = '15MM BODY 800# A-105';
+  const studName = 'M10 STUD BOLT B7';
+
+  const items = [
+    {
+      id: 'fg-1',
+      itemCode: 'FG-15GV',
+      itemName: fgName,
+      itemType: 'FINISH_GOODS',
+      stockQty: 0,
+      demandQty: 25, // stale cached demand must be ignored
+      bomSummary: `${bodyName}::1\n${studName}::4`,
+    },
+    { id: 'rm-body', itemCode: 'RM-BODY', itemName: bodyName, itemType: 'RAW_MATERIAL', stockQty: 0 },
+    { id: 'rm-stud', itemCode: 'RM-STUD', itemName: studName, itemType: 'RAW_MATERIAL', stockQty: 0 },
+  ] as ItemRecord[];
+
+  const openPrc = {
+    id: 'prc-1',
+    prcNo: 'PRC/26-27/1',
+    batchNo: 'B-2601',
+    productName: fgName,
+    qty: 25,
+    completedQty: 0,
+    status: 'IN_PROGRESS',
+  } as PrcRecord;
+
+  const completedSalesDocs = [
+    {
+      id: 'so-1',
+      docType: 'SALES_ORDER',
+      docNo: 'SO/26-27/1',
+      status: 'COMPLETED',
+      itemsJson: JSON.stringify([{ itemName: fgName, qty: 25 }]),
+    },
+    {
+      id: 'so-2',
+      docType: 'SALES_ORDER',
+      docNo: 'SO/26-27/2',
+      status: 'COMPLETED',
+      itemsJson: JSON.stringify([{ itemName: fgName, qty: 10 }]),
+    },
+  ] as SalesDocRecord[];
+
+  const packing = {
+    id: 'pk-1',
+    recordType: 'PACKING',
+    dispatchNo: 'PK/26-27/1',
+    prcNo: 'PRC/26-27/1',
+    productName: fgName,
+    totalQty: 25,
+    batchDetailsJson: JSON.stringify([{ batchNo: 'B-2601', currentStock: 25, packingQty: 25 }]),
+    status: 'PACKED',
+  } as DispatchRecord;
+
+  const completedRows = computeMrpRows(items, [openPrc], [], [], {
+    salesDocs: completedSalesDocs,
+    dispatches: [packing],
+  });
+  const bodyDone = completedRows.find((r) => r.itemName === bodyName);
+  const studDone = completedRows.find((r) => r.itemName === studName);
+  assert.equal(bodyDone?.demand, 0);
+  assert.equal(bodyDone?.netShortage, 0);
+  assert.equal(studDone?.demand, 0);
+  assert.equal(studDone?.netShortage, 0);
+
+  const pendingSo = [
+    {
+      id: 'so-3',
+      docType: 'SALES_ORDER',
+      docNo: 'SO/26-27/3',
+      status: 'PENDING',
+      itemsJson: JSON.stringify([{ itemName: fgName, qty: 10 }]),
+    },
+  ] as SalesDocRecord[];
+
+  const pendingRows = computeMrpRows(items, [], [], [], {
+    salesDocs: pendingSo,
+    dispatches: [],
+  });
+  const bodyPending = pendingRows.find((r) => r.itemName === bodyName);
+  const studPending = pendingRows.find((r) => r.itemName === studName);
+  assert.equal(bodyPending?.demand, 10);
+  assert.equal(bodyPending?.netShortage, 10);
+  assert.equal(studPending?.demand, 40);
+  assert.equal(studPending?.netShortage, 40);
+});
+
 

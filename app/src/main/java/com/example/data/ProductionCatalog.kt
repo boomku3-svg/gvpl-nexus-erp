@@ -354,12 +354,74 @@ object ProductionCatalog {
         prcs: List<PrcRecord>,
         purchaseDocs: List<PurchaseDocRecord>,
         storeTxns: List<StoreTxnRecord>,
-        legacySubstringMatch: Boolean = false
+        legacySubstringMatch: Boolean = false,
+        salesDocs: List<SalesDocRecord>? = null,
+        dispatches: List<DispatchRecord> = emptyList()
     ): List<MrpForecastRow> {
         fun matchItem(candidate: String, targetKey: String): Boolean {
             val c = candidate.trim().lowercase()
             if (c.isBlank() || targetKey.isBlank()) return false
             return if (legacySubstringMatch) c.contains(targetKey) else c == targetKey
+        }
+
+        // Live open Sales Order demand (strictly 0 for COMPLETED / SHORT_CLOSED / CANCELLED SOs)
+        val liveOpenDemandByItem = mutableMapOf<String, Double>()
+        if (salesDocs != null) {
+            val dispatchedBySoItem = mutableMapOf<String, Double>()
+            dispatches.forEach { dc ->
+                if (GvplSalesCatalog.effectiveDispatchType(dc) != "DELIVERY_CHALLAN") return@forEach
+                if (dc.soNo.isBlank() || dc.status.equals("CANCELLED", true)) return@forEach
+                val soKey = dc.soNo.trim().lowercase()
+                val lines = GvplSalesCatalog.parseSalesLines(dc.itemsJson)
+                if (lines.isNotEmpty()) {
+                    lines.forEach { ln ->
+                        val k = "$soKey::${ln.itemName.trim().lowercase()}"
+                        dispatchedBySoItem[k] = (dispatchedBySoItem[k] ?: 0.0) + ln.qty.coerceAtLeast(0.0)
+                    }
+                } else if (dc.productName.isNotBlank() && dc.totalQty > 0.0) {
+                    val k = "$soKey::${dc.productName.trim().lowercase()}"
+                    dispatchedBySoItem[k] = (dispatchedBySoItem[k] ?: 0.0) + dc.totalQty.coerceAtLeast(0.0)
+                }
+            }
+
+            salesDocs.forEach { so ->
+                if (!so.docType.equals("SALES_ORDER", true)) return@forEach
+                if (so.status !in listOf("PENDING", "APPROVED")) return@forEach
+                val soKey = so.docNo.trim().lowercase()
+                val orderedByItem = mutableMapOf<String, Double>()
+                GvplSalesCatalog.parseSalesLines(so.itemsJson).forEach { ln ->
+                    val iKey = ln.itemName.trim().lowercase()
+                    if (iKey.isNotBlank()) {
+                        orderedByItem[iKey] = (orderedByItem[iKey] ?: 0.0) + ln.qty.coerceAtLeast(0.0)
+                    }
+                }
+                orderedByItem.forEach { (iKey, orderedQty) ->
+                    val dispQty = dispatchedBySoItem["$soKey::$iKey"] ?: 0.0
+                    val openQty = (orderedQty - dispQty).coerceAtLeast(0.0)
+                    if (openQty > 0.001) {
+                        liveOpenDemandByItem[iKey] = (liveOpenDemandByItem[iKey] ?: 0.0) + openQty
+                    }
+                }
+            }
+        }
+
+        val packedByBatch = ErpValidation.computePackedQtyByBatch(dispatches)
+        val dispatchedByBatch = ErpValidation.computeDispatchedQtyByBatch(dispatches)
+
+        fun openPrcRemaining(p: PrcRecord): Double {
+            if (p.status !in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD")) return 0.0
+            val prcKey = p.prcNo.trim().lowercase()
+            val batchKey = p.batchNo.trim().lowercase()
+            val packed = maxOf(
+                packedByBatch[prcKey] ?: 0.0,
+                if (batchKey.isNotBlank()) packedByBatch[batchKey] ?: 0.0 else 0.0
+            )
+            val dispatched = maxOf(
+                dispatchedByBatch[prcKey] ?: 0.0,
+                if (batchKey.isNotBlank()) dispatchedByBatch[batchKey] ?: 0.0 else 0.0
+            )
+            val fulfilled = maxOf(p.completedQty, packed, dispatched)
+            return (p.qty - fulfilled).coerceAtLeast(0.0)
         }
 
         val bomByGroup = items
@@ -375,9 +437,10 @@ object ProductionCatalog {
             if (combinedLines.isNotEmpty()) {
                 val fgKey = fg.itemName.trim().lowercase()
                 val fgWip = prcs
-                    .filter { p -> p.productName.trim().lowercase() == fgKey && p.status in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD") }
-                    .sumOf { p -> (p.qty - p.completedQty).coerceAtLeast(0.0) }
-                val baseDemand = maxOf(fg.demandQty, fg.minStockQty)
+                    .filter { p -> p.productName.trim().lowercase() == fgKey }
+                    .sumOf { p -> openPrcRemaining(p) }
+                val fgOpenSoDemand = if (salesDocs != null) liveOpenDemandByItem[fgKey] ?: 0.0 else fg.demandQty
+                val baseDemand = maxOf(fgOpenSoDemand, fg.minStockQty)
                 val parentNetNeed = maxOf(fgWip, (baseDemand - fg.stockQty).coerceAtLeast(0.0))
                 if (parentNetNeed > 0.0) {
                     combinedLines.forEach { ln ->
@@ -394,8 +457,8 @@ object ProductionCatalog {
         return items.filter { it.itemType != "PRODUCT_GROUP" }.map { it ->
             val key = it.itemName.trim().lowercase()
             val wipStock = prcs
-                .filter { p -> p.productName.trim().lowercase() == key && p.status in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD") }
-                .sumOf { p -> (p.qty - p.completedQty).coerceAtLeast(0.0) }
+                .filter { p -> p.productName.trim().lowercase() == key }
+                .sumOf { p -> openPrcRemaining(p) }
 
             val prGen = purchaseDocs
                 .filter { d -> d.docType == "INDENT" && d.status == "PENDING" }
@@ -432,7 +495,8 @@ object ProductionCatalog {
                 }
 
             val avail = if (it.stockQty > 0.0) it.stockQty else grnBonus
-            val directDemand = maxOf(it.demandQty, it.minStockQty)
+            val itemOpenSoDemand = if (salesDocs != null) liveOpenDemandByItem[key] ?: 0.0 else it.demandQty
+            val directDemand = maxOf(itemOpenSoDemand, it.minStockQty)
             val bomDemand = bomComponentDemand[key] ?: 0.0
             val demand = maxOf(directDemand, bomDemand)
             val netShortage = (demand - (avail + wipStock + prGen + pendingPo)).coerceAtLeast(0.0)

@@ -19,7 +19,14 @@ import {
   TextAreaField,
 } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
-import { roundQty, validateDeliveryChallanAgainstSo } from '../lib/erpValidation';
+import {
+  computeFinalQcPassSummary,
+  computeUnpackedPrcBatches,
+  evaluateDeliveryChallanGate,
+  evaluatePackingGate,
+  roundQty,
+  validateDeliveryChallanAgainstSo,
+} from '../lib/erpValidation';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   clearLocalDraft,
@@ -1499,7 +1506,7 @@ export const SalesPackingModal: React.FC<{
   onClose: () => void;
   onSave: (payload: DispatchPayload, existingId: string | null) => Promise<void>;
 }> = ({ open, initial, defaultNo, salesOrders, onClose, onSave }) => {
-  const { items, prcOrders: prcs, bomDefinitions, configMasters } = useErp();
+  const { items, prcOrders: prcs, qcRecords, dispatchRecords, bomDefinitions, configMasters } = useErp();
   const unitNetWeightRef = useRef<number>(0);
   const tarePerBoxRef = useRef<number>(1.2);
 
@@ -1715,32 +1722,46 @@ export const SalesPackingModal: React.FC<{
   };
 
   const handleLoadBatchStock = () => {
-    const prod = safeLower(productName);
-    const matchedItem = items.find((i) => safeLower(i.itemName) === prod);
-    const prcMatches = prcs.filter((p) => safeLower(p.productName) === prod);
-    const loaded: PackingBatchRow[] = [];
-    prcMatches.forEach((p) => {
-      const avail = Math.max(p.completedQty || 0, p.qty || 0);
-      if (avail > 0) {
-        loaded.push({
-          batchNo: p.batchNo || p.prcNo,
-          currentStock: avail,
-          packingQty: Math.min(avail, totalQty || avail),
-        });
-      }
-    });
-    if (loaded.length === 0 && matchedItem) {
-      loaded.push({
-        batchNo: `FG-${matchedItem.itemCode || 'STOCK'}`,
-        currentStock: matchedItem.stockQty || 0,
-        packingQty: Math.min(matchedItem.stockQty || 0, totalQty || 0),
-      });
+    const prod = productName.trim();
+    if (!prod) {
+      setError('Select a Finish Goods product first.');
+      return;
     }
+    const loaded = computeUnpackedPrcBatches(prod, items, prcs, dispatchRecords, initial?.id || '');
     if (loaded.length === 0) {
-      loaded.push({ batchNo: 'GENERAL-LOT', currentStock: 0, packingQty: totalQty });
+      setBatches([]);
+      setError(`0 unpacked Finish Goods / completed PRC stock available for ${prod}. Complete production & Final QC first.`);
+      return;
     }
-    setBatches(loaded);
+    let remainingToAssign = totalQty > 0 ? totalQty : 0;
+    const assigned = loaded.map((row) => {
+      if (remainingToAssign <= 0) return row;
+      const take = Math.min(row.currentStock, remainingToAssign);
+      remainingToAssign = roundQty(remainingToAssign - take);
+      return { ...row, packingQty: take };
+    });
+    setError(null);
+    setBatches(assigned);
   };
+
+  const packingGateError = useMemo(() => {
+    if (!productName.trim()) return null;
+    return evaluatePackingGate({
+      productName,
+      packingQty: totalQty,
+      batches,
+      items,
+      prcs,
+      qcRecords,
+      dispatches: dispatchRecords,
+      excludeDispatchId: initial?.id || '',
+    });
+  }, [productName, totalQty, batches, items, prcs, qcRecords, dispatchRecords, initial?.id]);
+
+  const packingQcSummary = useMemo(
+    () => computeFinalQcPassSummary(productName, qcRecords),
+    [productName, qcRecords]
+  );
 
   const handleSubmit = async () => {
     if (saving) return;
@@ -1750,6 +1771,20 @@ export const SalesPackingModal: React.FC<{
     }
     if (totalQty <= 0) {
       setError('Qty Per Box and Total Boxes must produce a positive Total Qty.');
+      return;
+    }
+    const gateErr = evaluatePackingGate({
+      productName,
+      packingQty: totalQty,
+      batches,
+      items,
+      prcs,
+      qcRecords,
+      dispatches: dispatchRecords,
+      excludeDispatchId: initial?.id || '',
+    });
+    if (gateErr) {
+      setError(gateErr);
       return;
     }
     setError(null);
@@ -1888,6 +1923,23 @@ export const SalesPackingModal: React.FC<{
               </button>
             </div>
           </div>
+
+          {productName.trim() && (
+            <div
+              className={`rounded-lg border px-3 py-2 text-xs space-y-1 ${
+                packingGateError
+                  ? 'border-rose-500/50 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+              }`}
+            >
+              <div className="font-bold">
+                {packingGateError
+                  ? 'Packing Gate Blocked'
+                  : `Packing Gate Verified — Final QC PASS Qty: ${packingQcSummary.totalPassedQty} (${packingQcSummary.passedReports.length} report(s))`}
+              </div>
+              {packingGateError && <div className="text-[11px]">{packingGateError}</div>}
+            </div>
+          )}
 
           {resolvedWorkbench && resolvedWorkbench.packingStandards.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-300/60 bg-blue-50/70 dark:border-blue-800 dark:bg-blue-950/30 px-3 py-2 text-xs">
@@ -2032,7 +2084,7 @@ export const DeliveryChallanModal: React.FC<{
     syncStockAndOrder: boolean
   ) => Promise<void>;
 }> = ({ open, initial, defaultNo, salesOrders, onClose, onSave }) => {
-  const { parties, configMasters, qcRecords, financeVouchers, dispatchRecords, isAdmin } = useErp();
+  const { items, parties, configMasters, qcRecords, financeVouchers, dispatchRecords, isAdmin } = useErp();
 
   const [dispatchNo, setDispatchNo] = useState(defaultNo);
   const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
@@ -2302,6 +2354,17 @@ export const DeliveryChallanModal: React.FC<{
         }
       }
     }
+    const dcGateErrors = evaluateDeliveryChallanGate({
+      dcLines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty })),
+      items,
+      qcRecords,
+      dispatches: dispatchRecords,
+      excludeDispatchId: initial?.id || '',
+    });
+    if (dcGateErrors.length > 0) {
+      setError(dcGateErrors.join(' '));
+      return;
+    }
     setError(null);
     setSaving(true);
     const breached = Boolean(dcCreditStatus?.isBreached);
@@ -2406,49 +2469,43 @@ export const DeliveryChallanModal: React.FC<{
               (s) => s.docType === 'SALES_ORDER' && safeLower(s.docNo) === safeLower(soNo)
             );
             const soMeta = parseSalesOrderMeta(linkedSo?.termsAndConditions);
-            const lineNames = new Set(lines.map((l) => safeLower(l.itemName)).filter(Boolean));
-            const passedReports =
-              lineNames.size === 0
-                ? []
-                : qcRecords.filter((q) => {
-                    const cat = safeStr(q.testCategory).toUpperCase();
-                    const mod = safeStr(q.qcModule).toUpperCase();
-                    const isFinal =
-                      cat === 'FINAL_INSPECTION' ||
-                      cat === 'HYDRO_PNEUMATIC' ||
-                      mod === 'FINAL_INSPECTION' ||
-                      mod === 'HYDRO_NDT' ||
-                      mod === 'PDI';
-                    const pName = safeLower(q.productName);
-                    return (
-                      isFinal &&
-                      q.result === 'PASS' &&
-                      Array.from(lineNames).some((nm) => pName === nm || pName.includes(nm))
-                    );
-                  });
             if (lines.length === 0 && !linkedSo) return null;
-            const qcVerified = passedReports.length > 0;
+            const gateErrors =
+              lines.length > 0
+                ? evaluateDeliveryChallanGate({
+                    dcLines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty })),
+                    items,
+                    qcRecords,
+                    dispatches: dispatchRecords,
+                    excludeDispatchId: initial?.id || '',
+                  })
+                : [];
+            const passedNames = lines
+              .map((l) => computeFinalQcPassSummary(l.itemName, qcRecords).passedReports)
+              .flat()
+              .map((r) => r.reportNo)
+              .filter(Boolean);
+            const gatePassed = lines.length > 0 && gateErrors.length === 0;
             return (
               <div
                 className={`rounded-lg border p-3 text-xs space-y-1 ${
-                  qcVerified
+                  gatePassed
                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
-                    : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                    : 'border-rose-500/50 bg-rose-500/10 text-rose-800 dark:text-rose-200'
                 }`}
               >
                 <div className="font-bold">
-                  {qcVerified
-                    ? `Final Valve Testing QC Verified (${passedReports.length} PASS Report(s): ${passedReports
-                        .slice(0, 4)
-                        .map((r) => r.reportNo)
-                        .join(', ')})`
-                    : 'QC Gate Notice: No Final Inspection / Hydro-Pneumatic PASS report linked yet for dispatched item(s)'}
+                  {gatePassed
+                    ? `Dispatch Gate Verified — FG Stock & Final QC PASS Confirmed (${passedNames.slice(0, 4).join(', ') || 'PASS'})`
+                    : lines.length === 0
+                    ? 'Add Finish Goods line items to verify stock & Final QC PASS gate.'
+                    : `Dispatch Gate Blocked (${gateErrors.length} issue${gateErrors.length === 1 ? '' : 's'})`}
                 </div>
-                {!qcVerified && lines.length > 0 && (
-                  <div className="text-[11px]">
-                    Verify API 598 / BS EN 12266 Hydro-Pneumatic Test &amp; Final Inspection in Quality Suite before releasing valve shipment.
+                {gateErrors.map((msg, i) => (
+                  <div key={i} className="text-[11px] font-medium">
+                    • {msg}
                   </div>
-                )}
+                ))}
                 {(soMeta.specialRequirements.length > 0 || soMeta.customSpecNote) && (
                   <div className="text-[11px] font-semibold text-[var(--gvpl-accent)]">
                     Special PO Checklist ({linkedSo?.docNo}):{' '}

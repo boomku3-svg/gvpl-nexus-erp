@@ -4426,19 +4426,49 @@ class ErpViewModel(
             },
             dispatchDate = dsp.dispatchDate.ifBlank { com.example.data.GvplSalesCatalog.todayIso() }
         )
-        if (syncStockAndOrder && normalizedType == "DELIVERY_CHALLAN" && normalized.soNo.isNotBlank() && !normalized.status.equals("CANCELLED", true)) {
-            val linkedSo = allSalesDocs.value.firstOrNull {
-                it.docType.equals("SALES_ORDER", true) && it.docNo.equals(normalized.soNo.trim(), true)
-            }
-            if (linkedSo != null) {
+        if (!normalized.status.equals("CANCELLED", true)) {
+            if (normalizedType == "PACKING") {
+                val packErr = ErpValidation.evaluatePackingGate(
+                    productName = normalized.productName,
+                    packingQty = normalized.totalQty,
+                    batches = com.example.data.GvplSalesCatalog.parsePackingBatches(normalized.batchDetailsJson),
+                    items = items.value,
+                    prcs = allPrcs.value,
+                    qcRecords = allQcRecords.value,
+                    dispatches = allDispatches.value,
+                    excludeDispatchId = normalized.id
+                )
+                if (packErr != null) {
+                    showMessage(packErr)
+                    return
+                }
+            } else if (normalizedType == "DELIVERY_CHALLAN") {
                 val dcLines = com.example.data.GvplSalesCatalog.parseSalesLines(normalized.itemsJson)
                     .map { it.itemName to it.qty }
                     .ifEmpty { if (normalized.productName.isNotBlank()) listOf(normalized.productName to normalized.totalQty) else emptyList() }
-                val soLines = com.example.data.GvplSalesCatalog.parseSalesLines(linkedSo.itemsJson)
-                val alreadyDispatched = ErpValidation.computeAlreadyDispatchedForSo(normalized.soNo, allDispatches.value, excludeDispatchId = normalized.id)
-                val dcErr = ErpValidation.validateDeliveryChallanAgainstSo(dcLines, linkedSo, soLines, alreadyDispatched)
-                if (dcErr != null) {
-                    showMessage(dcErr)
+                if (syncStockAndOrder && normalized.soNo.isNotBlank()) {
+                    val linkedSo = allSalesDocs.value.firstOrNull {
+                        it.docType.equals("SALES_ORDER", true) && it.docNo.equals(normalized.soNo.trim(), true)
+                    }
+                    if (linkedSo != null) {
+                        val soLines = com.example.data.GvplSalesCatalog.parseSalesLines(linkedSo.itemsJson)
+                        val alreadyDispatched = ErpValidation.computeAlreadyDispatchedForSo(normalized.soNo, allDispatches.value, excludeDispatchId = normalized.id)
+                        val dcErr = ErpValidation.validateDeliveryChallanAgainstSo(dcLines, linkedSo, soLines, alreadyDispatched)
+                        if (dcErr != null) {
+                            showMessage(dcErr)
+                            return
+                        }
+                    }
+                }
+                val dcGateErrors = ErpValidation.evaluateDeliveryChallanGate(
+                    dcLines = dcLines,
+                    items = items.value,
+                    qcRecords = allQcRecords.value,
+                    dispatches = allDispatches.value,
+                    excludeDispatchId = normalized.id
+                )
+                if (dcGateErrors.isNotEmpty()) {
+                    showMessage(dcGateErrors.joinToString(" "))
                     return
                 }
             }
@@ -4873,7 +4903,9 @@ class ErpViewModel(
                 items = items.value,
                 prcs = allPrcs.value,
                 purchaseDocs = allPurchaseDocs.value,
-                storeTxns = allStoreTxns.value
+                storeTxns = allStoreTxns.value,
+                salesDocs = allSalesDocs.value,
+                dispatches = allDispatches.value
             )
             val mrpByName = computedMrp.associateBy { it.itemName.trim().lowercase() }
             bomMats.forEachIndexed { idx, mat ->

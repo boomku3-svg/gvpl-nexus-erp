@@ -138,6 +138,7 @@ fun ProductionScreen(
     val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
     val ibrLogs by viewModel.ibrLogs.collectAsStateWithLifecycle()
     val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
+    val allDispatches by viewModel.dispatches.collectAsStateWithLifecycle()
 
     val canWrite = remember(session) { viewModel.canCurrentUserWrite("Production") }
     val isAdmin = remember(session) { viewModel.canCurrentUserDelete("Production") }
@@ -254,13 +255,15 @@ fun ProductionScreen(
         }.toList()
     }
     val orderDemandRows = remember(itemsList, prcs) { ProductionCatalog.computeOrderDemandRows(itemsList, prcs) }
-    val mrpRows = remember(itemsList, prcs, purchaseDocs, storeTxns, legacyFlags.legacySubstringMrpMatch) {
+    val mrpRows = remember(itemsList, prcs, purchaseDocs, storeTxns, legacyFlags.legacySubstringMrpMatch, allSalesDocs, allDispatches) {
         ProductionCatalog.computeMrpRows(
             items = itemsList,
             prcs = prcs,
             purchaseDocs = purchaseDocs,
             storeTxns = storeTxns,
-            legacySubstringMatch = legacyFlags.legacySubstringMrpMatch
+            legacySubstringMatch = legacyFlags.legacySubstringMrpMatch,
+            salesDocs = allSalesDocs,
+            dispatches = allDispatches
         )
     }
     val stageCards = remember(configMasters, prcs, qcRecords, processLogs) {

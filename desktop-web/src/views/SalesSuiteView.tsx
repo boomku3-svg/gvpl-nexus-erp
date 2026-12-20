@@ -40,6 +40,7 @@ import {
   nextDispatchDocNo,
   nextRevisionNo,
   nextSalesDocNo,
+  parsePackingBatches,
   parseSalesLines,
   serializeChallanBatches,
   serializeSalesLines,
@@ -53,6 +54,7 @@ import {
   parseIbrOrderSpec,
 } from '../lib/ibrEngine';
 import { evaluateSalesOrderCompletionUpdates } from '../lib/itemCountersSync';
+import { evaluateDeliveryChallanGate, evaluatePackingGate } from '../lib/erpValidation';
 import {
   buildDefaultPrcMaterials,
   buildDefaultPrcRoute,
@@ -112,6 +114,7 @@ export const SalesSuiteView: React.FC = () => {
     prcOrders: prcs,
     allPrcOrders,
     allPurchaseDocs,
+    qcRecords,
     saveRecord,
     deleteRecord,
     syncItemOperationalCounters,
@@ -506,7 +509,10 @@ export const SalesSuiteView: React.FC = () => {
           parsePurchaseLineItems(d).some((ln) => safeLower(ln.itemName) === safeLower(compName))
       );
 
-    const mrpRows = computeMrpRows(items, allPrcOrders, allPurchaseDocs, storeTxns);
+    const mrpRows = computeMrpRows(items, allPrcOrders, allPurchaseDocs, storeTxns, {
+      salesDocs: allSalesDocs,
+      dispatches: allDispatchRecords,
+    });
     const mrpByName = new Map(mrpRows.map((r) => [safeLower(r.itemName), r]));
 
     let indentLines: PurchaseLineItem[] = [];
@@ -643,6 +649,20 @@ export const SalesSuiteView: React.FC = () => {
     payload: Omit<DispatchRecord, 'id' | 'memberUids' | 'createdBy'>,
     existingId: string | null
   ) => {
+    const gateErr = evaluatePackingGate({
+      productName: payload.productName || '',
+      packingQty: Number(payload.totalQty) || 0,
+      batches: parsePackingBatches(payload.batchDetailsJson),
+      items,
+      prcs: allPrcOrders,
+      qcRecords,
+      dispatches: allDispatchRecords,
+      excludeDispatchId: existingId || '',
+    });
+    if (gateErr) {
+      notify(gateErr, 'error');
+      throw new Error(gateErr);
+    }
     await saveRecord(
       FIRESTORE_COLLECTIONS.DISPATCHES,
       existingId,
@@ -683,6 +703,27 @@ export const SalesSuiteView: React.FC = () => {
     existingId: string | null,
     syncStockAndOrder: boolean
   ) => {
+    if (String(payload.status || '').toUpperCase() !== 'CANCELLED') {
+      const dcLines = parseSalesLines(payload.itemsJson);
+      const effectiveLines =
+        dcLines.length > 0
+          ? dcLines.map((l) => ({ itemName: l.itemName, qty: l.qty }))
+          : payload.productName
+          ? [{ itemName: payload.productName, qty: Number(payload.totalQty) || 0 }]
+          : [];
+      const gateErrors = evaluateDeliveryChallanGate({
+        dcLines: effectiveLines,
+        items,
+        qcRecords,
+        dispatches: allDispatchRecords,
+        excludeDispatchId: existingId || '',
+      });
+      if (gateErrors.length > 0) {
+        const msg = gateErrors.join(' ');
+        notify(msg, 'error');
+        throw new Error(msg);
+      }
+    }
     const prevChallan = existingId
       ? allDispatchRecords.find((d) => d.id === existingId) || dispatches.find((d) => d.id === existingId) || null
       : null;

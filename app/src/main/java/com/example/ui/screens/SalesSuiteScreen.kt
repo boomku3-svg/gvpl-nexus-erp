@@ -1211,6 +1211,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             salesOrders = orders,
             bomDefinitions = allBoms,
             allConfigs = allConfigs,
+            qcRecords = allQcRecords,
             fyShort = fyShort,
             onSave = { rec ->
                 viewModel.saveDispatch(rec, syncStockAndOrder = false)

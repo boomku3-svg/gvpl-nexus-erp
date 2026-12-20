@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -967,6 +968,7 @@ fun SalesPackingFormDialog(
     salesOrders: List<SalesDocRecord>,
     bomDefinitions: List<BomDefinitionRecord> = emptyList(),
     allConfigs: List<ConfigMasterRecord> = emptyList(),
+    qcRecords: List<com.example.data.QcRecord> = emptyList(),
     fyShort: String,
     onSave: (DispatchRecord) -> Unit,
     onDismiss: () -> Unit
@@ -993,6 +995,7 @@ fun SalesPackingFormDialog(
     var tarePerBox by remember { mutableStateOf(1.2) }
     var batches by remember { mutableStateOf(GvplSalesCatalog.parsePackingBatches(initial?.batchDetailsJson)) }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
+    var gateError by remember(initial?.id) { mutableStateOf<String?>(null) }
 
     val resolvedWorkbench = remember(productName, items, bomDefinitions, allConfigs) {
         ItemWorkbenchCatalog.resolveWorkbench(productName, items, bomDefinitions, allConfigs)
@@ -1067,12 +1070,44 @@ fun SalesPackingFormDialog(
         }
     }
 
+    val livePackingGateError = remember(productName, computedTotalQty, batches, items, prcs, qcRecords, allDispatches, initial?.id) {
+        if (productName.isBlank()) null
+        else ErpValidation.evaluatePackingGate(
+            productName = productName,
+            packingQty = computedTotalQty,
+            batches = batches,
+            items = items,
+            prcs = prcs,
+            qcRecords = qcRecords,
+            dispatches = allDispatches,
+            excludeDispatchId = initial?.id.orEmpty()
+        )
+    }
+    val packingQcSummary = remember(productName, qcRecords) {
+        ErpValidation.computeFinalQcPassSummary(productName, qcRecords)
+    }
+
     ErpFormDialog(
         title = if (!isEditing) "Add Packing" else "Edit Packing (${initial?.dispatchNo})",
         confirmLabel = "Save Packing",
         onDismiss = onDismiss,
         confirmEnabled = productName.isNotBlank() && computedTotalQty > 0.0,
         onConfirm = {
+            val checkErr = ErpValidation.evaluatePackingGate(
+                productName = productName,
+                packingQty = computedTotalQty,
+                batches = batches,
+                items = items,
+                prcs = prcs,
+                qcRecords = qcRecords,
+                dispatches = allDispatches,
+                excludeDispatchId = initial?.id.orEmpty()
+            )
+            if (checkErr != null) {
+                gateError = checkErr
+                return@ErpFormDialog
+            }
+            gateError = null
             val netWt = netWeightText.toDoubleOrNull() ?: 0.0
             val grossWt = grossWeightText.toDoubleOrNull() ?: if (netWt > 0.0) netWt * 1.05 else 0.0
             onSave(
@@ -1140,19 +1175,58 @@ fun SalesPackingFormDialog(
                 }
             }
         }
+        if (productName.isNotBlank()) {
+            val activeErr = gateError ?: livePackingGateError
+            val blocked = !activeErr.isNullOrBlank()
+            Surface(
+                color = if (blocked) t.dangerBg else t.successBg,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, if (blocked) t.dangerBorder else t.successInk.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth().testTag("packing_gate_banner")
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = if (blocked) {
+                            "Packing Gate Blocked"
+                        } else {
+                            "Packing Gate Verified - Final QC PASS Qty: ${ErpFormatters.qty(packingQcSummary.second)}"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (blocked) t.dangerInk else t.successInk
+                    )
+                    if (blocked) {
+                        Text(activeErr.orEmpty(), style = MaterialTheme.typography.labelSmall, color = t.dangerInk)
+                    }
+                }
+            }
+        }
         OutlinedButton(
             onClick = {
-                val matchedItem = items.firstOrNull { it.itemName.equals(productName.trim(), true) }
-                val prcBatches = prcs.filter { it.productName.equals(productName.trim(), true) && it.completedQty > 0.0 }
-                    .map { PackingBatchRow(batchNo = it.prcNo, currentStock = it.completedQty, packingQty = 0.0) }
-                batches = if (prcBatches.isNotEmpty()) {
-                    prcBatches
+                val loaded = ErpValidation.computeUnpackedPrcBatches(
+                    productName = productName,
+                    items = items,
+                    prcs = prcs,
+                    dispatches = allDispatches,
+                    excludeDispatchId = initial?.id.orEmpty()
+                )
+                if (loaded.isEmpty()) {
+                    batches = emptyList()
+                    gateError = "0 unpacked Finish Goods / completed PRC stock available for $productName. Complete production and Final QC first."
                 } else {
-                    listOf(PackingBatchRow(batchNo = "FG-STOCK", currentStock = matchedItem?.stockQty ?: 0.0, packingQty = computedTotalQty))
+                    var rem = computedTotalQty.coerceAtLeast(0.0)
+                    batches = loaded.map { row ->
+                        if (rem <= 0.0) row
+                        else {
+                            val take = minOf(row.currentStock, rem)
+                            rem = ErpValidation.roundQty(rem - take)
+                            row.copy(packingQty = take)
+                        }
+                    }
+                    gateError = null
                 }
             },
             enabled = productName.isNotBlank(),
-            modifier = Modifier.fillMaxWidth().testTag("packing_load_batches_btn")
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("packing_load_batches_btn")
         ) {
             Text("Load Batch Stock Detail")
         }
@@ -1372,6 +1446,17 @@ fun DeliveryChallanFormDialog(
                     }
                 }
             }
+            val dcGateErrors = ErpValidation.evaluateDeliveryChallanGate(
+                dcLines = lines.map { it.itemName to it.qty },
+                items = items,
+                qcRecords = qcRecords,
+                dispatches = allDispatches,
+                excludeDispatchId = initial?.id.orEmpty()
+            )
+            if (dcGateErrors.isNotEmpty()) {
+                errorText = dcGateErrors.joinToString(" ")
+                return@ErpFormDialog
+            }
             val totalQty = lines.sumOf { it.qty }
             val breached = creditStatus?.isBreached == true
             val creditTag = when {
@@ -1502,48 +1587,52 @@ fun DeliveryChallanFormDialog(
         val soMeta = remember(linkedSo) {
             SalesFeasibilityEngine.parseOrderMeta(linkedSo?.termsAndConditions)
         }
+        val dcGateErrors = remember(lines, items, qcRecords, allDispatches, initial?.id) {
+            if (lines.isEmpty()) emptyList()
+            else ErpValidation.evaluateDeliveryChallanGate(
+                dcLines = lines.map { it.itemName to it.qty },
+                items = items,
+                qcRecords = qcRecords,
+                dispatches = allDispatches,
+                excludeDispatchId = initial?.id.orEmpty()
+            )
+        }
         val passedFinalReports = remember(lines, qcRecords) {
-            val lineNames = lines.map { it.itemName.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
-            if (lineNames.isEmpty()) emptyList()
-            else qcRecords.filter { q ->
-                val cat = q.testCategory.uppercase()
-                val mod = q.qcModule.uppercase()
-                val isFinalOrHydro = cat == "FINAL_INSPECTION" || cat == "HYDRO_PNEUMATIC" ||
-                    mod == "FINAL_INSPECTION" || mod == "HYDRO_NDT" || mod == "PDI"
-                isFinalOrHydro && q.result.equals("PASS", true) &&
-                    lineNames.any { nm -> q.productName.trim().lowercase() == nm || q.productName.trim().lowercase().contains(nm) }
-            }
+            lines.flatMap { ln -> ErpValidation.computeFinalQcPassSummary(ln.itemName, qcRecords).first }
+                .distinctBy { it.id.ifBlank { it.reportNo } }
         }
         if (lines.isNotEmpty() || linkedSo != null) {
-            val qcPassed = passedFinalReports.isNotEmpty()
+            val gatePassed = lines.isNotEmpty() && dcGateErrors.isEmpty()
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = if (qcPassed) t.successBg else t.warningBg,
-                border = BorderStroke(1.dp, if (qcPassed) t.successInk.copy(alpha = 0.45f) else t.warningInk.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
+                color = if (gatePassed) t.successBg else t.dangerBg,
+                border = BorderStroke(1.dp, if (gatePassed) t.successInk.copy(alpha = 0.45f) else t.dangerBorder),
+                modifier = Modifier.fillMaxWidth().testTag("dc_gate_banner")
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = if (qcPassed) {
-                            "Final Valve Testing QC Verified (${passedFinalReports.size} PASS Report(s))"
-                        } else {
-                            "QC Gate Notice: No Final Inspection / Hydro-Pneumatic PASS report linked yet"
+                        text = when {
+                            gatePassed -> "Dispatch Gate Verified - FG Stock & Final QC PASS Confirmed"
+                            lines.isEmpty() -> "Add Finish Goods items to verify stock & Final QC PASS gate."
+                            else -> "Dispatch Gate Blocked (${dcGateErrors.size} issue(s))"
                         },
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (qcPassed) t.successInk else t.warningInk
+                        color = if (gatePassed) t.successInk else t.dangerInk
                     )
-                    if (qcPassed) {
+                    if (gatePassed && passedFinalReports.isNotEmpty()) {
                         Text(
                             text = "Certificates: ${passedFinalReports.take(4).joinToString(", ") { it.reportNo }}",
                             style = MaterialTheme.typography.labelSmall,
                             color = t.textPrimary
                         )
-                    } else if (lines.isNotEmpty()) {
-                        Text(
-                            text = "Confirm Hydro / Pneumatic Pressure Test & Final Inspection (API 598 / BS EN 12266) in Quality -> Final Inspection before releasing shipment.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = t.warningInk
-                        )
+                    } else {
+                        dcGateErrors.forEach { errMsg ->
+                            Text(
+                                text = "- $errMsg",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = t.dangerInk
+                            )
+                        }
                     }
                     if (soMeta.specialRequirements.isNotEmpty() || soMeta.customSpecNote.isNotBlank()) {
                         Text(

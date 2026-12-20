@@ -805,7 +805,7 @@ export function generateReport(
   }
 
   if (reportKey === 'rpt:store:inventory_monitoring') {
-    const mrpRows = computeMrpRows(items, prcs, purchaseDocs, storeTxns);
+    const mrpRows = computeMrpRows(items, prcs, purchaseDocs, storeTxns, { salesDocs, dispatches });
     const rows: ReportTableRow[] = [];
     let shortCnt = 0;
     let totalShortVal = 0;

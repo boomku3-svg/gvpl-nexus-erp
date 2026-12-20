@@ -203,4 +203,284 @@ object ErpValidation {
         "" -> "Registered"
         else -> reg.trim()
     }
+
+    private fun isFinalQcPassRecord(qc: QcRecord): Boolean {
+        if (!qc.result.trim().equals("PASS", ignoreCase = true)) return false
+        val mod = qc.qcModule.trim().uppercase()
+        val cat = qc.testCategory.trim().uppercase()
+        return mod in setOf("FINAL_INSPECTION", "HYDRO_NDT", "PDI") ||
+            cat in setOf("FINAL_INSPECTION", "HYDRO_PNEUMATIC")
+    }
+
+    private fun qcPassedQty(qc: QcRecord): Double {
+        if (!isFinalQcPassRecord(qc)) return 0.0
+        return when {
+            qc.acceptedQty > 0.0 -> roundQty(qc.acceptedQty)
+            qc.inspectedQty > 0.0 -> roundQty(qc.inspectedQty)
+            else -> 0.0
+        }
+    }
+
+    fun computePackedQtyByBatch(
+        dispatches: List<DispatchRecord>,
+        excludeDispatchId: String = ""
+    ): Map<String, Double> {
+        val acc = mutableMapOf<String, Double>()
+        dispatches.forEach { d ->
+            if (excludeDispatchId.isNotBlank() && d.id == excludeDispatchId) return@forEach
+            if (d.status.trim().equals("CANCELLED", ignoreCase = true)) return@forEach
+            if (GvplSalesCatalog.effectiveDispatchType(d) != "PACKING") return@forEach
+            val batchRows = GvplSalesCatalog.parsePackingBatches(d.batchDetailsJson)
+            if (batchRows.isNotEmpty()) {
+                batchRows.forEach { row ->
+                    val bk = row.batchNo.trim().lowercase()
+                    if (bk.isNotBlank() && row.packingQty > 0.0) {
+                        acc[bk] = roundQty((acc[bk] ?: 0.0) + row.packingQty)
+                    }
+                }
+            } else if (d.prcNo.isNotBlank() && d.totalQty > 0.0) {
+                val bk = d.prcNo.trim().lowercase()
+                acc[bk] = roundQty((acc[bk] ?: 0.0) + d.totalQty)
+            }
+        }
+        return acc
+    }
+
+    fun computeDispatchedQtyByBatch(
+        dispatches: List<DispatchRecord>,
+        excludeDispatchId: String = ""
+    ): Map<String, Double> {
+        val acc = mutableMapOf<String, Double>()
+        dispatches.forEach { d ->
+            if (excludeDispatchId.isNotBlank() && d.id == excludeDispatchId) return@forEach
+            if (d.status.trim().equals("CANCELLED", ignoreCase = true)) return@forEach
+            if (GvplSalesCatalog.effectiveDispatchType(d) != "DELIVERY_CHALLAN") return@forEach
+            val batchRows = GvplSalesCatalog.parseChallanBatches(d.batchDetailsJson)
+            if (batchRows.isNotEmpty()) {
+                batchRows.forEach { row ->
+                    val bk = row.batchNo.trim().lowercase()
+                    if (bk.isNotBlank() && row.boxQty > 0.0) {
+                        acc[bk] = roundQty((acc[bk] ?: 0.0) + row.boxQty)
+                    }
+                }
+            } else if (d.prcNo.isNotBlank() && d.totalQty > 0.0) {
+                val bk = d.prcNo.trim().lowercase()
+                acc[bk] = roundQty((acc[bk] ?: 0.0) + d.totalQty)
+            }
+        }
+        return acc
+    }
+
+    fun computeConsumedQtyByItem(
+        productName: String,
+        dispatches: List<DispatchRecord>,
+        recordType: String,
+        excludeDispatchId: String = ""
+    ): Double {
+        val key = productName.trim().lowercase()
+        if (key.isBlank()) return 0.0
+        var total = 0.0
+        dispatches.forEach { d ->
+            if (excludeDispatchId.isNotBlank() && d.id == excludeDispatchId) return@forEach
+            if (d.status.trim().equals("CANCELLED", ignoreCase = true)) return@forEach
+            if (GvplSalesCatalog.effectiveDispatchType(d) != recordType) return@forEach
+            if (recordType == "DELIVERY_CHALLAN") {
+                val lines = GvplSalesCatalog.parseSalesLines(d.itemsJson)
+                if (lines.isNotEmpty()) {
+                    lines.forEach { ln ->
+                        if (ln.itemName.trim().lowercase() == key && ln.qty > 0.0) {
+                            total = roundQty(total + ln.qty)
+                        }
+                    }
+                    return@forEach
+                }
+            }
+            if (d.productName.trim().lowercase() == key && d.totalQty > 0.0) {
+                total = roundQty(total + d.totalQty)
+            }
+        }
+        return total
+    }
+
+    fun computeFinalQcPassSummary(
+        productName: String,
+        qcRecords: List<QcRecord>
+    ): Pair<List<QcRecord>, Double> {
+        val key = productName.trim().lowercase()
+        if (key.isBlank()) return emptyList<QcRecord>() to 0.0
+        val matched = qcRecords.filter { q ->
+            isFinalQcPassRecord(q) && q.productName.trim().lowercase() == key
+        }
+        val totalQty = roundQty(matched.sumOf { qcPassedQty(it) })
+        return matched to totalQty
+    }
+
+    fun computeUnpackedPrcBatches(
+        productName: String,
+        items: List<ItemRecord>,
+        prcs: List<PrcRecord>,
+        dispatches: List<DispatchRecord>,
+        excludeDispatchId: String = ""
+    ): List<PackingBatchRow> {
+        val key = productName.trim().lowercase()
+        if (key.isBlank()) return emptyList()
+        val packedByBatch = computePackedQtyByBatch(dispatches, excludeDispatchId)
+        val prcBatches = prcs.mapNotNull { p ->
+            if (p.productName.trim().lowercase() != key) return@mapNotNull null
+            if (p.completedQty <= 0.0) return@mapNotNull null
+            val batchId = p.batchNo.trim().ifBlank { p.prcNo.trim() }
+            if (batchId.isBlank()) return@mapNotNull null
+            val alreadyPacked = maxOf(
+                packedByBatch[batchId.lowercase()] ?: 0.0,
+                packedByBatch[p.prcNo.trim().lowercase()] ?: 0.0
+            )
+            val remaining = roundQty((p.completedQty - alreadyPacked).coerceAtLeast(0.0))
+            if (remaining <= EPS) return@mapNotNull null
+            PackingBatchRow(batchNo = batchId, currentStock = remaining, packingQty = 0.0)
+        }
+        if (prcBatches.isNotEmpty()) return prcBatches
+
+        val matchedItem = items.firstOrNull { it.itemName.trim().lowercase() == key }
+        val fgStock = (matchedItem?.stockQty ?: 0.0).coerceAtLeast(0.0)
+        val fgBatchKey = "fg-${matchedItem?.itemCode?.trim()?.lowercase().orEmpty().ifBlank { "stock" }}"
+        val alreadyPackedFg = maxOf(
+            packedByBatch[fgBatchKey] ?: 0.0,
+            packedByBatch["fg-stock"] ?: 0.0
+        )
+        val remainingFg = roundQty((fgStock - alreadyPackedFg).coerceAtLeast(0.0))
+        if (remainingFg <= EPS) return emptyList()
+        return listOf(
+            PackingBatchRow(
+                batchNo = "FG-${matchedItem?.itemCode?.trim()?.ifBlank { "STOCK" } ?: "STOCK"}",
+                currentStock = remainingFg,
+                packingQty = 0.0
+            )
+        )
+    }
+
+    fun evaluatePackingGate(
+        productName: String,
+        packingQty: Double,
+        batches: List<PackingBatchRow>,
+        items: List<ItemRecord>,
+        prcs: List<PrcRecord>,
+        qcRecords: List<QcRecord>,
+        dispatches: List<DispatchRecord>,
+        excludeDispatchId: String = ""
+    ): String? {
+        val cleanName = productName.trim()
+        if (cleanName.isBlank()) return "Finish Goods Product is required."
+        if (!packingQty.isFinite() || packingQty <= 0.0) {
+            return "Packing Qty must be greater than 0."
+        }
+        val availableBatches = computeUnpackedPrcBatches(cleanName, items, prcs, dispatches, excludeDispatchId)
+        val unpackedByBatch = availableBatches.associate { it.batchNo.trim().lowercase() to it.currentStock }
+        val totalUnpacked = roundQty(availableBatches.sumOf { it.currentStock })
+
+        val matchedItem = items.firstOrNull { it.itemName.trim().lowercase() == cleanName.lowercase() }
+        val alreadyPackedAll = computeConsumedQtyByItem(cleanName, dispatches, "PACKING", excludeDispatchId)
+        val alreadyDispatchedAll = computeConsumedQtyByItem(cleanName, dispatches, "DELIVERY_CHALLAN", excludeDispatchId)
+        val netFgUnpacked = roundQty(((matchedItem?.stockQty ?: 0.0) - (alreadyPackedAll - alreadyDispatchedAll).coerceAtLeast(0.0)).coerceAtLeast(0.0))
+        val effectiveUnpacked = maxOf(totalUnpacked, netFgUnpacked)
+
+        if (effectiveUnpacked <= EPS) {
+            return "Cannot pack $cleanName: 0 unpacked Finish Goods / completed PRC stock available. Complete production and Final Inspection QC first."
+        }
+        val activeBatches = batches.filter { it.packingQty > 0.0 }
+        if (activeBatches.isNotEmpty()) {
+            for (row in activeBatches) {
+                val bk = row.batchNo.trim().lowercase()
+                val batchAvail = unpackedByBatch[bk] ?: 0.0
+                if (batchAvail <= EPS && netFgUnpacked <= EPS) {
+                    return "Batch ${row.batchNo} has 0 unpacked completed qty available (already packed or not yet completed)."
+                }
+                val cap = if (batchAvail > EPS) batchAvail else netFgUnpacked
+                if (row.packingQty > cap + EPS) {
+                    return "Batch ${row.batchNo} packing qty (${roundQty(row.packingQty)}) exceeds unpacked available qty ($cap)."
+                }
+            }
+        }
+        if (packingQty > effectiveUnpacked + EPS) {
+            return "Packing Qty (${roundQty(packingQty)}) for $cleanName exceeds unpacked available stock ($effectiveUnpacked)."
+        }
+
+        val (passedReports, totalPassedQty) = computeFinalQcPassSummary(cleanName, qcRecords)
+        if (passedReports.isEmpty() || totalPassedQty <= EPS) {
+            return "QC Gate Blocked: No Final Inspection / Hydro-Pneumatic PASS report found for $cleanName."
+        }
+        val consumedQcQty = maxOf(alreadyPackedAll, alreadyDispatchedAll)
+        val remainingQcPassQty = roundQty((totalPassedQty - consumedQcQty).coerceAtLeast(0.0))
+        if (packingQty > remainingQcPassQty + EPS) {
+            return "QC Gate Blocked: Packing Qty (${roundQty(packingQty)}) exceeds remaining Final QC PASS qty ($remainingQcPassQty of $totalPassedQty passed) for $cleanName."
+        }
+        return null
+    }
+
+    fun evaluateDeliveryChallanGate(
+        dcLines: List<Pair<String, Double>>,
+        items: List<ItemRecord>,
+        qcRecords: List<QcRecord>,
+        dispatches: List<DispatchRecord>,
+        excludeDispatchId: String = ""
+    ): List<String> {
+        if (dcLines.isEmpty()) return listOf("Add at least one dispatched Finish Goods item.")
+        val errors = mutableListOf<String>()
+        val requestedByItem = linkedMapOf<String, Pair<String, Double>>()
+        dcLines.forEach { (name, qty) ->
+            val trimmed = name.trim()
+            if (trimmed.isBlank()) return@forEach
+            val k = trimmed.lowercase()
+            val prev = requestedByItem[k]?.second ?: 0.0
+            requestedByItem[k] = trimmed to roundQty(prev + qty.coerceAtLeast(0.0))
+        }
+
+        val prevDispatch = if (excludeDispatchId.isNotBlank()) {
+            dispatches.firstOrNull { it.id == excludeDispatchId }
+        } else null
+        val prevCreditByItem = mutableMapOf<String, Double>()
+        if (prevDispatch != null &&
+            !prevDispatch.status.trim().equals("CANCELLED", ignoreCase = true) &&
+            GvplSalesCatalog.effectiveDispatchType(prevDispatch) == "DELIVERY_CHALLAN"
+        ) {
+            val prevLines = GvplSalesCatalog.parseSalesLines(prevDispatch.itemsJson)
+            if (prevLines.isNotEmpty()) {
+                prevLines.forEach { ln ->
+                    val k = ln.itemName.trim().lowercase()
+                    if (k.isNotBlank() && ln.qty > 0.0) {
+                        prevCreditByItem[k] = roundQty((prevCreditByItem[k] ?: 0.0) + ln.qty)
+                    }
+                }
+            } else if (prevDispatch.productName.isNotBlank() && prevDispatch.totalQty > 0.0) {
+                val k = prevDispatch.productName.trim().lowercase()
+                prevCreditByItem[k] = roundQty((prevCreditByItem[k] ?: 0.0) + prevDispatch.totalQty)
+            }
+        }
+
+        requestedByItem.forEach { (k, pair) ->
+            val (displayName, qty) = pair
+            if (qty <= 0.0) {
+                errors += "$displayName: Dispatch qty must be greater than 0."
+                return@forEach
+            }
+            val matchedItem = items.firstOrNull { it.itemName.trim().lowercase() == k }
+            val currentStock = (matchedItem?.stockQty ?: 0.0).coerceAtLeast(0.0)
+            val prevCredit = prevCreditByItem[k] ?: 0.0
+            val availableStock = roundQty(currentStock + prevCredit)
+            if (qty > availableStock + EPS) {
+                errors += "Stock Gate Blocked: $displayName dispatch qty ($qty) exceeds available Finish Goods stock ($availableStock)."
+            }
+
+            val (passedReports, totalPassedQty) = computeFinalQcPassSummary(displayName, qcRecords)
+            if (passedReports.isEmpty() || totalPassedQty <= EPS) {
+                errors += "QC Gate Blocked: No Final Inspection / Hydro-Pneumatic PASS report found for $displayName."
+            } else {
+                val alreadyDispatched = computeConsumedQtyByItem(displayName, dispatches, "DELIVERY_CHALLAN", excludeDispatchId)
+                val remainingQcPass = roundQty((totalPassedQty - alreadyDispatched).coerceAtLeast(0.0))
+                if (qty > remainingQcPass + EPS) {
+                    errors += "QC Gate Blocked: $displayName dispatch qty ($qty) exceeds remaining Final QC PASS qty ($remainingQcPass of $totalPassedQty passed)."
+                }
+            }
+        }
+        return errors
+    }
 }

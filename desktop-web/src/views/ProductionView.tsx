@@ -116,6 +116,7 @@ export const ProductionView: React.FC = () => {
     ibrMtcs,
     ibrLogs,
     allSalesDocs,
+    allDispatchRecords,
     navigateToIbr,
     confirmAction,
     notify,
@@ -216,8 +217,10 @@ export const ProductionView: React.FC = () => {
     () =>
       computeMrpRows(items, prcOrders, purchaseDocs, storeTxns, {
         legacySubstringMatch: legacyFlags.legacySubstringMrpMatch,
+        salesDocs: allSalesDocs,
+        dispatches: allDispatchRecords,
       }),
-    [items, prcOrders, purchaseDocs, storeTxns, legacyFlags.legacySubstringMrpMatch]
+    [items, prcOrders, purchaseDocs, storeTxns, legacyFlags.legacySubstringMrpMatch, allSalesDocs, allDispatchRecords]
   );
   const stageCards = useMemo(
     () => computeStageBoardCards(configMasters, prcOrders, qcRecords, processLogs),

@@ -751,7 +751,14 @@ object GvplReportEngine {
             }
 
             "rpt:store:inventory_monitoring" -> {
-                val mrpRows = ProductionCatalog.computeMrpRows(items, prcs, purchaseDocs, storeTxns)
+                val mrpRows = ProductionCatalog.computeMrpRows(
+                    items = items,
+                    prcs = prcs,
+                    purchaseDocs = purchaseDocs,
+                    storeTxns = storeTxns,
+                    salesDocs = salesDocs,
+                    dispatches = dispatches
+                )
                 val rows = mutableListOf<ReportTableRow>()
                 var shortCnt = 0
                 var shortVal = 0.0
