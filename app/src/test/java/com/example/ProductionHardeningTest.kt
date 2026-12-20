@@ -146,6 +146,33 @@ class ProductionHardeningTest {
         assertFalse("Should not contain unescaped formula prefix", csv.contains(",+InjectedVendor,"))
     }
 
+    @Test
+    fun confirmDialogRequestOnlyRunsCallbackWhenConfirmed() {
+        var executed = false
+        val req = com.example.viewmodel.ConfirmDialogRequest(
+            title = "Delete Record?",
+            message = "Confirm delete",
+            confirmLabel = "Yes, Delete",
+            cancelLabel = "No, Cancel",
+            tone = com.example.viewmodel.ConfirmTone.DANGER,
+            onConfirm = { executed = true }
+        )
+        assertFalse("Action must not execute before confirmation", executed)
+        assertEquals("Yes, Delete", req.confirmLabel)
+        assertEquals("No, Cancel", req.cancelLabel)
+        req.onConfirm()
+        assertTrue("Action must execute when confirmed", executed)
+    }
+
+    @Test
+    fun nonCurrentFyBannerHelperDetectsPastAndCurrentYears() {
+        val currentFy = com.example.data.FinancialYearHelper.computeIndianFy()
+        val prevStart = currentFy.take(2).toInt() - 1
+        val pastFy = "${prevStart.toString().padStart(2, '0')}-${(prevStart + 1).toString().padStart(2, '0')}"
+        assertTrue("Past FY must differ from current FY", pastFy != currentFy)
+        assertTrue("Past FY must sort earlier than current FY", pastFy < currentFy)
+    }
+
     private fun parseSimpleCsvLine(line: String): List<String> {
         val out = mutableListOf<String>()
         val cur = StringBuilder()

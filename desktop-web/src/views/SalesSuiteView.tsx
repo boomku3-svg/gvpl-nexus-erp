@@ -126,6 +126,7 @@ export const SalesSuiteView: React.FC = () => {
     ibrLogs,
     navigateToIbr,
     setDestination,
+    confirmAction,
     notify,
   } = useErp();
 
@@ -308,6 +309,17 @@ export const SalesSuiteView: React.FC = () => {
   };
 
   const handleQuickStatusUpdate = async (doc: SalesDocRecord, nextStatus: SalesDocRecord['status'], label: string) => {
+    if (nextStatus === 'SHORT_CLOSED' || nextStatus === 'CANCELLED') {
+      const verb = nextStatus === 'SHORT_CLOSED' ? 'Short Close' : 'Cancel';
+      const ok = await confirmAction({
+        title: `${verb} ${doc.docType === 'QUOTATION' ? 'Quotation' : 'Order'}?`,
+        message: `Are you sure you want to ${verb.toLowerCase()} ${doc.docNo}?`,
+        confirmLabel: `Yes, ${verb}`,
+        cancelLabel: 'No, Cancel',
+        tone: 'danger',
+      });
+      if (!ok) return;
+    }
     const { id, ...rest } = doc;
     await saveRecord(
       FIRESTORE_COLLECTIONS.SALES_DOCS,

@@ -206,7 +206,16 @@ fun ConfigurationModuleScreen(viewModel: ErpViewModel) {
                             onSave = { viewModel.saveCompanyInfo(it) },
                             onSeedConfigDefaults = { viewModel.seedConfigurationDefaults() },
                             onSeedFullSample = { viewModel.seedSampleData() },
-                            onClearSample = { viewModel.clearSampleData() }
+                            onClearSample = {
+                                viewModel.requestConfirm(
+                                    title = "Clear Sample Data?",
+                                    message = "Are you sure you want to remove operational sample records from the cloud workspace?",
+                                    confirmLabel = "Yes, Clear Data",
+                                    cancelLabel = "No, Cancel",
+                                    tone = com.example.viewmodel.ConfirmTone.DANGER,
+                                    onConfirm = { viewModel.clearSampleData() }
+                                )
+                            }
                         )
                     }
                 }

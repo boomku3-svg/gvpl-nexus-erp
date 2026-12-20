@@ -461,6 +461,7 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
     restoreWorkspaceBackupJson,
     clearWorkspaceForGoLive,
     executeFyCarryForward,
+    confirmAction,
     notify,
   } = useErp();
 
@@ -729,10 +730,19 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
           <button
             type="button"
             onClick={() => {
-              if (window.confirm('Clear locally saved Firebase Web Config and reopen setup?')) {
-                clearStoredFirebaseConfig();
-                window.location.reload();
-              }
+              void (async () => {
+                const ok = await confirmAction({
+                  title: 'Reset Local Firebase Config?',
+                  message: 'Clear locally saved Firebase Web Config and reopen setup?',
+                  confirmLabel: 'Yes, Reset',
+                  cancelLabel: 'No, Cancel',
+                  tone: 'danger',
+                });
+                if (ok) {
+                  clearStoredFirebaseConfig();
+                  window.location.reload();
+                }
+              })();
             }}
             className="mt-2 px-3 py-1.5 rounded border border-rose-300 text-rose-600 dark:text-rose-300 text-xs font-medium"
           >
@@ -778,9 +788,17 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
                       const reader = new FileReader();
                       reader.onload = () => {
                         const text = typeof reader.result === 'string' ? reader.result : '';
-                        if (text && window.confirm(`Restore cloud workspace from ${file.name}? This will upsert records across Firestore collections.`)) {
-                          void restoreWorkspaceBackupJson(text);
-                        }
+                        if (!text) return;
+                        void (async () => {
+                          const ok = await confirmAction({
+                            title: 'Restore Cloud Backup?',
+                            message: `Restore cloud workspace from "${file.name}"? This will upsert records across Firestore collections.`,
+                            confirmLabel: 'Yes, Restore',
+                            cancelLabel: 'No, Cancel',
+                            tone: 'warning',
+                          });
+                          if (ok) void restoreWorkspaceBackupJson(text);
+                        })();
                       };
                       reader.readAsText(file);
                     }}
@@ -836,13 +854,16 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
               <button
                 type="button"
                 onClick={() => {
-                  if (
-                    window.confirm(
-                      `Execute Financial Year Rollover from FY ${fyPreview.currentFy} to FY ${fyPreview.nextFy}?\nClosing stock INR ${fmtInr(fyPreview.totalClosingStockValue)} & open balances will carry forward.`
-                    )
-                  ) {
-                    void executeFyCarryForward(fyPreview.nextFy);
-                  }
+                  void (async () => {
+                    const ok = await confirmAction({
+                      title: 'Execute Financial Year Rollover?',
+                      message: `Roll over from FY ${fyPreview.currentFy} to FY ${fyPreview.nextFy}?\nClosing stock INR ${fmtInr(fyPreview.totalClosingStockValue)} & open balances will carry forward.`,
+                      confirmLabel: 'Yes, Roll Over FY',
+                      cancelLabel: 'No, Cancel',
+                      tone: 'warning',
+                    });
+                    if (ok) void executeFyCarryForward(fyPreview.nextFy);
+                  })();
                 }}
                 className="w-full px-3.5 py-2 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-bold hover:opacity-95"
               >

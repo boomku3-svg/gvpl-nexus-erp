@@ -91,6 +91,7 @@ export const IbrSuiteTab: React.FC = () => {
     saveRecord,
     logAdminAudit,
     deleteRecord,
+    confirmAction,
     notify,
   } = useErp();
 
@@ -414,14 +415,18 @@ export const IbrSuiteTab: React.FC = () => {
     );
   };
 
-  const handleOpenEditMtc = (mtc: IbrMtcRecord) => {
+  const handleOpenEditMtc = async (mtc: IbrMtcRecord) => {
     const check = canEditIbrMtc(mtc, ibrLogs, isAdminOrMgr);
     let overrideUnlocked = false;
     if (!check.allowed) {
       if (isAdmin) {
-        const confirmed = window.confirm(
-          `${check.reason || 'MTC is locked.'}\n\nAdmin Override: Unlock ${mtc.no} for editing? Consumed floor (${mtc.used} sets) remains enforced and ADMIN_OVERRIDE will be logged.`
-        );
+        const confirmed = await confirmAction({
+          title: 'Admin Override — Unlock MTC?',
+          message: `${check.reason || 'MTC is locked.'}\n\nAdmin Override: Unlock ${mtc.no} for editing? Consumed floor (${mtc.used} sets) remains enforced and ADMIN_OVERRIDE will be logged.`,
+          confirmLabel: 'Yes, Unlock MTC',
+          cancelLabel: 'No, Cancel',
+          tone: 'warning',
+        });
         if (!confirmed) return;
         overrideUnlocked = true;
       } else {
@@ -1478,7 +1483,7 @@ export const IbrSuiteTab: React.FC = () => {
                               <button
                                 type="button"
                                 title="Edit (Locked if used or dispatched)"
-                                onClick={() => handleOpenEditMtc(m)}
+                                onClick={() => void handleOpenEditMtc(m)}
                                 className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
                               >
                                 <Edit2 className="w-3.5 h-3.5" />

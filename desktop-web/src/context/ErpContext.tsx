@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type Auth, type User } from 'firebase/auth';
+import { ConfirmDialog, type ConfirmRequestOptions } from '../components/ConfirmDialog';
 import {
   collection,
   deleteDoc,
@@ -194,6 +195,8 @@ interface ErpContextValue {
   setPermissionTargetKey: (key: string) => void;
   financialYear: string;
   setFinancialYear: (fy: string) => void;
+  requestFinancialYearChange: (targetFy: string) => Promise<boolean>;
+  confirmAction: (options: ConfirmRequestOptions) => Promise<boolean>;
   availableFinancialYears: string[];
   currentIndianFy: string;
   pendingReturnContext: ReturnJumpContext | null;
@@ -784,6 +787,49 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [pendingDeletes, setPendingDeletes] = useState<PendingDeleteNotice[]>([]);
   const pendingDeleteTimersRef = useRef<Map<string, { timerId: number; label: string; commitFn: () => Promise<void> }>>(new Map());
+  const [confirmState, setConfirmState] = useState<ConfirmRequestOptions | null>(null);
+  const confirmResolverRef = useRef<((confirmed: boolean) => void) | null>(null);
+
+  const confirmAction = useCallback((options: ConfirmRequestOptions): Promise<boolean> => {
+    if (confirmResolverRef.current) {
+      confirmResolverRef.current(false);
+    }
+    setConfirmState(options);
+    return new Promise<boolean>((resolve) => {
+      confirmResolverRef.current = resolve;
+    });
+  }, []);
+
+  const resolveConfirmDialog = useCallback((confirmed: boolean) => {
+    setConfirmState(null);
+    const resolver = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    if (resolver) resolver(confirmed);
+  }, []);
+
+  const requestFinancialYearChange = useCallback(
+    async (targetFy: string): Promise<boolean> => {
+      const cleanFy = targetFy.trim();
+      if (!cleanFy || cleanFy === financialYear) return false;
+      const calFy = computeIndianFy();
+      const extraNote =
+        cleanFy !== calFy
+          ? `\n\nNote: FY ${cleanFy} is not the current Financial Year (FY ${calFy}).`
+          : '';
+      const ok = await confirmAction({
+        title: 'Change Financial Year?',
+        message: `Do you want to change Financial Year from FY ${financialYear} to FY ${cleanFy}?\nTransactions will filter to FY ${cleanFy} while Masters and Stock remain persistent.${extraNote}`,
+        confirmLabel: 'Yes, Change FY',
+        cancelLabel: 'No, Stay',
+        tone: cleanFy !== calFy ? 'warning' : 'primary',
+      });
+      if (!ok) return false;
+      setFinancialYear(cleanFy);
+      notify(`Switched view to FY ${cleanFy} (Masters & Stock remain safe).`, 'info');
+      return true;
+    },
+    [financialYear, confirmAction, notify]
+  );
 
   const [personalAiKey, setPersonalAiKey] = useState<string>(initialAiPrefs.apiKey);
   const [personalAiModel, setPersonalAiModel] = useState<string>(initialAiPrefs.model);
@@ -2267,13 +2313,30 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const scheduleDeferredDelete = useCallback(
-    (
+    async (
       collectionName: string,
       id: string,
       label: string,
-      commitFn: () => Promise<void>
-    ): boolean => {
+      commitFn: () => Promise<void>,
+      requireConfirm = true
+    ): Promise<boolean> => {
       const token = `${collectionName}::${id}`;
+      if (pendingDeleteTimersRef.current.has(token)) {
+        return false;
+      }
+      if (requireConfirm) {
+        const reversesStock = collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS;
+        const ok = await confirmAction({
+          title: 'Delete Record?',
+          message: reversesStock
+            ? `Are you sure you want to delete "${label}"? This will also reverse its stock/ledger effect. After clicking Yes, you still have 3 seconds to undo.`
+            : `Are you sure you want to delete "${label}"? After clicking Yes, you still have 3 seconds to undo.`,
+          confirmLabel: 'Yes, Delete',
+          cancelLabel: 'No, Cancel',
+          tone: 'danger',
+        });
+        if (!ok) return false;
+      }
       if (pendingDeleteTimersRef.current.has(token)) {
         return false;
       }
@@ -2287,7 +2350,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setPendingDeletes((prev) => [...prev, { token, collectionName, id, label, expiresAt }]);
       return true;
     },
-    []
+    [confirmAction]
   );
 
   const aiLearningRules = useMemo(() => rawAiLearningRules, [rawAiLearningRules]);
@@ -2357,6 +2420,14 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteAiLearningRule = async (rule: AiLearningRuleRecord): Promise<void> => {
+    const ok = await confirmAction({
+      title: 'Delete AI Rule?',
+      message: `Are you sure you want to delete "${rule.title}"?`,
+      confirmLabel: 'Yes, Delete',
+      cancelLabel: 'No, Cancel',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setRawAiLearningRules((prev) => {
       const next = prev.filter((r) => r.id !== rule.id);
       saveCachedLearningRules(next);
@@ -2413,7 +2484,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!handles || !user) return false;
     const db = handles.db;
     const actor = user;
-    return scheduleDeferredDelete(collectionName, id, docRefLabel, async () => {
+    return scheduleDeferredDelete(
+      collectionName,
+      id,
+      docRefLabel,
+      async () => {
       try {
         await deleteDoc(doc(wsCol(db, collectionName), id));
         await writeAudit(
@@ -2450,7 +2525,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const msg = formatCloudError(err, `Failed to delete ${docRefLabel}.`);
         notify(msg, 'error');
       }
-    });
+    }, !isAdminForceOverride);
   };
 
   const deleteRecord = async (
@@ -2852,7 +2927,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteTeamMessage = async (id: string) => {
     if (!handles || !user || !id) return;
     const db = handles.db;
-    scheduleDeferredDelete(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, id, 'Team message', async () => {
+    await scheduleDeferredDelete(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, id, 'Team message', async () => {
       try {
         await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.TEAM_MESSAGES), id));
         notify('Message deleted.', 'info');
@@ -4057,6 +4132,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPermissionTargetKey,
     financialYear,
     setFinancialYear,
+    requestFinancialYearChange,
+    confirmAction,
     availableFinancialYears,
     currentIndianFy,
     pendingReturnContext,
@@ -4216,7 +4293,17 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     applyGrnToPurchaseOrder,
   };
 
-  return <ErpContext.Provider value={value}>{children}</ErpContext.Provider>;
+  return (
+    <ErpContext.Provider value={value}>
+      {children}
+      <ConfirmDialog
+        open={confirmState !== null}
+        options={confirmState}
+        onConfirm={() => resolveConfirmDialog(true)}
+        onCancel={() => resolveConfirmDialog(false)}
+      />
+    </ErpContext.Provider>
+  );
 };
 
 export function useErp(): ErpContextValue {

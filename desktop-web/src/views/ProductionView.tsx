@@ -116,6 +116,7 @@ export const ProductionView: React.FC = () => {
     ibrLogs,
     allSalesDocs,
     navigateToIbr,
+    confirmAction,
     notify,
   } = useErp();
 
@@ -1071,7 +1072,18 @@ export const ProductionView: React.FC = () => {
                   <button
                     type="button"
                     title="Short Close PRC"
-                    onClick={() => window.confirm(`Short close ${row.prcNo}?`) && void handlePrcLifecycle(row, 'SHORT_CLOSED')}
+                    onClick={() => {
+                      void (async () => {
+                        const ok = await confirmAction({
+                          title: 'Short Close PRC?',
+                          message: `Are you sure you want to short close ${row.prcNo}?`,
+                          confirmLabel: 'Yes, Short Close',
+                          cancelLabel: 'No, Cancel',
+                          tone: 'danger',
+                        });
+                        if (ok) void handlePrcLifecycle(row, 'SHORT_CLOSED');
+                      })();
+                    }}
                     className="p-1.5 rounded-full bg-slate-500/15 text-slate-600 hover:bg-slate-500/25"
                   >
                     <XCircle className="w-3.5 h-3.5" />

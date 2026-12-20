@@ -73,6 +73,7 @@ export const PurchaseView: React.FC = () => {
     setAgentDraftAction,
     pendingIndentPrefill,
     setPendingIndentPrefill,
+    confirmAction,
     notify,
   } = useErp();
 
@@ -785,10 +786,18 @@ export const PurchaseView: React.FC = () => {
                     <button
                       type="button"
                       title="Short Close PO"
-                      onClick={() =>
-                        window.confirm(`Short Close ${row.doc.docNo}?`) &&
-                        void updateDocStatus(row.doc, 'SHORT_CLOSE', 'Purchase Order')
-                      }
+                      onClick={() => {
+                        void (async () => {
+                          const ok = await confirmAction({
+                            title: 'Short Close Purchase Order?',
+                            message: `Are you sure you want to short close PO ${row.doc.docNo}?`,
+                            confirmLabel: 'Yes, Short Close',
+                            cancelLabel: 'No, Cancel',
+                            tone: 'danger',
+                          });
+                          if (ok) void updateDocStatus(row.doc, 'SHORT_CLOSE', 'Purchase Order');
+                        })();
+                      }}
                       className="p-1.5 rounded-full bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25"
                     >
                       <XCircle className="w-3.5 h-3.5" />
@@ -799,7 +808,18 @@ export const PurchaseView: React.FC = () => {
                   <button
                     type="button"
                     title="Reopen to Approved"
-                    onClick={() => void updateDocStatus(row.doc, 'APPROVED', 'Purchase Order')}
+                    onClick={() => {
+                      void (async () => {
+                        const ok = await confirmAction({
+                          title: 'Reopen Purchase Order?',
+                          message: `Do you want to reopen PO ${row.doc.docNo} as APPROVED?`,
+                          confirmLabel: 'Yes, Reopen',
+                          cancelLabel: 'No, Cancel',
+                          tone: 'primary',
+                        });
+                        if (ok) void updateDocStatus(row.doc, 'APPROVED', 'Purchase Order');
+                      })();
+                    }}
                     className="p-1.5 rounded-full bg-amber-500/15 text-amber-600"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />

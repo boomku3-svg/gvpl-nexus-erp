@@ -75,6 +75,7 @@ export const StorageHubSection: React.FC = () => {
     firebaseConfig,
     configureFirebase,
     isAdmin,
+    confirmAction,
     notify,
     resolvedAiKey,
     resyncAll,
@@ -249,7 +250,14 @@ export const StorageHubSection: React.FC = () => {
   };
 
   const handleDeleteDriveFile = async (file: DriveFileItem) => {
-    if (!window.confirm(`Delete "${file.name}" from Google Drive GVPL_ERP_PDFs?`)) return;
+    const ok = await confirmAction({
+      title: 'Delete Drive File?',
+      message: `Are you sure you want to delete "${file.name}" from Google Drive GVPL_ERP_PDFs?`,
+      confirmLabel: 'Yes, Delete',
+      cancelLabel: 'No, Cancel',
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
       if (relayActive && isAdmin && companyInfo?.driveRelayUrl && companyInfo?.driveRelaySecret) {
         await deleteCompanyDriveRelayFile(companyInfo.driveRelayUrl, companyInfo.driveRelaySecret, file.id);
@@ -326,7 +334,14 @@ export const StorageHubSection: React.FC = () => {
 
   const handleClearRelay = async () => {
     if (!isAdmin) return;
-    if (!window.confirm('Disable Company 5 TB Drive Relay for staff?')) return;
+    const ok = await confirmAction({
+      title: 'Disable Drive Relay?',
+      message: 'Are you sure you want to disable Company 5 TB Drive Relay for staff?',
+      confirmLabel: 'Yes, Disable',
+      cancelLabel: 'No, Cancel',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setRelayTesting(true);
     try {
       await saveDriveRelayConfig({ driveRelayUrl: '', driveRelaySecret: '', driveRelayOwnerEmail: '' });

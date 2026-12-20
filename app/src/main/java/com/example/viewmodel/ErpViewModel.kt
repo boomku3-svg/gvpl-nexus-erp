@@ -177,6 +177,21 @@ data class PendingDeleteEntry(
     val expiresAtMillis: Long
 )
 
+enum class ConfirmTone {
+    DANGER,
+    WARNING,
+    PRIMARY
+}
+
+data class ConfirmDialogRequest(
+    val title: String,
+    val message: String,
+    val confirmLabel: String = "Yes, Confirm",
+    val cancelLabel: String = "No, Cancel",
+    val tone: ConfirmTone = ConfirmTone.WARNING,
+    val onConfirm: () -> Unit
+)
+
 class ErpViewModel(
     private val repository: ErpRepository,
     private val aiRepository: AiSettingsRepository
@@ -240,6 +255,37 @@ class ErpViewModel(
     private var fyUserSelected = false
     private var autoRolledTargetFy: String? = null
 
+    private val _confirmationRequest = MutableStateFlow<ConfirmDialogRequest?>(null)
+    val confirmationRequest: StateFlow<ConfirmDialogRequest?> = _confirmationRequest.asStateFlow()
+
+    fun requestConfirm(
+        title: String,
+        message: String,
+        confirmLabel: String = "Yes, Confirm",
+        cancelLabel: String = "No, Cancel",
+        tone: ConfirmTone = ConfirmTone.WARNING,
+        onConfirm: () -> Unit
+    ) {
+        _confirmationRequest.value = ConfirmDialogRequest(
+            title = title,
+            message = message,
+            confirmLabel = confirmLabel,
+            cancelLabel = cancelLabel,
+            tone = tone,
+            onConfirm = onConfirm
+        )
+    }
+
+    fun confirmPendingAction() {
+        val req = _confirmationRequest.value ?: return
+        _confirmationRequest.value = null
+        req.onConfirm()
+    }
+
+    fun dismissPendingAction() {
+        _confirmationRequest.value = null
+    }
+
     private val _pendingDeletes = MutableStateFlow<List<PendingDeleteEntry>>(emptyList())
     val pendingDeletes: StateFlow<List<PendingDeleteEntry>> = _pendingDeletes.asStateFlow()
     private val pendingDeleteJobs = mutableMapOf<String, Job>()
@@ -270,7 +316,7 @@ class ErpViewModel(
         }
     }
 
-    private fun scheduleDeferredDelete(
+    private fun enqueueDeferredDelete(
         collectionName: String,
         docId: String,
         label: String,
@@ -295,6 +341,38 @@ class ErpViewModel(
             onCommit()
         }
         pendingDeleteJobs[token] = job
+    }
+
+    private fun scheduleDeferredDelete(
+        collectionName: String,
+        docId: String,
+        label: String,
+        requireConfirm: Boolean = true,
+        onCommit: suspend () -> Unit
+    ) {
+        val token = "$collectionName::$docId"
+        if (pendingDeleteJobs.containsKey(token)) return
+        val displayLabel = label.ifBlank { docId }
+        if (!requireConfirm) {
+            enqueueDeferredDelete(collectionName, docId, displayLabel, onCommit)
+            return
+        }
+        val reversesStock = collectionName == "store_transactions" ||
+            collectionName == "dispatches" ||
+            collectionName == "ibr_logs"
+        val detail = if (reversesStock) {
+            "Are you sure you want to delete \"$displayLabel\"? This will also reverse its stock/ledger effect. After clicking Yes, you still have 3 seconds to undo."
+        } else {
+            "Are you sure you want to delete \"$displayLabel\"? After clicking Yes, you still have 3 seconds to undo."
+        }
+        requestConfirm(
+            title = "Delete Record?",
+            message = detail,
+            confirmLabel = "Yes, Delete",
+            cancelLabel = "No, Cancel",
+            tone = ConfirmTone.DANGER,
+            onConfirm = { enqueueDeferredDelete(collectionName, docId, displayLabel, onCommit) }
+        )
     }
 
     override fun onCleared() {
@@ -1275,6 +1353,26 @@ class ErpViewModel(
                 onFailure = { showMessage("Go-Live cleanup failed: ${it.localizedMessage}") }
             )
         }
+    }
+
+    fun requestFinancialYearChange(targetFy: String) {
+        val cleanFy = targetFy.trim()
+        val currentFy = _selectedFinancialYear.value
+        if (cleanFy.isBlank() || cleanFy == currentFy) return
+        val calFy = FinancialYearHelper.computeIndianFy()
+        val extraNote = if (cleanFy != calFy) {
+            "\n\nNote: FY $cleanFy is not the current Financial Year (FY $calFy)."
+        } else {
+            ""
+        }
+        requestConfirm(
+            title = "Change Financial Year?",
+            message = "Do you want to change Financial Year from FY $currentFy to FY $cleanFy?\nTransactions will filter to FY $cleanFy while Masters and Stock remain persistent.$extraNote",
+            confirmLabel = "Yes, Change FY",
+            cancelLabel = "No, Stay",
+            tone = if (cleanFy != calFy) ConfirmTone.WARNING else ConfirmTone.PRIMARY,
+            onConfirm = { updateFinancialYear(cleanFy) }
+        )
     }
 
     fun updateFinancialYear(fy: String) {
@@ -4469,7 +4567,12 @@ class ErpViewModel(
         label: String,
         isAdminForceOverride: Boolean
     ) {
-        scheduleDeferredDelete(collectionName, docId, label) {
+        scheduleDeferredDelete(
+            collectionName = collectionName,
+            docId = docId,
+            label = label,
+            requireConfirm = !isAdminForceOverride
+        ) {
             repository.deleteDocument(collectionName, docId).fold(
                 onSuccess = {
                     when (collectionName) {
@@ -4641,18 +4744,29 @@ class ErpViewModel(
     }
 
     fun deleteAiLearningRule(docId: String) {
-        val nextLocal = _localCachedLearningRules.value.filterNot { it.id == docId }
-        _localCachedLearningRules.value = nextLocal
-        aiRepository.saveCachedLearningRules(nextLocal)
-        if (docId.startsWith("local_")) {
-            showMessage("Removed learning rule.")
-            return
-        }
-        viewModelScope.launch {
-            repository.deleteAiLearningRule(docId).fold(
-                onSuccess = { showMessage("Deleted AI learning rule.") },
-                onFailure = { showMessage("Removed locally (cloud sync failed: ${it.localizedMessage})") }
-            )
+        val ruleTitle = _localCachedLearningRules.value.firstOrNull { it.id == docId }?.title
+            ?: aiLearningRules.value.firstOrNull { it.id == docId }?.title
+            ?: "AI learning rule"
+        requestConfirm(
+            title = "Delete AI Rule?",
+            message = "Are you sure you want to delete \"$ruleTitle\"?",
+            confirmLabel = "Yes, Delete",
+            cancelLabel = "No, Cancel",
+            tone = ConfirmTone.DANGER
+        ) {
+            val nextLocal = _localCachedLearningRules.value.filterNot { it.id == docId }
+            _localCachedLearningRules.value = nextLocal
+            aiRepository.saveCachedLearningRules(nextLocal)
+            if (docId.startsWith("local_")) {
+                showMessage("Removed learning rule.")
+                return@requestConfirm
+            }
+            viewModelScope.launch {
+                repository.deleteAiLearningRule(docId).fold(
+                    onSuccess = { showMessage("Deleted AI learning rule.") },
+                    onFailure = { showMessage("Removed locally (cloud sync failed: ${it.localizedMessage})") }
+                )
+            }
         }
     }
 
@@ -6083,19 +6197,27 @@ class ErpViewModel(
                 showMessage("Only Workspace Admin can delete files from the Company 5 TB Drive.")
                 return
             }
-            viewModelScope.launch {
-                GoogleDriveService.deleteViaRelay(comp.driveRelayUrl, comp.driveRelaySecret, file.id).fold(
-                    onSuccess = {
-                        _driveVaultState.value = _driveVaultState.value.copy(
-                            files = _driveVaultState.value.files.filterNot { it.id == file.id },
-                            lastStatus = "Deleted ${file.name} from Company 5 TB Drive"
-                        )
-                        showMessage("Removed ${file.name} from Company 5 TB Drive")
-                    },
-                    onFailure = { err ->
-                        showMessage("Delete failed: ${err.localizedMessage}")
-                    }
-                )
+            requestConfirm(
+                title = "Delete Drive File?",
+                message = "Are you sure you want to delete \"${file.name}\" from Company 5 TB Drive?",
+                confirmLabel = "Yes, Delete",
+                cancelLabel = "No, Cancel",
+                tone = ConfirmTone.DANGER
+            ) {
+                viewModelScope.launch {
+                    GoogleDriveService.deleteViaRelay(comp.driveRelayUrl, comp.driveRelaySecret, file.id).fold(
+                        onSuccess = {
+                            _driveVaultState.value = _driveVaultState.value.copy(
+                                files = _driveVaultState.value.files.filterNot { it.id == file.id },
+                                lastStatus = "Deleted ${file.name} from Company 5 TB Drive"
+                            )
+                            showMessage("Removed ${file.name} from Company 5 TB Drive")
+                        },
+                        onFailure = { err ->
+                            showMessage("Delete failed: ${err.localizedMessage}")
+                        }
+                    )
+                }
             }
             return
         }
@@ -6104,19 +6226,27 @@ class ErpViewModel(
             showMessage("Connect Google Drive first.")
             return
         }
-        viewModelScope.launch {
-            GoogleDriveService.deleteFile(token, file.id).fold(
-                onSuccess = {
-                    _driveVaultState.value = _driveVaultState.value.copy(
-                        files = _driveVaultState.value.files.filterNot { it.id == file.id },
-                        lastStatus = "Deleted ${file.name} from Google Drive"
-                    )
-                    showMessage("Removed ${file.name} from Google Drive")
-                },
-                onFailure = { err ->
-                    showMessage("Delete failed: ${err.localizedMessage}")
-                }
-            )
+        requestConfirm(
+            title = "Delete Drive File?",
+            message = "Are you sure you want to delete \"${file.name}\" from Google Drive?",
+            confirmLabel = "Yes, Delete",
+            cancelLabel = "No, Cancel",
+            tone = ConfirmTone.DANGER
+        ) {
+            viewModelScope.launch {
+                GoogleDriveService.deleteFile(token, file.id).fold(
+                    onSuccess = {
+                        _driveVaultState.value = _driveVaultState.value.copy(
+                            files = _driveVaultState.value.files.filterNot { it.id == file.id },
+                            lastStatus = "Deleted ${file.name} from Google Drive"
+                        )
+                        showMessage("Removed ${file.name} from Google Drive")
+                    },
+                    onFailure = { err ->
+                        showMessage("Delete failed: ${err.localizedMessage}")
+                    }
+                )
+            }
         }
     }
 

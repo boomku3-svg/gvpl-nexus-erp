@@ -137,8 +137,10 @@ const ErpWorkspaceShell: React.FC = () => {
     isAdmin,
     canWrite,
     financialYear,
-    setFinancialYear,
+    requestFinancialYearChange,
+    confirmAction,
     availableFinancialYears,
+    currentIndianFy,
     legacyFlags,
     pendingReturnContext,
     returnToCaller,
@@ -512,7 +514,18 @@ const ErpWorkspaceShell: React.FC = () => {
         <div className="p-2.5 border-t border-[var(--gvpl-border)]">
           <button
             type="button"
-            onClick={signOutUser}
+            onClick={() => {
+              void (async () => {
+                const ok = await confirmAction({
+                  title: 'Sign Out?',
+                  message: `Do you want to sign out of ${currentMember?.displayName || user?.displayName || 'your GVPL account'}?`,
+                  confirmLabel: 'Yes, Sign Out',
+                  cancelLabel: 'No, Stay',
+                  tone: 'danger',
+                });
+                if (ok) void signOutUser();
+              })();
+            }}
             title="Sign Out"
             className="w-full flex items-center justify-center gap-2 px-2.5 py-2 rounded-md text-xs font-medium text-[var(--gvpl-text-sec)] hover:bg-rose-500/10 hover:text-rose-600"
           >
@@ -646,7 +659,10 @@ const ErpWorkspaceShell: React.FC = () => {
 
             <select
               value={financialYear}
-              onChange={(e) => setFinancialYear(e.target.value)}
+              onChange={(e) => {
+                const nextFy = e.target.value;
+                void requestFinancialYearChange(nextFy);
+              }}
               aria-label="Financial Year"
               title="Switch Active Financial Year (transactions filter by selected year; masters remain persistent)"
               className="px-2.5 py-1.5 text-xs font-mono font-bold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
@@ -690,6 +706,28 @@ const ErpWorkspaceShell: React.FC = () => {
             </div>
           </div>
         </header>
+
+        {financialYear !== currentIndianFy && (
+          <div
+            data-testid="non-current-fy-banner"
+            className="px-4 py-2 bg-amber-500/15 border-b border-amber-500/50 text-amber-900 dark:text-amber-200 text-xs font-semibold flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>
+                Viewing FY <strong>{financialYear}</strong> ({financialYear < currentIndianFy ? 'Past' : 'Future'} Financial Year) — Transactions are filtered to this year.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void requestFinancialYearChange(currentIndianFy)}
+              data-testid="switch-to-current-fy-btn"
+              className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shrink-0"
+            >
+              Switch to FY {currentIndianFy}
+            </button>
+          </div>
+        )}
 
         {!canWrite && (
           <div className="px-4 py-2 bg-amber-500/15 border-b border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs font-semibold flex items-center justify-between gap-3">

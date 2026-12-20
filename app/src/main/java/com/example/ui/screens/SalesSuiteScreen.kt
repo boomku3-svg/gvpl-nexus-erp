@@ -688,7 +688,16 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Sales Order Confirmation ${so.docNo} - GVPL", body)
                                         }) { Text("Email") }
                                         if (canModify && so.status in listOf("PENDING", "APPROVED")) {
-                                            OutlinedButton(onClick = { viewModel.saveSalesDoc(so.copy(status = "SHORT_CLOSED")) }) {
+                                            OutlinedButton(onClick = {
+                                                viewModel.requestConfirm(
+                                                    title = "Short Close Sales Order?",
+                                                    message = "Are you sure you want to short close Sales Order ${so.docNo}?",
+                                                    confirmLabel = "Yes, Short Close",
+                                                    cancelLabel = "No, Cancel",
+                                                    tone = com.example.viewmodel.ConfirmTone.DANGER,
+                                                    onConfirm = { viewModel.saveSalesDoc(so.copy(status = "SHORT_CLOSED")) }
+                                                )
+                                            }) {
                                                 Text("Short Close")
                                             }
                                         }

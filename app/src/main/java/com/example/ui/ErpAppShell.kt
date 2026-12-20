@@ -112,13 +112,16 @@ import com.example.data.DisplayMode
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
 import com.example.data.ErpRepository
+import com.example.data.FinancialYearHelper
 import com.example.ui.components.AutoFixDiagnosticsDialog
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.DostMascotMood
+import com.example.ui.components.ErpConfirmDialog
 import com.example.ui.components.GvplCard
 import com.example.ui.components.GvplDostEmblem
 import com.example.ui.components.LinkedRecordsBlockerDialog
 import com.example.ui.components.StatusBadge
+import com.example.viewmodel.ConfirmTone
 import com.example.ui.icons.GvplIcons
 import com.example.ui.screens.AccountMasterScreen
 import com.example.ui.screens.AccountsBillingScreen
@@ -598,6 +601,7 @@ private fun AdaptiveErpShell(
     val selectedFinancialYear by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val diagnosticIssues by viewModel.diagnosticIssues.collectAsStateWithLifecycle()
     val deleteBlockerState by viewModel.deleteBlockerState.collectAsStateWithLifecycle()
+    val confirmationRequest by viewModel.confirmationRequest.collectAsStateWithLifecycle()
     val showAutoFixDialog by viewModel.showAutoFixDialog.collectAsStateWithLifecycle()
     val isApplyingAutoFix by viewModel.isApplyingAutoFix.collectAsStateWithLifecycle()
     val lastAutoFixUndo by viewModel.lastAutoFixUndo.collectAsStateWithLifecycle()
@@ -1003,7 +1007,7 @@ private fun AdaptiveErpShell(
                                                         },
                                                         onClick = {
                                                             showFyDropdown = false
-                                                            viewModel.updateFinancialYear(fy)
+                                                            viewModel.requestFinancialYearChange(fy)
                                                         }
                                                     )
                                                 }
@@ -1108,6 +1112,51 @@ private fun AdaptiveErpShell(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
+                    val currentIndianFy = remember { FinancialYearHelper.computeIndianFy() }
+                    val isNonCurrentFy = selectedFinancialYear != currentIndianFy
+                    if (isNonCurrentFy) {
+                        Surface(
+                            color = t.warningBg,
+                            border = BorderStroke(1.dp, t.warningInk.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("non_current_fy_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = GvplIcons.AlertTriangle,
+                                    contentDescription = "Non-current Financial Year warning",
+                                    tint = t.warningInk,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Viewing FY $selectedFinancialYear (${if (selectedFinancialYear < currentIndianFy) "Past" else "Future"} Year) — Transactions are filtered to this year.",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = t.warningInk,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { viewModel.requestFinancialYearChange(currentIndianFy) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("switch_to_current_fy_btn")
+                                ) {
+                                    Text(
+                                        text = "Switch to FY $currentIndianFy",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = t.warningInk
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     val isReadOnly = remember(session) { viewModel.isReadOnlySession() }
                     if (isReadOnly) {
                         Surface(
@@ -1277,7 +1326,16 @@ private fun AdaptiveErpShell(
                                 onResetSettings = onResetSettings,
                                 onCheckUpdatesNow = onCheckUpdatesNow,
                                 onLockNow = onLockNow,
-                                onSignOut = onSignOut
+                                onSignOut = {
+                                    viewModel.requestConfirm(
+                                        title = "Sign Out?",
+                                        message = "Do you want to sign out of ${session.member?.displayName ?: "your GVPL account"}?",
+                                        confirmLabel = "Yes, Sign Out",
+                                        cancelLabel = "No, Stay",
+                                        tone = ConfirmTone.DANGER,
+                                        onConfirm = onSignOut
+                                    )
+                                }
                             )
                         }
                     }
@@ -1299,8 +1357,17 @@ private fun AdaptiveErpShell(
                         pendingApprovalCount = if (session.isAdmin) pendingApprovalCount else 0,
                         onSelect = navigateAndCloseDrawer,
                         onOpenAi = { showAiAssistant = true },
-                        onSwitchFy = { fy -> viewModel.updateFinancialYear(fy) },
-                        onSignOut = onSignOut,
+                        onSwitchFy = { fy -> viewModel.requestFinancialYearChange(fy) },
+                        onSignOut = {
+                            viewModel.requestConfirm(
+                                title = "Sign Out?",
+                                message = "Do you want to sign out of ${session.member?.displayName ?: "your GVPL account"}?",
+                                confirmLabel = "Yes, Sign Out",
+                                cancelLabel = "No, Stay",
+                                tone = ConfirmTone.DANGER,
+                                onConfirm = onSignOut
+                            )
+                        },
                         canAccessDestination = { dest -> viewModel.canAccessDestination(dest) },
                         modifier = Modifier
                             .width(sidebarWidth)
@@ -1343,8 +1410,18 @@ private fun AdaptiveErpShell(
                                 scope.launch { drawerState.close() }
                                 showAiAssistant = true
                             },
-                            onSwitchFy = { fy -> viewModel.updateFinancialYear(fy) },
-                            onSignOut = onSignOut,
+                            onSwitchFy = { fy -> viewModel.requestFinancialYearChange(fy) },
+                            onSignOut = {
+                                scope.launch { drawerState.close() }
+                                viewModel.requestConfirm(
+                                    title = "Sign Out?",
+                                    message = "Do you want to sign out of ${session.member?.displayName ?: "your GVPL account"}?",
+                                    confirmLabel = "Yes, Sign Out",
+                                    cancelLabel = "No, Stay",
+                                    tone = ConfirmTone.DANGER,
+                                    onConfirm = onSignOut
+                                )
+                            },
                             canAccessDestination = { dest -> viewModel.canAccessDestination(dest) },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -1449,6 +1526,15 @@ private fun AdaptiveErpShell(
             onApplyFixes = { ids -> viewModel.applyAutoFixIssues(ids) },
             onUndoLast = { viewModel.undoLastAutoFix() },
             onClose = { viewModel.closeAutoFixDialog() }
+        )
+    }
+
+    val activeConfirm = confirmationRequest
+    if (activeConfirm != null) {
+        ErpConfirmDialog(
+            request = activeConfirm,
+            onConfirm = { viewModel.confirmPendingAction() },
+            onDismiss = { viewModel.dismissPendingAction() }
         )
     }
     }

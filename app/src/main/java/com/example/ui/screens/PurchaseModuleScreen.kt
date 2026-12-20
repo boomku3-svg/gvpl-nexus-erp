@@ -911,7 +911,16 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                         Text("Receive Qty", style = MaterialTheme.typography.labelMedium)
                                     }
                                     OutlinedButton(
-                                        onClick = { viewModel.savePurchaseDoc(doc.copy(status = "SHORT_CLOSE")) },
+                                        onClick = {
+                                            viewModel.requestConfirm(
+                                                title = "Short Close Purchase Order?",
+                                                message = "Are you sure you want to short close PO ${doc.docNo}?",
+                                                confirmLabel = "Yes, Short Close",
+                                                cancelLabel = "No, Cancel",
+                                                tone = com.example.viewmodel.ConfirmTone.DANGER,
+                                                onConfirm = { viewModel.savePurchaseDoc(doc.copy(status = "SHORT_CLOSE")) }
+                                            )
+                                        },
                                         modifier = Modifier.heightIn(min = 40.dp),
                                         shape = RoundedCornerShape(6.dp),
                                         border = BorderStroke(1.dp, t.dangerInk)
@@ -921,7 +930,16 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                 }
                                 if (doc.status == "SHORT_CLOSE") {
                                     OutlinedButton(
-                                        onClick = { viewModel.savePurchaseDoc(doc.copy(status = "APPROVED")) },
+                                        onClick = {
+                                            viewModel.requestConfirm(
+                                                title = "Reopen Purchase Order?",
+                                                message = "Do you want to reopen PO ${doc.docNo} as APPROVED?",
+                                                confirmLabel = "Yes, Reopen",
+                                                cancelLabel = "No, Cancel",
+                                                tone = com.example.viewmodel.ConfirmTone.PRIMARY,
+                                                onConfirm = { viewModel.savePurchaseDoc(doc.copy(status = "APPROVED")) }
+                                            )
+                                        },
                                         modifier = Modifier.heightIn(min = 40.dp),
                                         shape = RoundedCornerShape(6.dp)
                                     ) {

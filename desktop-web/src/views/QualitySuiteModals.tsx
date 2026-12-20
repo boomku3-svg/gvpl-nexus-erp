@@ -9,6 +9,7 @@ import {
   TextAreaField,
 } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
+import { useErp } from '../context/ErpContext';
 import { todayIsoDate } from '../lib/csv';
 import { resolveWorkbenchForProduct, workbenchParamsToQcRows } from '../lib/itemWorkbench';
 import {
@@ -173,6 +174,7 @@ export const InwardQcInspectModal: React.FC<{
   }) => Promise<void>;
   gaugeOptions: SearchableOption[];
 }> = ({ grn, existingQc = null, isAdmin = false, reportNo, onClose, onSave, gaugeOptions }) => {
+  const { confirmAction } = useErp();
   const isOverride = Boolean(existingQc);
   const [okQty, setOkQty] = useState(String(existingQc?.acceptedQty ?? grn?.qty ?? 0));
   const [rejQty, setRejQty] = useState(String(existingQc?.rejectedQty ?? 0));
@@ -232,11 +234,14 @@ export const InwardQcInspectModal: React.FC<{
                   setErr('Only an active Admin can override a completed Inward QC record.');
                   return;
                 }
-                if (
-                  !window.confirm(
-                    `Confirm Admin Override for ${activeReportNo} (GRN ${grn.docNo})? Net stock difference (${existingQc?.acceptedQty ?? 0} -> ${ok}) will be adjusted and ADMIN_OVERRIDE logged.`
-                  )
-                ) {
+                const okOverride = await confirmAction({
+                  title: 'Admin Override — Inward QC?',
+                  message: `Confirm Admin Override for ${activeReportNo} (GRN ${grn.docNo})? Net stock difference (${existingQc?.acceptedQty ?? 0} -> ${ok}) will be adjusted and ADMIN_OVERRIDE logged.`,
+                  confirmLabel: 'Yes, Override',
+                  cancelLabel: 'No, Cancel',
+                  tone: 'warning',
+                });
+                if (!okOverride) {
                   return;
                 }
               }
@@ -443,6 +448,7 @@ export const RejectionReviewModal: React.FC<{
   onClose: () => void;
   onSave: (record: Partial<QcRecord>, adminOverride?: boolean) => Promise<void>;
 }> = ({ open, source, isAdmin = false, reportNo, items, employees, configMasters, onClose, onSave }) => {
+  const { confirmAction } = useErp();
   const existingQc = source?.existingQc || null;
   const isOverride = Boolean(existingQc);
   const [date, setDate] = useState(existingQc?.inspectionDate || todayIsoDate());
@@ -522,11 +528,14 @@ export const RejectionReviewModal: React.FC<{
                   setErr('Only an active Admin can override a reviewed Rejection decision.');
                   return;
                 }
-                if (
-                  !window.confirm(
-                    `Confirm Admin Override for Rejection Review ${activeReportNo}? Changes will update this record and log ADMIN_OVERRIDE.`
-                  )
-                ) {
+                const okOverride = await confirmAction({
+                  title: 'Admin Override — Rejection Review?',
+                  message: `Confirm Admin Override for Rejection Review ${activeReportNo}? Changes will update this record and log ADMIN_OVERRIDE.`,
+                  confirmLabel: 'Yes, Override',
+                  cancelLabel: 'No, Cancel',
+                  tone: 'warning',
+                });
+                if (!okOverride) {
                   return;
                 }
               }
@@ -1132,6 +1141,7 @@ export const FinalInspectionCompleteModal: React.FC<{
   const [okQty, setOkQty] = useState(String(isCompleted ? lot?.acceptedQty ?? 0 : lot?.inspectedQty ?? 0));
   const [rejQty, setRejQty] = useState(String(isCompleted ? lot?.rejectedQty ?? 0 : 0));
   const [remarks, setRemarks] = useState(lot?.remarks || '');
+  const { confirmAction } = useErp();
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const initSessionRef = useRef<string | null>(null);
@@ -1175,14 +1185,17 @@ export const FinalInspectionCompleteModal: React.FC<{
                 setErr('Enter OK or Rejected Qty.');
                 return;
               }
-              if (
-                isCompleted &&
-                isAdmin &&
-                !window.confirm(
-                  `Confirm Admin Override for ${lot.reportNo}? Net delta (OK: ${lot.acceptedQty} -> ${ok}, Rej: ${lot.rejectedQty} -> ${rej}) will adjust FG stock & PRC and log ADMIN_OVERRIDE.`
-                )
-              ) {
-                return;
+              if (isCompleted && isAdmin) {
+                const okOverride = await confirmAction({
+                  title: 'Admin Override — Final Inspection?',
+                  message: `Confirm Admin Override for ${lot.reportNo}? Net delta (OK: ${lot.acceptedQty} -> ${ok}, Rej: ${lot.rejectedQty} -> ${rej}) will adjust FG stock & PRC and log ADMIN_OVERRIDE.`,
+                  confirmLabel: 'Yes, Override',
+                  cancelLabel: 'No, Cancel',
+                  tone: 'warning',
+                });
+                if (!okOverride) {
+                  return;
+                }
               }
               setErr(null);
               setSaving(true);

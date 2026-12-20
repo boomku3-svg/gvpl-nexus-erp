@@ -1354,6 +1354,7 @@ export const StoreInspectionModal: React.FC<{
     logAdminAudit,
     applyItemStockDeltas,
     syncItemOperationalCounters,
+    confirmAction,
     notify,
   } = useErp();
   const [txnDate, setTxnDate] = useState(todayIsoDate());
@@ -1429,13 +1430,15 @@ export const StoreInspectionModal: React.FC<{
     const prevNonStore = Number(
       ((target.rejectedQty || 0) + (target.missedQty || 0) + (target.scrapQty || 0)).toFixed(3)
     );
-    if (
-      isCompleted &&
-      !window.confirm(
-        `Admin Override: Inspection ${target.docNo} is already COMPLETED. Save net differential stock change (Accepted: ${prevOk} -> ${ok}) and log ADMIN_OVERRIDE?`
-      )
-    ) {
-      return;
+    if (isCompleted) {
+      const okOverride = await confirmAction({
+        title: 'Admin Override — Inspection?',
+        message: `Inspection ${target.docNo} is already COMPLETED. Save net differential stock change (Accepted: ${prevOk} -> ${ok}) and log ADMIN_OVERRIDE?`,
+        confirmLabel: 'Yes, Override',
+        cancelLabel: 'No, Cancel',
+        tone: 'warning',
+      });
+      if (!okOverride) return;
     }
     setSaving(true);
     try {
