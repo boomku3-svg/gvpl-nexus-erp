@@ -443,6 +443,9 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
     pendingSyncCount,
     fromCacheCount,
     lastSyncedAt,
+    lastServerSyncAt,
+    isPrimaryCloudTarget,
+    resetToPrimaryCloudConfig,
     resyncAll,
     clearLocalCacheAndReload,
     configMasters,
@@ -737,11 +740,20 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
             <Shield className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" />
             Connected Cloud Workspace
           </div>
+          <div className="text-[var(--gvpl-text-sec)]">
+            Database Parity:{' '}
+            <strong className={isPrimaryCloudTarget ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+              {isPrimaryCloudTarget ? 'MATCHED WITH ANDROID (Primary GVPL)' : 'MISMATCH WARNING (Custom / Different DB)'}
+            </strong>
+          </div>
           <div className="text-[var(--gvpl-text-sec)] font-mono text-[11px]">
             Project: {firebaseConfig?.projectId || '-'}
           </div>
           <div className="text-[var(--gvpl-text-sec)] font-mono text-[11px] truncate">
             DB: {firebaseConfig?.databaseId || '-'}
+          </div>
+          <div className="text-[var(--gvpl-text-sec)]">
+            Last Server Sync: <strong>{lastServerSyncAt || 'Not yet verified'}</strong>
           </div>
           <div className="text-[var(--gvpl-text-sec)]">
             Signed in as <strong>{user?.email || '-'}</strong> (Role: <strong>{currentMember?.role?.toUpperCase() || 'ACTIVE'}</strong>)
@@ -753,6 +765,15 @@ export const AppSettingsView: React.FC<{ onCheckUpdate: () => void }> = ({ onChe
             </strong>
           </div>
           <div className="flex flex-wrap gap-2 mt-2">
+            {!isPrimaryCloudTarget && (
+              <button
+                type="button"
+                onClick={() => void resetToPrimaryCloudConfig()}
+                className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+              >
+                Switch to Primary GVPL Cloud
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void clearLocalCacheAndReload()}

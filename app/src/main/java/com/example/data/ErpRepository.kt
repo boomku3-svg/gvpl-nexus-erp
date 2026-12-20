@@ -13,17 +13,22 @@ import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class AccessStatus {
     LOADING,
@@ -52,9 +57,24 @@ class ErpRepository(
         context.applicationContext.getString(R.string.firestore_database_id)
     )
 
-    private val activeDbFlow = MutableStateFlow(defaultDb)
+    private val activeDbFlow = MutableStateFlow<FirebaseFirestore?>(defaultDb)
     private val _activeProfileName = MutableStateFlow("PRIMARY")
     val activeProfileName: StateFlow<String> = _activeProfileName.asStateFlow()
+
+    private val _activeDatabaseIdFlow = MutableStateFlow(CloudSyncParity.normalizeDatabaseId(databaseId))
+    val activeDatabaseIdFlow: StateFlow<String> = _activeDatabaseIdFlow.asStateFlow()
+
+    private val _activeProjectIdFlow = MutableStateFlow(defaultDb.app.options.projectId.orEmpty())
+    val activeProjectIdFlow: StateFlow<String> = _activeProjectIdFlow.asStateFlow()
+
+    private val _lastServerSyncAt = MutableStateFlow<String?>(null)
+    val lastServerSyncAt: StateFlow<String?> = _lastServerSyncAt.asStateFlow()
+
+    private val _syncErrorDetails = MutableStateFlow<Map<String, String>>(emptyMap())
+    val syncErrorDetails: StateFlow<Map<String, String>> = _syncErrorDetails.asStateFlow()
+
+    private val _streamEpoch = MutableStateFlow(0L)
+    val streamEpoch: StateFlow<Long> = _streamEpoch.asStateFlow()
 
     private val _sanitizedDocCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val sanitizedDocCounts: StateFlow<Map<String, Int>> = _sanitizedDocCounts.asStateFlow()
@@ -68,21 +88,44 @@ class ErpRepository(
     private val _isForceSyncing = MutableStateFlow(false)
     val isForceSyncing: StateFlow<Boolean> = _isForceSyncing.asStateFlow()
 
-    private val db: FirebaseFirestore get() = activeDbFlow.value
+    private val db: FirebaseFirestore get() = activeDbFlow.value ?: defaultDb
 
-    fun getDatabaseId(): String = databaseId
+    fun getDatabaseId(): String = _activeDatabaseIdFlow.value
+    fun getProjectId(): String = _activeProjectIdFlow.value
+    fun isPrimaryCloudTarget(): Boolean =
+        _activeProfileName.value == "PRIMARY" &&
+            CloudSyncParity.isPrimaryTarget(_activeProjectIdFlow.value, _activeDatabaseIdFlow.value)
     fun getSignedInEmail(): String = auth.currentUser?.email.orEmpty()
-    fun getActiveFirestore(): FirebaseFirestore = activeDbFlow.value
+    fun getActiveFirestore(): FirebaseFirestore = activeDbFlow.value ?: defaultDb
     fun getDefaultFirestore(): FirebaseFirestore = defaultDb
 
-    fun switchFirestore(target: FirebaseFirestore, profileName: String = "CUSTOM_BACKUP") {
-        activeDbFlow.value = target
+    private fun nowSyncTimestamp(): String =
+        SimpleDateFormat("dd-MM HH:mm:ss", Locale.US).format(Date())
+
+    fun switchFirestore(
+        target: FirebaseFirestore,
+        profileName: String = "CUSTOM_BACKUP",
+        targetDatabaseId: String = "(default)"
+    ) {
         _activeProfileName.value = profileName
+        _activeDatabaseIdFlow.value = CloudSyncParity.normalizeDatabaseId(targetDatabaseId)
+        _activeProjectIdFlow.value = target.app.options.projectId.orEmpty()
+        _syncErrorDetails.value = emptyMap()
+        _fromCacheCollections.value = emptySet()
+        _pendingWriteCollections.value = emptyMap()
+        activeDbFlow.value = target
+        _streamEpoch.value = _streamEpoch.value + 1L
     }
 
     fun resetToDefaultFirestore() {
-        activeDbFlow.value = defaultDb
         _activeProfileName.value = "PRIMARY"
+        _activeDatabaseIdFlow.value = CloudSyncParity.normalizeDatabaseId(databaseId)
+        _activeProjectIdFlow.value = defaultDb.app.options.projectId.orEmpty()
+        _syncErrorDetails.value = emptyMap()
+        _fromCacheCollections.value = emptySet()
+        _pendingWriteCollections.value = emptyMap()
+        activeDbFlow.value = defaultDb
+        _streamEpoch.value = _streamEpoch.value + 1L
     }
 
     private val auth = Firebase.auth
@@ -277,6 +320,7 @@ class ErpRepository(
         collectionName: String,
         clazz: Class<T>
     ): Flow<List<T>> = activeDbFlow.flatMapLatest { currentDb ->
+        if (currentDb == null) return@flatMapLatest emptyFlow()
         flow {
             val uid = requireUserId()
             val path = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName"
@@ -299,6 +343,12 @@ class ErpRepository(
                             _fromCacheCollections.value = currCache + collectionName
                         } else if (!isFromCache && collectionName in currCache) {
                             _fromCacheCollections.value = currCache - collectionName
+                        }
+                        if (!isFromCache && pendingForCol == 0) {
+                            _lastServerSyncAt.value = nowSyncTimestamp()
+                            if (collectionName in _syncErrorDetails.value) {
+                                _syncErrorDetails.value = _syncErrorDetails.value - collectionName
+                            }
                         }
                         var badCount = 0
                         val list = snap.documents.mapNotNull { doc ->
@@ -386,6 +436,7 @@ class ErpRepository(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeMyMemberDoc(): Flow<WorkspaceMember?> = activeDbFlow.flatMapLatest { currentDb ->
+        if (currentDb == null) return@flatMapLatest emptyFlow()
         flow {
             val uid = requireUserId()
             val path = "workspaces/${ErpConstants.WORKSPACE_ID}/members/$uid"
@@ -410,6 +461,7 @@ class ErpRepository(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeWorkspaceMeta(): Flow<WorkspaceMeta?> = activeDbFlow.flatMapLatest { currentDb ->
+        if (currentDb == null) return@flatMapLatest emptyFlow()
         flow {
             val uid = requireUserId()
             val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
@@ -461,6 +513,7 @@ class ErpRepository(
             observeScopedCollection("payroll_records", PayrollRecord::class.java)
         } else {
             activeDbFlow.flatMapLatest { currentDb ->
+                if (currentDb == null) return@flatMapLatest emptyFlow()
                 flow {
                     val uid = requireUserId()
                     emitAll(
@@ -523,6 +576,7 @@ class ErpRepository(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeSharedAiConfig(): Flow<SharedAiConfig?> = activeDbFlow.flatMapLatest { currentDb ->
+        if (currentDb == null) return@flatMapLatest emptyFlow()
         flow {
             val uid = requireUserId()
             val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/main"
@@ -719,14 +773,17 @@ class ErpRepository(
         }
     }
 
-    suspend fun forceServerResync(): Result<Int> {
+    suspend fun forceServerResync(): Result<ServerResyncReport> {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}/force_resync"
         return try {
             requireUserId()
+            val activeDb = activeDbFlow.value
+                ?: return Result.failure(IllegalStateException("Cloud database is resetting. Try again in a moment."))
             _isForceSyncing.value = true
-            withTimeoutOrNull(6000L) {
-                runCatching { db.waitForPendingWrites().await() }
-            }
+            val flushCompleted = withTimeoutOrNull(6000L) {
+                runCatching { activeDb.waitForPendingWrites().await() }.isSuccess
+            } ?: false
+            val wsRef = activeDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
             val keyCollections = listOf(
                 "company_info",
                 "config_masters",
@@ -752,6 +809,7 @@ class ErpRepository(
                 "capa_records",
                 "vendor_rates",
                 "factory_expenses",
+                "payroll_records",
                 "gate_and_audit_records",
                 "tooling_assets",
                 "qa_compliance_records",
@@ -763,14 +821,44 @@ class ErpRepository(
                 "ibr_orders"
             )
             var refreshedCount = 0
+            var succeededCollections = 0
+            val failedCollections = linkedMapOf<String, String>()
             keyCollections.forEach { col ->
-                val res = runCatching { workspaceRef.collection(col).get(Source.SERVER).await() }.getOrNull()
-                if (res != null) {
+                try {
+                    val res = wsRef.collection(col).get(Source.SERVER).await()
+                    succeededCollections += 1
                     refreshedCount += res.size()
                     _fromCacheCollections.value = _fromCacheCollections.value - col
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failedCollections[col] = formatCloudError(
+                        error = e,
+                        fallback = e.localizedMessage ?: "Server fetch failed",
+                        collectionName = col
+                    )
                 }
             }
-            Result.success(refreshedCount)
+            _syncErrorDetails.value = failedCollections
+            val ts = nowSyncTimestamp()
+            if (succeededCollections > 0) {
+                _lastServerSyncAt.value = ts
+            }
+            val report = ServerResyncReport(
+                totalDocs = refreshedCount,
+                succeededCollections = succeededCollections,
+                totalCollections = keyCollections.size,
+                failedCollections = failedCollections,
+                pendingWriteFlushTimedOut = !flushCompleted,
+                syncedAt = ts
+            )
+            if (report.allFailed) {
+                val firstErr = failedCollections.values.firstOrNull() ?: "Unable to reach Firebase Server."
+                handleFirestoreError(IllegalStateException(firstErr), OperationType.GET, path)
+                Result.failure(IllegalStateException(CloudSyncParity.formatResyncSummary(report)))
+            } else {
+                Result.success(report)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -785,23 +873,71 @@ class ErpRepository(
         return try {
             requireUserId()
             _isForceSyncing.value = true
-            val current = db
+            val current = activeDbFlow.value ?: defaultDb
             val app = current.app
             val isPrimary = _activeProfileName.value == "PRIMARY"
-            runCatching { current.terminate().await() }
-            runCatching { current.clearPersistence().await() }
+            val targetDbId = _activeDatabaseIdFlow.value
+
+            // Step 1: Detach ALL live snapshot listeners before terminating Firestore!
+            activeDbFlow.value = null
             _pendingWriteCollections.value = emptyMap()
             _fromCacheCollections.value = emptySet()
-            if (isPrimary) {
-                activeDbFlow.value = FirebaseFirestore.getInstance(app, databaseId)
+            _syncErrorDetails.value = emptyMap()
+            delay(350L)
+
+            // Step 2: Terminate client & clear persistent SQLite cache without swallowing errors.
+            val termResult = runCatching { current.terminate().await() }
+            if (termResult.isFailure) {
+                android.util.Log.w("ErpRepository", "terminate() warning: ${termResult.exceptionOrNull()?.localizedMessage}")
             }
-            Result.success(Unit)
+            val clearResult = runCatching { current.clearPersistence().await() }
+
+            // Step 3: Always re-bind a fresh Firestore instance so listeners reconnect cleanly.
+            val freshDb = if (isPrimary) {
+                FirebaseFirestore.getInstance(app, databaseId)
+            } else if (targetDbId == "(default)") {
+                FirebaseFirestore.getInstance(app)
+            } else {
+                FirebaseFirestore.getInstance(app, targetDbId)
+            }
+            activeDbFlow.value = freshDb
+            _streamEpoch.value = _streamEpoch.value + 1L
+
+            clearResult.exceptionOrNull()?.let { err ->
+                Result.failure(err)
+            } ?: Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // Ensure listeners are never left permanently detached on error
+            if (activeDbFlow.value == null) {
+                activeDbFlow.value = defaultDb
+                _streamEpoch.value = _streamEpoch.value + 1L
+            }
             Result.failure(e)
         } finally {
             _isForceSyncing.value = false
+        }
+    }
+
+    suspend fun verifyDeleteOnServer(collectionName: String, docId: String): ServerDeleteStatus {
+        val activeDb = activeDbFlow.value ?: return ServerDeleteStatus.UNVERIFIED_OFFLINE
+        val flushed = withTimeoutOrNull(6000L) {
+            runCatching { activeDb.waitForPendingWrites().await() }.isSuccess
+        } ?: false
+        if (!flushed) return ServerDeleteStatus.STILL_PENDING
+        return try {
+            val snap = activeDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                .collection(collectionName).document(docId)
+                .get(Source.SERVER).await()
+            if (snap.exists()) {
+                ServerDeleteStatus.STILL_EXISTS
+            } else {
+                _lastServerSyncAt.value = nowSyncTimestamp()
+                ServerDeleteStatus.VERIFIED_DELETED
+            }
+        } catch (_: Exception) {
+            ServerDeleteStatus.UNVERIFIED_OFFLINE
         }
     }
 

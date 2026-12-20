@@ -126,6 +126,12 @@ fun AppSettingsScreen(
     val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val fromCacheCount by viewModel.fromCacheCollectionCount.collectAsStateWithLifecycle()
+    val activeProjectId by viewModel.activeProjectId.collectAsStateWithLifecycle()
+    val activeDatabaseId by viewModel.activeDatabaseId.collectAsStateWithLifecycle()
+    val activeProfileName by viewModel.activeProfileName.collectAsStateWithLifecycle()
+    val isPrimaryCloudTarget by viewModel.isPrimaryCloudTarget.collectAsStateWithLifecycle()
+    val lastServerSyncAt by viewModel.lastServerSyncAt.collectAsStateWithLifecycle()
+    val syncErrorDetails by viewModel.syncErrorDetails.collectAsStateWithLifecycle()
 
     var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
     var showFyRolloverConfirm by remember { mutableStateOf(false) }
@@ -962,17 +968,60 @@ fun AppSettingsScreen(
                                     color = t.textSecondary
                                 )
                                 Text(
-                                    text = "Database ID: ${viewModel.firestoreDatabaseId}",
+                                    text = "Profile: $activeProfileName • Parity: ${if (isPrimaryCloudTarget) "Primary GVPL (Matched)" else "Custom / Mismatch"}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isPrimaryCloudTarget) t.successInk else t.warningInk
+                                )
+                                Text(
+                                    text = "Project ID: ${activeProjectId.ifBlank { "-" }}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = t.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
+                                    text = "Database ID: $activeDatabaseId",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = t.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Last Server Sync: ${lastServerSyncAt ?: "Not yet verified"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = t.textSecondary
+                                )
+                                Text(
                                     text = "Cache Mode: ${if (fromCacheCount > 0) "Offline Cache ($fromCacheCount collections)" else "Server Live"} • Pending Writes: $pendingSyncCount",
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (fromCacheCount > 0 || pendingSyncCount > 0) t.warningInk else t.successInk
                                 )
+                                if (syncErrorDetails.isNotEmpty()) {
+                                    Text(
+                                        text = "Sync Errors (${syncErrorDetails.size}): " +
+                                            syncErrorDetails.entries.take(3).joinToString(" | ") { "${it.key}: ${it.value}" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = t.dangerInk
+                                    )
+                                }
+                                if (!isPrimaryCloudTarget) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.resetToPrimaryCloudTarget() },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_reset_primary_cloud_btn"),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, t.warningInk)
+                                    ) {
+                                        Text(
+                                            text = "Reset to Primary GVPL Cloud",
+                                            color = t.warningInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                         Row(

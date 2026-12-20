@@ -163,6 +163,10 @@ const ErpWorkspaceShell: React.FC = () => {
     sanitizedRecordCount,
     sanitizedCollections,
     lastSyncedAt,
+    lastServerSyncAt,
+    isPrimaryCloudTarget,
+    resetToPrimaryCloudConfig,
+    firebaseConfig,
     resyncAll,
     unreadChatCount,
     screenCopilotOpen,
@@ -565,12 +569,15 @@ const ErpWorkspaceShell: React.FC = () => {
                   : currentNav?.title || 'GVPL Nexus ERP'}
               </h1>
               <div className="text-[11px] text-[var(--gvpl-text-meta)] flex items-center gap-2">
-                <span className="inline-flex items-center gap-1">
+                <span
+                  className="inline-flex items-center gap-1"
+                  title={`Project: ${firebaseConfig?.projectId || '-'} | DB: ${firebaseConfig?.databaseId || '-'} | Last Server Sync: ${lastServerSyncAt || 'Not yet verified'}`}
+                >
                   <span
                     className={`w-2 h-2 rounded-full ${
                       syncStatus === 'ERROR'
                         ? 'bg-rose-500'
-                        : syncStatus === 'LIVE' && fromCacheCount > 0
+                        : !isPrimaryCloudTarget || (syncStatus === 'LIVE' && fromCacheCount > 0)
                         ? 'bg-amber-500'
                         : syncStatus === 'LIVE'
                         ? 'bg-emerald-500'
@@ -579,6 +586,8 @@ const ErpWorkspaceShell: React.FC = () => {
                   />
                   {syncStatus === 'ERROR'
                     ? `Sync Warning (${Object.keys(syncErrors).length})`
+                    : !isPrimaryCloudTarget
+                    ? `Custom DB • ${onlineCount} Online`
                     : syncStatus === 'LIVE' && fromCacheCount > 0
                     ? `Offline Cache (${fromCacheCount} col) • ${onlineCount} Online`
                     : syncStatus === 'LIVE'
@@ -586,7 +595,9 @@ const ErpWorkspaceShell: React.FC = () => {
                     : pendingSyncCount > 0
                     ? `Syncing (${pendingSyncCount} pending)...`
                     : 'Syncing Cloud...'}
-                  {lastSyncedAt && syncStatus === 'LIVE' ? ` • ${lastSyncedAt}` : ''}
+                  {(lastServerSyncAt || lastSyncedAt) && syncStatus === 'LIVE'
+                    ? ` • ${lastServerSyncAt || lastSyncedAt}`
+                    : ''}
                 </span>
               </div>
             </div>
@@ -749,6 +760,26 @@ const ErpWorkspaceShell: React.FC = () => {
             <span className="px-2 py-0.5 rounded bg-amber-500/20 text-[10px] font-bold uppercase shrink-0">
               READ ONLY
             </span>
+          </div>
+        )}
+
+        {!isPrimaryCloudTarget && (
+          <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/70 border-b border-amber-400 dark:border-amber-700 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-100">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-300" />
+              <span className="truncate">
+                <strong>Database Mismatch Warning:</strong> PC is connected to{' '}
+                <code className="font-mono">{firebaseConfig?.projectId || '-'}</code> /{' '}
+                <code className="font-mono">{firebaseConfig?.databaseId || '-'}</code> instead of Primary GVPL Cloud. Deletes will not match Android Phone.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void resetToPrimaryCloudConfig()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold shrink-0"
+            >
+              Switch to Primary GVPL Cloud
+            </button>
           </div>
         )}
 

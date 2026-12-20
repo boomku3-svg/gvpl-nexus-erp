@@ -6,6 +6,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   getDocsFromServer,
   onSnapshot,
@@ -15,6 +16,7 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
   type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -97,11 +99,19 @@ import {
   saveStoredFirebaseConfig,
   signInWithGooglePopup,
   signOutFirebase,
+  waitForCloudWrites,
   type FirebaseHandles,
   type FirebaseWebConfig,
   type GoogleDriveLinkState,
   type GoogleDriveTokenSession,
 } from '../lib/firebase';
+import {
+  evaluateServerResyncResults,
+  formatDeleteVerificationMessage,
+  isPrimaryGvplDatabase,
+  type ServerDeleteStatus,
+} from '../lib/cloudSyncParity';
+import { getPrimarySnapshotConfig, setActiveStorageProfile } from '../lib/storageTransfer';
 import { authenticConfigDefaults, authenticGvplParties, authenticItemMasterDefaults, DEFAULT_COMPANY_INFO } from '../data/gvplCatalogs';
 import {
   authenticUserMasterDefaults,
@@ -298,6 +308,9 @@ interface ErpContextValue {
   sanitizedRecordCount: number;
   sanitizedCollections: Record<string, number>;
   lastSyncedAt: string | null;
+  lastServerSyncAt: string | null;
+  isPrimaryCloudTarget: boolean;
+  resetToPrimaryCloudConfig: () => Promise<void>;
   resyncAll: () => Promise<void>;
   clearLocalCacheAndReload: () => Promise<void>;
   unreadChatCount: number;
@@ -891,6 +904,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [fromCacheCollections, setFromCacheCollections] = useState<Record<string, boolean>>({});
   const [sanitizedCollections, setSanitizedCollections] = useState<Record<string, number>>({});
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [lastServerSyncAt, setLastServerSyncAt] = useState<string | null>(null);
   const [chatReadMap, setChatReadMap] = useState<Record<string, number>>(loadChatReadMap);
 
   const [workspace, setWorkspace] = useState<WorkspaceMeta | null>(null);
@@ -1172,7 +1186,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const now = Date.now();
         if (now - lastSyncUiUpdateRef.current >= 2000) {
           lastSyncUiUpdateRef.current = now;
-          setLastSyncedAt(nowDisplayTime());
+          const ts = nowDisplayTime();
+          setLastSyncedAt(ts);
+          if (!fromCache && pendingCount === 0) {
+            setLastServerSyncAt(ts);
+          }
         }
         setFromCacheCollections((prev) => {
           if (!fromCache && !(key in prev)) return prev;
@@ -1688,10 +1706,61 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const isPrimaryCloudTarget = useMemo(
+    () =>
+      !firebaseConfig ||
+      isPrimaryGvplDatabase(firebaseConfig.projectId, firebaseConfig.databaseId),
+    [firebaseConfig]
+  );
+
+  const resetToPrimaryCloudConfig = async (): Promise<void> => {
+    const snap = getPrimarySnapshotConfig();
+    setActiveStorageProfile('PRIMARY');
+    const nextCfg: FirebaseWebConfig = snap
+      ? {
+          ...snap,
+          projectId: ERP_CONSTANTS.DEFAULT_PROJECT_ID,
+          databaseId: ERP_CONSTANTS.DEFAULT_DATABASE_ID,
+        }
+      : {
+          apiKey: firebaseConfig?.apiKey || '',
+          authDomain: firebaseConfig?.authDomain || `${ERP_CONSTANTS.DEFAULT_PROJECT_ID}.firebaseapp.com`,
+          projectId: ERP_CONSTANTS.DEFAULT_PROJECT_ID,
+          storageBucket: firebaseConfig?.storageBucket || `${ERP_CONSTANTS.DEFAULT_PROJECT_ID}.firebasestorage.app`,
+          messagingSenderId: firebaseConfig?.messagingSenderId || '843610939284',
+          appId: firebaseConfig?.appId || '',
+          databaseId: ERP_CONSTANTS.DEFAULT_DATABASE_ID,
+        };
+    if (!nextCfg.apiKey) {
+      notify('Primary Firebase API key missing. Please reopen Cloud Config Setup.', 'error');
+      return;
+    }
+    saveStoredFirebaseConfig(nextCfg);
+    setFirebaseConfig(nextCfg);
+    notify(`Switched back to Primary GVPL Cloud (${ERP_CONSTANTS.DEFAULT_DATABASE_ID}).`, 'success');
+  };
+
+  const verifyDeleteOnServer = useCallback(
+    async (db: Firestore, ref: DocumentReference): Promise<ServerDeleteStatus> => {
+      const writeState = await waitForCloudWrites(db, 6000);
+      if (writeState === 'PENDING_TIMEOUT') {
+        return 'STILL_PENDING';
+      }
+      try {
+        const snap = await getDocFromServer(ref);
+        return snap.exists() ? 'STILL_EXISTS' : 'VERIFIED_DELETED';
+      } catch {
+        return 'UNVERIFIED_OFFLINE';
+      }
+    },
+    []
+  );
+
   const resyncAll = async () => {
     if (!handles || !user) return;
     notify('Force re-syncing live GVPL Cloud workspace from server...', 'info');
     try {
+      const flushState = await waitForCloudWrites(handles.db, 5000);
       const cols = [
         FIRESTORE_COLLECTIONS.COMPANY_INFO,
         FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
@@ -1727,10 +1796,37 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         FIRESTORE_COLLECTIONS.IBR_MOVES,
         FIRESTORE_COLLECTIONS.IBR_ORDERS,
       ];
-      await Promise.allSettled(cols.map((c) => getDocsFromServer(wsCol(handles.db, c))));
+      const settled = await Promise.allSettled(cols.map((c) => getDocsFromServer(wsCol(handles.db, c))));
+      const summary = evaluateServerResyncResults(cols, settled);
       await bootstrapAndSubscribe(handles, user, true);
-      setLastSyncedAt(nowDisplayTime());
-      notify('Force Cloud Re-Sync complete across all collections.', 'success');
+      if (summary.hasErrors) {
+        setSyncErrors((prev) => ({ ...prev, ...summary.failedCollections }));
+      }
+      if (summary.succeededCount > 0) {
+        const ts = nowDisplayTime();
+        setLastSyncedAt(ts);
+        setLastServerSyncAt(ts);
+      }
+      if (summary.allFailed) {
+        const firstErr = Object.values(summary.failedCollections)[0] || 'Server unreachable';
+        notify(`Force Re-Sync FAILED across all collections: ${firstErr}`, 'error');
+      } else if (summary.hasErrors) {
+        const failedNames = Object.keys(summary.failedCollections).join(', ');
+        notify(
+          `Synced ${summary.succeededCount}/${cols.length} collections (${summary.totalDocs} docs). Failed: ${failedNames}.`,
+          'error'
+        );
+      } else if (flushState === 'PENDING_TIMEOUT') {
+        notify(
+          `Fetched ${summary.totalDocs} server docs, but some local changes are still pending upload. Keep online & retry.`,
+          'error'
+        );
+      } else {
+        notify(
+          `Server Re-Sync verified ${summary.totalDocs} docs across all ${summary.succeededCount} collections.`,
+          'success'
+        );
+      }
     } catch (err) {
       notify(
         formatCloudError(err, 'Force Re-Sync failed.', {
@@ -1755,7 +1851,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!ok) return;
     flushPendingDeletes();
     clearListeners();
-    await clearFirestoreLocalCache();
+    const res = await clearFirestoreLocalCache();
+    if (!res.cleared && res.error) {
+      notify(`Close other open GVPL ERP tabs if cached data persists (${res.error}). Reloading...`, 'error');
+    }
     window.location.reload();
   };
 
@@ -2691,7 +2790,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           collectionName === FIRESTORE_COLLECTIONS.DISPATCHES
             ? rawDispatchRecords.find((x) => x.id === id)
             : undefined;
-        await deleteDoc(doc(wsCol(db, collectionName), id));
+        const targetRef = doc(wsCol(db, collectionName), id);
+        await deleteDoc(targetRef);
+        const serverCheck = await verifyDeleteOnServer(db, targetRef);
         await writeAudit(
           db,
           actor,
@@ -2699,8 +2800,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           isAdminForceOverride ? 'ADMIN_FORCE_DELETE' : 'DELETE',
           docRefLabel,
           isAdminForceOverride
-            ? `Admin force deleted ${docRefLabel} from Desktop (bypassed linked-record guard)`
-            : `Deleted ${docRefLabel} from Desktop`
+            ? `Admin force deleted ${docRefLabel} from Desktop (bypassed linked-record guard, status: ${serverCheck})`
+            : `Deleted ${docRefLabel} from Desktop (status: ${serverCheck})`
         );
         if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
           await syncItemOperationalCounters({ purchaseDocs: rawPurchaseDocs.filter((x) => x.id !== id) });
@@ -2736,10 +2837,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (onCommit) {
           await onCommit();
         }
-        notify(
-          isAdminForceOverride ? `Admin Force Deleted ${docRefLabel}.` : `${docRefLabel} deleted.`,
-          'info'
-        );
+        if (serverCheck === 'VERIFIED_DELETED') {
+          setLastServerSyncAt(nowDisplayTime());
+        }
+        const msg = formatDeleteVerificationMessage(docRefLabel, serverCheck, isAdminForceOverride);
+        notify(msg.text, msg.tone);
       } catch (err) {
         const msg = formatCloudError(err, `Failed to delete ${docRefLabel}.`, {
           email: actor?.email,
@@ -2872,7 +2974,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (g) => g.recordType === 'SCRAP_REGISTER' && scrapRefKeys.has((g.refDocNo || '').trim().toLowerCase())
         );
 
-        await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), txn.id));
+        const mainTxnRef = doc(wsCol(db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), txn.id);
+        await deleteDoc(mainTxnRef);
         for (const s of siblingIirs) {
           await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), s.id));
         }
@@ -2882,6 +2985,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         for (const g of linkedScraps) {
           await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS), g.id));
         }
+
+        const serverCheck = await verifyDeleteOnServer(db, mainTxnRef);
 
         const removedStoreIds = new Set<string>([txn.id, ...siblingIirs.map((s) => s.id)]);
         const removedQcIds = new Set<string>(linkedQcs.map((q) => q.id));
@@ -2904,9 +3009,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           moduleLabel,
           'DELETE',
           txn.docNo,
-          `Deleted ${txn.txnType} ${txn.docNo} (removed ${siblingIirs.length} IIR, ${linkedQcs.length} Inward QC) & recalculated ledger stock`
+          `Deleted ${txn.txnType} ${txn.docNo} (removed ${siblingIirs.length} IIR, ${linkedQcs.length} Inward QC; status: ${serverCheck}) & recalculated ledger stock`
         );
-        notify(`${txn.docNo} deleted and stock ledger recalculated.`, 'info');
+        if (serverCheck === 'VERIFIED_DELETED') {
+          setLastServerSyncAt(nowDisplayTime());
+          notify(`${txn.docNo} deleted, verified on server & stock ledger recalculated.`, 'success');
+        } else {
+          const msg = formatDeleteVerificationMessage(txn.docNo, serverCheck);
+          notify(msg.text, msg.tone);
+        }
       } catch (err) {
         const msg = formatCloudError(err, `Failed to reverse & delete ${txn.docNo}.`, {
           email: actor?.email,
@@ -3171,8 +3282,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const db = handles.db;
     await scheduleDeferredDelete(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, id, 'Team message', async () => {
       try {
-        await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.TEAM_MESSAGES), id));
-        notify('Message deleted.', 'info');
+        const msgRef = doc(wsCol(db, FIRESTORE_COLLECTIONS.TEAM_MESSAGES), id);
+        await deleteDoc(msgRef);
+        const serverCheck = await verifyDeleteOnServer(db, msgRef);
+        const msg = formatDeleteVerificationMessage('Message', serverCheck);
+        notify(msg.text, msg.tone);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to delete message.';
         notify(msg, 'error');
@@ -4286,7 +4400,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let deletedCount = 0;
 
       for (const colName of toClear) {
-        const snap = await getDocs(wsCol(handles.db, colName));
+        const snap = await getDocsFromServer(wsCol(handles.db, colName));
         const docs = snap.docs;
         for (let i = 0; i < docs.length; i += 350) {
           const chunk = docs.slice(i, i + 350);
@@ -4298,7 +4412,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (!includeMasters) {
-        const itemsSnap = await getDocs(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS));
+        const itemsSnap = await getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS));
         const itemDocs = itemsSnap.docs;
         for (let i = 0; i < itemDocs.length; i += 350) {
           const chunk = itemDocs.slice(i, i + 350);
@@ -4315,6 +4429,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
           await batch.commit();
         }
+      }
+
+      const writeState = await waitForCloudWrites(handles.db, 8000);
+      if (writeState === 'PENDING_TIMEOUT') {
+        notify('Go-Live cleanup queued locally. Keep PC online & tap Force Sync so Phone receives all deletions.', 'error');
+      } else {
+        setLastServerSyncAt(nowDisplayTime());
       }
 
       try {
@@ -4504,6 +4625,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     sanitizedRecordCount: Object.values(sanitizedCollections).reduce((sum, n) => sum + n, 0),
     sanitizedCollections,
     lastSyncedAt,
+    lastServerSyncAt,
+    isPrimaryCloudTarget,
+    resetToPrimaryCloudConfig,
     resyncAll,
     clearLocalCacheAndReload,
     unreadChatCount,

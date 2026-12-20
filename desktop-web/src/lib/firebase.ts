@@ -7,10 +7,12 @@ import {
   persistentLocalCache,
   persistentMultipleTabManager,
   terminate,
+  waitForPendingWrites,
   type Firestore,
 } from 'firebase/firestore';
 import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import { ERP_CONSTANTS } from '../types/erp';
+import { firestoreDbArg, normalizeFirestoreDatabaseId } from './cloudSyncParity';
 
 export interface FirebaseWebConfig {
   apiKey: string;
@@ -31,7 +33,7 @@ export function getEnvFirebaseConfig(): FirebaseWebConfig | null {
   const authDomain = (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || `${projectId}.firebaseapp.com`).trim();
   const storageBucket = (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || `${projectId}.firebasestorage.app`).trim();
   const messagingSenderId = (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '').trim();
-  const databaseId = (import.meta.env.VITE_FIREBASE_DATABASE_ID || ERP_CONSTANTS.DEFAULT_DATABASE_ID).trim();
+  const databaseId = normalizeFirestoreDatabaseId(import.meta.env.VITE_FIREBASE_DATABASE_ID);
 
   if (!apiKey || !projectId) return null;
   return { apiKey, authDomain, projectId, storageBucket, messagingSenderId, appId, databaseId };
@@ -50,7 +52,7 @@ export function getStoredFirebaseConfig(): FirebaseWebConfig | null {
       storageBucket: (parsed.storageBucket || `${parsed.projectId}.firebasestorage.app`).trim(),
       messagingSenderId: (parsed.messagingSenderId || '').trim(),
       appId: (parsed.appId || '').trim(),
-      databaseId: (parsed.databaseId || ERP_CONSTANTS.DEFAULT_DATABASE_ID).trim(),
+      databaseId: normalizeFirestoreDatabaseId(parsed.databaseId),
     };
   } catch {
     return null;
@@ -58,7 +60,10 @@ export function getStoredFirebaseConfig(): FirebaseWebConfig | null {
 }
 
 export function saveStoredFirebaseConfig(cfg: FirebaseWebConfig): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify({ ...cfg, databaseId: normalizeFirestoreDatabaseId(cfg.databaseId) })
+  );
 }
 
 export function clearStoredFirebaseConfig(): void {
@@ -79,11 +84,15 @@ export interface FirebaseHandles {
 let activeHandles: FirebaseHandles | null = null;
 
 export async function initFirebaseHandles(config: FirebaseWebConfig): Promise<FirebaseHandles> {
+  const normalizedConfig: FirebaseWebConfig = {
+    ...config,
+    databaseId: normalizeFirestoreDatabaseId(config.databaseId),
+  };
   if (
     activeHandles &&
-    activeHandles.config.apiKey === config.apiKey &&
-    activeHandles.config.projectId === config.projectId &&
-    activeHandles.config.databaseId === config.databaseId
+    activeHandles.config.apiKey === normalizedConfig.apiKey &&
+    activeHandles.config.projectId === normalizedConfig.projectId &&
+    activeHandles.config.databaseId === normalizedConfig.databaseId
   ) {
     return activeHandles;
   }
@@ -97,12 +106,12 @@ export async function initFirebaseHandles(config: FirebaseWebConfig): Promise<Fi
   }
 
   const app = initializeApp({
-    apiKey: config.apiKey,
-    authDomain: config.authDomain,
-    projectId: config.projectId,
-    storageBucket: config.storageBucket,
-    messagingSenderId: config.messagingSenderId || undefined,
-    appId: config.appId || undefined,
+    apiKey: normalizedConfig.apiKey,
+    authDomain: normalizedConfig.authDomain,
+    projectId: normalizedConfig.projectId,
+    storageBucket: normalizedConfig.storageBucket,
+    messagingSenderId: normalizedConfig.messagingSenderId || undefined,
+    appId: normalizedConfig.appId || undefined,
   });
 
   const appCheckSiteKey = (import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY || '').trim();
@@ -119,7 +128,7 @@ export async function initFirebaseHandles(config: FirebaseWebConfig): Promise<Fi
 
   const auth = getAuth(app);
   let db: Firestore;
-  const targetDbId = config.databaseId || undefined;
+  const targetDbId = firestoreDbArg(normalizedConfig.databaseId);
   try {
     db = initializeFirestore(
       app,
@@ -133,25 +142,53 @@ export async function initFirebaseHandles(config: FirebaseWebConfig): Promise<Fi
   } catch {
     db = targetDbId ? getFirestore(app, targetDbId) : getFirestore(app);
   }
-  activeHandles = { app, auth, db, config };
+  activeHandles = { app, auth, db, config: normalizedConfig };
   return activeHandles;
 }
 
-export async function clearFirestoreLocalCache(): Promise<void> {
+export async function waitForCloudWrites(
+  db: Firestore,
+  timeoutMs = 7000
+): Promise<'SYNCED' | 'PENDING_TIMEOUT'> {
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race<'SYNCED' | 'PENDING_TIMEOUT'>([
+      waitForPendingWrites(db).then(() => 'SYNCED' as const),
+      new Promise<'PENDING_TIMEOUT'>((resolve) => {
+        timerId = setTimeout(() => resolve('PENDING_TIMEOUT'), timeoutMs);
+      }),
+    ]);
+    return result;
+  } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
+  }
+}
+
+export async function clearFirestoreLocalCache(): Promise<{
+  terminated: boolean;
+  cleared: boolean;
+  error?: string;
+}> {
   const handlesToClear = activeHandles;
   activeHandles = null;
+  let terminated = false;
+  let cleared = false;
+  let error: string | undefined;
   if (handlesToClear?.db) {
     try {
       await terminate(handlesToClear.db);
-    } catch {
-      // ignore if already terminated
+      terminated = true;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
     }
     try {
       await clearIndexedDbPersistence(handlesToClear.db);
-    } catch {
-      // ignore if persistence already cleared or active in another tab
+      cleared = true;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
     }
   }
+  return { terminated, cleared, error };
 }
 
 const DRIVE_TOKEN_KEY = 'gvpl_gdrive_token_v1';

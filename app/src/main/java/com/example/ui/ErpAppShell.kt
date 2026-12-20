@@ -563,6 +563,7 @@ private fun AuthenticatedErpHost(
             val hostContext = LocalContext.current
             LaunchedEffect(Unit) {
                 viewModel.tryAutoReconnectGoogleDrive(hostContext)
+                viewModel.triggerResumeServerSync()
             }
             AdaptiveErpShell(
                 viewModel = viewModel,
@@ -597,6 +598,11 @@ private fun AdaptiveErpShell(
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val fromCacheCount by viewModel.fromCacheCollectionCount.collectAsStateWithLifecycle()
     val isForceSyncing by viewModel.isForceSyncing.collectAsStateWithLifecycle()
+    val isPrimaryCloudTarget by viewModel.isPrimaryCloudTarget.collectAsStateWithLifecycle()
+    val activeProjectId by viewModel.activeProjectId.collectAsStateWithLifecycle()
+    val activeDatabaseId by viewModel.activeDatabaseId.collectAsStateWithLifecycle()
+    val lastServerSyncAt by viewModel.lastServerSyncAt.collectAsStateWithLifecycle()
+    val syncErrorDetails by viewModel.syncErrorDetails.collectAsStateWithLifecycle()
     val sanitizedDocWarningCount by viewModel.sanitizedDocWarningCount.collectAsStateWithLifecycle()
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
@@ -627,7 +633,10 @@ private fun AdaptiveErpShell(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> viewModel.setOnlinePresence(true)
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.setOnlinePresence(true)
+                    viewModel.triggerResumeServerSync()
+                }
                 Lifecycle.Event.ON_STOP -> viewModel.setOnlinePresence(false)
                 else -> {}
             }
@@ -778,17 +787,30 @@ private fun AdaptiveErpShell(
                                     }
                                 },
                                 actions = {
-                                    // Live Cloud Pending Writes / Offline Cache Indicator + Force Server Sync (48dp target)
-                                    val syncWarn = pendingSyncCount > 0 || fromCacheCount > 0
+                                    // Live Cloud Pending Writes / Offline Cache / Error Indicator + Force Server Sync (48dp target)
+                                    val syncHasErrors = syncErrorDetails.isNotEmpty()
+                                    val syncWarn = syncHasErrors || pendingSyncCount > 0 || fromCacheCount > 0
+                                    val syncTint = when {
+                                        syncHasErrors -> t.dangerInk
+                                        syncWarn -> t.warningInk
+                                        else -> t.successInk
+                                    }
+                                    val syncBg = when {
+                                        syncHasErrors -> t.dangerBg
+                                        syncWarn -> t.warningBg
+                                        else -> t.successBg
+                                    }
+                                    val syncBorderColor = when {
+                                        syncHasErrors -> t.dangerBorder
+                                        syncWarn -> t.warningInk.copy(alpha = 0.5f)
+                                        else -> t.successInk.copy(alpha = 0.35f)
+                                    }
                                     Surface(
                                         onClick = { viewModel.forceCloudResync() },
                                         enabled = !isForceSyncing,
                                         shape = RoundedCornerShape(8.dp),
-                                        color = if (syncWarn) t.warningBg else t.successBg,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (syncWarn) t.warningInk.copy(alpha = 0.5f) else t.successInk.copy(alpha = 0.35f)
-                                        ),
+                                        color = syncBg,
+                                        border = BorderStroke(1.dp, syncBorderColor),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .padding(end = 4.dp)
@@ -808,20 +830,25 @@ private fun AdaptiveErpShell(
                                             } else {
                                                 Icon(
                                                     imageVector = GvplIcons.RefreshSync,
-                                                    contentDescription = "Force Sync Cloud Data",
-                                                    tint = if (syncWarn) t.warningInk else t.successInk,
+                                                    contentDescription = if (lastServerSyncAt.isNullOrBlank()) {
+                                                        "Force Sync Cloud Data"
+                                                    } else {
+                                                        "Force Sync Cloud Data (Last server sync $lastServerSyncAt)"
+                                                    },
+                                                    tint = syncTint,
                                                     modifier = Modifier.size(15.dp)
                                                 )
                                             }
                                             Text(
                                                 text = when {
                                                     isForceSyncing -> "Syncing"
+                                                    syncHasErrors -> "Sync Err"
                                                     pendingSyncCount > 0 -> "Sync ($pendingSyncCount)"
                                                     fromCacheCount > 0 -> "Offline Cache"
                                                     else -> "Synced"
                                                 },
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = if (syncWarn) t.warningInk else t.successInk
+                                                color = syncTint
                                             )
                                         }
                                     }
@@ -1203,6 +1230,96 @@ private fun AdaptiveErpShell(
                                         text = "Switch to FY $currentIndianFy",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = t.warningInk
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!isPrimaryCloudTarget) {
+                        Surface(
+                            color = t.warningBg,
+                            border = BorderStroke(1.dp, t.warningInk.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("db_mismatch_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = GvplIcons.AlertTriangle,
+                                    contentDescription = "Database mismatch warning",
+                                    tint = t.warningInk,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Custom Cloud Target Active ($activeProjectId / $activeDatabaseId) — PC & Phone entries will not match Primary GVPL Cloud.",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = t.warningInk,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { viewModel.resetToPrimaryCloudTarget() },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("reset_primary_cloud_btn")
+                                ) {
+                                    Text(
+                                        text = "Reset Primary",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = t.warningInk
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (syncErrorDetails.isNotEmpty()) {
+                        val firstErr = syncErrorDetails.entries.first()
+                        Surface(
+                            color = t.dangerBg,
+                            border = BorderStroke(1.dp, t.dangerBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sync_error_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = GvplIcons.AlertTriangle,
+                                    contentDescription = "Cloud sync error",
+                                    tint = t.dangerInk,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Sync error on ${syncErrorDetails.size} collection(s) (${firstErr.key}): ${firstErr.value}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = t.dangerInk,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { viewModel.forceCloudResync() },
+                                    enabled = !isForceSyncing,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("retry_sync_banner_btn")
+                                ) {
+                                    Text(
+                                        text = "Retry Sync",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = t.dangerInk
                                     )
                                 }
                             }

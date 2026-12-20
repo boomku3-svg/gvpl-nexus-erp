@@ -14,7 +14,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
-    "test": "esbuild tests/crashGuards.test.ts --bundle --platform=node --format=esm --loader:.png=dataurl --outfile=/tmp/gvpl-crash-tests.mjs && esbuild tests/erpValidation.test.ts --bundle --platform=node --format=esm --loader:.png=dataurl --outfile=/tmp/gvpl-validation-tests.mjs && node --test /tmp/gvpl-crash-tests.mjs /tmp/gvpl-validation-tests.mjs",
+    "test": "esbuild tests/crashGuards.test.ts --bundle --platform=node --format=esm --loader:.png=dataurl --outfile=/tmp/gvpl-crash-tests.mjs && esbuild tests/erpValidation.test.ts --bundle --platform=node --format=esm --loader:.png=dataurl --outfile=/tmp/gvpl-validation-tests.mjs && esbuild tests/cloudSyncParity.test.ts --bundle --platform=node --format=esm --loader:.png=dataurl --outfile=/tmp/gvpl-sync-parity-tests.mjs && node --test /tmp/gvpl-crash-tests.mjs /tmp/gvpl-validation-tests.mjs /tmp/gvpl-sync-parity-tests.mjs",
     "preview": "vite preview --port 4173",
     "electron:start": "electron .",
     "dist:win": "npm run build && electron-builder --win nsis portable",

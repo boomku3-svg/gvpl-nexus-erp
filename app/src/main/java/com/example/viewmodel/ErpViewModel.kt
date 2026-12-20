@@ -30,9 +30,12 @@ import com.example.data.AutoFixUndoEntry
 import com.example.data.BomDefinitionRecord
 import com.example.data.CapaRecord
 import com.example.data.CloudStorageManager
+import com.example.data.CloudSyncParity
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.CustomFirebaseConfig
+import com.example.data.ServerDeleteStatus
+import com.example.data.ServerResyncReport
 import com.example.data.DeleteBlockerState
 import com.example.data.DiagnosticIssue
 import com.example.data.DiagnosticPatch
@@ -230,19 +233,78 @@ class ErpViewModel(
 
     val isForceSyncing: StateFlow<Boolean> = repository.isForceSyncing
 
+    val activeProjectId: StateFlow<String> = repository.activeProjectIdFlow
+    val activeDatabaseId: StateFlow<String> = repository.activeDatabaseIdFlow
+    val activeProfileName: StateFlow<String> = repository.activeProfileName
+    val lastServerSyncAt: StateFlow<String?> = repository.lastServerSyncAt
+    val syncErrorDetails: StateFlow<Map<String, String>> = repository.syncErrorDetails
+
+    val isPrimaryCloudTarget: StateFlow<Boolean> = combine(
+        repository.activeProfileName,
+        repository.activeProjectIdFlow,
+        repository.activeDatabaseIdFlow
+    ) { profile, projectId, dbId ->
+        profile == "PRIMARY" && CloudSyncParity.isPrimaryTarget(projectId, dbId)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), repository.isPrimaryCloudTarget())
+
     val firestoreDatabaseId: String get() = repository.getDatabaseId()
     val signedInEmail: String get() = repository.getSignedInEmail()
+
+    private var lastResumeSyncAtMs = 0L
+
+    fun triggerResumeServerSync(force: Boolean = false) {
+        if (_session.value.status != AccessStatus.AUTHORIZED || isForceSyncing.value) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastResumeSyncAtMs < 25_000L) return
+        lastResumeSyncAtMs = now
+        viewModelScope.launch {
+            repository.forceServerResync().fold(
+                onSuccess = { report ->
+                    if (!report.hasErrors) {
+                        _streamError.value = null
+                    }
+                },
+                onFailure = { err ->
+                    val role = _session.value.member?.role
+                    _streamError.value = repository.formatCloudError(
+                        err,
+                        "Resume server sync failed",
+                        role = role
+                    )
+                }
+            )
+        }
+    }
+
+    fun resetToPrimaryCloudTarget() {
+        viewModelScope.launch {
+            repository.resetToDefaultFirestore()
+            lastResumeSyncAtMs = 0L
+            showMessage("Reset to Primary GVPL Cloud (${CloudSyncParity.PRIMARY_PROJECT_ID}). Verifying server...")
+            forceCloudResync()
+        }
+    }
 
     fun forceCloudResync() {
         if (isForceSyncing.value) return
         viewModelScope.launch {
+            lastResumeSyncAtMs = System.currentTimeMillis()
             repository.forceServerResync().fold(
-                onSuccess = { count ->
-                    showMessage("Cloud Sync verified $count records from Firebase Server.")
+                onSuccess = { report ->
+                    if (!report.hasErrors) {
+                        _streamError.value = null
+                    }
+                    showMessage(CloudSyncParity.formatResyncSummary(report))
                 },
                 onFailure = { err ->
                     val role = _session.value.member?.role
-                    showMessage(repository.formatCloudError(err, "Force sync failed: Check network connection", role = role))
+                    val msg = repository.formatCloudError(
+                        err,
+                        "Force sync failed: Check network connection",
+                        role = role
+                    )
+                    _streamError.value = msg
+                    showMessage(msg)
                 }
             )
         }
@@ -261,16 +323,28 @@ class ErpViewModel(
                     val resyncRes = repository.forceServerResync()
                     refreshSession()
                     resyncRes.fold(
-                        onSuccess = { count ->
-                            showMessage("Cleared local cache ($freed files) & reloaded $count records from server.")
+                        onSuccess = { report ->
+                            if (!report.hasErrors) {
+                                _streamError.value = null
+                            }
+                            showMessage("Cleared local cache ($freed files). ${CloudSyncParity.formatResyncSummary(report)}")
                         },
-                        onFailure = {
-                            showMessage("Local cache cleared ($freed files). Reconnecting to server...")
+                        onFailure = { err ->
+                            val role = _session.value.member?.role
+                            val msg = repository.formatCloudError(
+                                err,
+                                "Local cache cleared ($freed files), but server reload failed",
+                                role = role
+                            )
+                            _streamError.value = msg
+                            showMessage(msg)
                         }
                     )
                 },
                 onFailure = { err ->
-                    showMessage("Cache reset notice: ${err.localizedMessage ?: "Try restarting app"}")
+                    val msg = "Local cache reset FAILED: ${err.localizedMessage ?: "Close & reopen app, then retry"}"
+                    _streamError.value = msg
+                    showMessage(msg)
                 }
             )
         }
@@ -2681,8 +2755,13 @@ class ErpViewModel(
                         purchaseDocsOverride = nextDocsOverride,
                         reconcileStockItemNames = affectedItems
                     )
-                    showMessage("Deleted ${txn.docNo} & recalculated Item stock / PO links.")
-                    repository.recordAuditLog("Store", "DELETE", txn.docNo, "Deleted ${txn.txnType} ${txn.docNo} with cascade & authoritative stock recalculation")
+                    val deleteStatus = repository.verifyDeleteOnServer("store_transactions", txn.id)
+                    if (deleteStatus == ServerDeleteStatus.VERIFIED_DELETED) {
+                        showMessage("Deleted ${txn.docNo} & verified on server; recalculated Item stock / PO links.")
+                    } else {
+                        showMessage(CloudSyncParity.formatDeleteStatusMessage(txn.docNo, deleteStatus))
+                    }
+                    repository.recordAuditLog("Store", "DELETE", txn.docNo, "Deleted ${txn.txnType} ${txn.docNo} (${deleteStatus.name}) with cascade & authoritative stock recalculation")
                 },
                 onFailure = { err ->
                     val role = _session.value.member?.role
@@ -4979,12 +5058,19 @@ class ErpViewModel(
                             )
                         }
                     }
-                    showMessage(if (isAdminForceOverride) "Admin Force Deleted $label" else "Deleted $label")
+                    val deleteStatus = repository.verifyDeleteOnServer(collectionName, docId)
+                    showMessage(
+                        CloudSyncParity.formatDeleteStatusMessage(
+                            label = label,
+                            status = deleteStatus,
+                            isAdminForceOverride = isAdminForceOverride
+                        )
+                    )
                     repository.recordAuditLog(
                         collectionName,
                         if (isAdminForceOverride) "ADMIN_FORCE_DELETE" else "DELETE",
                         label,
-                        if (isAdminForceOverride) "Admin force-deleted linked record $label" else "Deleted $label"
+                        if (isAdminForceOverride) "Admin force-deleted linked record $label (${deleteStatus.name})" else "Deleted $label (${deleteStatus.name})"
                     )
                 },
                 onFailure = { err ->
@@ -6769,7 +6855,7 @@ class ErpViewModel(
                 probe.fold(
                     onSuccess = {
                         val customDb = CloudStorageManager.getOrCreateSecondaryFirestore(context, cfg)
-                        repository.switchFirestore(customDb, "CUSTOM_BACKUP")
+                        repository.switchFirestore(customDb, "CUSTOM_BACKUP", targetDatabaseId = cfg.normalizedDatabaseId())
                         onProfileSaved("CUSTOM_BACKUP")
                         refreshStorageUsage()
                         showMessage("Switched active database to Custom Backup Firebase (${cfg.projectId.trim()}). Google Sign-In & Gemini AI Logic remain active.")
