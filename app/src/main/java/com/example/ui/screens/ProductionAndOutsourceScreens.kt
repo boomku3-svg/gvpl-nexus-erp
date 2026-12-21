@@ -254,7 +254,14 @@ fun ProductionScreen(
             processRecords.filter { it.status == "ACTIVE" }.forEach { add(it.name) }
         }.toList()
     }
-    val orderDemandRows = remember(itemsList, prcs) { ProductionCatalog.computeOrderDemandRows(itemsList, prcs) }
+    val orderDemandRows = remember(itemsList, prcs, allSalesDocs, allDispatches) {
+        ProductionCatalog.computeOrderDemandRows(
+            items = itemsList,
+            prcs = prcs,
+            salesDocs = allSalesDocs,
+            dispatches = allDispatches
+        )
+    }
     val mrpRows = remember(itemsList, prcs, purchaseDocs, storeTxns, legacyFlags.legacySubstringMrpMatch, allSalesDocs, allDispatches) {
         ProductionCatalog.computeMrpRows(
             items = itemsList,

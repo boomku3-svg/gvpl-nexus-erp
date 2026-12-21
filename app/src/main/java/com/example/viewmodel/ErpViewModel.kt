@@ -127,6 +127,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -493,10 +494,13 @@ class ErpViewModel(
             collectionName == "dispatches" ||
             collectionName == "qc_records" ||
             collectionName == "ibr_logs"
-        val detail = if (reversesStock) {
-            "Are you sure you want to permanently delete \"$displayLabel\"? This will immediately delete it from Firebase Cloud and recalculate stock & linked records."
-        } else {
-            "Are you sure you want to permanently delete \"$displayLabel\" from Firebase Cloud?"
+        val detail = when {
+            collectionName == "sales_docs" ->
+                "Are you sure you want to permanently delete \"$displayLabel\"? This will immediately delete it from Firebase Cloud and recalculate live demand across Item Master, Production, MRP & Dashboard."
+            reversesStock ->
+                "Are you sure you want to permanently delete \"$displayLabel\"? This will immediately delete it from Firebase Cloud and recalculate stock & linked records."
+            else ->
+                "Are you sure you want to permanently delete \"$displayLabel\" from Firebase Cloud?"
         }
         requestConfirm(
             title = "Delete Record?",
@@ -921,8 +925,9 @@ class ErpViewModel(
         items,
         qcRecords,
         dispatches,
-        outsourceChallans
-    ) { prcList, itemList, qcList, dispatchList, vcList ->
+        combine(outsourceChallans, allSalesDocs, allDispatches) { vc, sDocs, allD -> Triple(vc, sDocs, allD) }
+    ) { prcList, itemList, qcList, dispatchList, extra ->
+        val (vcList, salesList, allDispatchList) = extra
         val totalOrders = prcList.size
         val totalOrderValue = prcList.sumOf { it.orderValue }
         val avgOrderValue = if (totalOrders > 0) totalOrderValue / totalOrders else 0.0
@@ -932,7 +937,7 @@ class ErpViewModel(
             prcList.count { it.status == "ON_HOLD" }
 
         val stockValue = itemList.sumOf { it.stockQty * it.price }
-        val totalDemand = itemList.sumOf { it.demandQty }
+        val totalDemand = ProductionCatalog.computeLiveOpenDemandByItem(salesList, allDispatchList).values.sum()
         val totalStock = itemList.sumOf { it.stockQty }
         val demandVsInv = if (totalDemand > 0.0) (totalStock * 100.0 / totalDemand) else 0.0
 
@@ -2152,17 +2157,28 @@ class ErpViewModel(
         reconcileStockItemNames: Set<String>? = null,
         reconcileAllStock: Boolean = false
     ) {
-        val currentItems = items.value
+        val currentItems = items.value.ifEmpty {
+            runCatching { repository.observeItems().first() }.getOrDefault(emptyList())
+        }
         if (currentItems.isEmpty()) return
-        val activeTxns = storeTxnsOverride ?: allStoreTxns.value
-        val activeQcs = qcRecordsOverride ?: allQcRecords.value
-        val activeDispatches = dispatchesOverride ?: allDispatches.value
+        val activeTxns = storeTxnsOverride ?: allStoreTxns.value.ifEmpty {
+            runCatching { repository.observeStoreTxns().first() }.getOrDefault(emptyList())
+        }
+        val activeQcs = qcRecordsOverride ?: allQcRecords.value.ifEmpty {
+            runCatching { repository.observeQcRecords().first() }.getOrDefault(emptyList())
+        }
+        val activeDispatches = dispatchesOverride ?: allDispatches.value.ifEmpty {
+            runCatching { repository.observeDispatches().first() }.getOrDefault(emptyList())
+        }
+        val activeSales = salesDocsOverride ?: allSalesDocs.value.ifEmpty {
+            runCatching { repository.observeSalesDocs().first() }.getOrDefault(emptyList())
+        }
         val expected = ItemCountersSync.computeExpectedItemCounters(
             items = currentItems,
             purchaseDocs = purchaseDocsOverride ?: allPurchaseDocs.value,
             prcOrders = prcsOverride ?: allPrcs.value,
             qcRecords = activeQcs,
-            salesDocs = salesDocsOverride ?: allSalesDocs.value,
+            salesDocs = activeSales,
             dispatchRecords = activeDispatches,
             storeTxns = activeTxns
         )
@@ -2224,7 +2240,9 @@ class ErpViewModel(
             }
         }
         if (patches.isNotEmpty()) {
-            repository.applyDiagnosticPatchesBatch(patches)
+            repository.applyDiagnosticPatchesBatch(patches).onFailure { err ->
+                showMessage("Warning: Failed to sync live demand/stock counters (${err.localizedMessage ?: "cloud error"}). Check permissions or run Health Check.")
+            }
         }
     }
 
@@ -4671,7 +4689,7 @@ class ErpViewModel(
                                 nextSalesDocs = nextSalesDocs.map { if (it.id == src.id) src.copy(status = "COMPLETED") else it }
                             }
                         }
-                        if (normalized.docType == "SALES_ORDER") {
+                        if (normalized.docType.equals("SALES_ORDER", ignoreCase = true)) {
                             syncItemOperationalCounters(salesDocsOverride = nextSalesDocs)
                         }
                     },
@@ -4687,8 +4705,11 @@ class ErpViewModel(
             repository.deleteDocument("sales_docs", doc.id)
                 .fold(
                     onSuccess = {
-                        if (doc.docType == "SALES_ORDER") {
-                            syncItemOperationalCounters(salesDocsOverride = allSalesDocs.value.filter { it.id != doc.id })
+                        if (doc.docType.equals("SALES_ORDER", ignoreCase = true)) {
+                            val latestSales = allSalesDocs.value.ifEmpty {
+                                runCatching { repository.observeSalesDocs().first() }.getOrDefault(emptyList())
+                            }
+                            syncItemOperationalCounters(salesDocsOverride = latestSales.filter { it.id != doc.id })
                         }
                         showMessage("Deleted ${doc.docNo}")
                         repository.recordAuditLog("Sales", "DELETE", doc.docNo, "Deleted ${doc.docType} ${doc.docNo}")

@@ -498,16 +498,122 @@ export interface StageBoardCard {
   activePrcCount: number;
 }
 
-export function computeOrderDemandRows(items: ItemRecord[], prcs: PrcRecord[]): OrderDemandRow[] {
+export function computeLiveOpenDemandByItem(
+  salesDocs: SalesDocRecord[],
+  dispatches: DispatchRecord[] = []
+): Map<string, number> {
+  const dispatchedBySoItem = new Map<string, number>();
+  dispatches.forEach((dc) => {
+    if (effectiveDispatchType(dc) !== 'DELIVERY_CHALLAN') return;
+    if (!dc.soNo || String(dc.status || '').toUpperCase() === 'CANCELLED') return;
+    const soKey = dc.soNo.trim().toLowerCase();
+    const lines = parseSalesLines(dc.itemsJson);
+    if (lines.length > 0) {
+      lines.forEach((ln) => {
+        const k = `${soKey}::${ln.itemName.trim().toLowerCase()}`;
+        dispatchedBySoItem.set(k, (dispatchedBySoItem.get(k) || 0) + Math.max(0, Number(ln.qty) || 0));
+      });
+    } else if (dc.productName && (Number(dc.totalQty) || 0) > 0) {
+      const k = `${soKey}::${dc.productName.trim().toLowerCase()}`;
+      dispatchedBySoItem.set(k, (dispatchedBySoItem.get(k) || 0) + Math.max(0, Number(dc.totalQty) || 0));
+    }
+  });
+
+  const liveOpenDemandByItem = new Map<string, number>();
+  salesDocs.forEach((so) => {
+    if (String(so.docType || '').toUpperCase() !== 'SALES_ORDER') return;
+    const st = String(so.status || '').toUpperCase();
+    if (st !== 'PENDING' && st !== 'APPROVED') return;
+    const soKey = so.docNo.trim().toLowerCase();
+    const orderedByItem = new Map<string, number>();
+    parseSalesLines(so.itemsJson).forEach((ln) => {
+      const iKey = ln.itemName.trim().toLowerCase();
+      if (!iKey) return;
+      orderedByItem.set(iKey, (orderedByItem.get(iKey) || 0) + Math.max(0, Number(ln.qty) || 0));
+    });
+    orderedByItem.forEach((orderedQty, iKey) => {
+      const dispatchedQty = dispatchedBySoItem.get(`${soKey}::${iKey}`) || 0;
+      const openQty = Math.max(0, orderedQty - dispatchedQty);
+      if (openQty > 0.001) {
+        liveOpenDemandByItem.set(iKey, (liveOpenDemandByItem.get(iKey) || 0) + openQty);
+      }
+    });
+  });
+  return liveOpenDemandByItem;
+}
+
+function buildPackedAndDispatchedBatchMaps(dispatches: DispatchRecord[]) {
+  const packedByBatch = new Map<string, number>();
+  const dispatchedByBatch = new Map<string, number>();
+  dispatches.forEach((d) => {
+    if (String(d.status || '').toUpperCase() === 'CANCELLED') return;
+    const type = effectiveDispatchType(d);
+    if (type === 'PACKING') {
+      const rows = parsePackingBatches(d.batchDetailsJson);
+      if (rows.length > 0) {
+        rows.forEach((r) => {
+          const bk = String(r.batchNo || '').trim().toLowerCase();
+          if (bk && (Number(r.packingQty) || 0) > 0) {
+            packedByBatch.set(bk, (packedByBatch.get(bk) || 0) + Number(r.packingQty));
+          }
+        });
+      } else if (d.prcNo && (Number(d.totalQty) || 0) > 0) {
+        const bk = d.prcNo.trim().toLowerCase();
+        packedByBatch.set(bk, (packedByBatch.get(bk) || 0) + Number(d.totalQty));
+      }
+    } else if (type === 'DELIVERY_CHALLAN') {
+      const rows = parseChallanBatches(d.batchDetailsJson);
+      if (rows.length > 0) {
+        rows.forEach((r) => {
+          const bk = String(r.batchNo || '').trim().toLowerCase();
+          if (bk && (Number(r.boxQty) || 0) > 0) {
+            dispatchedByBatch.set(bk, (dispatchedByBatch.get(bk) || 0) + Number(r.boxQty));
+          }
+        });
+      } else if (d.prcNo && (Number(d.totalQty) || 0) > 0) {
+        const bk = d.prcNo.trim().toLowerCase();
+        dispatchedByBatch.set(bk, (dispatchedByBatch.get(bk) || 0) + Number(d.totalQty));
+      }
+    }
+  });
+  return { packedByBatch, dispatchedByBatch };
+}
+
+export function computeOrderDemandRows(
+  items: ItemRecord[],
+  prcs: PrcRecord[],
+  options?: {
+    salesDocs?: SalesDocRecord[];
+    dispatches?: DispatchRecord[];
+  }
+): OrderDemandRow[] {
+  const liveSalesDocs = options?.salesDocs;
+  const liveDispatches = options?.dispatches || [];
+  const liveOpenDemandByItem = liveSalesDocs ? computeLiveOpenDemandByItem(liveSalesDocs, liveDispatches) : null;
+  const { packedByBatch, dispatchedByBatch } = buildPackedAndDispatchedBatchMaps(liveDispatches);
+
+  const openPrcRemaining = (p: PrcRecord): number => {
+    if (p.status !== 'PLANNING' && p.status !== 'IN_PROGRESS' && p.status !== 'ON_HOLD') return 0;
+    const prcKey = String(p.prcNo || '').trim().toLowerCase();
+    const batchKey = String(p.batchNo || '').trim().toLowerCase();
+    const packed = Math.max(packedByBatch.get(prcKey) || 0, batchKey ? packedByBatch.get(batchKey) || 0 : 0);
+    const dispatched = Math.max(
+      dispatchedByBatch.get(prcKey) || 0,
+      batchKey ? dispatchedByBatch.get(batchKey) || 0 : 0
+    );
+    const fulfilled = Math.max(Number(p.completedQty || 0), packed, dispatched);
+    return Math.max(0, Number(p.qty || 0) - fulfilled);
+  };
+
   const fgItems = items.filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH');
   return fgItems.map((it) => {
-    const matchingPrcs = prcs.filter((p) => p.productName.trim().toLowerCase() === it.itemName.trim().toLowerCase());
-    const activeWip = matchingPrcs
-      .filter((p) => p.status === 'PLANNING' || p.status === 'IN_PROGRESS' || p.status === 'ON_HOLD')
-      .reduce((acc, p) => acc + Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0)), 0);
+    const key = it.itemName.trim().toLowerCase();
+    const matchingPrcs = prcs.filter((p) => p.productName.trim().toLowerCase() === key);
+    const activeWip = matchingPrcs.reduce((acc, p) => acc + openPrcRemaining(p), 0);
     const prodFinish = matchingPrcs.reduce((acc, p) => acc + Number(p.completedQty || 0), 0);
     const rtdQty = Number(it.stockQty || 0);
-    const totalDemand = Math.max(Number(it.demandQty || 0), Number(it.minStockQty || 0));
+    const openSoDemand = liveOpenDemandByItem ? liveOpenDemandByItem.get(key) || 0 : Number(it.demandQty || 0);
+    const totalDemand = Math.max(openSoDemand, Number(it.minStockQty || 0));
     const mrpQty = activeWip;
     const shortageQty = Math.max(0, totalDemand - (rtdQty + mrpQty));
     return {
@@ -540,44 +646,9 @@ export function computeMrpRows(
   const liveDispatches = options?.dispatches || [];
 
   // Live open Sales Order demand (strictly 0 for COMPLETED / SHORT_CLOSED / CANCELLED SOs)
-  const liveOpenDemandByItem = new Map<string, number>();
-  if (liveSalesDocs) {
-    const dispatchedBySoItem = new Map<string, number>();
-    liveDispatches.forEach((dc) => {
-      if (effectiveDispatchType(dc) !== 'DELIVERY_CHALLAN') return;
-      if (!dc.soNo || String(dc.status || '').toUpperCase() === 'CANCELLED') return;
-      const soKey = dc.soNo.trim().toLowerCase();
-      const lines = parseSalesLines(dc.itemsJson);
-      if (lines.length > 0) {
-        lines.forEach((ln) => {
-          const k = `${soKey}::${ln.itemName.trim().toLowerCase()}`;
-          dispatchedBySoItem.set(k, (dispatchedBySoItem.get(k) || 0) + Math.max(0, Number(ln.qty) || 0));
-        });
-      } else if (dc.productName && (Number(dc.totalQty) || 0) > 0) {
-        const k = `${soKey}::${dc.productName.trim().toLowerCase()}`;
-        dispatchedBySoItem.set(k, (dispatchedBySoItem.get(k) || 0) + Math.max(0, Number(dc.totalQty) || 0));
-      }
-    });
-
-    liveSalesDocs.forEach((so) => {
-      if (so.docType !== 'SALES_ORDER') return;
-      if (so.status !== 'PENDING' && so.status !== 'APPROVED') return;
-      const soKey = so.docNo.trim().toLowerCase();
-      const orderedByItem = new Map<string, number>();
-      parseSalesLines(so.itemsJson).forEach((ln) => {
-        const iKey = ln.itemName.trim().toLowerCase();
-        if (!iKey) return;
-        orderedByItem.set(iKey, (orderedByItem.get(iKey) || 0) + Math.max(0, Number(ln.qty) || 0));
-      });
-      orderedByItem.forEach((orderedQty, iKey) => {
-        const dispatchedQty = dispatchedBySoItem.get(`${soKey}::${iKey}`) || 0;
-        const openQty = Math.max(0, orderedQty - dispatchedQty);
-        if (openQty > 0.001) {
-          liveOpenDemandByItem.set(iKey, (liveOpenDemandByItem.get(iKey) || 0) + openQty);
-        }
-      });
-    });
-  }
+  const liveOpenDemandByItem = liveSalesDocs
+    ? computeLiveOpenDemandByItem(liveSalesDocs, liveDispatches)
+    : new Map<string, number>();
 
   // Packed / dispatched quantities keyed by PRC / batchNo so fulfilled PRCs drop out of WIP demand
   const packedByBatch = new Map<string, number>();

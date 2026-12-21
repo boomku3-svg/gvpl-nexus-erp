@@ -212,7 +212,14 @@ export const ProductionView: React.FC = () => {
   }, [agentDraftAction, prcOrders, setAgentDraftAction]);
 
   // Derived data across modules
-  const orderDemandRows = useMemo(() => computeOrderDemandRows(items, prcOrders), [items, prcOrders]);
+  const orderDemandRows = useMemo(
+    () =>
+      computeOrderDemandRows(items, prcOrders, {
+        salesDocs: allSalesDocs,
+        dispatches: allDispatchRecords,
+      }),
+    [items, prcOrders, allSalesDocs, allDispatchRecords]
+  );
   const mrpRows = useMemo(
     () =>
       computeMrpRows(items, prcOrders, purchaseDocs, storeTxns, {

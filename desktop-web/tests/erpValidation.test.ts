@@ -12,8 +12,8 @@ import {
   validateGrnAgainstPo,
   validateSingleQtyWithinCap,
 } from '../src/lib/erpValidation';
-import { computeMrpRows } from '../src/data/productionCatalog';
-import { computeExpectedStockByItem } from '../src/lib/itemCountersSync';
+import { computeMrpRows, computeOrderDemandRows } from '../src/data/productionCatalog';
+import { computeExpectedItemCounters, computeExpectedStockByItem } from '../src/lib/itemCountersSync';
 import { scanErpHealth } from '../src/lib/erpDiagnostics';
 import { authenticGvplParties } from '../src/data/gvplCatalogs';
 import type {
@@ -431,6 +431,120 @@ test('MRP zeros completed Sales Order demand and deducts packed PRC qty, while k
   assert.equal(bodyPending?.netShortage, 10);
   assert.equal(studPending?.demand, 40);
   assert.equal(studPending?.netShortage, 40);
+});
+
+test('Sales Order lifecycle (add, edit, cancel/short-close/complete, delete) immediately updates Item Master, Order Demand, and MRP', () => {
+  const fgName = '25MM GATE VALVE 800# A-105';
+  const bodyName = '25MM BODY 800# A-105';
+  const studName = 'M12 STUD BOLT B7';
+
+  // Intentionally carry stale cached demandQty = 99 to prove live recalculation never gets stuck
+  const items = [
+    {
+      id: 'fg-25',
+      itemCode: 'FG-25GV',
+      itemName: fgName,
+      itemType: 'FINISH_GOODS',
+      stockQty: 0,
+      minStockQty: 0,
+      demandQty: 99,
+      bomSummary: `${bodyName}::1\n${studName}::4`,
+    },
+    { id: 'rm-b25', itemCode: 'RM-B25', itemName: bodyName, itemType: 'RAW_MATERIAL', stockQty: 0, minStockQty: 0, demandQty: 0 },
+    { id: 'rm-s25', itemCode: 'RM-S25', itemName: studName, itemType: 'RAW_MATERIAL', stockQty: 0, minStockQty: 0, demandQty: 0 },
+  ] as ItemRecord[];
+
+  const evaluateAll = (salesDocs: SalesDocRecord[]) => {
+    const counters = computeExpectedItemCounters({
+      items,
+      purchaseDocs: [],
+      prcOrders: [],
+      qcRecords: [],
+      salesDocs,
+      dispatchRecords: [],
+      storeTxns: [],
+    });
+    const orderDemand = computeOrderDemandRows(items, [], { salesDocs, dispatches: [] });
+    const mrp = computeMrpRows(items, [], [], [], { salesDocs, dispatches: [] });
+    return {
+      fgCounterDemand: counters.get('fg-25')?.demandQty ?? -1,
+      fgOrderDemand: orderDemand.find((r) => r.id === 'fg-25')?.totalDemand ?? -1,
+      fgMrpDemand: mrp.find((r) => r.id === 'fg-25')?.demand ?? -1,
+      bodyMrpDemand: mrp.find((r) => r.id === 'rm-b25')?.demand ?? -1,
+      studMrpDemand: mrp.find((r) => r.id === 'rm-s25')?.demand ?? -1,
+      fgShortage: orderDemand.find((r) => r.id === 'fg-25')?.shortageQty ?? -1,
+    };
+  };
+
+  // 1. Add pending Sales Order for 10 NOS
+  const added = evaluateAll([
+    {
+      id: 'so-life',
+      docType: 'SALES_ORDER',
+      docNo: 'SO/26-27/10',
+      status: 'PENDING',
+      itemsJson: JSON.stringify([{ itemName: fgName, qty: 10 }]),
+    } as SalesDocRecord,
+  ]);
+  assert.deepEqual(added, {
+    fgCounterDemand: 10,
+    fgOrderDemand: 10,
+    fgMrpDemand: 10,
+    bodyMrpDemand: 10,
+    studMrpDemand: 40,
+    fgShortage: 10,
+  });
+
+  // 2. Edit Sales Order qty down to 4 NOS
+  const edited = evaluateAll([
+    {
+      id: 'so-life',
+      docType: 'SALES_ORDER',
+      docNo: 'SO/26-27/10',
+      status: 'APPROVED',
+      itemsJson: JSON.stringify([{ itemName: fgName, qty: 4 }]),
+    } as SalesDocRecord,
+  ]);
+  assert.deepEqual(edited, {
+    fgCounterDemand: 4,
+    fgOrderDemand: 4,
+    fgMrpDemand: 4,
+    bodyMrpDemand: 4,
+    studMrpDemand: 16,
+    fgShortage: 4,
+  });
+
+  // 3. Status change to CANCELLED, SHORT_CLOSED, or COMPLETED drops demand to 0
+  for (const closedStatus of ['CANCELLED', 'SHORT_CLOSED', 'COMPLETED'] as const) {
+    const closed = evaluateAll([
+      {
+        id: 'so-life',
+        docType: 'SALES_ORDER',
+        docNo: 'SO/26-27/10',
+        status: closedStatus,
+        itemsJson: JSON.stringify([{ itemName: fgName, qty: 4 }]),
+      } as SalesDocRecord,
+    ]);
+    assert.deepEqual(closed, {
+      fgCounterDemand: 0,
+      fgOrderDemand: 0,
+      fgMrpDemand: 0,
+      bodyMrpDemand: 0,
+      studMrpDemand: 0,
+      fgShortage: 0,
+    });
+  }
+
+  // 4. Delete Sales Order -> immediate 0 demand everywhere even with stale cached demandQty = 99
+  const deleted = evaluateAll([]);
+  assert.deepEqual(deleted, {
+    fgCounterDemand: 0,
+    fgOrderDemand: 0,
+    fgMrpDemand: 0,
+    bodyMrpDemand: 0,
+    studMrpDemand: 0,
+    fgShortage: 0,
+  });
 });
 
 

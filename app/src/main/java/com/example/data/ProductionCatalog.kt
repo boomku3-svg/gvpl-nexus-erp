@@ -324,16 +324,85 @@ object ProductionCatalog {
         "vc_gvpl_3" to OutsourceChallanRecord(challanNo = "VC/26-27/3", challanDate = "23-06-2026", deliveryDate = "28-06-2026", vendorName = "RADHARAMAN INDUTRIES", prcNo = "PRC/26-27/6", productName = "15MM BODY 800# A-105", processName = "Cutting", batchNo = "CE002", hsnCode = "73261990", materialGrade = "ASTM A 105", descriptionOfGoods = "Forged Artical", challanQty = 600.0, okQty = 600.0, pendingQty = 0.0, rate = 2.25, approxRate = 1350.0, materialWeight = 0.996, materialPrice = 77.0, preProcessCost = 1350.0, materialValue = 50003.8, nextProcess = "Forging", nextProcessQty = 600.0, netWeightBefore = 597.6, netWeightAfter = 597.6, transportName = "CHAUDHARY PARCEL", status = "COMPLETED")
     )
 
-    fun computeOrderDemandRows(items: List<ItemRecord>, prcs: List<PrcRecord>): List<OrderDemandRow> {
+    fun computeLiveOpenDemandByItem(
+        salesDocs: List<SalesDocRecord>,
+        dispatches: List<DispatchRecord> = emptyList()
+    ): Map<String, Double> {
+        val dispatchedBySoItem = mutableMapOf<String, Double>()
+        dispatches.forEach { dc ->
+            if (GvplSalesCatalog.effectiveDispatchType(dc) != "DELIVERY_CHALLAN") return@forEach
+            if (dc.soNo.isBlank() || dc.status.equals("CANCELLED", true)) return@forEach
+            val soKey = dc.soNo.trim().lowercase()
+            val lines = GvplSalesCatalog.parseSalesLines(dc.itemsJson)
+            if (lines.isNotEmpty()) {
+                lines.forEach { ln ->
+                    val k = "$soKey::${ln.itemName.trim().lowercase()}"
+                    dispatchedBySoItem[k] = (dispatchedBySoItem[k] ?: 0.0) + ln.qty.coerceAtLeast(0.0)
+                }
+            } else if (dc.productName.isNotBlank() && dc.totalQty > 0.0) {
+                val k = "$soKey::${dc.productName.trim().lowercase()}"
+                dispatchedBySoItem[k] = (dispatchedBySoItem[k] ?: 0.0) + dc.totalQty.coerceAtLeast(0.0)
+            }
+        }
+
+        val liveOpenDemandByItem = mutableMapOf<String, Double>()
+        salesDocs.forEach { so ->
+            if (!so.docType.equals("SALES_ORDER", true)) return@forEach
+            val st = so.status.trim().uppercase()
+            if (st != "PENDING" && st != "APPROVED") return@forEach
+            val soKey = so.docNo.trim().lowercase()
+            val orderedByItem = mutableMapOf<String, Double>()
+            GvplSalesCatalog.parseSalesLines(so.itemsJson).forEach { ln ->
+                val iKey = ln.itemName.trim().lowercase()
+                if (iKey.isNotBlank()) {
+                    orderedByItem[iKey] = (orderedByItem[iKey] ?: 0.0) + ln.qty.coerceAtLeast(0.0)
+                }
+            }
+            orderedByItem.forEach { (iKey, orderedQty) ->
+                val dispQty = dispatchedBySoItem["$soKey::$iKey"] ?: 0.0
+                val openQty = (orderedQty - dispQty).coerceAtLeast(0.0)
+                if (openQty > 0.001) {
+                    liveOpenDemandByItem[iKey] = (liveOpenDemandByItem[iKey] ?: 0.0) + openQty
+                }
+            }
+        }
+        return liveOpenDemandByItem
+    }
+
+    fun computeOrderDemandRows(
+        items: List<ItemRecord>,
+        prcs: List<PrcRecord>,
+        salesDocs: List<SalesDocRecord>? = null,
+        dispatches: List<DispatchRecord> = emptyList()
+    ): List<OrderDemandRow> {
+        val liveOpenDemandByItem = if (salesDocs != null) computeLiveOpenDemandByItem(salesDocs, dispatches) else null
+        val packedByBatch = ErpValidation.computePackedQtyByBatch(dispatches)
+        val dispatchedByBatch = ErpValidation.computeDispatchedQtyByBatch(dispatches)
+
+        fun openPrcRemaining(p: PrcRecord): Double {
+            if (p.status !in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD")) return 0.0
+            val prcKey = p.prcNo.trim().lowercase()
+            val batchKey = p.batchNo.trim().lowercase()
+            val packed = maxOf(
+                packedByBatch[prcKey] ?: 0.0,
+                if (batchKey.isNotBlank()) packedByBatch[batchKey] ?: 0.0 else 0.0
+            )
+            val dispatched = maxOf(
+                dispatchedByBatch[prcKey] ?: 0.0,
+                if (batchKey.isNotBlank()) dispatchedByBatch[batchKey] ?: 0.0 else 0.0
+            )
+            val fulfilled = maxOf(p.completedQty, packed, dispatched)
+            return (p.qty - fulfilled).coerceAtLeast(0.0)
+        }
+
         return items.filter { it.itemType == "FINISH_GOODS" || it.itemType == "SEMI_FINISH" }.map { it ->
             val key = it.itemName.trim().lowercase()
             val matching = prcs.filter { p -> p.productName.trim().lowercase() == key }
-            val activeWip = matching
-                .filter { p -> p.status in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD") }
-                .sumOf { p -> (p.qty - p.completedQty).coerceAtLeast(0.0) }
+            val activeWip = matching.sumOf { p -> openPrcRemaining(p) }
             val prodFinish = matching.sumOf { p -> p.completedQty }
             val rtdQty = it.stockQty
-            val totalDemand = maxOf(it.demandQty, it.minStockQty)
+            val openSoDemand = if (liveOpenDemandByItem != null) liveOpenDemandByItem[key] ?: 0.0 else it.demandQty
+            val totalDemand = maxOf(openSoDemand, it.minStockQty)
             val shortage = (totalDemand - (rtdQty + activeWip)).coerceAtLeast(0.0)
             OrderDemandRow(
                 id = it.id,
@@ -365,44 +434,10 @@ object ProductionCatalog {
         }
 
         // Live open Sales Order demand (strictly 0 for COMPLETED / SHORT_CLOSED / CANCELLED SOs)
-        val liveOpenDemandByItem = mutableMapOf<String, Double>()
-        if (salesDocs != null) {
-            val dispatchedBySoItem = mutableMapOf<String, Double>()
-            dispatches.forEach { dc ->
-                if (GvplSalesCatalog.effectiveDispatchType(dc) != "DELIVERY_CHALLAN") return@forEach
-                if (dc.soNo.isBlank() || dc.status.equals("CANCELLED", true)) return@forEach
-                val soKey = dc.soNo.trim().lowercase()
-                val lines = GvplSalesCatalog.parseSalesLines(dc.itemsJson)
-                if (lines.isNotEmpty()) {
-                    lines.forEach { ln ->
-                        val k = "$soKey::${ln.itemName.trim().lowercase()}"
-                        dispatchedBySoItem[k] = (dispatchedBySoItem[k] ?: 0.0) + ln.qty.coerceAtLeast(0.0)
-                    }
-                } else if (dc.productName.isNotBlank() && dc.totalQty > 0.0) {
-                    val k = "$soKey::${dc.productName.trim().lowercase()}"
-                    dispatchedBySoItem[k] = (dispatchedBySoItem[k] ?: 0.0) + dc.totalQty.coerceAtLeast(0.0)
-                }
-            }
-
-            salesDocs.forEach { so ->
-                if (!so.docType.equals("SALES_ORDER", true)) return@forEach
-                if (so.status !in listOf("PENDING", "APPROVED")) return@forEach
-                val soKey = so.docNo.trim().lowercase()
-                val orderedByItem = mutableMapOf<String, Double>()
-                GvplSalesCatalog.parseSalesLines(so.itemsJson).forEach { ln ->
-                    val iKey = ln.itemName.trim().lowercase()
-                    if (iKey.isNotBlank()) {
-                        orderedByItem[iKey] = (orderedByItem[iKey] ?: 0.0) + ln.qty.coerceAtLeast(0.0)
-                    }
-                }
-                orderedByItem.forEach { (iKey, orderedQty) ->
-                    val dispQty = dispatchedBySoItem["$soKey::$iKey"] ?: 0.0
-                    val openQty = (orderedQty - dispQty).coerceAtLeast(0.0)
-                    if (openQty > 0.001) {
-                        liveOpenDemandByItem[iKey] = (liveOpenDemandByItem[iKey] ?: 0.0) + openQty
-                    }
-                }
-            }
+        val liveOpenDemandByItem = if (salesDocs != null) {
+            computeLiveOpenDemandByItem(salesDocs, dispatches)
+        } else {
+            emptyMap()
         }
 
         val packedByBatch = ErpValidation.computePackedQtyByBatch(dispatches)

@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.DispatchRecord
 import com.example.data.ErpValidation
+import com.example.data.ItemCountersSync
 import com.example.data.ItemRecord
 import com.example.data.PackingBatchRow
 import com.example.data.PrcRecord
@@ -294,6 +295,127 @@ class PackingDispatchMrpGateTest {
                 qcRecords = listOf(qcPass),
                 dispatches = emptyList()
             )
+        )
+    }
+
+    @Test
+    fun salesOrderLifecycleImmediatelyUpdatesItemMasterOrderDemandAndMrp() {
+        val fg25 = "25MM GATE VALVE 800# A-105"
+        val body25 = "25MM BODY 800# A-105"
+        val stud25 = "M12 STUD BOLT B7"
+
+        // Carry stale cached demandQty = 99.0 to ensure live recalculation ignores stale counters
+        val items = listOf(
+            ItemRecord(
+                id = "fg-25",
+                itemCode = "FG-25GV",
+                itemName = fg25,
+                itemType = "FINISH_GOODS",
+                stockQty = 0.0,
+                minStockQty = 0.0,
+                demandQty = 99.0,
+                bomSummary = "$body25::1\n$stud25::4"
+            ),
+            ItemRecord(id = "rm-b25", itemCode = "RM-B25", itemName = body25, itemType = "RAW_MATERIAL", stockQty = 0.0),
+            ItemRecord(id = "rm-s25", itemCode = "RM-S25", itemName = stud25, itemType = "RAW_MATERIAL", stockQty = 0.0)
+        )
+
+        fun assertDemandState(
+            salesDocs: List<SalesDocRecord>,
+            expectedFg: Double,
+            expectedBody: Double,
+            expectedStud: Double
+        ) {
+            val counters = ItemCountersSync.computeExpectedItemCounters(
+                items = items,
+                purchaseDocs = emptyList(),
+                prcOrders = emptyList(),
+                qcRecords = emptyList(),
+                salesDocs = salesDocs,
+                dispatchRecords = emptyList(),
+                storeTxns = emptyList()
+            )
+            val orderDemand = ProductionCatalog.computeOrderDemandRows(
+                items = items,
+                prcs = emptyList(),
+                salesDocs = salesDocs,
+                dispatches = emptyList()
+            )
+            val mrp = ProductionCatalog.computeMrpRows(
+                items = items,
+                prcs = emptyList(),
+                purchaseDocs = emptyList(),
+                storeTxns = emptyList(),
+                salesDocs = salesDocs,
+                dispatches = emptyList()
+            )
+            val liveTotal = ProductionCatalog.computeLiveOpenDemandByItem(salesDocs, emptyList()).values.sum()
+
+            assertEquals(expectedFg, counters["fg-25"]?.demandQty ?: -1.0, 0.001)
+            assertEquals(expectedFg, orderDemand.first { it.id == "fg-25" }.totalDemand, 0.001)
+            assertEquals(expectedFg, orderDemand.first { it.id == "fg-25" }.shortageQty, 0.001)
+            assertEquals(expectedFg, mrp.first { it.id == "fg-25" }.demand, 0.001)
+            assertEquals(expectedBody, mrp.first { it.id == "rm-b25" }.demand, 0.001)
+            assertEquals(expectedStud, mrp.first { it.id == "rm-s25" }.demand, 0.001)
+            assertEquals(expectedFg, liveTotal, 0.001)
+        }
+
+        // 1. Add pending Sales Order for 10 NOS
+        assertDemandState(
+            salesDocs = listOf(
+                SalesDocRecord(
+                    id = "so-life",
+                    docType = "SALES_ORDER",
+                    docNo = "SO/26-27/10",
+                    status = "PENDING",
+                    itemsJson = """[{"itemName":"$fg25","qty":10}]"""
+                )
+            ),
+            expectedFg = 10.0,
+            expectedBody = 10.0,
+            expectedStud = 40.0
+        )
+
+        // 2. Edit quantity down to 4 NOS
+        assertDemandState(
+            salesDocs = listOf(
+                SalesDocRecord(
+                    id = "so-life",
+                    docType = "SALES_ORDER",
+                    docNo = "SO/26-27/10",
+                    status = "APPROVED",
+                    itemsJson = """[{"itemName":"$fg25","qty":4}]"""
+                )
+            ),
+            expectedFg = 4.0,
+            expectedBody = 4.0,
+            expectedStud = 16.0
+        )
+
+        // 3. Status changes to CANCELLED, SHORT_CLOSED, or COMPLETED zero demand
+        listOf("CANCELLED", "SHORT_CLOSED", "COMPLETED").forEach { status ->
+            assertDemandState(
+                salesDocs = listOf(
+                    SalesDocRecord(
+                        id = "so-life",
+                        docType = "SALES_ORDER",
+                        docNo = "SO/26-27/10",
+                        status = status,
+                        itemsJson = """[{"itemName":"$fg25","qty":4}]"""
+                    )
+                ),
+                expectedFg = 0.0,
+                expectedBody = 0.0,
+                expectedStud = 0.0
+            )
+        }
+
+        // 4. Delete order -> immediate 0 demand everywhere despite stale cached demandQty = 99.0
+        assertDemandState(
+            salesDocs = emptyList(),
+            expectedFg = 0.0,
+            expectedBody = 0.0,
+            expectedStud = 0.0
         )
     }
 }

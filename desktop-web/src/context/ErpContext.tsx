@@ -950,6 +950,20 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastSyncUiUpdateRef = useRef<number>(0);
   const lastPresenceWriteRef = useRef<number>(0);
   const lastPresenceOnlineRef = useRef<boolean | null>(null);
+  const rawItemsRef = useRef<ItemRecord[]>(rawItems);
+  const rawPurchaseDocsRef = useRef<PurchaseDocRecord[]>(rawPurchaseDocs);
+  const rawStoreTxnsRef = useRef<StoreTxnRecord[]>(rawStoreTxns);
+  const rawPrcOrdersRef = useRef<PrcRecord[]>(rawPrcOrders);
+  const rawQcRecordsRef = useRef<QcRecord[]>(rawQcRecords);
+  const rawSalesDocsRef = useRef<SalesDocRecord[]>(rawSalesDocs);
+  const rawDispatchRecordsRef = useRef<DispatchRecord[]>(rawDispatchRecords);
+  rawItemsRef.current = rawItems;
+  rawPurchaseDocsRef.current = rawPurchaseDocs;
+  rawStoreTxnsRef.current = rawStoreTxns;
+  rawPrcOrdersRef.current = rawPrcOrders;
+  rawQcRecordsRef.current = rawQcRecords;
+  rawSalesDocsRef.current = rawSalesDocs;
+  rawDispatchRecordsRef.current = rawDispatchRecords;
 
   const notify = useCallback((text: string, tone: 'info' | 'success' | 'error' = 'info') => {
     pushErpToast(text, tone);
@@ -2092,14 +2106,14 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id ? list.map((x) => (x.id === targetId ? { ...x, ...rec } : x)) : [rec, ...list];
 
       if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
-        const nextDocs = upsertDoc(rawPurchaseDocs, { ...(clean as unknown as PurchaseDocRecord), id: targetId });
+        const nextDocs = upsertDoc(rawPurchaseDocsRef.current, { ...(clean as unknown as PurchaseDocRecord), id: targetId });
         await syncItemOperationalCounters({ purchaseDocs: nextDocs });
       } else if (collectionName === FIRESTORE_COLLECTIONS.PRCS) {
-        const nextPrcs = upsertDoc(rawPrcOrders, { ...(clean as unknown as PrcRecord), id: targetId });
+        const nextPrcs = upsertDoc(rawPrcOrdersRef.current, { ...(clean as unknown as PrcRecord), id: targetId });
         await syncItemOperationalCounters({ prcOrders: nextPrcs });
       } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
-        const prevDoc = id ? rawQcRecords.find((x) => x.id === id) : undefined;
-        const nextQc = upsertDoc(rawQcRecords, { ...(clean as unknown as QcRecord), id: targetId });
+        const prevDoc = id ? rawQcRecordsRef.current.find((x) => x.id === id) : undefined;
+        const nextQc = upsertDoc(rawQcRecordsRef.current, { ...(clean as unknown as QcRecord), id: targetId });
         const affectedItems = Array.from(
           new Set([
             ...extractItemNamesFromRecord(collectionName, prevDoc as unknown as Record<string, unknown>),
@@ -2108,11 +2122,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
         await syncItemOperationalCounters({ qcRecords: nextQc, reconcileStockItemNames: affectedItems });
       } else if (collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS) {
-        const nextSales = upsertDoc(rawSalesDocs, { ...(clean as unknown as SalesDocRecord), id: targetId });
+        const nextSales = upsertDoc(rawSalesDocsRef.current, { ...(clean as unknown as SalesDocRecord), id: targetId });
         await syncItemOperationalCounters({ salesDocs: nextSales });
       } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
-        const prevDoc = id ? rawDispatchRecords.find((x) => x.id === id) : undefined;
-        const nextDispatches = upsertDoc(rawDispatchRecords, { ...(clean as unknown as DispatchRecord), id: targetId });
+        const prevDoc = id ? rawDispatchRecordsRef.current.find((x) => x.id === id) : undefined;
+        const nextDispatches = upsertDoc(rawDispatchRecordsRef.current, { ...(clean as unknown as DispatchRecord), id: targetId });
         const affectedItems = Array.from(
           new Set([
             ...extractItemNamesFromRecord(collectionName, prevDoc as unknown as Record<string, unknown>),
@@ -2615,14 +2629,17 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       }
       if (requireConfirm) {
-        const reversesStock =
+        const reversesCounters =
           collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS ||
           collectionName === FIRESTORE_COLLECTIONS.DISPATCHES ||
-          collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS;
+          collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS ||
+          collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS;
         const ok = await confirmAction({
           title: 'Delete Record?',
-          message: reversesStock
-            ? `Are you sure you want to permanently delete "${label}"? This will immediately delete it from Firebase Cloud and recalculate stock & linked records.`
+          message: reversesCounters
+            ? collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS
+              ? `Are you sure you want to permanently delete "${label}"? This will immediately delete it from Firebase Cloud and recalculate live demand across Item Master, Production, MRP & Dashboard.`
+              : `Are you sure you want to permanently delete "${label}"? This will immediately delete it from Firebase Cloud and recalculate stock & linked records.`
             : `Are you sure you want to permanently delete "${label}" from Firebase Cloud?`,
           confirmLabel: 'Yes, Delete Now',
           cancelLabel: 'No, Cancel',
@@ -2804,22 +2821,22 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : `Deleted ${docRefLabel} from Desktop (status: ${serverCheck})`
         );
         if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
-          await syncItemOperationalCounters({ purchaseDocs: rawPurchaseDocs.filter((x) => x.id !== id) });
+          await syncItemOperationalCounters({ purchaseDocs: rawPurchaseDocsRef.current.filter((x) => x.id !== id) });
         } else if (collectionName === FIRESTORE_COLLECTIONS.PRCS) {
-          await syncItemOperationalCounters({ prcOrders: rawPrcOrders.filter((x) => x.id !== id) });
+          await syncItemOperationalCounters({ prcOrders: rawPrcOrdersRef.current.filter((x) => x.id !== id) });
         } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
           await syncItemOperationalCounters({
-            qcRecords: rawQcRecords.filter((x) => x.id !== id),
+            qcRecords: rawQcRecordsRef.current.filter((x) => x.id !== id),
             reconcileStockItemNames: extractItemNamesFromRecord(
               collectionName,
               removedQc as unknown as Record<string, unknown>
             ),
           });
         } else if (collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS) {
-          await syncItemOperationalCounters({ salesDocs: rawSalesDocs.filter((x) => x.id !== id) });
+          await syncItemOperationalCounters({ salesDocs: rawSalesDocsRef.current.filter((x) => x.id !== id) });
         } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
           await syncItemOperationalCounters({
-            dispatchRecords: rawDispatchRecords.filter((x) => x.id !== id),
+            dispatchRecords: rawDispatchRecordsRef.current.filter((x) => x.id !== id),
             reconcileStockItemNames: extractItemNamesFromRecord(
               collectionName,
               removedDispatch as unknown as Record<string, unknown>
@@ -2827,7 +2844,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS) {
           await syncItemOperationalCounters({
-            storeTxns: rawStoreTxns.filter((x) => x.id !== id),
+            storeTxns: rawStoreTxnsRef.current.filter((x) => x.id !== id),
             reconcileStockItemNames: extractItemNamesFromRecord(
               collectionName,
               removedStoreTxn as unknown as Record<string, unknown>
@@ -3675,15 +3692,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     reconcileAllStock?: boolean;
   }): Promise<void> => {
     if (!handles || !user || !canWrite) return;
-    const effectivePurchaseDocs = overrides?.purchaseDocs ?? rawPurchaseDocs;
-    const effectivePrcs = overrides?.prcOrders ?? rawPrcOrders;
-    const effectiveQcRecords = overrides?.qcRecords ?? rawQcRecords;
-    const effectiveSalesDocs = overrides?.salesDocs ?? rawSalesDocs;
-    const effectiveDispatches = overrides?.dispatchRecords ?? rawDispatchRecords;
-    const effectiveStoreTxns = overrides?.storeTxns ?? rawStoreTxns;
+    const effectiveItems = rawItemsRef.current.length > 0 ? rawItemsRef.current : items;
+    const effectivePurchaseDocs = overrides?.purchaseDocs ?? rawPurchaseDocsRef.current;
+    const effectivePrcs = overrides?.prcOrders ?? rawPrcOrdersRef.current;
+    const effectiveQcRecords = overrides?.qcRecords ?? rawQcRecordsRef.current;
+    const effectiveSalesDocs = overrides?.salesDocs ?? rawSalesDocsRef.current;
+    const effectiveDispatches = overrides?.dispatchRecords ?? rawDispatchRecordsRef.current;
+    const effectiveStoreTxns = overrides?.storeTxns ?? rawStoreTxnsRef.current;
 
     const expected = computeExpectedItemCounters({
-      items,
+      items: effectiveItems,
       purchaseDocs: effectivePurchaseDocs,
       prcOrders: effectivePrcs,
       qcRecords: effectiveQcRecords,
@@ -3700,7 +3718,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ? computeExpectedStockByItem(effectiveStoreTxns, effectiveQcRecords, effectiveDispatches)
       : null;
 
-    for (const it of items) {
+    const failedItems: string[] = [];
+    for (const it of effectiveItems) {
       const exp = expected.get(it.id);
       if (!exp) continue;
       const patch: Record<string, unknown> = {};
@@ -3726,8 +3745,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        console.warn('[GVPL Stock Sync]', it.itemName, err);
+        console.warn('[GVPL Demand/Stock Sync]', it.itemName, err);
+        failedItems.push(it.itemCode || it.itemName);
       }
+    }
+    if (failedItems.length > 0) {
+      notify(
+        `Warning: Could not update demand/stock counters for ${failedItems.slice(0, 3).join(', ')}${failedItems.length > 3 ? ` (+${failedItems.length - 3} more)` : ''}. Check cloud permissions or run Health Check.`,
+        'error'
+      );
     }
   };
 
