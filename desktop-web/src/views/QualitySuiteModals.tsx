@@ -11,7 +11,7 @@ import {
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 import { useErp } from '../context/ErpContext';
 import { todayIsoDate } from '../lib/csv';
-import { roundQty, validateBreakdownWithinLimit, validateSingleQtyWithinCap } from '../lib/erpValidation';
+import { roundQty, validateSingleQtyWithinCap } from '../lib/erpValidation';
 import { resolveWorkbenchForProduct, workbenchParamsToQcRows } from '../lib/itemWorkbench';
 import {
   computeNextDueDate,
@@ -25,6 +25,16 @@ import {
   type QcParameterRow,
   type QualityDetails,
 } from '../lib/qualityHelpers';
+import {
+  validateCompleteQcChallan,
+  validateExactQtyBreakdown,
+  validateGaugeStockRecord,
+  validatePdiRecord,
+  validateRejectionReview,
+  validateSarIprRecord,
+  validateTpQcRecord,
+  validateVendorInspectionRecord,
+} from '../lib/qualityValidation';
 import type {
   BomDefinitionRecord,
   ConfigMasterRecord,
@@ -226,17 +236,17 @@ export const InwardQcInspectModal: React.FC<{
               const ok = Number(okQty) || 0;
               const rej = Number(rejQty) || 0;
               const sh = Number(shortQty) || 0;
-              const check = validateBreakdownWithinLimit(
-                [
+              const check = validateExactQtyBreakdown({
+                parts: [
                   { label: 'OK Qty', value: ok },
                   { label: 'Rejected Qty', value: rej },
                   { label: 'Short Qty', value: sh },
                 ],
-                Number(grn.qty) || 0,
-                'GRN Qty'
-              );
+                expectedQty: Number(grn.qty) || 0,
+                expectedLabel: 'GRN Qty',
+              });
               if (!check.valid) {
-                setErr(check.error);
+                setErr(check.errors[0]);
                 return;
               }
               if (isOverride) {
@@ -295,26 +305,29 @@ export const InwardQcInspectModal: React.FC<{
         <div><span className="text-[var(--gvpl-text-meta)]">GRN Qty:</span> <strong className="block font-mono text-[var(--gvpl-accent)]">{grn.qty} {grn.uom}</strong></div>
       </div>
       {(() => {
-        const preview = validateBreakdownWithinLimit(
-          [
-            { label: 'OK Qty', value: Number(okQty) || 0 },
-            { label: 'Rejected Qty', value: Number(rejQty) || 0 },
-            { label: 'Short Qty', value: Number(shortQty) || 0 },
-          ],
-          Number(grn.qty) || 0,
-          'GRN Qty'
-        );
-        const isOver = preview.remaining < -0.001;
+        const okVal = Number(okQty) || 0;
+        const rejVal = Number(rejQty) || 0;
+        const shVal = Number(shortQty) || 0;
+        const grnMax = roundQty(Number(grn.qty) || 0);
+        const sum = roundQty(okVal + rejVal + shVal);
+        const diff = roundQty(grnMax - sum);
+        const isExact = Math.abs(diff) <= 0.001 && sum > 0;
         return (
           <div
             className={`px-3 py-2 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 font-mono ${
-              isOver
+              !isExact
                 ? 'border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-300'
                 : 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
             }`}
           >
-            <span>Entered Total: <strong>{preview.sum}</strong> / {roundQty(Number(grn.qty) || 0)} {grn.uom}</span>
-            <span>{isOver ? `Exceeds by ${roundQty(-preview.remaining)}` : `Balance Uninspected: ${Math.max(0, preview.remaining)}`}</span>
+            <span>Entered Total: <strong>{sum}</strong> / {grnMax} {grn.uom}</span>
+            <span>
+              {isExact
+                ? 'Exact Match (Ready)'
+                : diff < 0
+                ? `Exceeds GRN Qty by ${roundQty(-diff)}`
+                : `Shortfall: ${diff} remaining (OK + Rej + Short must equal ${grnMax})`}
+            </span>
           </div>
         );
       })()}
@@ -354,18 +367,22 @@ export const InwardQcInspectModal: React.FC<{
 // ---------------- 2. THIRD-PARTY QC MODAL ----------------
 export const TpQcCreateModal: React.FC<{
   open: boolean;
+  editing?: QcRecord | null;
+  existingQcRecords?: QcRecord[];
   reportNo: string;
   items: ItemRecord[];
   parties: PartyRecord[];
   onClose: () => void;
   onSave: (record: Partial<QcRecord>) => Promise<void>;
-}> = ({ open, reportNo, items, parties, onClose, onSave }) => {
+}> = ({ open, editing = null, existingQcRecords = [], reportNo, items, parties, onClose, onSave }) => {
   const [date, setDate] = useState(todayIsoDate());
   const [itemName, setItemName] = useState('');
   const [agencyName, setAgencyName] = useState('');
   const [testType, setTestType] = useState(TP_TEST_TYPES[0]);
+  const [challanNo, setChallanNo] = useState('');
   const [batchNo, setBatchNo] = useState('');
   const [qty, setQty] = useState('1');
+  const [result, setResult] = useState<QcRecord['result']>('PENDING');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -376,17 +393,21 @@ export const TpQcCreateModal: React.FC<{
       initSessionRef.current = null;
       return;
     }
-    if (initSessionRef.current === 'open') return;
-    initSessionRef.current = 'open';
-    setDate(todayIsoDate());
-    setItemName('');
-    setAgencyName('');
-    setTestType(TP_TEST_TYPES[0]);
-    setBatchNo('');
-    setQty('1');
-    setRemarks('');
+    const sk = editing?.id || 'new';
+    if (initSessionRef.current === sk) return;
+    initSessionRef.current = sk;
+    const det = parseQualityDetails(editing?.detailsJson);
+    setDate(editing?.inspectionDate || todayIsoDate());
+    setItemName(editing?.productName || '');
+    setAgencyName(det.agencyName || editing?.partyName || '');
+    setTestType(det.testType || editing?.testMethod || TP_TEST_TYPES[0]);
+    setChallanNo(editing?.refDocNo || det.challanNo || '');
+    setBatchNo(editing?.batchNo || '');
+    setQty(String(editing?.inspectedQty ?? 1));
+    setResult(editing?.result || 'PENDING');
+    setRemarks(editing?.remarks || '');
     setErr(null);
-  }, [open]);
+  }, [open, editing]);
 
   const itemOptions = useMemo(
     () => items.map((i) => ({ value: i.itemName, label: i.itemName, sublabel: `${i.itemCode} • ${i.materialGrade || i.itemType}`, badge: `${i.stockQty || 0} ${i.uom}` })),
@@ -397,40 +418,67 @@ export const TpQcCreateModal: React.FC<{
     [parties]
   );
 
+  const activeReportNo = editing?.reportNo || reportNo;
+
   return (
     <Modal
       open={open}
       onClose={() => !saving && onClose()}
-      title="Create Third-Party (T.P.) QC Request"
+      title={editing ? `Edit T.P. QC — ${activeReportNo}` : 'Create Third-Party (T.P.) QC Request'}
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
           <SaveActionButton
             saving={saving}
-            label="Save T.P. QC"
+            label={editing ? 'Update T.P. QC' : 'Save T.P. QC'}
             onClick={async () => {
-              if (!itemName.trim() || !agencyName.trim()) {
-                setErr('Item and T.P. Agency / Lab are required.');
+              const sQty = Number(qty) || 0;
+              const accQty = result === 'PASS' ? sQty : 0;
+              const rejQty = result === 'FAIL' ? sQty : 0;
+              const check = validateTpQcRecord({
+                reportNo: activeReportNo,
+                inspectionDate: date,
+                productName: itemName,
+                agencyName,
+                challanNo,
+                samplingQty: sQty,
+                acceptedQty: result === 'PENDING' ? undefined : accQty,
+                rejectedQty: result === 'PENDING' ? undefined : rejQty,
+                existingQcRecords,
+                editingId: editing?.id,
+              });
+              if (!check.valid) {
+                setErr(check.errors[0]);
                 return;
               }
               setErr(null);
               setSaving(true);
               try {
-                const details: QualityDetails = { agencyName: agencyName.trim(), testType };
+                const existingDetails = editing ? parseQualityDetails(editing.detailsJson) : {};
+                const details: QualityDetails = {
+                  ...existingDetails,
+                  agencyName: agencyName.trim(),
+                  testType,
+                  challanNo: challanNo.trim(),
+                };
                 await onSave({
-                  reportNo,
+                  ...(editing || {}),
+                  id: editing?.id,
+                  reportNo: activeReportNo,
                   inspectionDate: date,
                   qcModule: 'TP_QC',
-                  subStatus: 'PENDING_TP_QC',
+                  subStatus: result === 'PENDING' ? 'PENDING_TP_QC' : 'COMPLETED',
                   testCategory: 'TP_QC',
                   testMethod: testType,
+                  refDocNo: challanNo.trim(),
                   productName: itemName.trim(),
                   partyName: agencyName.trim(),
                   batchNo: batchNo.trim(),
-                  inspectedQty: Number(qty) || 1,
-                  acceptedQty: 0,
-                  rejectedQty: 0,
-                  result: 'PENDING',
+                  inspectedQty: roundQty(sQty),
+                  samplingQty: roundQty(sQty),
+                  acceptedQty: roundQty(accQty),
+                  rejectedQty: roundQty(rejQty),
+                  result,
                   detailsJson: serializeQualityDetails(details),
                   remarks: remarks.trim(),
                 });
@@ -447,13 +495,22 @@ export const TpQcCreateModal: React.FC<{
     >
       <InlineFormError message={err} />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="T.P. QC No." value={reportNo} onChange={() => {}} mono />
-        <Field label="Date" value={date} onChange={setDate} type="date" />
+        <Field label="T.P. QC No." value={activeReportNo} onChange={() => {}} mono />
+        <Field label="Date *" value={date} onChange={setDate} type="date" />
         <SearchableSelect label="Item / Material *" value={itemName} options={itemOptions} onChange={setItemName} allowCustom placeholder="Search item..." />
         <SearchableSelect label="Testing Lab / T.P. Agency *" value={agencyName} options={agencyOptions} onChange={setAgencyName} allowCustom placeholder="e.g. TCR / Metallurgical Lab..." />
         <SelectField label="Test Type" value={testType} options={TP_TEST_TYPES} onChange={setTestType} />
+        <Field label="Test Challan / Ref No. *" value={challanNo} onChange={setChallanNo} mono placeholder="e.g. CH-2026-01" />
         <Field label="Batch / Heat No." value={batchNo} onChange={setBatchNo} mono />
-        <Field label="Sample Qty" value={qty} onChange={setQty} type="number" />
+        <Field label="Sample Qty *" value={qty} onChange={setQty} type="number" mono />
+        {editing && (
+          <SelectField
+            label="Result Status"
+            value={result}
+            options={['PENDING', 'PASS', 'HOLD', 'FAIL']}
+            onChange={(v) => setResult(v as QcRecord['result'])}
+          />
+        )}
       </div>
       <TextAreaField label="Remarks / Spec Reference" value={remarks} onChange={setRemarks} rows={2} />
     </Modal>
@@ -472,8 +529,10 @@ export const RejectionReviewModal: React.FC<{
     processName?: string;
     partyName?: string;
     qty: number;
+    maxAvailableQty?: number;
     existingQc?: QcRecord | null;
   } | null;
+  existingReviews?: QcRecord[];
   isAdmin?: boolean;
   reportNo: string;
   items: ItemRecord[];
@@ -481,7 +540,7 @@ export const RejectionReviewModal: React.FC<{
   configMasters: ConfigMasterRecord[];
   onClose: () => void;
   onSave: (record: Partial<QcRecord>, adminOverride?: boolean) => Promise<void>;
-}> = ({ open, source, isAdmin = false, reportNo, items, employees, configMasters, onClose, onSave }) => {
+}> = ({ open, source, existingReviews = [], isAdmin = false, reportNo, items, employees, configMasters, onClose, onSave }) => {
   const { confirmAction } = useErp();
   const existingQc = source?.existingQc || null;
   const isOverride = Boolean(existingQc);
@@ -540,6 +599,7 @@ export const RejectionReviewModal: React.FC<{
   );
 
   const activeReportNo = existingQc?.reportNo || reportNo;
+  const maxAvail = source?.sourceDocId ? (source.maxAvailableQty ?? source.qty) : 0;
 
   return (
     <Modal
@@ -553,8 +613,19 @@ export const RejectionReviewModal: React.FC<{
             saving={saving}
             label={isOverride ? 'Confirm Admin Override' : 'Save Review Decision'}
             onClick={async () => {
-              if (!itemName.trim() || (Number(qty) || 0) <= 0) {
-                setErr('Item and Rejected Qty (> 0) are required.');
+              const q = Number(qty) || 0;
+              const check = validateRejectionReview({
+                reportNo: activeReportNo,
+                reviewDate: date,
+                productName: itemName,
+                decision,
+                reviewQty: q,
+                maxAvailableQty: isOverride ? 0 : maxAvail,
+                existingReviews,
+                editingId: existingQc?.id,
+              });
+              if (!check.valid) {
+                setErr(check.errors[0]);
                 return;
               }
               if (isOverride) {
@@ -576,7 +647,6 @@ export const RejectionReviewModal: React.FC<{
               setErr(null);
               setSaving(true);
               try {
-                const q = Number(qty) || 0;
                 const existingDetails = existingQc ? parseQualityDetails(existingQc.detailsJson) : null;
                 const details: QualityDetails = {
                   ...(existingDetails || {}),
@@ -651,6 +721,8 @@ export const SarIprInspectionModal: React.FC<{
   open: boolean;
   mode: 'SAR' | 'IPR';
   prc: PrcRecord | null;
+  editing?: QcRecord | null;
+  existingQcRecords?: QcRecord[];
   reportNo: string;
   employees: EmployeeRecord[];
   configMasters: ConfigMasterRecord[];
@@ -658,11 +730,13 @@ export const SarIprInspectionModal: React.FC<{
   bomDefinitions?: BomDefinitionRecord[];
   gaugeOptions: SearchableOption[];
   onClose: () => void;
-  onSave: (record: Partial<QcRecord>) => Promise<void>;
+  onSave: (record: Partial<QcRecord>, editingId?: string | null) => Promise<void>;
 }> = ({
   open,
   mode,
   prc,
+  editing = null,
+  existingQcRecords = [],
   reportNo,
   employees,
   configMasters,
@@ -691,26 +765,31 @@ export const SarIprInspectionModal: React.FC<{
   );
 
   useEffect(() => {
-    if (!open || !prc) {
+    if (!open || (!prc && !editing)) {
       initSessionRef.current = null;
       return;
     }
-    const sk = `${mode}:${prc.id}`;
+    const sk = `${mode}:${editing?.id || prc?.id || 'new'}`;
     if (initSessionRef.current === sk) return;
     initSessionRef.current = sk;
-    const stage = prc.currentStage || 'CNC Turning';
-    setDate(todayIsoDate());
-    setTimeStr(new Date().toTimeString().slice(0, 5));
+    const det = editing ? parseQualityDetails(editing.detailsJson) : null;
+    const stage = editing?.processName || prc?.currentStage || 'CNC Turning';
+    setDate(editing?.inspectionDate || todayIsoDate());
+    setTimeStr(editing?.inspectionTime || new Date().toTimeString().slice(0, 5));
     setProcessName(stage);
-    setMachineName('');
-    setOperatorName('');
-    setSamplingQty(mode === 'SAR' ? '1' : '5');
-    setResult('PASS');
-    const wbRows = workbenchData ? workbenchParamsToQcRows(workbenchData.inspectionParams, stage) : [];
+    setMachineName(editing?.machineName || '');
+    setOperatorName(editing?.operatorName || '');
+    setSamplingQty(String(editing?.samplingQty ?? editing?.inspectedQty ?? (mode === 'SAR' ? 1 : 5)));
+    setResult(editing?.result || 'PASS');
+    const wbRows = det?.parameters && det.parameters.length > 0
+      ? det.parameters
+      : workbenchData
+      ? workbenchParamsToQcRows(workbenchData.inspectionParams, stage)
+      : [];
     setParams(wbRows.length > 0 ? wbRows : [emptyQcParameterRow()]);
-    setRemarks('');
+    setRemarks(editing?.remarks || '');
     setErr(null);
-  }, [open, mode, prc, workbenchData]);
+  }, [open, mode, prc, editing, workbenchData]);
 
   const machineOptions = useMemo(
     () => configMasters.filter((c) => c.masterType === 'MACHINE').map((m) => ({ value: m.name, label: m.name, sublabel: m.code })),
@@ -721,53 +800,83 @@ export const SarIprInspectionModal: React.FC<{
     [employees]
   );
 
-  if (!prc) return null;
+  if (!prc && !editing) return null;
+  const activeReportNo = editing?.reportNo || reportNo;
+  const activePrcNo = editing?.prcNo || prc?.prcNo || '';
+  const activeProduct = editing?.productName || prc?.productName || '';
+  const activeBatch = editing?.batchNo || prc?.batchNo || '';
+  const activeHeat = editing?.heatNo || prc?.heatNo || '';
+  const activeCustomer = editing?.customerName || prc?.customerName || '';
 
   return (
     <Modal
       open={open}
       onClose={() => !saving && onClose()}
-      title={`${mode === 'SAR' ? 'First Piece Inspection (SAR)' : 'Line Inspection (IPR)'} — ${prc.prcNo}`}
+      title={`${editing ? 'Edit ' : ''}${mode === 'SAR' ? 'First Piece Inspection (SAR)' : 'Line Inspection (IPR)'} — ${activePrcNo || activeReportNo}`}
       maxWidthClass="max-w-3xl"
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
           <SaveActionButton
             saving={saving}
-            label={`Save ${mode} Report`}
+            label={editing ? `Update ${mode} Report` : `Save ${mode} Report`}
             onClick={async () => {
+              const sQty = Number(samplingQty) || 0;
+              const accQty = result === 'PASS' ? sQty : 0;
+              const rejQty = result === 'FAIL' ? sQty : 0;
+              const check = validateSarIprRecord({
+                reportNo: activeReportNo,
+                inspectionDate: date,
+                productName: activeProduct,
+                prcNo: activePrcNo,
+                processName,
+                samplingQty: sQty,
+                acceptedQty: accQty,
+                rejectedQty: rejQty,
+                existingQcRecords,
+                editingId: editing?.id,
+              });
+              if (!check.valid) {
+                setErr(check.errors[0]);
+                return;
+              }
               setErr(null);
               setSaving(true);
               try {
-                const sQty = Number(samplingQty) || 1;
                 const details: QualityDetails = {
+                  ...(editing ? parseQualityDetails(editing.detailsJson) : {}),
                   parameters: params.filter((p) => p.parameter.trim() || p.reading.trim()),
                 };
-                await onSave({
-                  reportNo,
-                  inspectionDate: date,
-                  inspectionTime: timeStr,
-                  qcModule: mode,
-                  subStatus: mode,
-                  testCategory: mode,
-                  testMethod: mode === 'SAR' ? 'FIRST_PIECE_APPROVAL' : 'IN_PROCESS_LINE_CHECK',
-                  prcNo: prc.prcNo,
-                  refDocNo: prc.prcNo,
-                  productName: prc.productName,
-                  customerName: prc.customerName,
-                  batchNo: prc.batchNo,
-                  heatNo: prc.heatNo,
-                  processName: processName.trim(),
-                  machineName: machineName.trim(),
-                  operatorName: operatorName.trim(),
-                  samplingQty: sQty,
-                  inspectedQty: sQty,
-                  acceptedQty: result === 'PASS' ? sQty : 0,
-                  rejectedQty: result === 'FAIL' ? sQty : 0,
-                  result,
-                  detailsJson: serializeQualityDetails(details),
-                  remarks: remarks.trim(),
-                });
+                await onSave(
+                  {
+                    ...(editing || {}),
+                    id: editing?.id,
+                    reportNo: activeReportNo,
+                    inspectionDate: date,
+                    inspectionTime: timeStr,
+                    qcModule: mode,
+                    subStatus: mode,
+                    testCategory: mode,
+                    testMethod: mode === 'SAR' ? 'FIRST_PIECE_APPROVAL' : 'IN_PROCESS_LINE_CHECK',
+                    prcNo: activePrcNo,
+                    refDocNo: activePrcNo,
+                    productName: activeProduct,
+                    customerName: activeCustomer,
+                    batchNo: activeBatch,
+                    heatNo: activeHeat,
+                    processName: processName.trim(),
+                    machineName: machineName.trim(),
+                    operatorName: operatorName.trim(),
+                    samplingQty: roundQty(sQty),
+                    inspectedQty: roundQty(sQty),
+                    acceptedQty: roundQty(accQty),
+                    rejectedQty: roundQty(rejQty),
+                    result,
+                    detailsJson: serializeQualityDetails(details),
+                    remarks: remarks.trim(),
+                  },
+                  editing?.id || null
+                );
                 onClose();
               } catch (e) {
                 setErr(e instanceof Error ? e.message : 'Save failed');
@@ -781,12 +890,12 @@ export const SarIprInspectionModal: React.FC<{
     >
       <InlineFormError message={err} />
       <div className="p-2.5 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] text-xs grid grid-cols-3 gap-2">
-        <div><span className="text-[var(--gvpl-text-meta)]">PRC:</span> <strong className="block font-mono">{prc.prcNo}</strong></div>
-        <div><span className="text-[var(--gvpl-text-meta)]">Item:</span> <strong className="block truncate">{prc.productName}</strong></div>
-        <div><span className="text-[var(--gvpl-text-meta)]">Batch / Qty:</span> <strong className="block font-mono">{prc.batchNo || '-'} / {prc.qty}</strong></div>
+        <div><span className="text-[var(--gvpl-text-meta)]">PRC:</span> <strong className="block font-mono">{activePrcNo || '-'}</strong></div>
+        <div><span className="text-[var(--gvpl-text-meta)]">Item:</span> <strong className="block truncate">{activeProduct}</strong></div>
+        <div><span className="text-[var(--gvpl-text-meta)]">Batch / Qty:</span> <strong className="block font-mono">{activeBatch || '-'} / {prc?.qty ?? samplingQty}</strong></div>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <Field label="Report No." value={reportNo} onChange={() => {}} mono />
+        <Field label="Report No." value={activeReportNo} onChange={() => {}} mono />
         <Field label="Date" value={date} onChange={setDate} type="date" />
         <Field label="Time" value={timeStr} onChange={setTimeStr} type="time" />
         <div className="flex items-end gap-1.5">
@@ -821,17 +930,19 @@ export const SarIprInspectionModal: React.FC<{
 // ---------------- 5. VENDOR INSPECTION MODAL ----------------
 export const VendorInspectionModal: React.FC<{
   challan: OutsourceChallanRecord | null;
+  editing?: QcRecord | null;
+  existingQcRecords?: QcRecord[];
   reportNo: string;
   gaugeOptions: SearchableOption[];
   items?: ItemRecord[];
   bomDefinitions?: BomDefinitionRecord[];
   onClose: () => void;
-  onSave: (record: Partial<QcRecord>) => Promise<void>;
-}> = ({ challan, reportNo, gaugeOptions, items = [], bomDefinitions = [], onClose, onSave }) => {
+  onSave: (record: Partial<QcRecord>, editingId?: string | null) => Promise<void>;
+}> = ({ challan, editing = null, existingQcRecords = [], reportNo, gaugeOptions, items = [], bomDefinitions = [], onClose, onSave }) => {
   const [date, setDate] = useState(todayIsoDate());
   const [samplingQty, setSamplingQty] = useState('5');
-  const [acceptedQty, setAcceptedQty] = useState(String(challan?.challanQty ?? 0));
-  const [rejectedQty, setRejectedQty] = useState('0');
+  const [acceptedQty, setAcceptedQty] = useState(String(editing?.acceptedQty ?? challan?.challanQty ?? 0));
+  const [rejectedQty, setRejectedQty] = useState(String(editing?.rejectedQty ?? 0));
   const [result, setResult] = useState<QcRecord['result']>('PASS');
   const [params, setParams] = useState<QcParameterRow[]>([emptyQcParameterRow()]);
   const [thumb, setThumb] = useState('');
@@ -841,89 +952,108 @@ export const VendorInspectionModal: React.FC<{
   const initSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!challan) {
+    if (!challan && !editing) {
       initSessionRef.current = null;
       return;
     }
-    if (initSessionRef.current === challan.id) return;
-    initSessionRef.current = challan.id;
-    setDate(todayIsoDate());
-    setSamplingQty('5');
-    setAcceptedQty(String(challan.challanQty ?? 0));
-    setRejectedQty('0');
-    setResult('PASS');
-    const wb = resolveWorkbenchForProduct(challan.productName, items, bomDefinitions);
-    const wbRows = wb ? workbenchParamsToQcRows(wb.inspectionParams, challan.processName) : [];
+    const sk = editing?.id || challan?.id || 'new';
+    if (initSessionRef.current === sk) return;
+    initSessionRef.current = sk;
+    const det = editing ? parseQualityDetails(editing.detailsJson) : null;
+    const chQty = Number(editing?.inspectedQty ?? challan?.challanQty ?? 0);
+    setDate(editing?.inspectionDate || todayIsoDate());
+    setSamplingQty(String(editing?.samplingQty ?? Math.min(5, Math.max(1, chQty || 1))));
+    setAcceptedQty(String(editing?.acceptedQty ?? chQty));
+    setRejectedQty(String(editing?.rejectedQty ?? 0));
+    setResult(editing?.result || 'PASS');
+    const prod = editing?.productName || challan?.productName || '';
+    const proc = editing?.processName || challan?.processName || '';
+    const wb = resolveWorkbenchForProduct(prod, items, bomDefinitions);
+    const wbRows = det?.parameters && det.parameters.length > 0
+      ? det.parameters
+      : wb
+      ? workbenchParamsToQcRows(wb.inspectionParams, proc)
+      : [];
     setParams(wbRows.length > 0 ? wbRows : [emptyQcParameterRow()]);
-    setThumb('');
-    setRemarks('');
+    setThumb(editing?.reportImageThumb || '');
+    setRemarks(editing?.remarks || '');
     setErr(null);
-  }, [challan, items, bomDefinitions]);
+  }, [challan, editing, items, bomDefinitions]);
 
-  if (!challan) return null;
+  if (!challan && !editing) return null;
+  const activeReportNo = editing?.reportNo || reportNo;
+  const activeChallanNo = editing?.refDocNo || challan?.challanNo || '';
+  const activeChallanQty = Number(editing?.inspectedQty ?? challan?.challanQty ?? 0);
+  const activeVendor = editing?.partyName || challan?.vendorName || '';
+  const activeItem = editing?.productName || challan?.productName || '';
+  const activeProc = editing?.processName || challan?.processName || '';
 
   return (
     <Modal
-      open={Boolean(challan)}
+      open={Boolean(challan || editing)}
       onClose={() => !saving && onClose()}
-      title={`Vendor Inspection — ${challan.challanNo}`}
+      title={`${editing ? 'Edit ' : ''}Vendor Inspection — ${activeChallanNo}`}
       maxWidthClass="max-w-3xl"
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
           <SaveActionButton
             saving={saving}
-            label="Save Vendor Inspection"
+            label={editing ? 'Update Vendor Inspection' : 'Save Vendor Inspection'}
             onClick={async () => {
               const acc = Number(acceptedQty) || 0;
               const rej = Number(rejectedQty) || 0;
               const samp = Number(samplingQty) || 0;
-              const check = validateBreakdownWithinLimit(
-                [
-                  { label: 'Accepted Qty', value: acc },
-                  { label: 'Rejected Qty', value: rej },
-                ],
-                Number(challan.challanQty) || 0,
-                'Challan Qty'
-              );
+              const check = validateVendorInspectionRecord({
+                reportNo: activeReportNo,
+                inspectionDate: date,
+                challanQty: activeChallanQty,
+                samplingQty: samp,
+                acceptedQty: acc,
+                rejectedQty: rej,
+                existingQcRecords,
+                editingId: editing?.id,
+              });
               if (!check.valid) {
-                setErr(check.error);
-                return;
-              }
-              if (samp < 0 || samp > (Number(challan.challanQty) || 0) + 0.001) {
-                setErr(`Sampling Qty cannot be negative or exceed Challan Qty (${challan.challanQty}).`);
+                setErr(check.errors[0]);
                 return;
               }
               setErr(null);
               setSaving(true);
               try {
                 const details: QualityDetails = {
-                  challanNo: challan.challanNo,
-                  challanDate: challan.challanDate,
+                  ...(editing ? parseQualityDetails(editing.detailsJson) : {}),
+                  challanNo: activeChallanNo,
+                  challanDate: challan?.challanDate || parseQualityDetails(editing?.detailsJson).challanDate,
                   parameters: params.filter((p) => p.parameter.trim() || p.s1.trim()),
                 };
-                await onSave({
-                  reportNo,
-                  inspectionDate: date,
-                  qcModule: 'VENDOR_INSPECTION',
-                  subStatus: 'COMPLETED',
-                  testCategory: 'VENDOR_INSPECTION',
-                  testMethod: 'VENDOR_JOBWORK_DIMENSIONAL',
-                  refDocNo: challan.challanNo,
-                  prcNo: challan.prcNo,
-                  productName: challan.productName,
-                  partyName: challan.vendorName,
-                  processName: challan.processName,
-                  batchNo: challan.batchNo,
-                  samplingQty: samp || 5,
-                  inspectedQty: challan.challanQty,
-                  acceptedQty: roundQty(acc),
-                  rejectedQty: roundQty(rej),
-                  result,
-                  detailsJson: serializeQualityDetails(details),
-                  reportImageThumb: thumb,
-                  remarks: remarks.trim(),
-                });
+                await onSave(
+                  {
+                    ...(editing || {}),
+                    id: editing?.id,
+                    reportNo: activeReportNo,
+                    inspectionDate: date,
+                    qcModule: 'VENDOR_INSPECTION',
+                    subStatus: 'COMPLETED',
+                    testCategory: 'VENDOR_INSPECTION',
+                    testMethod: 'VENDOR_JOBWORK_DIMENSIONAL',
+                    refDocNo: activeChallanNo,
+                    prcNo: editing?.prcNo || challan?.prcNo || '',
+                    productName: activeItem,
+                    partyName: activeVendor,
+                    processName: activeProc,
+                    batchNo: editing?.batchNo || challan?.batchNo || '',
+                    samplingQty: roundQty(samp),
+                    inspectedQty: roundQty(activeChallanQty),
+                    acceptedQty: roundQty(acc),
+                    rejectedQty: roundQty(rej),
+                    result,
+                    detailsJson: serializeQualityDetails(details),
+                    reportImageThumb: thumb,
+                    remarks: remarks.trim(),
+                  },
+                  editing?.id || null
+                );
                 onClose();
               } catch (e) {
                 setErr(e instanceof Error ? e.message : 'Save failed');
@@ -937,15 +1067,15 @@ export const VendorInspectionModal: React.FC<{
     >
       <InlineFormError message={err} />
       <div className="p-2.5 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] text-xs grid grid-cols-3 gap-2">
-        <div><span className="text-[var(--gvpl-text-meta)]">Vendor:</span> <strong className="block truncate">{challan.vendorName}</strong></div>
-        <div><span className="text-[var(--gvpl-text-meta)]">Item / Process:</span> <strong className="block truncate">{challan.productName} ({challan.processName})</strong></div>
-        <div><span className="text-[var(--gvpl-text-meta)]">Challan Qty:</span> <strong className="block font-mono">{challan.challanQty} NOS</strong></div>
+        <div><span className="text-[var(--gvpl-text-meta)]">Vendor:</span> <strong className="block truncate">{activeVendor}</strong></div>
+        <div><span className="text-[var(--gvpl-text-meta)]">Item / Process:</span> <strong className="block truncate">{activeItem} ({activeProc})</strong></div>
+        <div><span className="text-[var(--gvpl-text-meta)]">Challan Qty:</span> <strong className="block font-mono">{activeChallanQty} NOS</strong></div>
       </div>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <Field label="Date" value={date} onChange={setDate} type="date" />
-        <Field label="Sampling Qty" value={samplingQty} onChange={setSamplingQty} type="number" />
-        <Field label="Accepted Qty" value={acceptedQty} onChange={setAcceptedQty} type="number" />
-        <Field label="Rejected Qty" value={rejectedQty} onChange={setRejectedQty} type="number" />
+        <Field label="Date *" value={date} onChange={setDate} type="date" />
+        <Field label="Sampling Qty *" value={samplingQty} onChange={setSamplingQty} type="number" mono />
+        <Field label="Accepted Qty *" value={acceptedQty} onChange={setAcceptedQty} type="number" mono />
+        <Field label="Rejected Qty" value={rejectedQty} onChange={setRejectedQty} type="number" mono />
       </div>
       <SelectField label="Result" value={result} options={['PASS', 'HOLD', 'FAIL']} onChange={(v) => setResult(v as QcRecord['result'])} />
       <ParameterRowsEditor rows={params} onChange={setParams} gaugeOptions={gaugeOptions} multiSample />
@@ -974,17 +1104,20 @@ export const VendorInspectionModal: React.FC<{
 // ---------------- 6. PDI INSPECTION MODAL ----------------
 export const PdiInspectionModal: React.FC<{
   prc: PrcRecord | null;
+  editing?: QcRecord | null;
+  existingQcRecords?: QcRecord[];
   reportNo: string;
   gaugeOptions: SearchableOption[];
   items?: ItemRecord[];
   bomDefinitions?: BomDefinitionRecord[];
   onClose: () => void;
-  onSave: (record: Partial<QcRecord>) => Promise<void>;
-}> = ({ prc, reportNo, gaugeOptions, items = [], bomDefinitions = [], onClose, onSave }) => {
+  onSave: (record: Partial<QcRecord>, editingId?: string | null) => Promise<void>;
+}> = ({ prc, editing = null, existingQcRecords = [], reportNo, gaugeOptions, items = [], bomDefinitions = [], onClose, onSave }) => {
   const [date, setDate] = useState(todayIsoDate());
   const [revNo, setRevNo] = useState(prc?.revisionNo || 'R0');
   const [samplingQty, setSamplingQty] = useState('5');
-  const [acceptedQty, setAcceptedQty] = useState(String(prc?.qty ?? 0));
+  const [acceptedQty, setAcceptedQty] = useState(String(editing?.acceptedQty ?? prc?.qty ?? 0));
+  const [rejectedQty, setRejectedQty] = useState(String(editing?.rejectedQty ?? 0));
   const [result, setResult] = useState<QcRecord['result']>('PASS');
   const [params, setParams] = useState<QcParameterRow[]>([emptyQcParameterRow()]);
   const [remarks, setRemarks] = useState('');
@@ -993,81 +1126,113 @@ export const PdiInspectionModal: React.FC<{
   const initSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!prc) {
+    if (!prc && !editing) {
       initSessionRef.current = null;
       return;
     }
-    if (initSessionRef.current === prc.id) return;
-    initSessionRef.current = prc.id;
-    setDate(todayIsoDate());
-    setRevNo(prc.revisionNo || 'R0');
-    setSamplingQty('5');
-    setAcceptedQty(String(prc.qty ?? 0));
-    setResult('PASS');
-    const wb = resolveWorkbenchForProduct(prc.productName, items, bomDefinitions);
-    const wbRows = wb ? workbenchParamsToQcRows(wb.inspectionParams) : [];
+    const sk = editing?.id || prc?.id || 'new';
+    if (initSessionRef.current === sk) return;
+    initSessionRef.current = sk;
+    const det = editing ? parseQualityDetails(editing.detailsJson) : null;
+    const baseQty = Number(editing?.inspectedQty ?? prc?.qty ?? 0);
+    setDate(editing?.inspectionDate || todayIsoDate());
+    setRevNo(det?.revNo || prc?.revisionNo || 'R0');
+    setSamplingQty(String(editing?.samplingQty ?? Math.min(5, Math.max(1, baseQty || 1))));
+    setAcceptedQty(String(editing?.acceptedQty ?? baseQty));
+    setRejectedQty(String(editing?.rejectedQty ?? 0));
+    setResult(editing?.result || 'PASS');
+    const prod = editing?.productName || prc?.productName || '';
+    const wb = resolveWorkbenchForProduct(prod, items, bomDefinitions);
+    const wbRows = det?.parameters && det.parameters.length > 0
+      ? det.parameters
+      : wb
+      ? workbenchParamsToQcRows(wb.inspectionParams)
+      : [];
     setParams(wbRows.length > 0 ? wbRows : [emptyQcParameterRow()]);
-    setRemarks('');
+    setRemarks(editing?.remarks || '');
     setErr(null);
-  }, [prc, items, bomDefinitions]);
+  }, [prc, editing, items, bomDefinitions]);
 
-  if (!prc) return null;
+  if (!prc && !editing) return null;
+  const activeReportNo = editing?.reportNo || reportNo;
+  const activePrcNo = editing?.prcNo || prc?.prcNo || '';
+  const activeCustomer = editing?.customerName || prc?.customerName || 'SELF';
+  const activeProduct = editing?.productName || prc?.productName || '';
+  const activeSoNo = parseQualityDetails(editing?.detailsJson).soNo || prc?.soNo || '';
+  const activeBatch = editing?.batchNo || prc?.batchNo || '';
+  const activeQty = Number(editing?.inspectedQty ?? prc?.qty ?? 0);
 
   return (
     <Modal
-      open={Boolean(prc)}
+      open={Boolean(prc || editing)}
       onClose={() => !saving && onClose()}
-      title={`Pre-Dispatch Inspection (PDI) — ${prc.prcNo}`}
+      title={`${editing ? 'Edit ' : ''}Pre-Dispatch Inspection (PDI) — ${activePrcNo || activeReportNo}`}
       maxWidthClass="max-w-3xl"
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
           <SaveActionButton
             saving={saving}
-            label="Complete PDI"
+            label={editing ? 'Update PDI' : 'Complete PDI'}
             onClick={async () => {
               const cleared = Number(acceptedQty) || 0;
+              const rej = Number(rejectedQty) || 0;
               const samp = Number(samplingQty) || 0;
-              const errMsg = validateSingleQtyWithinCap(cleared, Number(prc.qty) || 0, 'Cleared Qty', 'PRC Qty');
-              if (errMsg) {
-                setErr(errMsg);
+              if (samp <= 0 || samp > activeQty + 0.001) {
+                setErr(`Sampling Qty must be > 0 and cannot exceed Inspected Qty (${activeQty}).`);
                 return;
               }
-              if (samp < 0 || samp > (Number(prc.qty) || 0) + 0.001) {
-                setErr(`Sampling Qty cannot exceed PRC Qty (${prc.qty}).`);
+              const check = validatePdiRecord({
+                reportNo: activeReportNo,
+                inspectionDate: date,
+                lotNo: activeSoNo || activePrcNo || activeReportNo,
+                inspectedQty: activeQty,
+                acceptedQty: cleared,
+                rejectedQty: rej,
+                existingQcRecords,
+                editingId: editing?.id,
+              });
+              if (!check.valid) {
+                setErr(check.errors[0]);
                 return;
               }
               setErr(null);
               setSaving(true);
               try {
                 const details: QualityDetails = {
-                  soNo: prc.soNo,
-                  soDate: prc.soDate,
+                  ...(editing ? parseQualityDetails(editing.detailsJson) : {}),
+                  soNo: activeSoNo,
+                  soDate: prc?.soDate || parseQualityDetails(editing?.detailsJson).soDate,
                   revNo: revNo.trim(),
                   parameters: params.filter((p) => p.parameter.trim() || p.s1.trim()),
                 };
-                await onSave({
-                  reportNo,
-                  inspectionDate: date,
-                  qcModule: 'PDI',
-                  subStatus: 'PDI_DONE',
-                  testCategory: 'PDI',
-                  testMethod: 'PRE_DISPATCH_INSPECTION',
-                  prcNo: prc.prcNo,
-                  refDocNo: prc.soNo || prc.prcNo,
-                  productName: prc.productName,
-                  customerName: prc.customerName,
-                  partyName: prc.customerName,
-                  batchNo: prc.batchNo,
-                  heatNo: prc.heatNo,
-                  samplingQty: samp || 5,
-                  inspectedQty: prc.qty,
-                  acceptedQty: roundQty(cleared),
-                  rejectedQty: Math.max(0, roundQty((Number(prc.qty) || 0) - cleared)),
-                  result,
-                  detailsJson: serializeQualityDetails(details),
-                  remarks: remarks.trim(),
-                });
+                await onSave(
+                  {
+                    ...(editing || {}),
+                    id: editing?.id,
+                    reportNo: activeReportNo,
+                    inspectionDate: date,
+                    qcModule: 'PDI',
+                    subStatus: 'PDI_DONE',
+                    testCategory: 'PDI',
+                    testMethod: 'PRE_DISPATCH_INSPECTION',
+                    prcNo: activePrcNo,
+                    refDocNo: activeSoNo || activePrcNo,
+                    productName: activeProduct,
+                    customerName: activeCustomer,
+                    partyName: activeCustomer,
+                    batchNo: activeBatch,
+                    heatNo: editing?.heatNo || prc?.heatNo || '',
+                    samplingQty: roundQty(samp),
+                    inspectedQty: roundQty(activeQty),
+                    acceptedQty: roundQty(cleared),
+                    rejectedQty: roundQty(rej),
+                    result,
+                    detailsJson: serializeQualityDetails(details),
+                    remarks: remarks.trim(),
+                  },
+                  editing?.id || null
+                );
                 onClose();
               } catch (e) {
                 setErr(e instanceof Error ? e.message : 'Save failed');
@@ -1081,15 +1246,16 @@ export const PdiInspectionModal: React.FC<{
     >
       <InlineFormError message={err} />
       <div className="p-2.5 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] text-xs grid grid-cols-3 gap-2">
-        <div><span className="text-[var(--gvpl-text-meta)]">Customer:</span> <strong className="block truncate">{prc.customerName || 'SELF'}</strong></div>
-        <div><span className="text-[var(--gvpl-text-meta)]">Product:</span> <strong className="block truncate">{prc.productName}</strong></div>
-        <div><span className="text-[var(--gvpl-text-meta)]">SO / Batch:</span> <strong className="block font-mono">{prc.soNo || '-'} / {prc.batchNo || '-'}</strong></div>
+        <div><span className="text-[var(--gvpl-text-meta)]">Customer:</span> <strong className="block truncate">{activeCustomer}</strong></div>
+        <div><span className="text-[var(--gvpl-text-meta)]">Product:</span> <strong className="block truncate">{activeProduct}</strong></div>
+        <div><span className="text-[var(--gvpl-text-meta)]">SO / Batch / Qty:</span> <strong className="block font-mono">{activeSoNo || '-'} / {activeBatch || '-'} / {activeQty}</strong></div>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <Field label="PDI Date" value={date} onChange={setDate} type="date" />
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <Field label="PDI Date *" value={date} onChange={setDate} type="date" />
         <Field label="Rev. No." value={revNo} onChange={setRevNo} mono />
-        <Field label="Sampling Qty" value={samplingQty} onChange={setSamplingQty} type="number" />
-        <Field label="Cleared Qty" value={acceptedQty} onChange={setAcceptedQty} type="number" />
+        <Field label="Sampling Qty *" value={samplingQty} onChange={setSamplingQty} type="number" mono />
+        <Field label="Cleared Qty *" value={acceptedQty} onChange={setAcceptedQty} type="number" mono />
+        <Field label="Rejected Qty" value={rejectedQty} onChange={setRejectedQty} type="number" mono />
       </div>
       <SelectField label="PDI Result" value={result} options={['PASS', 'HOLD', 'FAIL']} onChange={(v) => setResult(v as QcRecord['result'])} />
       <ParameterRowsEditor rows={params} onChange={setParams} gaugeOptions={gaugeOptions} multiSample />
@@ -1142,6 +1308,10 @@ export const FinalInspectionLotModal: React.FC<{
             label="Start FIR Lot"
             onClick={async () => {
               const q = Number(lotQty) || 0;
+              if (!lotNo.trim()) {
+                setErr('Lot No. is required.');
+                return;
+              }
               const capErr = validateSingleQtyWithinCap(q, Math.max(0, pendingQty), 'Lot Qty', 'PRC Pending Qty');
               if (capErr) {
                 setErr(capErr);
@@ -1165,7 +1335,7 @@ export const FinalInspectionLotModal: React.FC<{
                   batchNo: prc.batchNo,
                   heatNo: prc.heatNo,
                   processName: prc.currentStage,
-                  inspectedQty: q,
+                  inspectedQty: roundQty(q),
                   acceptedQty: 0,
                   rejectedQty: 0,
                   result: 'PENDING',
@@ -1247,16 +1417,16 @@ export const FinalInspectionCompleteModal: React.FC<{
               const ok = Number(okQty) || 0;
               const rej = Number(rejQty) || 0;
               const lotMax = Number(lot.inspectedQty) > 0 ? Number(lot.inspectedQty) : ok + rej;
-              const check = validateBreakdownWithinLimit(
-                [
+              const check = validateExactQtyBreakdown({
+                parts: [
                   { label: 'Accepted (OK) Qty', value: ok },
                   { label: 'Rejected Qty', value: rej },
                 ],
-                lotMax,
-                'Lot Qty'
-              );
+                expectedQty: lotMax,
+                expectedLabel: 'Lot Qty',
+              });
               if (!check.valid) {
-                setErr(check.error);
+                setErr(check.errors[0]);
                 return;
               }
               if (isCompleted && isAdmin) {
@@ -1308,10 +1478,11 @@ export const FinalInspectionCompleteModal: React.FC<{
 export const GaugeStockFormModal: React.FC<{
   open: boolean;
   editing: QcRecord | null;
+  existingGauges?: QcRecord[];
   reportNo: string;
   onClose: () => void;
   onSave: (id: string | null, payload: Partial<QcRecord>) => Promise<void>;
-}> = ({ open, editing, reportNo, onClose, onSave }) => {
+}> = ({ open, editing, existingGauges = [], reportNo, onClose, onSave }) => {
   const existing = useMemo(() => parseQualityDetails(editing?.detailsJson), [editing]);
   const [gaugeCode, setGaugeCode] = useState(existing.gaugeCode || editing?.refDocNo || reportNo);
   const [gaugeName, setGaugeName] = useState(editing?.productName || '');
@@ -1367,14 +1538,25 @@ export const GaugeStockFormModal: React.FC<{
             saving={saving}
             label="Save Gauge"
             onClick={async () => {
-              if (!gaugeName.trim() || !gaugeCode.trim()) {
-                setErr('Gauge Code and Name are required.');
+              const fm = Number(freqMonths) || 0;
+              const effectiveDue = dueDate || computeNextDueDate(calDate, Math.max(1, fm));
+              const check = validateGaugeStockRecord({
+                gaugeCode,
+                productName: gaugeName,
+                subStatus,
+                frequencyMonths: fm,
+                calDate,
+                dueDate: effectiveDue,
+                existingGauges,
+                editingId: editing?.id,
+              });
+              if (!check.valid) {
+                setErr(check.errors[0]);
                 return;
               }
               setErr(null);
               setSaving(true);
               try {
-                const fm = Math.max(1, Number(freqMonths) || 12);
                 const details: QualityDetails = {
                   ...existing,
                   gaugeCode: gaugeCode.trim(),
@@ -1384,7 +1566,7 @@ export const GaugeStockFormModal: React.FC<{
                   mfgSrNo: mfgSrNo.trim(),
                   frequencyMonths: fm,
                   calDate,
-                  dueDate: dueDate || computeNextDueDate(calDate, fm),
+                  dueDate: effectiveDue,
                   certNo: certNo.trim(),
                 };
                 await onSave(editing?.id || null, {
@@ -1589,6 +1771,17 @@ export const CompleteQcChallanModal: React.FC<{
             saving={saving}
             label="Complete & Return to Stock"
             onClick={async () => {
+              const challanType = parseQualityDetails(challan.detailsJson).challanType || challan.testMethod || '';
+              const check = validateCompleteQcChallan({
+                challanType,
+                certNo: certNo.trim(),
+                calDate,
+                dueDate,
+              });
+              if (!check.valid) {
+                setErr(check.errors[0]);
+                return;
+              }
               setErr(null);
               setSaving(true);
               try {

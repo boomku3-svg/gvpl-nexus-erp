@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
+import com.example.data.ConfigurationValidation
 import com.example.data.GvplConfigCatalog
 import com.example.data.Phase3Engines
 import com.example.services.PrintAndExportService
@@ -230,6 +232,7 @@ fun ConfigurationModuleScreen(viewModel: ErpViewModel) {
                             useTableView = useTableView,
                             onToggleView = { manualTableOverride = it },
                             isSaving = isSeeding,
+                            canEdit = session.isAdmin || canWriteConfig || canModifyConfig,
                             onSaveBatch = { batch -> viewModel.saveCurrencyRatesBatch(batch) },
                             onExportExcel = { rows ->
                                 val fmt = DecimalFormat("0.00")
@@ -437,7 +440,7 @@ private fun ConfigMasterMobileCard(
                     IconButton(
                         onClick = onEdit,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("card_edit_${record.id}")
                     ) {
                         Icon(GvplIcons.EditPen, contentDescription = "Edit record", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
@@ -447,7 +450,7 @@ private fun ConfigMasterMobileCard(
                     IconButton(
                         onClick = onDelete,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("card_delete_${record.id}")
                     ) {
                         Icon(GvplIcons.TrashDelete, contentDescription = "Delete record", tint = t.dangerInk, modifier = Modifier.size(18.dp))
@@ -483,16 +486,27 @@ private fun CompanyInfoFullEditorCard(
     val t = LocalGvplTheme.current
     val context = LocalContext.current
     var form by remember { mutableStateOf(company) }
+    var isDirty by remember { mutableStateOf(false) }
+    var lastLoadedId by remember { mutableStateOf(company.id) }
     var uploadHint by remember { mutableStateOf("") }
-    LaunchedEffect(company.id, company.gstin, company.financialYear, company.deliveryCity, company.authorizedSignatoryName, company.exportLutNo) {
-        form = company
+    LaunchedEffect(company.id) {
+        if (!isDirty || lastLoadedId != company.id) {
+            form = company
+            lastLoadedId = company.id
+            isDirty = false
+        }
+    }
+
+    val updateForm: (CompanyInfo) -> Unit = { next ->
+        form = next
+        isDirty = true
     }
 
     val sigPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             val dataUrl = Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 460, 72)
             if (dataUrl != null) {
-                form = form.copy(signatureImageDataUrl = dataUrl)
+                updateForm(form.copy(signatureImageDataUrl = dataUrl))
                 uploadHint = "Authorized signature image attached (tap Save Company Info to sync)."
             } else {
                 uploadHint = "Could not compress signature image under 120 KB."
@@ -503,7 +517,7 @@ private fun CompanyInfoFullEditorCard(
         if (uri != null) {
             val dataUrl = Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 420, 72)
             if (dataUrl != null) {
-                form = form.copy(stampImageDataUrl = dataUrl)
+                updateForm(form.copy(stampImageDataUrl = dataUrl))
                 uploadHint = "Custom company stamp image attached (tap Save Company Info to sync)."
             } else {
                 uploadHint = "Could not compress stamp image under 120 KB."
@@ -511,12 +525,7 @@ private fun CompanyInfoFullEditorCard(
         }
     }
 
-    val canSave = form.companyName.isNotBlank() &&
-        form.email.isNotBlank() &&
-        form.contactPerson.isNotBlank() &&
-        form.city.isNotBlank() &&
-        form.pincode.isNotBlank() &&
-        form.address.isNotBlank()
+    val validation = remember(form) { ConfigurationValidation.validateCompanyInfo(form) }
 
     GvplCard(contentPadding = PaddingValues(16.dp)) {
         Text(
@@ -529,43 +538,70 @@ private fun CompanyInfoFullEditorCard(
             style = MaterialTheme.typography.bodySmall,
             color = t.textSecondary
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
+
+        if (!isAdmin) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(6.dp),
+                color = t.headerSurface,
+                border = BorderStroke(1.dp, t.border)
+            ) {
+                Text(
+                    text = "Read-only: Only Admins can modify Company Information.",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = t.textSecondary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        if (isAdmin && (validation.hardErrors.isNotEmpty() || validation.softWarnings.isNotEmpty())) {
+            ConfigValidationBanner(
+                hardErrors = validation.hardErrors,
+                softWarnings = validation.softWarnings
+            )
+            Spacer(Modifier.height(10.dp))
+        }
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionSubHeader("Company Identity & Contact")
             if (isWide) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ErpTextField(form.companyName, { form = form.copy(companyName = it) }, "Company Name *", Modifier.weight(1.4f))
-                    ErpTextField(form.email, { form = form.copy(email = it) }, "Company Email *", Modifier.weight(1f))
-                    ErpTextField(form.slogan, { form = form.copy(slogan = it) }, "Company Slogan", Modifier.weight(0.7f))
+                    ErpTextField(form.companyName, { updateForm(form.copy(companyName = it)) }, "Company Name *", Modifier.weight(1.4f), enabled = isAdmin)
+                    ErpTextField(form.email, { updateForm(form.copy(email = it)) }, "Company Email *", Modifier.weight(1f), enabled = isAdmin)
+                    ErpTextField(form.slogan, { updateForm(form.copy(slogan = it)) }, "Company Slogan", Modifier.weight(0.7f), enabled = isAdmin)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ErpTextField(form.contactPerson, { form = form.copy(contactPerson = it) }, "Company Contact Person *", Modifier.weight(1f))
-                    ErpTextField(form.phone, { form = form.copy(phone = it) }, "Company Phone", Modifier.weight(1f))
+                    ErpTextField(form.contactPerson, { updateForm(form.copy(contactPerson = it)) }, "Company Contact Person *", Modifier.weight(1f), enabled = isAdmin)
+                    ErpTextField(form.phone, { updateForm(form.copy(phone = it)) }, "Company Phone", Modifier.weight(1f), enabled = isAdmin)
+                    ErpTextField(form.financialYear, { updateForm(form.copy(financialYear = it)) }, "Financial Year", Modifier.weight(0.8f), placeholder = "2026-27", enabled = isAdmin)
                 }
             } else {
-                ErpTextField(form.companyName, { form = form.copy(companyName = it) }, "Company Name *")
+                ErpTextField(form.companyName, { updateForm(form.copy(companyName = it)) }, "Company Name *", enabled = isAdmin)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ErpTextField(form.email, { form = form.copy(email = it) }, "Company Email *", Modifier.weight(1.4f))
-                    ErpTextField(form.slogan, { form = form.copy(slogan = it) }, "Company Slogan", Modifier.weight(0.8f))
+                    ErpTextField(form.email, { updateForm(form.copy(email = it)) }, "Company Email *", Modifier.weight(1.4f), enabled = isAdmin)
+                    ErpTextField(form.slogan, { updateForm(form.copy(slogan = it)) }, "Company Slogan", Modifier.weight(0.8f), enabled = isAdmin)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ErpTextField(form.contactPerson, { form = form.copy(contactPerson = it) }, "Company Contact Person *", Modifier.weight(1.1f))
-                    ErpTextField(form.phone, { form = form.copy(phone = it) }, "Company Phone", Modifier.weight(0.9f))
+                    ErpTextField(form.contactPerson, { updateForm(form.copy(contactPerson = it)) }, "Company Contact Person *", Modifier.weight(1.1f), enabled = isAdmin)
+                    ErpTextField(form.phone, { updateForm(form.copy(phone = it)) }, "Company Phone", Modifier.weight(0.9f), enabled = isAdmin)
                 }
+                ErpTextField(form.financialYear, { updateForm(form.copy(financialYear = it)) }, "Financial Year", placeholder = "2026-27", enabled = isAdmin)
             }
 
             HorizontalDivider(color = t.border)
             SectionSubHeader("Company Location")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpDropdownField("Company Country *", form.country.ifBlank { "India" }, GvplConfigCatalog.COUNTRIES, { form = form.copy(country = it) }, Modifier.weight(1f))
-                ErpDropdownField("Company State *", form.state.ifBlank { "Gujarat" }, GvplConfigCatalog.INDIAN_STATES, { form = form.copy(state = it) }, Modifier.weight(1f))
+                ErpDropdownField("Company Country *", form.country.ifBlank { "India" }, GvplConfigCatalog.COUNTRIES, { updateForm(form.copy(country = it)) }, Modifier.weight(1f), enabled = isAdmin)
+                ErpDropdownField("Company State *", form.state.ifBlank { "Gujarat" }, GvplConfigCatalog.INDIAN_STATES, { updateForm(form.copy(state = it)) }, Modifier.weight(1f), enabled = isAdmin)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(form.city, { form = form.copy(city = it) }, "Company City *", Modifier.weight(1.3f))
-                ErpTextField(form.pincode, { form = form.copy(pincode = it) }, "Company Pincode *", Modifier.weight(0.7f))
+                ErpTextField(form.city, { updateForm(form.copy(city = it)) }, "Company City *", Modifier.weight(1.3f), enabled = isAdmin)
+                ErpTextField(form.pincode, { updateForm(form.copy(pincode = it)) }, "Company Pincode *", Modifier.weight(0.7f), enabled = isAdmin)
             }
-            ErpTextField(form.address, { form = form.copy(address = it) }, "Company Address *", singleLine = false, minLines = 2)
+            ErpTextField(form.address, { updateForm(form.copy(address = it)) }, "Company Address *", singleLine = false, minLines = 2, enabled = isAdmin)
 
             HorizontalDivider(color = t.border)
             Row(
@@ -574,58 +610,62 @@ private fun CompanyInfoFullEditorCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 SectionSubHeader("Delivery Location")
-                TextButton(
-                    onClick = {
-                        form = form.copy(
-                            deliveryCountry = form.country,
-                            deliveryState = form.state,
-                            deliveryCity = form.city,
-                            deliveryPincode = form.pincode,
-                            deliveryAddress = form.address
-                        )
+                if (isAdmin) {
+                    TextButton(
+                        onClick = {
+                            updateForm(
+                                form.copy(
+                                    deliveryCountry = form.country,
+                                    deliveryState = form.state,
+                                    deliveryCity = form.city,
+                                    deliveryPincode = form.pincode,
+                                    deliveryAddress = form.address
+                                )
+                            )
+                        }
+                    ) {
+                        Text("Same as Company Address", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
                     }
-                ) {
-                    Text("Same as Company Address", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpDropdownField("Delivery Country", form.deliveryCountry.ifBlank { "India" }, GvplConfigCatalog.COUNTRIES, { form = form.copy(deliveryCountry = it) }, Modifier.weight(1f))
-                ErpDropdownField("Delivery State", form.deliveryState.ifBlank { "Gujarat" }, GvplConfigCatalog.INDIAN_STATES, { form = form.copy(deliveryState = it) }, Modifier.weight(1f))
+                ErpDropdownField("Delivery Country", form.deliveryCountry.ifBlank { "India" }, GvplConfigCatalog.COUNTRIES, { updateForm(form.copy(deliveryCountry = it)) }, Modifier.weight(1f), enabled = isAdmin)
+                ErpDropdownField("Delivery State", form.deliveryState.ifBlank { "Gujarat" }, GvplConfigCatalog.INDIAN_STATES, { updateForm(form.copy(deliveryState = it)) }, Modifier.weight(1f), enabled = isAdmin)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(form.deliveryCity, { form = form.copy(deliveryCity = it) }, "Delivery City *", Modifier.weight(1.3f))
-                ErpTextField(form.deliveryPincode, { form = form.copy(deliveryPincode = it) }, "Delivery Pincode", Modifier.weight(0.7f))
+                ErpTextField(form.deliveryCity, { updateForm(form.copy(deliveryCity = it)) }, "Delivery City", Modifier.weight(1.3f), enabled = isAdmin)
+                ErpTextField(form.deliveryPincode, { updateForm(form.copy(deliveryPincode = it)) }, "Delivery Pincode", Modifier.weight(0.7f), enabled = isAdmin)
             }
-            ErpTextField(form.deliveryAddress, { form = form.copy(deliveryAddress = it) }, "Delivery Address", singleLine = false, minLines = 2)
+            ErpTextField(form.deliveryAddress, { updateForm(form.copy(deliveryAddress = it)) }, "Delivery Address", singleLine = false, minLines = 2, enabled = isAdmin)
 
             HorizontalDivider(color = t.border)
             SectionSubHeader("Statutory & Tax Registrations")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(form.udyamRegNo, { form = form.copy(udyamRegNo = it) }, "Udyam Reg No.", Modifier.weight(1f))
-                ErpTextField(form.cinNo, { form = form.copy(cinNo = it) }, "CIN No.", Modifier.weight(1f))
+                ErpTextField(form.udyamRegNo, { updateForm(form.copy(udyamRegNo = it.uppercase())) }, "Udyam Reg No.", Modifier.weight(1f), enabled = isAdmin)
+                ErpTextField(form.cinNo, { updateForm(form.copy(cinNo = it.uppercase())) }, "CIN No.", Modifier.weight(1f), enabled = isAdmin)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(form.msmeRegNo, { form = form.copy(msmeRegNo = it) }, "MSME Reg. No.", Modifier.weight(1f))
-                ErpTextField(form.iecNo, { form = form.copy(iecNo = it) }, "IEC No.", Modifier.weight(1f))
+                ErpTextField(form.msmeRegNo, { updateForm(form.copy(msmeRegNo = it.uppercase())) }, "MSME Reg. No.", Modifier.weight(1f), enabled = isAdmin)
+                ErpTextField(form.iecNo, { updateForm(form.copy(iecNo = it.uppercase())) }, "IEC No.", Modifier.weight(1f), enabled = isAdmin)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(form.gstin, { form = form.copy(gstin = it.uppercase()) }, "Company GST No.", Modifier.weight(1f))
-                ErpTextField(form.panNo, { form = form.copy(panNo = it.uppercase()) }, "Company Pan No.", Modifier.weight(1f))
+                ErpTextField(form.gstin, { updateForm(form.copy(gstin = it.uppercase())) }, "Company GST No. (15-char)", Modifier.weight(1f), enabled = isAdmin)
+                ErpTextField(form.panNo, { updateForm(form.copy(panNo = it.uppercase())) }, "Company Pan No. (10-char)", Modifier.weight(1f), enabled = isAdmin)
             }
 
             HorizontalDivider(color = t.border)
             SectionSubHeader("Company Bank Details")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(form.bankName, { form = form.copy(bankName = it) }, "Company Bank Name", Modifier.weight(1f))
-                ErpTextField(form.bankBranch, { form = form.copy(bankBranch = it) }, "Company Bank Branch", Modifier.weight(1f))
+                ErpTextField(form.bankName, { updateForm(form.copy(bankName = it)) }, "Company Bank Name", Modifier.weight(1f), enabled = isAdmin)
+                ErpTextField(form.bankBranch, { updateForm(form.copy(bankBranch = it)) }, "Company Bank Branch", Modifier.weight(1f), enabled = isAdmin)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(form.accountName, { form = form.copy(accountName = it) }, "Company Account Name", Modifier.weight(1f))
-                ErpTextField(form.accountNo, { form = form.copy(accountNo = it) }, "Company Account No.", Modifier.weight(1f))
+                ErpTextField(form.accountName, { updateForm(form.copy(accountName = it)) }, "Company Account Name", Modifier.weight(1f), enabled = isAdmin)
+                ErpTextField(form.accountNo, { updateForm(form.copy(accountNo = it)) }, "Company Account No.", Modifier.weight(1f), enabled = isAdmin)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(form.ifscCode, { form = form.copy(ifscCode = it.uppercase()) }, "Company IFSC Code", Modifier.weight(1f))
-                ErpTextField(form.swiftCode, { form = form.copy(swiftCode = it.uppercase()) }, "Swift Code", Modifier.weight(1f))
+                ErpTextField(form.ifscCode, { updateForm(form.copy(ifscCode = it.uppercase())) }, "Company IFSC Code (11-char)", Modifier.weight(1f), enabled = isAdmin)
+                ErpTextField(form.swiftCode, { updateForm(form.copy(swiftCode = it.uppercase())) }, "Swift Code", Modifier.weight(1f), enabled = isAdmin)
             }
 
             HorizontalDivider(color = t.border)
@@ -633,29 +673,33 @@ private fun CompanyInfoFullEditorCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ErpTextField(
                     form.authorizedSignatoryName,
-                    { form = form.copy(authorizedSignatoryName = it) },
+                    { updateForm(form.copy(authorizedSignatoryName = it)) },
                     "Authorized Signatory Name",
-                    Modifier.weight(1f)
+                    Modifier.weight(1f),
+                    enabled = isAdmin
                 )
                 ErpTextField(
                     form.authorizedSignatoryTitle,
-                    { form = form.copy(authorizedSignatoryTitle = it) },
+                    { updateForm(form.copy(authorizedSignatoryTitle = it)) },
                     "Signatory Designation",
-                    Modifier.weight(1f)
+                    Modifier.weight(1f),
+                    enabled = isAdmin
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ErpTextField(
                     form.exportLutNo,
-                    { form = form.copy(exportLutNo = it.uppercase()) },
+                    { updateForm(form.copy(exportLutNo = it.uppercase())) },
                     "Export LUT ARN No.",
-                    Modifier.weight(1f)
+                    Modifier.weight(1f),
+                    enabled = isAdmin
                 )
                 ErpTextField(
                     form.defaultPortOfLoading,
-                    { form = form.copy(defaultPortOfLoading = it) },
+                    { updateForm(form.copy(defaultPortOfLoading = it)) },
                     "Default Port of Loading",
-                    Modifier.weight(1f)
+                    Modifier.weight(1f),
+                    enabled = isAdmin
                 )
             }
             Row(
@@ -669,7 +713,8 @@ private fun CompanyInfoFullEditorCard(
                 }
                 Switch(
                     checked = form.useBuiltInDigitalSeal,
-                    onCheckedChange = { form = form.copy(useBuiltInDigitalSeal = it) }
+                    enabled = isAdmin,
+                    onCheckedChange = { updateForm(form.copy(useBuiltInDigitalSeal = it)) }
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -700,11 +745,15 @@ private fun CompanyInfoFullEditorCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (form.signatureImageDataUrl.isNotBlank()) {
                         StatusBadge("SIGNATURE UPLOADED", tone = BadgeTone.SUCCESS)
-                        TextButton(onClick = { form = form.copy(signatureImageDataUrl = "") }) { Text("Clear Sig") }
+                        if (isAdmin) {
+                            TextButton(onClick = { updateForm(form.copy(signatureImageDataUrl = "")) }) { Text("Clear Sig") }
+                        }
                     }
                     if (form.stampImageDataUrl.isNotBlank()) {
                         StatusBadge("STAMP UPLOADED", tone = BadgeTone.INFO)
-                        TextButton(onClick = { form = form.copy(stampImageDataUrl = "") }) { Text("Clear Stamp") }
+                        if (isAdmin) {
+                            TextButton(onClick = { updateForm(form.copy(stampImageDataUrl = "")) }) { Text("Clear Stamp") }
+                        }
                     }
                 }
             }
@@ -713,19 +762,38 @@ private fun CompanyInfoFullEditorCard(
             }
 
             Spacer(Modifier.height(4.dp))
-            Button(
-                onClick = { onSave(form) },
-                enabled = canSave && isAdmin,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("save_company_info_btn"),
-                shape = RoundedCornerShape(6.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
-            ) {
-                Icon(GvplIcons.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (isAdmin) "Save Company Info" else "Admin Permission Required to Save", color = Color.White)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isAdmin && isDirty) {
+                    OutlinedButton(
+                        onClick = {
+                            form = company
+                            isDirty = false
+                            uploadHint = ""
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, t.border)
+                    ) {
+                        Text("Discard", color = t.textSecondary)
+                    }
+                }
+                Button(
+                    onClick = {
+                        onSave(form)
+                        isDirty = false
+                    },
+                    enabled = validation.isValid && isAdmin,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("save_company_info_btn"),
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
+                ) {
+                    Icon(GvplIcons.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (isAdmin) "Save Company Info" else "Admin Permission Required to Save", color = Color.White)
+                }
             }
 
             val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
@@ -810,23 +878,20 @@ private fun columnsForMasterType(masterType: String): List<ConfigColumnDef> = wh
 
     "TRANSPORT" -> listOf(
         ConfigColumnDef("name", "Transport Name", 220.dp) { it.name },
-        ConfigColumnDef("code", "Transport ID", 180.dp, isMono = true) { it.code },
+        ConfigColumnDef("code", "Transport ID", 180.dp, isMono = true) { ConfigurationValidation.canonicalTransportId(it) },
         ConfigColumnDef("address", "Address", 280.dp) { it.details }
     )
 
     "HSN" -> listOf(
         ConfigColumnDef("hsn", "HSN", 130.dp, isMono = true) { it.code.ifBlank { it.name } },
         ConfigColumnDef("cgst", "CGST", 80.dp, isMono = true) {
-            val inv = it.numericC > it.numericA && kotlin.math.abs((it.numericA + it.numericB) - it.numericC) < 0.01
-            formatCleanNum(if (inv) it.numericA else it.numericB)
+            formatCleanNum(ConfigurationValidation.canonicalHsnRates(it).second)
         },
         ConfigColumnDef("sgst", "SGST", 80.dp, isMono = true) {
-            val inv = it.numericC > it.numericA && kotlin.math.abs((it.numericA + it.numericB) - it.numericC) < 0.01
-            formatCleanNum(if (inv) it.numericB else it.numericC)
+            formatCleanNum(ConfigurationValidation.canonicalHsnRates(it).third)
         },
         ConfigColumnDef("igst", "IGST", 80.dp, isMono = true) {
-            val inv = it.numericC > it.numericA && kotlin.math.abs((it.numericA + it.numericB) - it.numericC) < 0.01
-            formatCleanNum(if (inv) it.numericC else it.numericA)
+            formatCleanNum(ConfigurationValidation.canonicalHsnRates(it).first)
         },
         ConfigColumnDef("desc", "Description", 280.dp) { it.details.ifBlank { if (it.name != it.code) it.name else "-" } }
     )

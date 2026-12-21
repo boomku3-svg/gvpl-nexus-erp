@@ -518,18 +518,7 @@ object ProductionCatalog {
                     } else 0.0
                 }
 
-            val grnBonus = storeTxns
-                .filter { t -> t.txnType in listOf("GRN", "OPENING_STOCK") && t.status == "COMPLETED" }
-                .sumOf { t ->
-                    val lines = StoreCatalog.parseStoreLineItems(t)
-                    if (lines.isNotEmpty()) {
-                        lines.filter { ln -> ln.itemName.trim().lowercase() == key }.sumOf { ln -> ln.qty }
-                    } else if (t.itemName.trim().lowercase() == key) {
-                        t.qty
-                    } else 0.0
-                }
-
-            val avail = if (it.stockQty > 0.0) it.stockQty else grnBonus
+            val avail = it.stockQty.coerceAtLeast(0.0)
             val itemOpenSoDemand = if (salesDocs != null) liveOpenDemandByItem[key] ?: 0.0 else it.demandQty
             val directDemand = maxOf(itemOpenSoDemand, it.minStockQty)
             val bomDemand = bomComponentDemand[key] ?: 0.0

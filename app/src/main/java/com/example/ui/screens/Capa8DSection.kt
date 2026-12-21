@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CapaRecord
+import com.example.data.QualityValidation
 import com.example.services.ShareAndLabelService
 import com.example.ui.components.DriveAttachmentCardViewer
 import com.example.ui.components.DriveAttachmentPickerField
@@ -65,7 +67,11 @@ fun Capa8DSectionScreen(viewModel: ErpViewModel) {
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val canWrite = remember(session) { viewModel.canCurrentUserWrite("Quality & NDT") }
+    val canModify = remember(session) { viewModel.canCurrentUserModify("Quality & NDT") }
     val canDelete = remember(session) { viewModel.canCurrentUserDelete("Quality & NDT") }
+    val rbac = remember(session, canWrite, canModify, canDelete) {
+        QualityValidation.buildRbacCapabilities(session.isAdmin, canWrite, canModify, canDelete)
+    }
 
     var search by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<CapaRecord?>(null) }
@@ -109,8 +115,11 @@ fun Capa8DSectionScreen(viewModel: ErpViewModel) {
                             color = extras.textMeta
                         )
                     }
-                    if (canWrite) {
-                        Button(onClick = { showCreate = true }, modifier = Modifier.testTag("new_capa_btn")) {
+                    if (rbac.canWriteQuality) {
+                        Button(
+                            onClick = { showCreate = true },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("new_capa_btn")
+                        ) {
                             Icon(Icons.Default.Add, contentDescription = "Log CAPA", modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("New 8D")
@@ -182,17 +191,20 @@ fun Capa8DSectionScreen(viewModel: ErpViewModel) {
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = { ShareAndLabelService.printCapa8DPdf(context, company, capa) }) {
+                        OutlinedButton(
+                            onClick = { ShareAndLabelService.printCapa8DPdf(context, company, capa) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
                             Icon(Icons.Default.Print, contentDescription = "Print 8D CAPA PDF", modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("8D PDF")
                         }
-                        if (canWrite) {
+                        if (rbac.canModifyQuality) {
                             IconButton(onClick = { editing = capa }) {
                                 Icon(Icons.Default.Edit, contentDescription = "Edit CAPA")
                             }
                         }
-                        if (canDelete) {
+                        if (rbac.canDeleteQuality) {
                             IconButton(onClick = { viewModel.deleteCapaRecord(capa) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete CAPA", tint = MaterialTheme.colorScheme.error)
                             }
@@ -207,6 +219,7 @@ fun Capa8DSectionScreen(viewModel: ErpViewModel) {
         Capa8DFormDialog(
             viewModel = viewModel,
             initial = editing,
+            existingCapas = capas,
             onDismiss = {
                 showCreate = false
                 editing = null
@@ -224,10 +237,12 @@ fun Capa8DSectionScreen(viewModel: ErpViewModel) {
 private fun Capa8DFormDialog(
     viewModel: ErpViewModel,
     initial: CapaRecord?,
+    existingCapas: List<CapaRecord>,
     onDismiss: () -> Unit,
     onSave: (CapaRecord) -> Unit
 ) {
     val today = remember { SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date()) }
+    var capaNo by remember(initial?.id) { mutableStateOf(initial?.capaNo ?: "") }
     var recordType by remember { mutableStateOf(initial?.recordType ?: "COMPLAINT") }
     var customerName by remember { mutableStateOf(initial?.customerName ?: "") }
     var productName by remember { mutableStateOf(initial?.productName ?: "") }
@@ -245,6 +260,7 @@ private fun Capa8DFormDialog(
     var ownerName by remember { mutableStateOf(initial?.ownerName ?: "QA Head") }
     var targetDate by remember { mutableStateOf(initial?.targetDate ?: today) }
     var photoDataUrl by remember { mutableStateOf(initial?.photoProofDataUrl ?: "") }
+    var errorText by remember(initial?.id) { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -254,6 +270,14 @@ private fun Capa8DFormDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                QualityDialogErrorBanner(errorText)
+                OutlinedTextField(
+                    value = capaNo,
+                    onValueChange = { capaNo = it },
+                    label = { Text("CAPA No. (Auto if blank)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("COMPLAINT", "RMA_RETURN", "INTERNAL_NCR").forEach { rt ->
                         FilterChip(selected = recordType == rt, onClick = { recordType = rt }, label = { Text(rt.replace("_", " ")) })
@@ -301,34 +325,43 @@ private fun Capa8DFormDialog(
         },
         confirmButton = {
             Button(
-                enabled = customerName.isNotBlank() && productName.isNotBlank(),
                 onClick = {
                     val base = initial ?: CapaRecord()
-                    onSave(
-                        base.copy(
-                            recordType = recordType,
-                            complaintDate = base.complaintDate.ifBlank { today },
-                            customerName = customerName.trim(),
-                            productName = productName.trim(),
-                            valveSerialNo = valveSerialNo.trim(),
-                            prcNo = prcNo.trim(),
-                            heatNo = heatNo.trim(),
-                            returnQty = returnQty.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 1.0,
-                            defectCategory = defectCategory.trim(),
-                            severity = severity,
-                            containmentAction = containment.trim(),
-                            rootCause5Why = rootCause.trim(),
-                            correctiveAction = corrective.trim(),
-                            preventiveAction = preventive.trim(),
-                            ownerName = ownerName.trim(),
-                            targetDate = targetDate.trim(),
-                            status = status,
-                            photoProofDataUrl = photoDataUrl
-                        )
+                    val qtyVal = if (returnQty.isBlank()) 1.0 else returnQty.toDoubleOrNull() ?: -1.0
+                    val candidate = base.copy(
+                        capaNo = capaNo.trim(),
+                        recordType = recordType,
+                        complaintDate = base.complaintDate.ifBlank { today },
+                        customerName = customerName.trim(),
+                        productName = productName.trim(),
+                        valveSerialNo = valveSerialNo.trim(),
+                        prcNo = prcNo.trim(),
+                        heatNo = heatNo.trim(),
+                        returnQty = qtyVal,
+                        defectCategory = defectCategory.trim(),
+                        severity = severity,
+                        containmentAction = containment.trim(),
+                        rootCause5Why = rootCause.trim(),
+                        correctiveAction = corrective.trim(),
+                        preventiveAction = preventive.trim(),
+                        ownerName = ownerName.trim(),
+                        targetDate = targetDate.trim(),
+                        status = status,
+                        photoProofDataUrl = photoDataUrl
                     )
-                }
+                    val check = QualityValidation.validateCapaRecord(candidate, existingCapas)
+                    if (!check.valid) {
+                        errorText = check.errors.first()
+                        return@Button
+                    }
+                    errorText = null
+                    onSave(candidate)
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
             ) { Text("Save CAPA 8D") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+        }
     )
 }

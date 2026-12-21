@@ -5,6 +5,12 @@ import { Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBad
 import { SearchableSelect } from '../components/SearchableSelect';
 import { fmtInr, todayDisplayDate } from '../lib/phase4Engines';
 import { GVPL_STAGE_ORDER } from '../data/productionCatalog';
+import {
+  buildProductionRbacCapabilities,
+  sortScheduledPrcsChronologically,
+  validateScheduleReschedule,
+  validateToolingAsset,
+} from '../lib/productionValidation';
 import { FIRESTORE_COLLECTIONS, type PrcRecord, type ToolingAssetRecord } from '../types/erp';
 
 export const ProductionToolingAndDiesTab: React.FC = () => {
@@ -14,7 +20,8 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
     employees,
     configMasters,
     prcOrders,
-    canWrite,
+    isAdmin,
+    canWriteModule,
     canModifyModule,
     canDeleteModule,
     saveRecord,
@@ -22,7 +29,12 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
     notify,
   } = useErp();
 
-  const canDelete = canDeleteModule('Production');
+  const prodRbac = buildProductionRbacCapabilities({
+    isAdmin,
+    canWrite: canWriteModule('Production'),
+    canModify: canModifyModule('Production'),
+    canDelete: canDeleteModule('Production'),
+  });
   const [filterType, setFilterType] = useState('ALL');
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -104,20 +116,42 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
 
   const handleSave = async () => {
     if (saving) return;
-    if (!assetName.trim()) {
-      setErr('Asset / Tool Insert name is required.');
+    if (editing ? !prodRbac.canModifyProduction : !prodRbac.canWriteProduction) {
+      setErr('Access Denied: Missing Production permission for Tooling & Dies.');
+      return;
+    }
+    const maxSeq = toolingAssets.reduce((maxAcc, a) => {
+      const m = (a.assetCode || '').match(/(\d+)$/);
+      return Math.max(maxAcc, m ? Number(m[1]) : 0);
+    }, 0);
+    const code = assetCode.trim() || `TL-${String(maxSeq + 1).padStart(3, '0')}`;
+    const shots = Number(currentShots);
+    const max = Number(maxLifeShots);
+    const parsedQty = Number(qty);
+    const parsedCost = Number(unitCost);
+    const validationErr = validateToolingAsset({
+      assetType,
+      assetCode: code,
+      assetName,
+      currentShots: Number.isFinite(shots) ? shots : -1,
+      maxLifeShots: Number.isFinite(max) ? max : 0,
+      qty: Number.isFinite(parsedQty) ? parsedQty : 0,
+      unitCost: Number.isFinite(parsedCost) ? parsedCost : -1,
+      existingAssets: toolingAssets,
+      editingId: editing?.id,
+    });
+    if (validationErr) {
+      setErr(validationErr);
+      notify(validationErr, 'error');
       return;
     }
     setSaving(true);
     setErr(null);
     try {
-      const shots = Number(currentShots) || 0;
-      const max = Math.max(1, Number(maxLifeShots) || 5000);
-      const maxSeq = toolingAssets.reduce((max, a) => {
-        const m = (a.assetCode || '').match(/(\d+)$/);
-        return Math.max(max, m ? Number(m[1]) : 0);
-      }, 0);
-      const code = assetCode.trim() || `TL-${String(maxSeq + 1).padStart(3, '0')}`;
+      const safeShots = Math.max(0, shots);
+      const safeMax = Math.max(1, max);
+      const nextStatus: ToolingAssetRecord['status'] =
+        editing?.status === 'SCRAPPED' ? 'SCRAPPED' : computeStatus(assetType, safeShots, safeMax);
       await saveRecord(
         FIRESTORE_COLLECTIONS.TOOLING_ASSETS,
         editing?.id || null,
@@ -129,17 +163,17 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
           alloyGrade: alloyGrade.trim(),
           locationType,
           custodianVendor: custodianVendor.trim(),
-          currentShots: shots,
-          maxLifeShots: max,
-          qty: Number(qty) || 1,
+          currentShots: safeShots,
+          maxLifeShots: safeMax,
+          qty: parsedQty || 1,
           uom: uom.trim() || 'NOS',
-          unitCost: Number(unitCost) || 0,
+          unitCost: Math.max(0, parsedCost || 0),
           machineName: machineName.trim(),
           operatorName: operatorName.trim(),
           prcNo: prcNo.trim(),
           lastMaintDate: editing?.lastMaintDate || todayDisplayDate(),
           nextMaintDate: editing?.nextMaintDate || '',
-          status: computeStatus(assetType, shots, max),
+          status: nextStatus,
           remark: remark.trim(),
         },
         'Tooling & Dies',
@@ -154,6 +188,7 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
   };
 
   const addShots = async (a: ToolingAssetRecord, delta: number) => {
+    if (!prodRbac.canWriteProduction || delta <= 0) return;
     const next = Number(a.currentShots || 0) + delta;
     await saveRecord(
       FIRESTORE_COLLECTIONS.TOOLING_ASSETS,
@@ -161,7 +196,7 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
       {
         ...a,
         currentShots: next,
-        status: computeStatus(a.assetType, next, Number(a.maxLifeShots || 5000)),
+        status: a.status === 'SCRAPPED' ? 'SCRAPPED' : computeStatus(a.assetType, next, Number(a.maxLifeShots || 5000)),
       },
       'Tooling Shots',
       a.assetCode
@@ -170,6 +205,7 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
   };
 
   const resetShots = async (a: ToolingAssetRecord) => {
+    if (!prodRbac.canModifyProduction) return;
     await saveRecord(
       FIRESTORE_COLLECTIONS.TOOLING_ASSETS,
       a.id,
@@ -230,7 +266,7 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
             placeholder="Search pattern, die, foundry, machine..."
             className="px-2.5 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] w-56"
           />
-          {canWrite && (
+          {prodRbac.canWriteProduction && (
             <button
               type="button"
               onClick={() => openModal()}
@@ -303,27 +339,25 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
                     <StatusBadge label={a.status} />
                   </td>
                   <td className="px-3 py-2 text-right space-x-1">
-                    {canWrite && !isTool && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void addShots(a, 100)}
-                          className="px-2 py-1 rounded text-[11px] font-semibold bg-[var(--gvpl-accent)] text-white"
-                        >
-                          +100 Shots
-                        </button>
-                        {a.status !== 'ACTIVE' && (
-                          <button
-                            type="button"
-                            onClick={() => void resetShots(a)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
-                          >
-                            <RotateCcw className="w-3 h-3" /> Reset
-                          </button>
-                        )}
-                      </>
+                    {prodRbac.canWriteProduction && !isTool && (
+                      <button
+                        type="button"
+                        onClick={() => void addShots(a, 100)}
+                        className="px-2 py-1 rounded text-[11px] font-semibold bg-[var(--gvpl-accent)] text-white"
+                      >
+                        +100 Shots
+                      </button>
                     )}
-                    {canModifyModule('Production') && (
+                    {prodRbac.canModifyProduction && !isTool && a.status !== 'ACTIVE' && (
+                      <button
+                        type="button"
+                        onClick={() => void resetShots(a)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Reset
+                      </button>
+                    )}
+                    {prodRbac.canModifyProduction && (
                       <button
                         type="button"
                         onClick={() => openModal(a)}
@@ -333,7 +367,7 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
                     )}
-                    {canDelete && (
+                    {prodRbac.canDeleteProduction && (
                       <button
                         type="button"
                         onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.TOOLING_ASSETS, a.id, 'Tooling', a.assetCode)}
@@ -458,14 +492,24 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
 };
 
 export const ProductionScheduleTab: React.FC = () => {
-  const { prcOrders, processLogs, machineDowntime, canModifyModule, saveRecord } = useErp();
+  const { prcOrders, processLogs, machineDowntime, configMasters, isAdmin, canModifyModule, saveRecord, notify } = useErp();
+  const canModifySchedule = isAdmin || canModifyModule('Production');
   const [search, setSearch] = useState('');
   const [editingPrc, setEditingPrc] = useState<PrcRecord | null>(null);
   const [nextStage, setNextStage] = useState('');
   const [nextDate, setNextDate] = useState('');
   const [nextStatus, setNextStatus] = useState<PrcRecord['status']>('IN_PROGRESS');
   const [nextInstruction, setNextInstruction] = useState('');
+  const [schedError, setSchedError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const stageOptions = useMemo(() => {
+    const custom = configMasters
+      .filter((c) => c.masterType === 'PROCESS_STAGE' && c.status === 'ACTIVE')
+      .map((c) => c.name.trim())
+      .filter(Boolean);
+    return Array.from(new Set([...GVPL_STAGE_ORDER, ...custom]));
+  }, [configMasters]);
 
   const openBreakdowns = useMemo(
     () => machineDowntime.filter((m) => m.recordType !== 'PM_PLAN' && m.status !== 'RESOLVED'),
@@ -475,14 +519,16 @@ export const ProductionScheduleTab: React.FC = () => {
   const q = search.trim().toLowerCase();
   const scheduled = useMemo(
     () =>
-      prcOrders
-        .filter((p) => p.status !== 'COMPLETED' && p.status !== 'SHORT_CLOSED')
-        .filter((p) => !q || `${p.prcNo} ${p.productName} ${p.customerName} ${p.currentStage}`.toLowerCase().includes(q))
-        .sort((a, b) => (a.targetDate || '99-99-9999').localeCompare(b.targetDate || '99-99-9999')),
+      sortScheduledPrcsChronologically(
+        prcOrders
+          .filter((p) => p.status !== 'COMPLETED' && p.status !== 'SHORT_CLOSED')
+          .filter((p) => !q || `${p.prcNo} ${p.productName} ${p.customerName} ${p.currentStage}`.toLowerCase().includes(q))
+      ),
     [prcOrders, q]
   );
 
   const openReschedule = (prc: PrcRecord) => {
+    setSchedError(null);
     setEditingPrc(prc);
     setNextStage(prc.currentStage);
     setNextDate(prc.targetDate || '');
@@ -491,7 +537,18 @@ export const ProductionScheduleTab: React.FC = () => {
   };
 
   const handleSaveSchedule = async () => {
-    if (!editingPrc || saving) return;
+    if (!editingPrc || saving || !canModifySchedule) return;
+    const err = validateScheduleReschedule({
+      prcDate: editingPrc.prcDate,
+      targetDate: nextDate,
+      nextStage,
+    });
+    if (err) {
+      setSchedError(err);
+      notify(err, 'error');
+      return;
+    }
+    setSchedError(null);
     setSaving(true);
     try {
       await saveRecord(
@@ -499,7 +556,7 @@ export const ProductionScheduleTab: React.FC = () => {
         editingPrc.id,
         {
           ...editingPrc,
-          currentStage: nextStage,
+          currentStage: nextStage.trim(),
           targetDate: nextDate.trim(),
           status: nextStatus,
           instruction: nextInstruction.trim(),
@@ -572,6 +629,9 @@ export const ProductionScheduleTab: React.FC = () => {
             {scheduled.map((p) => {
               const lastLog = processLogs.find((l) => l.prcNo.toLowerCase() === p.prcNo.toLowerCase());
               const pct = p.qty > 0 ? Math.min(100, Math.round((p.completedQty / p.qty) * 100)) : 0;
+              const machineDown =
+                lastLog?.machineName &&
+                openBreakdowns.some((b) => b.machineName.trim().toLowerCase() === lastLog.machineName.trim().toLowerCase());
               return (
                 <tr key={p.id} className="border-t border-[var(--gvpl-border)]">
                   <td className="px-3 py-2">
@@ -585,7 +645,14 @@ export const ProductionScheduleTab: React.FC = () => {
                   <td className="px-3 py-2">{p.productName}</td>
                   <td className="px-3 py-2">
                     <div className="font-semibold">{p.currentStage}</div>
-                    <div className="text-[11px] text-[var(--gvpl-text-meta)]">Machine: {lastLog?.machineName || 'Unassigned'}</div>
+                    <div className="text-[11px] text-[var(--gvpl-text-meta)] flex items-center gap-1.5">
+                      <span>Machine: {lastLog?.machineName || 'Unassigned'}</span>
+                      {machineDown && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 text-[10px] font-bold">
+                          DOWN
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-2 text-right font-mono">
                     {p.completedQty}/{p.qty} ({pct}%)
@@ -594,7 +661,7 @@ export const ProductionScheduleTab: React.FC = () => {
                     <StatusBadge label={p.status} />
                   </td>
                   <td className="px-3 py-2 text-right">
-                    {canModifyModule('Production') && (
+                    {canModifySchedule && (
                       <button
                         type="button"
                         onClick={() => openReschedule(p)}
@@ -620,11 +687,12 @@ export const ProductionScheduleTab: React.FC = () => {
 
       <Modal open={editingPrc !== null} onClose={() => setEditingPrc(null)} title={`Reschedule ${editingPrc?.prcNo || ''}`} maxWidthClass="max-w-lg">
         <div className="space-y-3">
+          {schedError && <InlineFormError message={schedError} />}
           <SelectField
             label="Assigned Stage"
             value={nextStage}
             onChange={setNextStage}
-            options={GVPL_STAGE_ORDER.map((s) => ({ value: s, label: s }))}
+            options={stageOptions.map((s) => ({ value: s, label: s }))}
           />
           <Field label="Target Delivery Date" value={nextDate} onChange={setNextDate} placeholder="dd-MM-yyyy" />
           <SelectField

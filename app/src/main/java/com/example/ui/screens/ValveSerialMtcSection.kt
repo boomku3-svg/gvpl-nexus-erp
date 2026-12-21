@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.EnterpriseEngines
 import com.example.data.PrcRecord
+import com.example.data.QualityValidation
 import com.example.data.ValveSerialRecord
 import com.example.services.ShareAndLabelService
 import com.example.services.ThermalLabelPayload
@@ -91,7 +93,11 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
     val session by viewModel.session.collectAsStateWithLifecycle()
 
     val canWrite = remember(session) { viewModel.canCurrentUserWrite("Quality & NDT") }
+    val canModify = remember(session) { viewModel.canCurrentUserModify("Quality & NDT") }
     val canDelete = remember(session) { viewModel.canCurrentUserDelete("Quality & NDT") }
+    val rbac = remember(session, canWrite, canModify, canDelete) {
+        QualityValidation.buildRbacCapabilities(session.isAdmin, canWrite, canModify, canDelete)
+    }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedPrcFilter by remember { mutableStateOf("ALL") }
@@ -136,8 +142,8 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                 subtitle = "Sequential PRC batch serials, Body/Bonnet/Trim heat traceability & certified MTC PDF",
                 searchQuery = searchQuery,
                 onSearchChange = { searchQuery = it },
-                addButtonLabel = if (canWrite) "Generate Batch Serials" else null,
-                onAddClick = if (canWrite) ({ showGenerateDialog = true }) else null,
+                addButtonLabel = if (rbac.canWriteQuality) "Generate Batch Serials" else null,
+                onAddClick = if (rbac.canWriteQuality) ({ showGenerateDialog = true }) else null,
                 testTagPrefix = "valve_serial_mtc"
             )
         }
@@ -167,8 +173,8 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                 EmptyStateCard(
                     title = "No Valve Serial Numbers Generated Yet",
                     subtitle = "Tap 'Generate Batch Serials' to auto-assign sequential valve serial numbers (GVPL/26-27/PRC...-001..N) with Heat Nos and EN 10204 3.1 chemical/mechanical specs.",
-                    actionLabel = if (canWrite) "Generate Batch Serials" else null,
-                    onAction = if (canWrite) ({ showGenerateDialog = true }) else null
+                    actionLabel = if (rbac.canWriteQuality) "Generate Batch Serials" else null,
+                    onAction = if (rbac.canWriteQuality) ({ showGenerateDialog = true }) else null
                 )
             }
         } else {
@@ -210,6 +216,7 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .testTag("print_mtc_pdf_$prcNo")
                             ) {
                                 Text("Print 3.1 MTC PDF", style = MaterialTheme.typography.labelMedium)
@@ -229,7 +236,7 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Text("Print Nameplates", style = MaterialTheme.typography.labelMedium)
                             }
@@ -250,7 +257,7 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                                     ShareAndLabelService.shareViaWhatsApp(context, custParty?.mobile.orEmpty(), msg)
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Text("WhatsApp MTC", style = MaterialTheme.typography.labelSmall)
                             }
@@ -260,7 +267,7 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                                     ShareAndLabelService.shareViaEmail(context, custParty?.email.orEmpty(), "EN 10204 3.1 MTC ${first.mtcNo} - $prcNo", body)
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Text("Email MTC", style = MaterialTheme.typography.labelSmall)
                             }
@@ -283,6 +290,7 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .testTag("print_dossier_pdf_$prcNo")
                             ) {
                                 Text("Dossier PDF", style = MaterialTheme.typography.labelSmall)
@@ -336,7 +344,7 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                                 ) {
                                     Icon(GvplIcons.PrintDoc, contentDescription = "Print Quality Dossier", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
                                 }
-                                if (canWrite) {
+                                if (rbac.canModifyQuality) {
                                     if (s.finalResult != "PASS") {
                                         OutlinedButton(
                                             onClick = {
@@ -345,7 +353,9 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                                                 )
                                             },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                            modifier = Modifier.testTag("serial_pass_${s.serialNo}")
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("serial_pass_${s.serialNo}")
                                         ) {
                                             Text("Pass All", style = MaterialTheme.typography.labelSmall)
                                         }
@@ -354,7 +364,7 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                                         Icon(GvplIcons.EditPen, contentDescription = "Edit Serial", tint = t.textPrimary, modifier = Modifier.size(18.dp))
                                     }
                                 }
-                                if (canDelete) {
+                                if (rbac.canDeleteQuality) {
                                     IconButton(onClick = { viewModel.deleteValveSerial(s) }) {
                                         Icon(GvplIcons.TrashDelete, contentDescription = "Delete Serial", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                                     }
@@ -419,6 +429,7 @@ private fun GenerateValveSerialsDialog(
     var bodyHeat by remember(selectedPrc?.id) { mutableStateOf(selectedPrc?.heatNo?.ifBlank { selectedPrc?.batchNo ?: "" } ?: "") }
     var bonnetHeat by remember(selectedPrc?.id) { mutableStateOf(selectedPrc?.heatNo?.ifBlank { selectedPrc?.batchNo ?: "" } ?: "") }
     var trimHeat by remember { mutableStateOf("F6A-STD") }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     val preset = remember(materialGrade) { EnterpriseEngines.materialGradeMtcPreset(materialGrade) }
 
@@ -432,6 +443,7 @@ private fun GenerateValveSerialsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                QualityDialogErrorBanner(errorText)
                 if (prcs.isEmpty()) {
                     Text("No PRC batches found. Create a PRC in Production first.")
                 } else {
@@ -517,19 +529,28 @@ private fun GenerateValveSerialsDialog(
         },
         confirmButton = {
             Button(
-                enabled = selectedPrc != null && (countText.toIntOrNull() ?: 0) > 0,
+                enabled = selectedPrc != null,
                 onClick = {
                     val prc = selectedPrc ?: return@Button
-                    val count = (countText.toIntOrNull() ?: 1).coerceIn(1, 200)
+                    val count = countText.toIntOrNull()
+                    if (count == null || count !in 1..200) {
+                        errorText = "Serial Qty to Generate must be between 1 and 200."
+                        return@Button
+                    }
+                    if (materialGrade.isBlank()) {
+                        errorText = "Material Grade is required."
+                        return@Button
+                    }
+                    errorText = null
                     onGenerate(prc, count, bodyHeat.trim(), bonnetHeat.trim(), trimHeat.trim(), materialGrade.trim())
                 },
-                modifier = Modifier.testTag("confirm_generate_serials_btn")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_generate_serials_btn")
             ) {
                 Text("Generate Serials")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
         }
     )
 }
@@ -551,6 +572,7 @@ private fun EditValveSerialDialog(
     var finalResult by remember { mutableStateOf(record.finalResult) }
     var dcNo by remember { mutableStateOf(record.dcNo) }
     var invoiceNo by remember { mutableStateOf(record.invoiceNo) }
+    var errorText by remember(record.id) { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -562,6 +584,7 @@ private fun EditValveSerialDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                QualityDialogErrorBanner(errorText)
                 OutlinedTextField(value = bodyHeat, onValueChange = { bodyHeat = it }, label = { Text("Body Heat No") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = bonnetHeat, onValueChange = { bonnetHeat = it }, label = { Text("Bonnet Heat No") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = trimHeat, onValueChange = { trimHeat = it }, label = { Text("Trim Heat No") }, modifier = Modifier.fillMaxWidth())
@@ -573,19 +596,19 @@ private fun EditValveSerialDialog(
                 FilterChipStrip(
                     options = listOf("PENDING" to "Hydro Pending", "PASS" to "Hydro PASS", "FAIL" to "Hydro FAIL"),
                     selectedKey = hydroResult,
-                    onSelect = { hydroResult = it },
+                    onSelect = { hydroResult = it; errorText = null },
                     testTagPrefix = "edit_serial_hydro"
                 )
                 FilterChipStrip(
                     options = listOf("PENDING" to "NDT Pending", "PASS" to "NDT PASS", "N/A" to "NDT N/A", "FAIL" to "NDT FAIL"),
                     selectedKey = ndtStatus,
-                    onSelect = { ndtStatus = it },
+                    onSelect = { ndtStatus = it; errorText = null },
                     testTagPrefix = "edit_serial_ndt"
                 )
                 FilterChipStrip(
                     options = listOf("PENDING" to "Final Pending", "PASS" to "Final PASS", "FAIL" to "Final FAIL"),
                     selectedKey = finalResult,
-                    onSelect = { finalResult = it },
+                    onSelect = { finalResult = it; errorText = null },
                     testTagPrefix = "edit_serial_final"
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -595,24 +618,37 @@ private fun EditValveSerialDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
-                onSave(
-                    record.copy(
+            Button(
+                onClick = {
+                    val shellVal = if (shellBar.isBlank()) 0.0 else shellBar.toDoubleOrNull() ?: -1.0
+                    val seatVal = if (seatBar.isBlank()) 0.0 else seatBar.toDoubleOrNull() ?: -1.0
+                    val airVal = if (airBar.isBlank()) 0.0 else airBar.toDoubleOrNull() ?: -1.0
+                    val candidate = record.copy(
                         bodyHeatNo = bodyHeat.trim(),
                         bonnetHeatNo = bonnetHeat.trim(),
                         trimHeatNo = trimHeat.trim(),
-                        shellTestBar = shellBar.toDoubleOrNull() ?: record.shellTestBar,
-                        seatTestBar = seatBar.toDoubleOrNull() ?: record.seatTestBar,
-                        airTestBar = airBar.toDoubleOrNull() ?: record.airTestBar,
+                        shellTestBar = shellVal,
+                        seatTestBar = seatVal,
+                        airTestBar = airVal,
                         hydroResult = hydroResult,
                         ndtStatus = ndtStatus,
                         finalResult = finalResult,
                         dcNo = dcNo.trim(),
                         invoiceNo = invoiceNo.trim()
                     )
-                )
-            }) { Text("Save") }
+                    val check = QualityValidation.validateValveSerialRecord(candidate)
+                    if (!check.valid) {
+                        errorText = check.errors.first()
+                        return@Button
+                    }
+                    errorText = null
+                    onSave(candidate)
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text("Save") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+        }
     )
 }

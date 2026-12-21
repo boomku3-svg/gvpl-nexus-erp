@@ -56,6 +56,7 @@ import com.example.data.SalesDocRecord
 import com.example.data.SalesFeasibilityEngine
 import com.example.data.SalesLineItem
 import com.example.data.SalesOrderEngineeringMeta
+import com.example.data.SalesValidation
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
@@ -271,6 +272,7 @@ fun SalesDocumentFormDialog(
     allPurchaseDocs: List<PurchaseDocRecord> = emptyList(),
     downtimeRecords: List<MachineDowntimeRecord> = emptyList(),
     allFinanceVouchers: List<FinanceVoucherRecord> = emptyList(),
+    allDispatches: List<DispatchRecord> = emptyList(),
     isAdmin: Boolean = false,
     fyShort: String,
     onSaveConfig: (ConfigMasterRecord) -> Unit,
@@ -282,6 +284,7 @@ fun SalesDocumentFormDialog(
     onDismiss: () -> Unit
 ) {
     val t = LocalGvplTheme.current
+    var docFormError by remember { mutableStateOf<String?>(null) }
     val prefix = when (docType) {
         "QUOTATION" -> "SQ"
         "SALES_ORDER" -> "SO"
@@ -350,7 +353,7 @@ fun SalesDocumentFormDialog(
     }
 
     val feasibility = remember(
-        lines, items, allSalesDocs, allPurchaseDocs, downtimeRecords, initial?.id, currentOrderMeta
+        lines, items, allSalesDocs, allPurchaseDocs, downtimeRecords, initial?.id, currentOrderMeta, allDispatches
     ) {
         SalesFeasibilityEngine.evaluate(
             lines = lines,
@@ -359,7 +362,8 @@ fun SalesDocumentFormDialog(
             allPurchaseDocs = allPurchaseDocs,
             downtimeRecords = downtimeRecords,
             currentOrderId = initial?.id ?: "",
-            meta = currentOrderMeta
+            meta = currentOrderMeta,
+            allDispatches = allDispatches
         )
     }
 
@@ -457,11 +461,38 @@ fun SalesDocumentFormDialog(
                 termsAndConditions = SalesFeasibilityEngine.serializeTermsWithMeta(terms, metaWithLead),
                 remark = finalRemark
             )
+            val valRes = SalesValidation.validateSalesDocSave(
+                doc = record,
+                lines = lines,
+                existingDocs = allSalesDocs,
+                previousDoc = initial
+            )
+            if (!valRes.valid) {
+                docFormError = valRes.errors.joinToString("\n")
+                return@ErpFormDialog
+            }
+            docFormError = null
             val markCompletedId = if (initial == null && sourceDocId.isNotBlank()) sourceDocId else null
             onSave(record, markCompletedId)
             onDismiss()
         }
     ) {
+        docFormError?.let { err ->
+            Surface(
+                color = t.dangerInk.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, t.dangerInk.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth().testTag("sales_doc_form_error")
+            ) {
+                Text(
+                    err,
+                    color = t.dangerInk,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
         if (docType == "SALES_ORDER" && approvedQuotes.isNotEmpty() && initial == null) {
             OutlinedButton(
                 onClick = { showQuoteImportPicker = true },
@@ -1093,43 +1124,41 @@ fun SalesPackingFormDialog(
         onDismiss = onDismiss,
         confirmEnabled = productName.isNotBlank() && computedTotalQty > 0.0,
         onConfirm = {
-            val checkErr = ErpValidation.evaluatePackingGate(
-                productName = productName,
-                packingQty = computedTotalQty,
-                batches = batches,
+            val netWt = netWeightText.toDoubleOrNull() ?: 0.0
+            val grossWt = grossWeightText.toDoubleOrNull() ?: if (netWt > 0.0) netWt * 1.05 else 0.0
+            val candidate = (initial ?: DispatchRecord()).copy(
+                recordType = "PACKING",
+                dispatchNo = packingNo.trim(),
+                dispatchDate = packingDate.trim(),
+                productName = productName.trim(),
+                soNo = soNo.trim(),
+                customerName = customerName.trim().ifBlank { "FG Store Stock" },
+                packingMaterial = packingMaterial.trim(),
+                packingStandard = packingStandard.trim(),
+                qtyPerBox = qtyPerBox,
+                boxCount = totalBox.coerceAtLeast(1),
+                totalQty = computedTotalQty,
+                netWeightKg = netWt,
+                grossWeightKg = grossWt,
+                batchDetailsJson = GvplSalesCatalog.serializePackingBatches(batches),
+                status = initial?.status?.ifBlank { "PACKED" } ?: "PACKED",
+                remark = remark.trim()
+            )
+            val valRes = SalesValidation.validateDispatchSave(
+                dsp = candidate,
+                existingDispatches = allDispatches,
+                allSalesDocs = salesOrders,
                 items = items,
                 prcs = prcs,
                 qcRecords = qcRecords,
-                dispatches = allDispatches,
-                excludeDispatchId = initial?.id.orEmpty()
+                previousDispatch = initial
             )
-            if (checkErr != null) {
-                gateError = checkErr
+            if (!valRes.valid) {
+                gateError = valRes.errors.joinToString("\n")
                 return@ErpFormDialog
             }
             gateError = null
-            val netWt = netWeightText.toDoubleOrNull() ?: 0.0
-            val grossWt = grossWeightText.toDoubleOrNull() ?: if (netWt > 0.0) netWt * 1.05 else 0.0
-            onSave(
-                (initial ?: DispatchRecord()).copy(
-                    recordType = "PACKING",
-                    dispatchNo = packingNo.trim(),
-                    dispatchDate = packingDate.trim(),
-                    productName = productName.trim(),
-                    soNo = soNo.trim(),
-                    customerName = customerName.trim().ifBlank { "FG Store Stock" },
-                    packingMaterial = packingMaterial.trim(),
-                    packingStandard = packingStandard.trim(),
-                    qtyPerBox = qtyPerBox,
-                    boxCount = totalBox.coerceAtLeast(1),
-                    totalQty = computedTotalQty,
-                    netWeightKg = netWt,
-                    grossWeightKg = grossWt,
-                    batchDetailsJson = GvplSalesCatalog.serializePackingBatches(batches),
-                    status = initial?.status?.ifBlank { "PACKED" } ?: "PACKED",
-                    remark = remark.trim()
-                )
-            )
+            onSave(candidate)
             onDismiss()
         }
     ) {
@@ -1422,41 +1451,6 @@ fun DeliveryChallanFormDialog(
         onDismiss = onDismiss,
         confirmEnabled = customerName.isNotBlank() && lines.isNotEmpty(),
         onConfirm = {
-            if (lines.any { it.qty <= 0.0 }) {
-                errorText = "All challan item quantities must be greater than 0."
-                return@ErpFormDialog
-            }
-            if (soNo.isNotBlank()) {
-                val targetSo = salesOrders.firstOrNull { it.docType == "SALES_ORDER" && it.docNo.equals(soNo.trim(), true) }
-                if (targetSo != null) {
-                    val alreadyDisp = ErpValidation.computeAlreadyDispatchedForSo(
-                        soNo = targetSo.docNo,
-                        existingDispatches = allDispatches,
-                        excludeDispatchId = initial?.id.orEmpty()
-                    )
-                    val soErr = ErpValidation.validateDeliveryChallanAgainstSo(
-                        dcLines = lines.map { it.itemName to it.qty },
-                        so = targetSo,
-                        soLines = GvplSalesCatalog.parseSalesLines(targetSo.itemsJson),
-                        alreadyDispatchedByItem = alreadyDisp
-                    )
-                    if (soErr != null) {
-                        errorText = soErr
-                        return@ErpFormDialog
-                    }
-                }
-            }
-            val dcGateErrors = ErpValidation.evaluateDeliveryChallanGate(
-                dcLines = lines.map { it.itemName to it.qty },
-                items = items,
-                qcRecords = qcRecords,
-                dispatches = allDispatches,
-                excludeDispatchId = initial?.id.orEmpty()
-            )
-            if (dcGateErrors.isNotEmpty()) {
-                errorText = dcGateErrors.joinToString(" ")
-                return@ErpFormDialog
-            }
             val totalQty = lines.sumOf { it.qty }
             val breached = creditStatus?.isBreached == true
             val creditTag = when {
@@ -1471,30 +1465,43 @@ fun DeliveryChallanFormDialog(
             } else {
                 initial?.status?.ifBlank { "DISPATCHED" } ?: "DISPATCHED"
             }
-            onSave(
-                (initial ?: DispatchRecord()).copy(
-                    recordType = "DELIVERY_CHALLAN",
-                    dispatchNo = dcNo.trim(),
-                    dispatchDate = dcDate.trim(),
-                    customerName = customerName.trim(),
-                    customerGstin = customerGstin.trim(),
-                    soNo = soNo.trim(),
-                    poNo = poNo.trim(),
-                    poDate = poDate.trim(),
-                    transportName = transportName.trim(),
-                    vehicleNo = vehicleNo.trim(),
-                    shipTo = shipTo.trim(),
-                    productName = lines.firstOrNull()?.itemName ?: "",
-                    boxCount = (boxCountText.toIntOrNull() ?: 1).coerceAtLeast(1),
-                    totalQty = totalQty,
-                    netWeightKg = netWeightText.toDoubleOrNull() ?: (initial?.netWeightKg ?: 0.0),
-                    grossWeightKg = grossWeightText.toDoubleOrNull() ?: (initial?.grossWeightKg ?: 0.0),
-                    itemsJson = GvplSalesCatalog.serializeSalesLines(lines),
-                    batchDetailsJson = GvplSalesCatalog.serializeChallanBatches(batchRows),
-                    status = finalStatus,
-                    remark = finalRemark
-                )
+            val candidate = (initial ?: DispatchRecord()).copy(
+                recordType = "DELIVERY_CHALLAN",
+                dispatchNo = dcNo.trim(),
+                dispatchDate = dcDate.trim(),
+                customerName = customerName.trim(),
+                customerGstin = customerGstin.trim(),
+                soNo = soNo.trim(),
+                poNo = poNo.trim(),
+                poDate = poDate.trim(),
+                transportName = transportName.trim(),
+                vehicleNo = vehicleNo.trim(),
+                shipTo = shipTo.trim(),
+                itemsJson = GvplSalesCatalog.serializeSalesLines(lines),
+                productName = lines.firstOrNull()?.itemName ?: "",
+                totalQty = totalQty,
+                boxCount = (boxCountText.toIntOrNull() ?: 1).coerceAtLeast(1),
+                netWeightKg = netWeightText.toDoubleOrNull() ?: (initial?.netWeightKg ?: 0.0),
+                grossWeightKg = grossWeightText.toDoubleOrNull() ?: (initial?.grossWeightKg ?: 0.0),
+                batchDetailsJson = GvplSalesCatalog.serializeChallanBatches(batchRows),
+                status = finalStatus,
+                remark = finalRemark
             )
+            val valRes = SalesValidation.validateDispatchSave(
+                dsp = candidate,
+                existingDispatches = allDispatches,
+                allSalesDocs = salesOrders,
+                items = items,
+                prcs = emptyList(),
+                qcRecords = qcRecords,
+                previousDispatch = initial
+            )
+            if (!valRes.valid) {
+                errorText = valRes.errors.joinToString("\n")
+                return@ErpFormDialog
+            }
+            errorText = null
+            onSave(candidate)
             onDismiss()
         }
     ) {

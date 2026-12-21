@@ -17,6 +17,16 @@ import {
   type StoreLineItem,
 } from '../data/storeCatalog';
 import { FIRESTORE_COLLECTIONS, type ItemRecord, type StoreTxnRecord } from '../types/erp';
+import {
+  findDuplicateStoreDocNo,
+  parseStrictStoreDateMillis,
+  roundStoreQty,
+  validateOpeningStockInput,
+  validateStockVerificationInput,
+  validateStoreLocationInput,
+  validateStorePurchaseRequestInput,
+  validateStoreStockIssue,
+} from '../lib/storeValidation';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   clearLocalDraft,
@@ -75,13 +85,25 @@ export const StoreLocationModal: React.FC<{
 
   const handleSave = async () => {
     if (saving) return;
-    if (!rack.trim() || !storeName.trim()) {
-      setError('Rack and Store Name are required.');
+    if (!storeName.trim()) {
+      setError('Store Name is required.');
       return;
     }
+    const docNo = editing?.docNo || nextStoreDocNo(allStoreTxns, 'STORE_LOCATION', financialYear);
+    const locErr = validateStoreLocationInput({
+      docNo,
+      areaName: locationArea.trim() || storeName.trim(),
+      rack: rack.trim(),
+      existingTxns: allStoreTxns,
+      excludeId: editing?.id || '',
+    });
+    if (locErr) {
+      setError(locErr);
+      return;
+    }
+    setError(null);
     setSaving(true);
     try {
-      const docNo = editing?.docNo || nextStoreDocNo(allStoreTxns, 'STORE_LOCATION', financialYear);
       await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         editing?.id || null,
@@ -357,15 +379,19 @@ export const StorePurchaseRequestModal: React.FC<{
 
   const handleSave = async () => {
     if (saving) return;
-    if (!docNo.trim() || !itemName.trim()) {
-      setError('Indent No. and Item are required.');
-      return;
-    }
     const q = Number(qty);
-    if (!Number.isFinite(q) || q <= 0) {
-      setError('Qty must be greater than 0.');
+    const reqErr = validateStorePurchaseRequestInput({
+      docNo: docNo.trim(),
+      docDate: docDate || '',
+      deliveryDate: deliveryDate || '',
+      lines: [{ itemName: itemName.trim(), qty: q }],
+      existingPurchaseDocs: allPurchaseDocs,
+    });
+    if (reqErr) {
+      setError(reqErr);
       return;
     }
+    setError(null);
     setSaving(true);
     try {
       const matched = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
@@ -526,11 +552,13 @@ export const StockVerifyModal: React.FC<{
   item: ItemRecord | null;
   onClose: () => void;
 }> = ({ item, onClose }) => {
-  const { allStoreTxns, financialYear, saveRecord, notify } = useErp();
+  const { allStoreTxns, financialYear, isAdmin, saveRecord, notify } = useErp();
+  const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [physicalQty, setPhysicalQty] = useState('0');
   const [rack, setRack] = useState('RM A-1');
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const initSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -540,28 +568,43 @@ export const StockVerifyModal: React.FC<{
     }
     if (initSessionRef.current === item.id) return;
     initSessionRef.current = item.id;
+    setTxnDate(todayIsoDate());
     setPhysicalQty(String(item.stockQty || 0));
     setRack('RM A-1');
     setRemark('');
+    setError(null);
   }, [item]);
 
   if (!item) return null;
 
-  const phys = Number(physicalQty) || 0;
-  const variance = Number((phys - (item.stockQty || 0)).toFixed(3));
+  const phys = Number(physicalQty);
+  const safePhys = Number.isFinite(phys) ? phys : 0;
+  const variance = roundStoreQty(safePhys - (item.stockQty || 0));
 
   const handleSave = async () => {
     if (saving) return;
+    const docNo = nextStoreDocNo(allStoreTxns, 'STOCK_VERIFICATION', financialYear);
+    const vErr = validateStockVerificationInput({
+      docNo,
+      txnDate: txnDate || '',
+      itemName: item.itemName,
+      physicalQty: phys,
+      existingTxns: allStoreTxns,
+    });
+    if (vErr) {
+      setError(vErr);
+      return;
+    }
+    setError(null);
     setSaving(true);
     try {
-      const docNo = nextStoreDocNo(allStoreTxns, 'STOCK_VERIFICATION', financialYear);
       await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         null,
         {
           txnType: 'STOCK_VERIFICATION',
           docNo,
-          txnDate: formatDateDmy(todayIsoDate()),
+          txnDate: formatDateDmy(txnDate || todayIsoDate()),
           grnType: '',
           partyName: '',
           poNo: '',
@@ -572,11 +615,11 @@ export const StockVerifyModal: React.FC<{
           itemCategory: item.itemType,
           uom: item.uom || 'NOS',
           location: 'Main Store',
-          rack: rack.trim(),
+          rack: rack.trim() || 'RM A-1',
           heatBatchNo: 'VERIFY',
-          qty: phys,
+          qty: roundStoreQty(phys),
           returnQty: 0,
-          acceptedQty: phys,
+          acceptedQty: roundStoreQty(phys),
           rejectedQty: 0,
           stockBefore: item.stockQty || 0,
           price: item.price || 0,
@@ -584,14 +627,19 @@ export const StockVerifyModal: React.FC<{
           finalStore: false,
           issuedTo: '',
           lineItemsText: '',
-          status: 'VERIFIED',
+          status: 'PENDING_APPROVAL',
           remark: remark.trim() || `Physical count variance: ${variance >= 0 ? '+' : ''}${variance}`,
         },
         'Stock Verification',
         docNo
       );
-      notify(`Verified ${item.itemName}: Register ${item.stockQty} → Physical ${phys}.`, 'success');
+      notify(
+        `Submitted Verification ${docNo} for ${item.itemName} (Pending Admin Approval).`,
+        'success'
+      );
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save verification.');
     } finally {
       setSaving(false);
     }
@@ -609,10 +657,16 @@ export const StockVerifyModal: React.FC<{
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
             Cancel
           </button>
-          <SaveActionButton saving={saving} label="Confirm Physical Qty" onClick={handleSave} />
+          <SaveActionButton saving={saving} label="Submit Verification" onClick={handleSave} />
         </>
       }
     >
+      <InlineFormError message={error} />
+      <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+        {isAdmin
+          ? 'Saved as PENDING_APPROVAL. Approve in the Verification History table below to post the stock adjustment.'
+          : 'Zero-Trust Stock Control: Physical counts submit as PENDING_APPROVAL. Admin approves and posts the stock adjustment.'}
+      </div>
       <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] text-xs">
         <div>
           <div className="text-[var(--gvpl-text-meta)]">Stock Register Qty</div>
@@ -625,7 +679,8 @@ export const StockVerifyModal: React.FC<{
           </div>
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-3 gap-2.5">
+        <Field label="Date *" value={txnDate} onChange={setTxnDate} type="date" />
         <Field label="Physical Qty *" value={physicalQty} onChange={setPhysicalQty} type="number" />
         <Field label="Rack / Location" value={rack} onChange={setRack} />
       </div>
@@ -702,26 +757,64 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
 
   const handleSave = async () => {
     if (saving) return;
+    if (parseStrictStoreDateMillis(txnDate) === null) {
+      setError('Valid Rejection Date is required.');
+      return;
+    }
     if (!itemName.trim()) {
       setError('Select an Item.');
       return;
     }
     const entries: Array<{ location: string; rack: string; heatBatchNo: string; qty: number }> = [];
-    batches.forEach((b) => {
-      const q = Number(rejQtyMap[b.key] || 0);
-      if (q > 0) entries.push({ location: b.location, rack: b.rack, heatBatchNo: b.heatBatchNo, qty: q });
-    });
-    if (entries.length === 0 && Number(manualRej) > 0) {
-      entries.push({ location: 'Raw Material Area', rack: 'RM A-1', heatBatchNo: 'GENERAL', qty: Number(manualRej) });
+    for (const b of batches) {
+      const raw = rejQtyMap[b.key];
+      if (raw !== undefined && raw.trim() !== '') {
+        const q = Number(raw);
+        if (!Number.isFinite(q) || q < 0) {
+          setError(`Rejection Qty for batch ${b.heatBatchNo || b.rack} cannot be negative.`);
+          return;
+        }
+        if (q > 0) entries.push({ location: b.location, rack: b.rack, heatBatchNo: b.heatBatchNo, qty: q });
+      }
     }
-    if (entries.length === 0) {
-      setError('Enter Rej. Qty > 0.');
+    if (entries.length === 0 && manualRej.trim() !== '') {
+      const mq = Number(manualRej);
+      if (!Number.isFinite(mq) || mq < 0) {
+        setError('Rejection Qty cannot be negative.');
+        return;
+      }
+      if (mq > 0) {
+        entries.push({ location: 'Raw Material Area', rack: 'RM A-1', heatBatchNo: 'GENERAL', qty: mq });
+      }
+    }
+    const stockErr = validateStoreStockIssue({
+      txnType: 'MANUAL_REJECTION',
+      entries: entries.map((e) => ({
+        itemName: itemName.trim(),
+        qty: e.qty,
+        location: e.location,
+        rack: e.rack,
+        heatBatchNo: e.heatBatchNo,
+      })),
+      items,
+      storeTxns: allStoreTxns,
+    });
+    if (stockErr) {
+      setError(stockErr);
       return;
     }
+    const baseDocNo = nextStoreDocNo(allStoreTxns, 'MANUAL_REJECTION', financialYear);
+    for (let i = 0; i < entries.length; i++) {
+      const docNoCheck = entries.length === 1 ? baseDocNo : `${baseDocNo}-${i + 1}`;
+      if (findDuplicateStoreDocNo(docNoCheck, 'MANUAL_REJECTION', allStoreTxns)) {
+        setError(`Rejection Doc No. "${docNoCheck}" already exists.`);
+        return;
+      }
+    }
+    setError(null);
     setSaving(true);
     try {
       const match = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
-      const baseDocNo = nextStoreDocNo(allStoreTxns, 'MANUAL_REJECTION', financialYear);
       const dateStr = formatDateDmy(txnDate || todayIsoDate());
       const createdRejections: StoreTxnRecord[] = [];
       for (let i = 0; i < entries.length; i++) {
@@ -919,13 +1012,14 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
 
 // ---------------- 6. OPENING STOCK MODAL ----------------
 export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const { allStoreTxns, items, financialYear, saveRecord, navigateToMasterCreator } = useErp();
+  const { allStoreTxns, items, financialYear, isAdmin, saveRecord, syncItemOperationalCounters, navigateToMasterCreator, notify } = useErp();
   const [itemName, setItemName] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [rack, setRack] = useState('RM A-1');
   const [location, setLocation] = useState('Raw Material Area');
   const [batchNo, setBatchNo] = useState('');
   const [qty, setQty] = useState('0');
+  const [price, setPrice] = useState('0');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
@@ -956,55 +1050,79 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
     setLocation('Raw Material Area');
     setBatchNo('');
     setQty('0');
+    setPrice('0');
     setError(null);
   }, [open]);
 
   const handleSave = async () => {
     if (saving) return;
+    const docNo = nextStoreDocNo(allStoreTxns, 'OPENING_STOCK', financialYear);
     const q = Number(qty);
-    if (!itemName.trim() || !Number.isFinite(q) || q <= 0) {
-      setError('Item Name and Qty > 0 are required.');
+    const unitPrice = Number(price || 0);
+    const openErr = validateOpeningStockInput({
+      docNo,
+      txnDate: txnDate || '',
+      itemName: itemName.trim(),
+      qty: q,
+      price: unitPrice,
+      existingTxns: allStoreTxns,
+      isAdmin,
+    });
+    if (openErr) {
+      setError(openErr);
       return;
     }
+    setError(null);
     setSaving(true);
     try {
       const match = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
-      const docNo = nextStoreDocNo(allStoreTxns, 'OPENING_STOCK', financialYear);
-      await saveRecord(
+      const payload = {
+        txnType: 'OPENING_STOCK' as const,
+        docNo,
+        txnDate: formatDateDmy(txnDate || todayIsoDate()),
+        grnType: '',
+        partyName: '',
+        poNo: '',
+        prcNo: '',
+        challanInvNo: '',
+        challanInvDate: '',
+        itemName: itemName.trim(),
+        itemCategory: match?.itemType || 'RAW_MATERIAL',
+        uom: match?.uom || 'NOS',
+        location,
+        rack: rack.trim(),
+        heatBatchNo: batchNo.trim() || `OP-${docNo}`,
+        qty: roundStoreQty(q),
+        returnQty: 0,
+        acceptedQty: roundStoreQty(q),
+        rejectedQty: 0,
+        stockBefore: match?.stockQty || 0,
+        price: unitPrice > 0 ? unitPrice : match?.price || 0,
+        returnable: false,
+        finalStore: false,
+        issuedTo: '',
+        lineItemsText: '',
+        status: 'COMPLETED',
+        remark: 'Opening Stock Entry',
+      };
+      const savedId = await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         null,
-        {
-          txnType: 'OPENING_STOCK',
-          docNo,
-          txnDate: formatDateDmy(txnDate || todayIsoDate()),
-          grnType: '',
-          partyName: '',
-          poNo: '',
-          prcNo: '',
-          challanInvNo: '',
-          challanInvDate: '',
-          itemName: itemName.trim(),
-          itemCategory: match?.itemType || 'RAW_MATERIAL',
-          uom: match?.uom || 'NOS',
-          location,
-          rack: rack.trim(),
-          heatBatchNo: batchNo.trim() || `OP-${docNo}`,
-          qty: q,
-          returnQty: 0,
-          acceptedQty: q,
-          rejectedQty: 0,
-          stockBefore: match?.stockQty || 0,
-          price: match?.price || 0,
-          returnable: false,
-          finalStore: false,
-          issuedTo: '',
-          lineItemsText: '',
-          status: 'COMPLETED',
-          remark: 'Opening Stock Entry',
-        },
+        payload,
         'Opening Stock',
         docNo
       );
+      const createdTxn: StoreTxnRecord = {
+        id: savedId || `op_${Date.now()}`,
+        memberUids: [],
+        createdBy: '',
+        ...payload,
+      };
+      await syncItemOperationalCounters({
+        storeTxns: [createdTxn, ...allStoreTxns],
+        reconcileStockItemNames: [itemName.trim()],
+      });
+      notify(`Opening Stock ${docNo} added (+${q} ${payload.uom}).`, 'success');
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save opening stock.');
@@ -1039,7 +1157,11 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
           sublabel: [it.itemCode, it.materialGrade].filter(Boolean).join(' • '),
           badge: `${it.stockQty || 0} ${it.uom || 'NOS'}`,
         }))}
-        onChange={setItemName}
+        onChange={(v) => {
+          setItemName(v);
+          const m = items.find((i) => i.itemName.toLowerCase() === v.trim().toLowerCase());
+          if (m && m.price > 0) setPrice(String(m.price));
+        }}
         placeholder="Search & select Item..."
         allowCustom
         addNewLabel="+ Add Item in Item Master"
@@ -1066,6 +1188,7 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
         />
         <Field label="Batch No. *" value={batchNo} onChange={setBatchNo} placeholder="OP-001" mono />
         <Field label="Qty *" value={qty} onChange={setQty} type="number" />
+        <Field label="Unit Rate (INR)" value={price} onChange={setPrice} type="number" />
       </div>
       </Modal>
       <ItemQuickAddModal
@@ -1086,7 +1209,7 @@ export const OutChallanModal: React.FC<{
   editing: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ open, editing, onClose }) => {
-  const { allStoreTxns, parties, items, financialYear, saveRecord, notify } = useErp();
+  const { allStoreTxns, parties, items, financialYear, saveRecord, syncItemOperationalCounters, notify } = useErp();
   const [docNo, setDocNo] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [partyName, setPartyName] = useState('');
@@ -1219,38 +1342,42 @@ export const OutChallanModal: React.FC<{
       return;
     }
     const match = items.find((i) => i.itemName.toLowerCase() === lnItem.trim().toLowerCase());
+    for (const b of lnBatches) {
+      const raw = batchQtyMap[b.key];
+      if (raw !== undefined && raw.trim() !== '' && Number(raw) < 0) {
+        setError(`Dispatch Qty for batch ${b.heatBatchNo || b.rack} cannot be negative.`);
+        return;
+      }
+    }
     const batchAllocated = lnBatches
       .map((b) => ({ batch: b, qty: Number(batchQtyMap[b.key] || 0) }))
       .filter((x) => x.qty > 0);
 
+    let newLines: StoreLineItem[] = [];
     if (batchAllocated.length > 0) {
-      setLines((prev) => [
-        ...prev,
-        ...batchAllocated.map((x, idx) => ({
-          id: `och_${Date.now()}_${prev.length + idx + 1}`,
-          itemName: lnItem.trim(),
-          itemCategory: match?.itemType || 'RAW_MATERIAL',
-          uom: match?.uom || 'NOS',
-          qty: x.qty,
-          price: match?.price || 0,
-          heatBatchNo: x.batch.heatBatchNo,
-          location: x.batch.location,
-          rack: x.batch.rack,
-          returnable: lnRet === 'Yes',
-          remark: lnRemark.trim(),
-        })),
-      ]);
+      newLines = batchAllocated.map((x, idx) => ({
+        id: `och_${Date.now()}_${lines.length + idx + 1}`,
+        itemName: lnItem.trim(),
+        itemCategory: match?.itemType || 'RAW_MATERIAL',
+        uom: match?.uom || 'NOS',
+        qty: x.qty,
+        price: match?.price || 0,
+        heatBatchNo: x.batch.heatBatchNo,
+        location: x.batch.location,
+        rack: x.batch.rack,
+        returnable: lnRet === 'Yes',
+        remark: lnRemark.trim(),
+      }));
     } else {
       const qVal = Number(lnQty);
-      if (!(qVal > 0)) {
+      if (!Number.isFinite(qVal) || qVal <= 0) {
         setError('Enter Batch Qty or Item Qty > 0.');
         return;
       }
       const topBatch = lnBatches[0];
-      setLines((prev) => [
-        ...prev,
+      newLines = [
         {
-          id: `och_${Date.now()}_${prev.length + 1}`,
+          id: `och_${Date.now()}_${lines.length + 1}`,
           itemName: lnItem.trim(),
           itemCategory: match?.itemType || 'RAW_MATERIAL',
           uom: match?.uom || 'NOS',
@@ -1262,8 +1389,27 @@ export const OutChallanModal: React.FC<{
           returnable: lnRet === 'Yes',
           remark: lnRemark.trim(),
         },
-      ]);
+      ];
     }
+    const candidateLines = [...lines, ...newLines];
+    const stockErr = validateStoreStockIssue({
+      txnType: 'OUT_CHALLAN',
+      entries: candidateLines.map((l) => ({
+        itemName: l.itemName,
+        qty: Number(l.qty) || 0,
+        location: l.location,
+        rack: l.rack,
+        heatBatchNo: l.heatBatchNo,
+      })),
+      items,
+      storeTxns: allStoreTxns,
+      excludeTxnId: editing?.id || '',
+    });
+    if (stockErr) {
+      setError(stockErr);
+      return;
+    }
+    setLines(candidateLines);
     setLnItem('');
     setLnQty('1');
     setLnRemark('');
@@ -1273,50 +1419,111 @@ export const OutChallanModal: React.FC<{
 
   const handleSave = async () => {
     if (saving) return;
-    if (!docNo.trim() || !partyName.trim() || lines.length === 0) {
-      setError('Challan No., Party Name, and at least one item are required.');
+    if (!docNo.trim()) {
+      setError('Challan No. is required.');
       return;
     }
+    if (findDuplicateStoreDocNo(docNo, 'OUT_CHALLAN', allStoreTxns, editing?.id || '')) {
+      setError(`Out Challan No. "${docNo.trim()}" already exists.`);
+      return;
+    }
+    if (parseStrictStoreDateMillis(txnDate) === null) {
+      setError('Valid Challan Date is required.');
+      return;
+    }
+    if (!partyName.trim() || lines.length === 0) {
+      setError('Party Name and at least one item are required.');
+      return;
+    }
+    const stockErr = validateStoreStockIssue({
+      txnType: 'OUT_CHALLAN',
+      entries: lines.map((l) => ({
+        itemName: l.itemName,
+        qty: Number(l.qty) || 0,
+        location: l.location,
+        rack: l.rack,
+        heatBatchNo: l.heatBatchNo,
+      })),
+      items,
+      storeTxns: allStoreTxns,
+      excludeTxnId: editing?.id || '',
+    });
+    if (stockErr) {
+      setError(stockErr);
+      return;
+    }
+    setError(null);
     setSaving(true);
     try {
       const first = lines[0];
       const totalQty = Number(lines.reduce((s, l) => s + (Number(l.qty) || 0), 0).toFixed(3));
       const anyReturnable = lines.some((l) => l.returnable);
-      await saveRecord(
+      const prevRet = Number(editing?.returnQty || 0);
+      const nextStatus = anyReturnable
+        ? prevRet >= totalQty - 0.001
+          ? 'COMPLETED'
+          : 'PENDING_RETURN'
+        : 'ISSUED';
+      const payload = {
+        txnType: 'OUT_CHALLAN' as const,
+        docNo: docNo.trim(),
+        txnDate: formatDateDmy(txnDate || todayIsoDate()),
+        grnType: '',
+        partyName: partyName.trim(),
+        poNo: '',
+        prcNo: '',
+        challanInvNo: '',
+        challanInvDate: '',
+        itemName: lines.length === 1 ? first.itemName : `${first.itemName} (+${lines.length - 1} more)`,
+        itemCategory: first.itemCategory || 'RAW_MATERIAL',
+        uom: first.uom || 'NOS',
+        location: first.location || 'Main Store',
+        rack: first.rack || 'RM A-1',
+        heatBatchNo: first.heatBatchNo || '',
+        qty: totalQty,
+        returnQty: prevRet,
+        acceptedQty: 0,
+        rejectedQty: 0,
+        stockBefore: 0,
+        price: first.price || 0,
+        returnable: anyReturnable,
+        finalStore: false,
+        issuedTo: partyName.trim(),
+        lineItemsText: serializeStoreLineItems(lines),
+        status: nextStatus,
+        remark: remark.trim(),
+      };
+      const savedId = await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         editing?.id || null,
-        {
-          txnType: 'OUT_CHALLAN',
-          docNo: docNo.trim(),
-          txnDate: formatDateDmy(txnDate || todayIsoDate()),
-          grnType: '',
-          partyName: partyName.trim(),
-          poNo: '',
-          prcNo: '',
-          challanInvNo: '',
-          challanInvDate: '',
-          itemName: lines.length === 1 ? first.itemName : `${first.itemName} (+${lines.length - 1} more)`,
-          itemCategory: first.itemCategory || 'RAW_MATERIAL',
-          uom: first.uom || 'NOS',
-          location: first.location || 'Main Store',
-          rack: first.rack || 'RM A-1',
-          heatBatchNo: first.heatBatchNo || '',
-          qty: totalQty,
-          returnQty: editing?.returnQty || 0,
-          acceptedQty: 0,
-          rejectedQty: 0,
-          stockBefore: 0,
-          price: first.price || 0,
-          returnable: anyReturnable,
-          finalStore: false,
-          issuedTo: partyName.trim(),
-          lineItemsText: serializeStoreLineItems(lines),
-          status: anyReturnable ? 'PENDING_RETURN' : 'ISSUED',
-          remark: remark.trim(),
-        },
+        payload,
         'Out Challan',
         docNo.trim()
       );
+      const savedTxn: StoreTxnRecord = {
+        id: savedId || editing?.id || `och_${Date.now()}`,
+        memberUids: editing?.memberUids || [],
+        createdBy: editing?.createdBy || '',
+        ...payload,
+      };
+      const nextStoreTxns = editing
+        ? allStoreTxns.map((t) => (t.id === savedTxn.id ? { ...t, ...savedTxn } : t))
+        : [savedTxn, ...allStoreTxns];
+      const affectedItems = Array.from(
+        new Set(
+          [
+            ...(editing ? parseStoreLineItems(editing).map((l) => l.itemName) : []),
+            ...(editing?.itemName ? [editing.itemName] : []),
+            ...lines.map((l) => l.itemName),
+          ]
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      );
+      await syncItemOperationalCounters({
+        storeTxns: nextStoreTxns,
+        reconcileStockItemNames: affectedItems,
+      });
       clearLocalDraft(outSessionKey);
       setDraftRestoredAt(null);
       onClose();

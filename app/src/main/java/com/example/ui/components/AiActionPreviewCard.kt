@@ -50,10 +50,18 @@ fun AiActionPreviewCard(
     canWrite: Boolean,
     onExecute: (editedPayload: Map<String, String>) -> AiActionExecutionOutcome,
     onJumpToRecord: (ErpDestination, String?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    moduleLabel: String? = null,
+    denyReason: String? = null
 ) {
     val t = LocalGvplTheme.current
     val isWrite = remember(action.type) { AiActionExecutor.isWriteAction(action.type) }
+    val resolvedModuleLabel = remember(action.type, moduleLabel) {
+        moduleLabel ?: AiActionExecutor.requiredModuleForAction(action.type)?.let {
+            AiActionExecutor.moduleDisplayName(it)
+        }
+    }
+    val effectiveCanWrite = canWrite && denyReason.isNullOrBlank()
 
     if (!isWrite) {
         OutlinedButton(
@@ -91,8 +99,19 @@ fun AiActionPreviewCard(
 
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (outcome?.ok == true) t.successBg else t.accentContainer,
-        border = BorderStroke(1.dp, if (outcome?.ok == true) t.successBorder else t.accentBorder),
+        color = when {
+            outcome?.ok == true -> t.successBg
+            !effectiveCanWrite -> t.warningBg
+            else -> t.accentContainer
+        },
+        border = BorderStroke(
+            1.dp,
+            when {
+                outcome?.ok == true -> t.successBorder
+                !effectiveCanWrite -> t.warningBorder
+                else -> t.accentBorder
+            }
+        ),
         modifier = modifier
             .fillMaxWidth()
             .testTag("ai_action_preview_${action.type.lowercase()}")
@@ -107,18 +126,33 @@ fun AiActionPreviewCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (outcome?.ok == true) "SAVED TO ERP" else "PREVIEW ACTION CARD",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, fontSize = 10.sp),
-                        color = if (outcome?.ok == true) t.successInk else t.accentPrimary
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (outcome?.ok == true) "SAVED TO ERP" else "PREVIEW ACTION CARD",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, fontSize = 10.sp),
+                            color = when {
+                                outcome?.ok == true -> t.successInk
+                                !effectiveCanWrite -> t.warningInk
+                                else -> t.accentPrimary
+                            }
+                        )
+                        if (!resolvedModuleLabel.isNullOrBlank()) {
+                            StatusBadge(
+                                label = resolvedModuleLabel.uppercase(),
+                                tone = if (effectiveCanWrite) BadgeTone.INFO else BadgeTone.WARNING
+                            )
+                        }
+                    }
                     Text(
                         text = action.label,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = t.textPrimary
                     )
                 }
-                if (fieldValues.isNotEmpty() && outcome?.ok != true) {
+                if (fieldValues.isNotEmpty() && outcome?.ok != true && effectiveCanWrite) {
                     TextButton(
                         onClick = { isEditing = !isEditing },
                         modifier = Modifier.heightIn(min = 48.dp)
@@ -222,16 +256,17 @@ fun AiActionPreviewCard(
             }
 
             if (outcome?.ok != true) {
-                if (!canWrite) {
+                if (!effectiveCanWrite) {
                     Text(
-                        text = "Read-Only Account: Write permission required to save records.",
+                        text = denyReason?.takeIf { it.isNotBlank() }
+                            ?: "Read-Only Account: Write permission required to save records.",
                         style = MaterialTheme.typography.labelSmall,
                         color = t.warningInk
                     )
                 }
                 Button(
                     onClick = { outcome = onExecute(fieldValues.toMap()) },
-                    enabled = canWrite,
+                    enabled = effectiveCanWrite,
                     shape = RoundedCornerShape(8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
                     modifier = Modifier
@@ -242,7 +277,7 @@ fun AiActionPreviewCard(
                     Icon(GvplIcons.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Confirm & Save to ERP",
+                        text = if (effectiveCanWrite) "Confirm & Save to ERP" else "Permission Required",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = Color.White
                     )

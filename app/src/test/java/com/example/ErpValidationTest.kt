@@ -127,7 +127,7 @@ class ErpValidationTest {
         assertEquals(0.1, custDefaults.tcsPercent, 0.001)
 
         assertEquals("Registered", ErpValidation.sanitizeRegistrationType("Registerd"))
-        assertEquals("Un-Registered", ErpValidation.sanitizeRegistrationType("Un-Registerd"))
+        assertEquals("Unregistered", ErpValidation.sanitizeRegistrationType("Un-Registerd"))
         assertEquals("Composition", ErpValidation.sanitizeRegistrationType("Composition"))
     }
 

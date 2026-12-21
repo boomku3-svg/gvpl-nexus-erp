@@ -5,13 +5,25 @@ import { DriveAttachmentControl, DriveRowAttachmentChip } from '../components/Dr
 import { FIRESTORE_COLLECTIONS, type CapaRecord } from '../types/erp';
 import { formatDmy } from '../lib/enterpriseEngines';
 import { printCapa8DWeb } from '../lib/thermalLabelsAndMtcPrint';
-import { Modal } from '../components/UiPrimitives';
+import { buildQualityRbacCapabilities, validateCapaRecord } from '../lib/qualityValidation';
+import { InlineFormError, Modal } from '../components/UiPrimitives';
 
 export const Capa8DTab: React.FC = () => {
-  const { capaRecords, allCapaRecords, companyInfo, financialYear, canWrite, isAdmin, saveRecord, deleteRecord, notify } = useErp();
+  const { capaRecords, allCapaRecords, companyInfo, financialYear, canWriteModule, canModifyModule, canDeleteModule, isAdmin, saveRecord, deleteRecord, notify } = useErp();
+  const rbac = useMemo(
+    () =>
+      buildQualityRbacCapabilities({
+        isAdmin,
+        canWrite: canWriteModule('Quality & NDT'),
+        canModify: canModifyModule('Quality & NDT'),
+        canDelete: canDeleteModule('Quality & NDT'),
+      }),
+    [isAdmin, canWriteModule, canModifyModule, canDeleteModule]
+  );
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<CapaRecord | null>(null);
+  const [formErr, setFormErr] = useState<string | null>(null);
 
   const [recordType, setRecordType] = useState<CapaRecord['recordType']>('COMPLAINT');
   const [customerName, setCustomerName] = useState('');
@@ -47,6 +59,7 @@ export const Capa8DTab: React.FC = () => {
   );
 
   const openModal = (rec: CapaRecord | null) => {
+    setFormErr(null);
     setEditing(rec);
     setRecordType(rec?.recordType || 'COMPLAINT');
     setCustomerName(rec?.customerName || '');
@@ -69,12 +82,35 @@ export const Capa8DTab: React.FC = () => {
   };
 
   const handleSave = async () => {
-    if (!customerName.trim() || !productName.trim()) {
-      notify('Enter Customer Name and Valve/Product Name.', 'error');
+    if (editing && !rbac.canModifyQuality) {
+      setFormErr('Permission denied: Quality & NDT Modify permission required.');
+      return;
+    }
+    if (!editing && !rbac.canWriteQuality) {
+      setFormErr('Permission denied: Quality & NDT Write permission required.');
       return;
     }
     const today = formatDmy(new Date());
     const capaNo = editing?.capaNo || `CAPA/${financialYear}/${String(allCapaRecords.length + 1).padStart(3, '0')}`;
+    const qtyNum = Number(returnQty);
+    const check = validateCapaRecord({
+      capaNo,
+      customerName,
+      productName,
+      complaintDate: editing?.complaintDate || today,
+      returnQty: Number.isFinite(qtyNum) ? qtyNum : -1,
+      status,
+      rootCause5Why,
+      correctiveAction,
+      existingCapas: allCapaRecords,
+      editingId: editing?.id,
+    });
+    if (!check.valid) {
+      setFormErr(check.errors[0]);
+      notify(check.errors[0], 'error');
+      return;
+    }
+    setFormErr(null);
     await saveRecord(
       FIRESTORE_COLLECTIONS.CAPA_RECORDS,
       editing?.id || null,
@@ -126,7 +162,7 @@ export const Capa8DTab: React.FC = () => {
             placeholder="Search CAPA no, customer, serial..."
             className="px-3 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 w-56"
           />
-          {canWrite && (
+          {rbac.canWriteQuality && (
             <button
               type="button"
               onClick={() => openModal(null)}
@@ -188,10 +224,10 @@ export const Capa8DTab: React.FC = () => {
                   <button type="button" onClick={() => printCapa8DWeb(companyInfo, c)} title="Print Official 8D CAPA PDF" className="px-2 py-1 rounded bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200">
                     <Printer className="w-3.5 h-3.5 inline mr-1" />8D PDF
                   </button>
-                  {canWrite && (
+                  {rbac.canModifyQuality && (
                     <button type="button" onClick={() => openModal(c)} className="p-1.5 rounded bg-amber-50 text-amber-700"><Edit2 className="w-3.5 h-3.5 inline" /></button>
                   )}
-                  {isAdmin && (
+                  {rbac.canDeleteQuality && (
                     <button type="button" onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.CAPA_RECORDS, c.id, 'Quality & NDT', c.capaNo)} className="p-1.5 rounded bg-rose-50 text-rose-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
                   )}
                 </td>
@@ -206,6 +242,7 @@ export const Capa8DTab: React.FC = () => {
 
       <Modal open={open} onClose={() => setOpen(false)} title={editing ? `Update ${editing.capaNo}` : 'Log Complaint / RMA / 8D CAPA'} maxWidthClass="max-w-2xl">
         <div className="space-y-3 text-xs">
+          <InlineFormError message={formErr} />
           <div className="grid grid-cols-3 gap-2">
             <div>
               <label className="font-semibold">Record Type</label>

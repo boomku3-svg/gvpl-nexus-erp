@@ -46,8 +46,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ErpDestination
 import com.example.data.EnterpriseEngines
 import com.example.data.GvplPurchaseCatalog
+import com.example.data.PoBucketTab
 import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
+import com.example.data.PurchaseValidation
 import com.example.services.PrintAndExportService
 import com.example.services.ShareAndLabelService
 import com.example.ui.components.BadgeTone
@@ -89,10 +91,14 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
     val parties by viewModel.parties.collectAsStateWithLifecycle()
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
+    val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val canWritePurchase = remember(session) { viewModel.canCurrentUserWrite("Purchase") }
     val canModifyPurchase = remember(session) { viewModel.canCurrentUserModify("Purchase") }
     val canDeletePurchase = remember(session) { viewModel.canCurrentUserDelete("Purchase") }
+    val canApprovePurchase = remember(session) { viewModel.canCurrentUserApprove("Purchase") }
+    val isAdmin = session.isAdmin
+    val actorName = session.member?.displayName?.ifBlank { "GVPL" } ?: "GVPL"
 
     var section by remember { mutableStateOf("PO") } // INDENT | RFQ | PO
     var indentStatusTab by remember { mutableStateOf("PENDING") }
@@ -157,8 +163,8 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         }
     }
 
-    // Per-line PO expansion matching GVPL ERP (APPROVED POs split completed lines to Completed tab & open lines to Approved tab)
-    val expandedPoRows = remember(pos, poStatusTab, searchQuery) {
+    // Per-line PO expansion matching GVPL ERP (APPROVED POs split completed/short-closed/open lines accurately)
+    val allExpandedPoRows = remember(pos) {
         val out = mutableListOf<ExpandedPoRow>()
         pos.forEach { doc ->
             val lines = GvplPurchaseCatalog.parsePurchaseLineItems(doc)
@@ -179,27 +185,31 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
 
             effectiveLines.forEachIndexed { idx, line ->
                 val pend = (line.qty - line.receiveQty).coerceAtLeast(0.0)
-                val lineComplete = line.qty > 0.0 && pend <= 0.0
-                val belongs = when (poStatusTab) {
-                    "PENDING" -> doc.status == "PENDING"
-                    "APPROVED" -> doc.status == "APPROVED" && !lineComplete && !line.shortClosed
-                    "COMPLETED" -> doc.status == "COMPLETED" || (doc.status == "APPROVED" && lineComplete)
-                    "SHORT_CLOSE" -> doc.status == "SHORT_CLOSE" || line.shortClosed
-                    else -> true
-                }
-                val q = searchQuery.trim()
-                val queryOk = q.isBlank() ||
-                    doc.docNo.contains(q, true) ||
-                    doc.partyName.contains(q, true) ||
-                    line.itemName.contains(q, true) ||
-                    doc.indentRefNo.contains(q, true) ||
-                    line.remark.contains(q, true)
-                if (belongs && queryOk) {
-                    out.add(ExpandedPoRow("${doc.id}_${line.id}_$idx", doc, line, idx, effectiveLines.size, pend))
-                }
+                out.add(ExpandedPoRow("${doc.id}_${line.id}_$idx", doc, line, idx, effectiveLines.size, pend))
             }
         }
         out
+    }
+
+    val expandedPoRows = remember(allExpandedPoRows, poStatusTab, searchQuery) {
+        val bucket = when (poStatusTab) {
+            "PENDING" -> PoBucketTab.PENDING
+            "APPROVED" -> PoBucketTab.APPROVED
+            "COMPLETED" -> PoBucketTab.COMPLETED
+            "SHORT_CLOSE" -> PoBucketTab.SHORT_CLOSE
+            else -> PoBucketTab.PENDING
+        }
+        val q = searchQuery.trim()
+        allExpandedPoRows.filter { row ->
+            val belongs = PurchaseValidation.poLineBucketMatches(row.doc.status, row.line, bucket)
+            val queryOk = q.isBlank() ||
+                row.doc.docNo.contains(q, true) ||
+                row.doc.partyName.contains(q, true) ||
+                row.line.itemName.contains(q, true) ||
+                row.doc.indentRefNo.contains(q, true) ||
+                row.line.remark.contains(q, true)
+            belongs && queryOk
+        }
     }
 
     val fy = selectedFy
@@ -324,6 +334,42 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         )
     }
 
+    fun togglePoLineShortClose(row: ExpandedPoRow) {
+        val doc = row.doc
+        val parsed = GvplPurchaseCatalog.parsePurchaseLineItems(doc).ifEmpty { listOf(row.line) }
+        val targetNextClosed = !row.line.shortClosed
+        val actionWord = if (targetNextClosed) "Short Close" else "Reopen"
+        viewModel.requestConfirm(
+            title = "$actionWord PO Line?",
+            message = "$actionWord item \"${row.line.itemName}\" on ${doc.docNo}?",
+            confirmLabel = "Yes, $actionWord",
+            cancelLabel = "No, Cancel",
+            tone = if (targetNextClosed) com.example.viewmodel.ConfirmTone.DANGER else com.example.viewmodel.ConfirmTone.PRIMARY,
+            onConfirm = {
+                val updatedLines = parsed.mapIndexed { idx, ln ->
+                    if (idx == row.lineIndex) ln.copy(shortClosed = targetNextClosed) else ln
+                }
+                val allShortClosed = updatedLines.isNotEmpty() && updatedLines.all { it.shortClosed }
+                val allDone = updatedLines.isNotEmpty() && updatedLines.all { it.shortClosed || (it.qty > 0.0 && it.receiveQty >= it.qty) }
+                val nextStatus = when {
+                    allShortClosed -> "SHORT_CLOSE"
+                    allDone && updatedLines.any { !it.shortClosed } -> "COMPLETED"
+                    else -> "APPROVED"
+                }
+                val isInterstate = GvplPurchaseCatalog.isInterstateTransaction(company.gstin, doc.gstin)
+                val totals = GvplPurchaseCatalog.calculatePurchaseTotals(updatedLines, isInterstate, doc.tcsPercent, doc.tdsPercent)
+                viewModel.savePurchaseDoc(
+                    doc.copy(
+                        receiveQty = totals.totalReceiveQty,
+                        pendingQty = totals.totalPendingQty,
+                        status = nextStatus,
+                        lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(updatedLines)
+                    )
+                )
+            }
+        )
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -403,9 +449,9 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                         )
                     }
                 } } else null,
-                extraActionLabel = if (section == "PO" && showSampleLoaders) "Load Sample POs" else null,
-                extraActionIcon = if (section == "PO" && showSampleLoaders) GvplIcons.DownloadCloud else null,
-                onExtraAction = if (section == "PO" && showSampleLoaders) ({ viewModel.seedSamplePurchaseOrders() }) else null,
+                extraActionLabel = if (section == "PO" && showSampleLoaders && canWritePurchase) "Load Sample POs" else null,
+                extraActionIcon = if (section == "PO" && showSampleLoaders && canWritePurchase) GvplIcons.DownloadCloud else null,
+                onExtraAction = if (section == "PO" && showSampleLoaders && canWritePurchase) ({ viewModel.seedSamplePurchaseOrders() }) else null,
                 onExportCsv = {
                     val res = when (section) {
                         "INDENT" -> PrintAndExportService.exportCsvAndShare(
@@ -463,10 +509,10 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                     )
                     else -> FilterChipStrip(
                         options = listOf(
-                            "PENDING" to "Pending (${pos.count { it.status == "PENDING" }})",
-                            "APPROVED" to "Approved (${pos.count { it.status == "APPROVED" }})",
-                            "COMPLETED" to "Completed (${pos.count { it.status == "COMPLETED" }})",
-                            "SHORT_CLOSE" to "Short Close (${pos.count { it.status == "SHORT_CLOSE" }})"
+                            "PENDING" to "Pending (${allExpandedPoRows.count { PurchaseValidation.poLineBucketMatches(it.doc.status, it.line, PoBucketTab.PENDING) }})",
+                            "APPROVED" to "Approved (${allExpandedPoRows.count { PurchaseValidation.poLineBucketMatches(it.doc.status, it.line, PoBucketTab.APPROVED) }})",
+                            "COMPLETED" to "Completed (${allExpandedPoRows.count { PurchaseValidation.poLineBucketMatches(it.doc.status, it.line, PoBucketTab.COMPLETED) }})",
+                            "SHORT_CLOSE" to "Short Close (${allExpandedPoRows.count { PurchaseValidation.poLineBucketMatches(it.doc.status, it.line, PoBucketTab.SHORT_CLOSE) }})"
                         ),
                         selectedKey = poStatusTab,
                         onSelect = { poStatusTab = it },
@@ -476,8 +522,8 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
             }
         }
 
-        // Bulk Indent Selection Bar (Pending tab only)
-        if (section == "INDENT" && indentStatusTab == "PENDING" && filteredIndents.isNotEmpty()) {
+        // Bulk Indent Selection Bar (Pending tab only, requires Write RBAC)
+        if (canWritePurchase && section == "INDENT" && indentStatusTab == "PENDING" && filteredIndents.isNotEmpty()) {
             item {
                 GvplCard(contentPadding = PaddingValues(10.dp), backgroundColor = t.accentContainer, borderColor = t.accentBorder) {
                     Row(
@@ -539,7 +585,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                         EmptyStateCard(
                             title = "No ${indentStatusTab.lowercase()} indents",
                             subtitle = "Create an internal Purchase Indent and convert selected indents into RFQs or POs in 1 click.",
-                            actionLabel = "Add Indent",
+                            actionLabel = if (canWritePurchase) "Add Indent" else null,
                             onAction = {
                                 editingIndent = PurchaseDocRecord(
                                     docType = "INDENT",
@@ -560,7 +606,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    if (indentStatusTab == "PENDING") {
+                                    if (canWritePurchase && indentStatusTab == "PENDING") {
                                         Checkbox(
                                             checked = ind.id in selectedIndentIds,
                                             onCheckedChange = { ck ->
@@ -579,6 +625,15 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                     }
                                 }
                                 Row {
+                                    IconButton(
+                                        onClick = {
+                                            val html = PrintAndExportService.buildPurchaseOrderHtml(company, ind, null)
+                                            PrintAndExportService.printHtmlDocument(context, "GVPL_${ind.docNo.replace("/", "_")}", html)
+                                        },
+                                        modifier = Modifier.testTag("print_indent_${ind.id}")
+                                    ) {
+                                        Icon(GvplIcons.PrintDoc, contentDescription = "Print indent PDF", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                    }
                                     if (canModifyPurchase) {
                                         IconButton(onClick = { editingIndent = ind }, modifier = Modifier.testTag("edit_indent_${ind.id}")) {
                                             Icon(GvplIcons.EditPen, contentDescription = "Edit indent", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
@@ -631,7 +686,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                         EmptyStateCard(
                             title = "No RFQs in ${rfqStatusTab.replace("_", " ").lowercase()}",
                             subtitle = "Create a Purchase Enquiry, capture supplier quotations, approve, and convert to PO.",
-                            actionLabel = "Add Enquiry",
+                            actionLabel = if (canWritePurchase) "Add Enquiry" else null,
                             onAction = {
                                 editingRfq = PurchaseDocRecord(
                                     docType = "RFQ",
@@ -644,6 +699,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                     }
                 } else {
                     items(filteredRfqs, key = { it.id }) { rfq ->
+                        val rfqParty = parties.firstOrNull { it.companyName.equals(rfq.partyName, ignoreCase = true) }
                         GvplCard(contentPadding = PaddingValues(14.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -670,6 +726,15 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                     )
                                 }
                                 Row {
+                                    IconButton(
+                                        onClick = {
+                                            val html = PrintAndExportService.buildPurchaseOrderHtml(company, rfq, rfqParty)
+                                            PrintAndExportService.printHtmlDocument(context, "GVPL_${rfq.docNo.replace("/", "_")}", html)
+                                        },
+                                        modifier = Modifier.testTag("print_rfq_${rfq.id}")
+                                    ) {
+                                        Icon(GvplIcons.PrintDoc, contentDescription = "Print RFQ PDF", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                    }
                                     if (canModifyPurchase) {
                                         IconButton(onClick = { editingRfq = rfq }, modifier = Modifier.testTag("edit_rfq_${rfq.id}")) {
                                             Icon(GvplIcons.EditPen, contentDescription = "Edit RFQ", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
@@ -698,7 +763,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (rfq.status in listOf("PENDING", "QUOTATION_RECEIVED")) {
+                                if (canModifyPurchase && rfq.status in listOf("PENDING", "QUOTATION_RECEIVED")) {
                                     OutlinedButton(
                                         onClick = { quotationRfq = rfq },
                                         modifier = Modifier.heightIn(min = 42.dp).testTag("record_quot_${rfq.id}"),
@@ -708,9 +773,9 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                         Text("Record Quotation", style = MaterialTheme.typography.labelMedium, color = t.accentPrimary)
                                     }
                                 }
-                                if (rfq.status == "QUOTATION_RECEIVED") {
+                                if (canApprovePurchase && rfq.status == "QUOTATION_RECEIVED") {
                                     Button(
-                                        onClick = { viewModel.savePurchaseDoc(rfq.copy(status = "APPROVED", feasible = "Yes")) },
+                                        onClick = { viewModel.savePurchaseDoc(rfq.copy(status = "APPROVED", feasible = "Yes"), allowApproveAction = true) },
                                         modifier = Modifier.heightIn(min = 42.dp),
                                         shape = RoundedCornerShape(6.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
@@ -718,7 +783,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                         Text("Approve", style = MaterialTheme.typography.labelMedium)
                                     }
                                     OutlinedButton(
-                                        onClick = { viewModel.savePurchaseDoc(rfq.copy(status = "REJECTED", feasible = "No")) },
+                                        onClick = { viewModel.savePurchaseDoc(rfq.copy(status = "REJECTED", feasible = "No"), allowApproveAction = true) },
                                         modifier = Modifier.heightIn(min = 42.dp),
                                         shape = RoundedCornerShape(6.dp),
                                         border = BorderStroke(1.dp, t.dangerInk)
@@ -726,7 +791,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                         Text("Reject", style = MaterialTheme.typography.labelMedium, color = t.dangerInk)
                                     }
                                 }
-                                if (rfq.status == "APPROVED") {
+                                if (canWritePurchase && rfq.status == "APPROVED") {
                                     Button(
                                         onClick = { startConvertRfqToPo(rfq) },
                                         modifier = Modifier.heightIn(min = 42.dp).testTag("rfq_to_po_${rfq.id}"),
@@ -748,7 +813,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                         EmptyStateCard(
                             title = "No Purchase Orders in ${poStatusTab.replace("_", " ").lowercase()}",
                             subtitle = if (showSampleLoaders) "Create a multi-item Purchase Order or tap 'Load Sample POs' to load PO/26-27/1 through PO/26-27/7." else "Create a multi-item Purchase Order or convert approved Indents/RFQs.",
-                            actionLabel = "Add Purchase Order",
+                            actionLabel = if (canWritePurchase) "Add Purchase Order" else null,
                             onAction = {
                                 editingPo = PurchaseDocRecord(
                                     docType = "PO",
@@ -775,6 +840,9 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(doc.docNo, style = MonoCodeStyle, color = t.accentPrimary)
                                         StatusBadge(doc.status)
+                                        if (line.shortClosed && doc.status != "SHORT_CLOSE") {
+                                            StatusBadge("LINE SHORT CLOSE", BadgeTone.WARNING)
+                                        }
                                         if (needsMgmtApproval) {
                                             StatusBadge("MD APPROVAL >50K", BadgeTone.DANGER)
                                         }
@@ -888,7 +956,13 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                 }
                                 if (doc.status == "PENDING") {
                                     val needsAdmin = EnterpriseEngines.requiresManagementApproval(doc)
-                                    if (!needsAdmin || session.isAdmin) {
+                                    val canApproveThisPo = PurchaseValidation.canApprovePurchaseDoc(
+                                        docType = "PO",
+                                        netAmount = doc.netAmount,
+                                        hasApprovePerm = canApprovePurchase,
+                                        isAdmin = isAdmin
+                                    )
+                                    if (canApproveThisPo) {
                                         Button(
                                             onClick = { viewModel.approvePurchaseOrder(doc) },
                                             modifier = Modifier.heightIn(min = 40.dp).testTag("approve_po_${row.key}"),
@@ -898,37 +972,58 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                             Text(if (needsAdmin) "MD Approve (>50K)" else "Approve PO", style = MaterialTheme.typography.labelMedium)
                                         }
                                     } else {
-                                        StatusBadge("Awaiting MD Approval", BadgeTone.WARNING)
+                                        StatusBadge(
+                                            label = if (needsAdmin) "Awaiting MD Approval" else "Awaiting Approve RBAC",
+                                            tone = BadgeTone.WARNING
+                                        )
                                     }
                                 }
                                 if (doc.status == "APPROVED") {
-                                    Button(
-                                        onClick = { receivePo = doc },
-                                        modifier = Modifier.heightIn(min = 40.dp).testTag("receive_po_${row.key}"),
-                                        shape = RoundedCornerShape(6.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
-                                    ) {
-                                        Text("Receive Qty", style = MaterialTheme.typography.labelMedium)
+                                    if (isAdmin || canWritePurchase || canModifyPurchase) {
+                                        Button(
+                                            onClick = { receivePo = doc },
+                                            modifier = Modifier.heightIn(min = 40.dp).testTag("receive_po_${row.key}"),
+                                            shape = RoundedCornerShape(6.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                                        ) {
+                                            Text(if (isAdmin) "Receive / Override" else "Store GRN", style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
-                                    OutlinedButton(
-                                        onClick = {
-                                            viewModel.requestConfirm(
-                                                title = "Short Close Purchase Order?",
-                                                message = "Are you sure you want to short close PO ${doc.docNo}?",
-                                                confirmLabel = "Yes, Short Close",
-                                                cancelLabel = "No, Cancel",
-                                                tone = com.example.viewmodel.ConfirmTone.DANGER,
-                                                onConfirm = { viewModel.savePurchaseDoc(doc.copy(status = "SHORT_CLOSE")) }
-                                            )
-                                        },
-                                        modifier = Modifier.heightIn(min = 40.dp),
-                                        shape = RoundedCornerShape(6.dp),
-                                        border = BorderStroke(1.dp, t.dangerInk)
-                                    ) {
-                                        Text("Short Close", style = MaterialTheme.typography.labelMedium, color = t.dangerInk)
+                                    if (canModifyPurchase) {
+                                        if (row.totalLines > 1 || line.shortClosed) {
+                                            OutlinedButton(
+                                                onClick = { togglePoLineShortClose(row) },
+                                                modifier = Modifier.heightIn(min = 40.dp).testTag("short_close_line_${row.key}"),
+                                                shape = RoundedCornerShape(6.dp),
+                                                border = BorderStroke(1.dp, if (line.shortClosed) t.accentPrimary else t.warningInk)
+                                            ) {
+                                                Text(
+                                                    text = if (line.shortClosed) "Reopen Line" else "Short Close Line",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (line.shortClosed) t.accentPrimary else t.warningInk
+                                                )
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.requestConfirm(
+                                                    title = "Short Close Purchase Order?",
+                                                    message = "Are you sure you want to short close PO ${doc.docNo}?",
+                                                    confirmLabel = "Yes, Short Close",
+                                                    cancelLabel = "No, Cancel",
+                                                    tone = com.example.viewmodel.ConfirmTone.DANGER,
+                                                    onConfirm = { viewModel.savePurchaseDoc(doc.copy(status = "SHORT_CLOSE")) }
+                                                )
+                                            },
+                                            modifier = Modifier.heightIn(min = 40.dp),
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, t.dangerInk)
+                                        ) {
+                                            Text("Short Close", style = MaterialTheme.typography.labelMedium, color = t.dangerInk)
+                                        }
                                     }
                                 }
-                                if (doc.status == "SHORT_CLOSE") {
+                                if (canModifyPurchase && doc.status == "SHORT_CLOSE") {
                                     OutlinedButton(
                                         onClick = {
                                             viewModel.requestConfirm(
@@ -959,6 +1054,10 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         PurchaseIndentDialog(
             initial = ind,
             itemsList = itemsList,
+            existingDocs = allDocs,
+            companyGstin = company.gstin,
+            isAdmin = isAdmin,
+            actorName = actorName,
             configMasters = configMasters,
             parties = parties,
             onQuickAddItem = { viewModel.saveItem(it) },
@@ -982,6 +1081,10 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
             parties = parties,
             itemsList = itemsList,
             configMasters = configMasters,
+            existingDocs = allDocs,
+            companyGstin = company.gstin,
+            isAdmin = isAdmin,
+            actorName = actorName,
             onQuickAddItem = { viewModel.saveItem(it) },
             onQuickAddConfig = { viewModel.saveConfigMaster(it) },
             onQuickAddParty = { viewModel.saveParty(it) },
@@ -1025,6 +1128,9 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
             parties = parties,
             itemsList = itemsList,
             configMasters = configMasters,
+            existingDocs = allDocs,
+            isAdmin = isAdmin,
+            actorName = actorName,
             onQuickAddParty = { viewModel.saveParty(it) },
             onQuickAddItem = { viewModel.saveItem(it) },
             onQuickAddConfig = { viewModel.saveConfigMaster(it) },
@@ -1053,6 +1159,12 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
         PoReceiveQtyDialog(
             doc = po,
             companyGstin = company.gstin,
+            storeTxns = storeTxns,
+            isAdmin = isAdmin,
+            onOpenStoreGrn = {
+                receivePo = null
+                viewModel.navigateTo(ErpDestination.STORE, "GRN")
+            },
             onDismiss = { receivePo = null },
             onSave = {
                 viewModel.savePurchaseDoc(it)

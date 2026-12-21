@@ -66,6 +66,174 @@ function strVal(v: unknown, fallback = ''): string {
   return String(v).trim() || fallback;
 }
 
+const READ_ONLY_ACTION_TYPES = new Set([
+  'NAVIGATE',
+  'OPEN_EXPLAIN',
+  'OPEN_QR_LOOKUP',
+  'SWITCH_FY',
+  'SWITCH_THEME',
+  'OPEN_AUTOFIX',
+  'OPEN_PR',
+  'OPEN_PRC',
+  'OPEN_OUTSOURCE',
+  'OPEN_QC',
+  'OPEN_MAINTENANCE',
+  'OPEN_SALES',
+]);
+
+export function isWriteActionType(type: string): boolean {
+  return !READ_ONLY_ACTION_TYPES.has(type.trim().toUpperCase());
+}
+
+export function requiredModuleForAction(type: string): string | null {
+  switch (type.trim().toUpperCase()) {
+    case 'CREATE_PURCHASE_INDENT':
+    case 'CREATE_RFQ_DRAFT':
+    case 'CREATE_PO_DRAFT':
+      return 'purchase';
+    case 'CREATE_ITEM_DRAFT':
+    case 'UPDATE_ITEM_MIN_STOCK':
+      return 'item_master';
+    case 'CREATE_PARTY_DRAFT':
+      return 'account_master';
+    case 'LOG_STORE_GRN':
+    case 'LOG_RM_ISSUE':
+    case 'LOG_MANUAL_REJECTION':
+    case 'LOG_OUT_CHALLAN':
+      return 'store';
+    case 'PLAN_PRC_ORDER':
+    case 'LOG_PRODUCTION_STAGE':
+    case 'CREATE_OUTSOURCE_CHALLAN':
+      return 'production';
+    case 'LOG_QC_INSPECTION':
+    case 'LOG_HYDRO_TEST':
+      return 'quality';
+    case 'LOG_MACHINE_BREAKDOWN':
+    case 'SCHEDULE_PM_TASK':
+      return 'maintenance';
+    case 'CREATE_SALES_ENQUIRY':
+    case 'CREATE_QUOTATION_DRAFT':
+    case 'LOG_CRM_FOLLOWUP':
+    case 'LOG_WARRANTY_TICKET':
+      return 'sales';
+    case 'LOG_SHIFT_ATTENDANCE':
+    case 'CREATE_FINANCE_VOUCHER_DRAFT':
+      return 'finance_payroll';
+    case 'SEND_TEAM_CHAT_MESSAGE':
+      return null;
+    default:
+      return null;
+  }
+}
+
+export function moduleDisplayName(moduleKey: string | null): string {
+  switch ((moduleKey || '').toLowerCase()) {
+    case 'purchase':
+      return 'Purchase';
+    case 'item_master':
+      return 'Item Master';
+    case 'account_master':
+      return 'Account Master';
+    case 'store':
+      return 'Store';
+    case 'production':
+      return 'Production';
+    case 'quality':
+      return 'Quality & NDT';
+    case 'maintenance':
+      return 'Maintenance';
+    case 'sales':
+      return 'Sales & Dispatch';
+    case 'finance_payroll':
+      return 'Finance & Payroll';
+    default:
+      return 'Team Workspace';
+  }
+}
+
+export function canExecuteAgentAction(
+  actionType: string,
+  bridge: Pick<AiActionContextBridge, 'canWrite' | 'isAdmin' | 'canWriteModule'>
+): { allowed: boolean; reason: string; moduleKey: string | null } {
+  const type = actionType.trim().toUpperCase();
+  const moduleKey = requiredModuleForAction(type);
+  if (!isWriteActionType(type)) return { allowed: true, reason: '', moduleKey: null };
+  if (bridge.isAdmin) return { allowed: true, reason: '', moduleKey };
+  if (!bridge.canWrite) {
+    return {
+      allowed: false,
+      reason: 'Read-Only Access: Your account cannot save new records. Ask GVPL Admin for write permissions.',
+      moduleKey,
+    };
+  }
+  if (!moduleKey) return { allowed: true, reason: '', moduleKey: null };
+  if (!bridge.canWriteModule(moduleKey)) {
+    const label = moduleDisplayName(moduleKey);
+    return {
+      allowed: false,
+      reason: `Module Locked (${label}): You need Write permission in ${label} to run this AI action.`,
+      moduleKey,
+    };
+  }
+  return { allowed: true, reason: '', moduleKey };
+}
+
+export function validateAgentActionPayload(
+  actionType: string,
+  payload: Record<string, unknown>
+): string | null {
+  const type = actionType.trim().toUpperCase();
+  const raw = (k: string) => (payload[k] === null || payload[k] === undefined ? '' : String(payload[k]).trim());
+  const hasKey = (k: string) => Object.prototype.hasOwnProperty.call(payload, k);
+  const checkPositive = (k: string, label: string): string | null => {
+    if (!raw(k)) return null;
+    const n = Number(raw(k));
+    return !Number.isFinite(n) || n <= 0 ? `${label} must be a positive number.` : null;
+  };
+  switch (type) {
+    case 'CREATE_PURCHASE_INDENT':
+    case 'CREATE_RFQ_DRAFT':
+    case 'CREATE_PO_DRAFT':
+      if (hasKey('itemName') && !raw('itemName')) return 'Item Name cannot be blank.';
+      return checkPositive('qty', 'Order Qty');
+    case 'CREATE_ITEM_DRAFT':
+      if (hasKey('itemName') && !raw('itemName')) return 'Item Name cannot be blank.';
+      return null;
+    case 'UPDATE_ITEM_MIN_STOCK':
+      if (!raw('itemName')) return 'Item Name is required to update Min Stock.';
+      if (raw('minStockQty')) {
+        const n = Number(raw('minStockQty'));
+        if (!Number.isFinite(n) || n < 0) return 'Min Stock must be 0 or greater.';
+      }
+      return null;
+    case 'CREATE_PARTY_DRAFT':
+      if (hasKey('companyName') && !raw('companyName')) return 'Company Name cannot be blank.';
+      return null;
+    case 'LOG_STORE_GRN':
+    case 'LOG_RM_ISSUE':
+    case 'LOG_MANUAL_REJECTION':
+    case 'LOG_OUT_CHALLAN':
+      if (hasKey('itemName') && !raw('itemName')) return 'Item Name cannot be blank.';
+      return checkPositive('qty', 'Quantity');
+    case 'PLAN_PRC_ORDER':
+      if (hasKey('productName') && !raw('productName')) return 'Product Name cannot be blank.';
+      return checkPositive('qty', 'PRC Qty');
+    case 'CREATE_OUTSOURCE_CHALLAN':
+      if (hasKey('vendorName') && !raw('vendorName')) return 'Vendor Name cannot be blank.';
+      return checkPositive('challanQty', 'Challan Qty');
+    case 'CREATE_FINANCE_VOUCHER_DRAFT':
+      return checkPositive('amount', 'Amount');
+    case 'SEND_TEAM_CHAT_MESSAGE':
+      if (raw('channel').toUpperCase() === 'DIRECT') {
+        return 'AI Action Cards can only post to group channels (#GENERAL, #PRODUCTION, #QUALITY, #DISPATCH).';
+      }
+      if (!raw('messageText')) return 'Message text cannot be blank.';
+      return null;
+    default:
+      return null;
+  }
+}
+
 export async function executeConfirmedAgentAction(
   action: AgentAction,
   editedPayload: Record<string, unknown>,
@@ -151,11 +319,21 @@ export async function executeConfirmedAgentAction(
     }
   }
 
-  // Write-enabled ERP actions (verified via saveRecord / module permissions)
-  if (!bridge.canWrite) {
+  // Strict global + per-module RBAC guard
+  const perm = canExecuteAgentAction(type, bridge);
+  if (!perm.allowed) {
     return {
       ok: false,
-      message: 'Read-Only Access: Your account cannot save new records. Ask GVPL Admin for write permissions.',
+      message: perm.reason,
+    };
+  }
+
+  // Required-field validation before cloud write
+  const validationError = validateAgentActionPayload(type, p);
+  if (validationError) {
+    return {
+      ok: false,
+      message: validationError,
     };
   }
 

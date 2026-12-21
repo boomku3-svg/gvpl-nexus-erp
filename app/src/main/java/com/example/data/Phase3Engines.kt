@@ -66,6 +66,7 @@ object Phase3Engines {
         val vendorName: String,
         val partyType: String,
         val gstin: String,
+        val isActive: Boolean = true,
         val totalOrders: Int,
         val completedOrders: Int,
         val onTimePct: Double,
@@ -175,8 +176,10 @@ object Phase3Engines {
             } else {
                 lines.forEachIndexed { idx, ln ->
                     val taxable = ln.taxableValue
-                    val isInter = v.gstType == "IGST"
-                    val isExempt = v.gstType == "EXEMPT" || v.isExport || v.voucherType == "EXPORT_INVOICE"
+                    val isExp = v.isExport || v.voucherType == "EXPORT_INVOICE"
+                    val isExpWithIgst = isExp && (v.lutOrIgstType.equals("IGST", true) || v.igstAmount > 0.0)
+                    val isInter = v.gstType == "IGST" || isExpWithIgst
+                    val isExempt = v.gstType == "EXEMPT" || (isExp && !isExpWithIgst)
                     val cgstP = if (isInter || isExempt) 0.0 else ln.gstPercent / 2.0
                     val sgstP = if (isInter || isExempt) 0.0 else ln.gstPercent / 2.0
                     val igstP = if (!isInter || isExempt) 0.0 else ln.gstPercent
@@ -300,7 +303,12 @@ object Phase3Engines {
         return sb.toString()
     }
 
-    fun buildMiracleGstr2bItcCsv(vouchers: List<FinanceVoucherRecord>, expenses: List<FactoryExpenseRecord>): String {
+    fun buildMiracleGstr2bItcCsv(
+        vouchers: List<FinanceVoucherRecord>,
+        expenses: List<FactoryExpenseRecord>,
+        companyGstin: String = "24"
+    ): String {
+        val companyStateCode = companyGstin.trim().take(2).takeIf { it.length == 2 && it.all(Char::isDigit) } ?: "24"
         val sb = StringBuilder("\uFEFF")
         sb.appendLine("Source,Doc No,Doc Date,Supplier Name,GSTIN,Taxable Value,CGST,SGST,IGST,Total GST/ITC,ITC Eligible,Payment Status")
         vouchers.filter { it.voucherType == "PURCHASE_BILL" && it.status != "CANCELLED" }.forEach { v ->
@@ -312,9 +320,14 @@ object Phase3Engines {
             ).joinToString(",") { csvCell(it) })
         }
         expenses.filter { it.gstAmount > 0.0 }.forEach { e ->
+            val supCode = e.gstin.trim().take(2)
+            val isInterState = supCode.length == 2 && supCode.all(Char::isDigit) && supCode != companyStateCode
+            val cgst = if (isInterState) 0.0 else e.gstAmount / 2.0
+            val sgst = if (isInterState) 0.0 else e.gstAmount / 2.0
+            val igst = if (isInterState) e.gstAmount else 0.0
             sb.appendLine(listOf(
                 "FACTORY_EXPENSE", e.expenseNo, e.expenseDate, e.vendorName.ifBlank { e.category }, e.gstin,
-                fmt2(e.taxableAmount), fmt2(e.gstAmount / 2.0), fmt2(e.gstAmount / 2.0), "0.00",
+                fmt2(e.taxableAmount), fmt2(cgst), fmt2(sgst), fmt2(igst),
                 fmt2(e.gstAmount), if (e.itcEligible && e.gstin.length >= 15) "ELIGIBLE" else "INELIGIBLE", e.status
             ).joinToString(",") { csvCell(it) })
         }
@@ -695,24 +708,37 @@ object Phase3Engines {
         outsourceChallans: List<OutsourceChallanRecord>
     ): List<VendorScorecard> {
         val vendors = parties.filter { it.partyType.uppercase() in setOf("SUPPLIER", "VENDOR", "BOTH") }
-        val names = linkedMapOf<String, PartyRecord?>()
-        vendors.forEach { names[it.companyName.trim()] = it }
-        purchaseDocs.filter { it.docType == "PO" && it.partyName.isNotBlank() }.forEach {
-            names.putIfAbsent(it.partyName.trim(), null)
-        }
-        outsourceChallans.filter { it.vendorName.isNotBlank() }.forEach {
-            names.putIfAbsent(it.vendorName.trim(), null)
+        val map = linkedMapOf<String, Pair<String, PartyRecord?>>()
+        fun register(rawName: String, party: PartyRecord?) {
+            val trimmed = rawName.trim()
+            if (trimmed.isEmpty()) return
+            val key = trimmed.lowercase(Locale.ROOT)
+            val existing = map[key]
+            if (existing == null) {
+                map[key] = (party?.companyName?.trim()?.ifBlank { trimmed } ?: trimmed) to party
+            } else if (existing.second == null && party != null) {
+                map[key] = party.companyName.trim().ifBlank { existing.first } to party
+            }
         }
 
-        return names.map { (name, party) ->
-            val pos = purchaseDocs.filter { it.docType == "PO" && it.partyName.equals(name, true) }
-            val vcs = outsourceChallans.filter { it.vendorName.equals(name, true) }
+        vendors.forEach { register(it.companyName, it) }
+        purchaseDocs.filter { it.docType == "PO" && it.partyName.isNotBlank() }.forEach {
+            register(it.partyName, null)
+        }
+        outsourceChallans.filter { it.vendorName.isNotBlank() }.forEach {
+            register(it.vendorName, null)
+        }
+
+        return map.entries.map { (_, entry) ->
+            val (name, party) = entry
+            val pos = purchaseDocs.filter { it.docType == "PO" && it.partyName.trim().equals(name, true) }
+            val vcs = outsourceChallans.filter { it.vendorName.trim().equals(name, true) }
             val totalOrders = pos.size + vcs.size
             val completedOrders = pos.count { it.status == "COMPLETED" || it.pendingQty <= 0.0 } +
                 vcs.count { it.status == "COMPLETED" || it.pendingQty <= 0.0 }
             val onTimePct = if (totalOrders > 0) (completedOrders.toDouble() / totalOrders) * 100.0 else 100.0
 
-            val qcs = qcRecords.filter { it.partyName.equals(name, true) }
+            val qcs = qcRecords.filter { it.partyName.trim().equals(name, true) }
             val qcInsp = qcs.sumOf { it.inspectedQty } + vcs.sumOf { it.okQty + it.rejQty }
             val qcAcc = qcs.sumOf { it.acceptedQty } + vcs.sumOf { it.okQty }
             val qcPct = if (qcInsp > 0.0) (qcAcc / qcInsp) * 100.0 else 100.0
@@ -727,6 +753,7 @@ object Phase3Engines {
                 vendorName = name,
                 partyType = party?.partyType ?: if (vcs.isNotEmpty() && pos.isEmpty()) "VENDOR" else "SUPPLIER",
                 gstin = party?.gstin.orEmpty(),
+                isActive = party?.active ?: true,
                 totalOrders = totalOrders,
                 completedOrders = completedOrders,
                 onTimePct = onTimePct.coerceIn(0.0, 100.0),
@@ -861,7 +888,7 @@ object Phase3Engines {
         val topRejections = rejMap.entries.sortedByDescending { it.value }.take(5).map { LabelMetric(it.key, it.value) }
 
         val stageMap = mutableMapOf<String, Double>()
-        prcs.filter { it.status == "PLANNING" || it.status == "IN_PROGRESS" }.forEach { p ->
+        prcs.filter { it.status == "PLANNING" || it.status == "IN_PROGRESS" || it.status == "ON_HOLD" }.forEach { p ->
             val st = p.currentStage.ifBlank { "Cutting" }
             stageMap[st] = (stageMap[st] ?: 0.0) + (p.qty - p.completedQty).coerceAtLeast(0.0)
         }

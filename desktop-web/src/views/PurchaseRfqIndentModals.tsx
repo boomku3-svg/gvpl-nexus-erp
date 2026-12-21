@@ -33,6 +33,13 @@ import {
   loadLocalDraft,
   useDraftAutoSave,
 } from '../lib/formDrafts';
+import {
+  isEndDateBeforeStartDate,
+  isValidPurchaseDate,
+  validateAndNormalizePurchaseDoc,
+  validateManualPoReceive,
+} from '../lib/purchaseValidation';
+import { round2 } from '../data/purchaseCatalog';
 
 export type { IndentPrefillDraft };
 
@@ -53,7 +60,7 @@ export const PurchaseIndentModal: React.FC<{
   prefill?: IndentPrefillDraft | null;
   onClose: () => void;
 }> = ({ open, editing, prefill, onClose }) => {
-  const { allPurchaseDocs, items, financialYear, currentMember, user, saveRecord, notify } = useErp();
+  const { allPurchaseDocs, items, parties, companyInfo, isAdmin, financialYear, currentMember, user, saveRecord, notify } = useErp();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
@@ -143,82 +150,88 @@ export const PurchaseIndentModal: React.FC<{
 
   const handleSave = async () => {
     if (saving) return;
-    if (!docNo.trim() || !itemName.trim()) {
-      setError('Indent No. and Item Name are required.');
-      return;
-    }
     const qty = Number(reqQty);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      setError('Required Quantity must be greater than 0.');
+    const matched = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
+    const actor = currentMember?.displayName || user?.displayName || 'GVPL';
+    const line: PurchaseLineItem = {
+      id: 'ln_1',
+      itemType,
+      itemName: itemName.trim(),
+      hsnCode: matched?.hsnCode || '',
+      materialGrade: matched?.materialGrade || '',
+      uom: uom.trim() || 'NOS',
+      qty: Number.isFinite(qty) ? qty : 0,
+      receiveQty: editing?.receiveQty || 0,
+      rate: matched?.price || 0,
+      discountPercent: 0,
+      gstPercent: matched?.gstPercent || 18,
+      deliveryDate: deliveryDate ? formatDateDmy(deliveryDate) : '',
+      remark: remark.trim(),
+    };
+    const check = validateAndNormalizePurchaseDoc({
+      raw: {
+        docType: 'INDENT',
+        docNo: docNo.trim(),
+        docDate: formatDateDmy(docDate || todayIsoDate()),
+        deliveryDate: deliveryDate ? formatDateDmy(deliveryDate) : '',
+        partyName: '',
+        gstin: '',
+        refNo: '',
+        refDate: '',
+        indentRefNo: '',
+        deliveryAddress: '',
+        deliveryPincode: '',
+        itemName: itemName.trim(),
+        uom: uom.trim() || 'NOS',
+        orderQty: Number.isFinite(qty) ? qty : 0,
+        receiveQty: editing?.receiveQty || 0,
+        pendingQty: Math.max(0, (Number.isFinite(qty) ? qty : 0) - (editing?.receiveQty || 0)),
+        rate: matched?.price || 0,
+        discount: 0,
+        cgstPercent: 9,
+        sgstPercent: 9,
+        igstPercent: 0,
+        tcsPercent: 0,
+        tcsAmount: 0,
+        tdsPercent: 0,
+        tdsAmount: 0,
+        roundOff: 0,
+        subTotal: 0,
+        netAmount: 0,
+        leadTimeDays: 7,
+        moq: 1,
+        quotNo: '',
+        quotDate: '',
+        feasible: '',
+        quotRemark: '',
+        termsText: '',
+        status: editing?.status || 'PENDING',
+        lineItemsText: '',
+        remark: remark.trim(),
+        createdByName: editing?.createdByName || actor,
+        updatedByName: actor,
+      },
+      lines: [line],
+      editingId: editing?.id || null,
+      existingDocs: allPurchaseDocs,
+      parties,
+      companyGstin: companyInfo?.gstin,
+      isAdmin,
+      actorName: actor,
+    });
+    if (!check.isValid) {
+      setError(check.hardErrors[0]);
       return;
     }
     setError(null);
     setSaving(true);
     try {
-      const matched = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
-      const actor = currentMember?.displayName || user?.displayName || 'GVPL';
-      const line: PurchaseLineItem = {
-        id: 'ln_1',
-        itemType,
-        itemName: itemName.trim(),
-        hsnCode: matched?.hsnCode || '',
-        materialGrade: matched?.materialGrade || '',
-        uom: uom.trim() || 'NOS',
-        qty,
-        receiveQty: 0,
-        rate: matched?.price || 0,
-        discountPercent: 0,
-        gstPercent: matched?.gstPercent || 18,
-        deliveryDate: deliveryDate ? formatDateDmy(deliveryDate) : '',
-        remark: remark.trim(),
-      };
       await saveRecord(
         FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
         editing?.id || null,
-        {
-          docType: 'INDENT',
-          docNo: docNo.trim(),
-          docDate: formatDateDmy(docDate || todayIsoDate()),
-          deliveryDate: deliveryDate ? formatDateDmy(deliveryDate) : '',
-          partyName: '',
-          gstin: '',
-          refNo: '',
-          refDate: '',
-          indentRefNo: '',
-          deliveryAddress: '',
-          deliveryPincode: '',
-          itemName: itemName.trim(),
-          uom: uom.trim() || 'NOS',
-          orderQty: qty,
-          receiveQty: editing?.receiveQty || 0,
-          pendingQty: Math.max(0, qty - (editing?.receiveQty || 0)),
-          rate: matched?.price || 0,
-          discount: 0,
-          cgstPercent: 9,
-          sgstPercent: 9,
-          igstPercent: 0,
-          tcsPercent: 0,
-          tcsAmount: 0,
-          tdsPercent: 0,
-          tdsAmount: 0,
-          roundOff: 0,
-          subTotal: 0,
-          netAmount: 0,
-          leadTimeDays: 7,
-          moq: 1,
-          quotNo: '',
-          quotDate: '',
-          feasible: '',
-          quotRemark: '',
-          termsText: '',
-          status: editing?.status || 'PENDING',
-          lineItemsText: serializePurchaseLineItems([line]),
-          remark: remark.trim(),
-          createdByName: editing?.createdByName || actor,
-          updatedByName: actor,
-        },
+        check.normalized,
         'Purchase Indent',
-        docNo.trim()
+        check.normalized.docNo
       );
       clearLocalDraft(indentSessionKey);
       setDraftRestoredAt(null);
@@ -322,13 +335,16 @@ export const PurchaseRfqFormModal: React.FC<{
   editing: PurchaseDocRecord | null;
   prefill?: RfqPrefillDraft | null;
   onClose: () => void;
-}> = ({ open, editing, prefill, onClose }) => {
+  onSaved?: (savedDocNo: string) => void;
+}> = ({ open, editing, prefill, onClose, onSaved }) => {
   const {
     purchaseDocs,
     allPurchaseDocs,
     parties,
     items,
     configMasters,
+    companyInfo,
+    isAdmin,
     financialYear,
     currentMember,
     user,
@@ -500,67 +516,75 @@ export const PurchaseRfqFormModal: React.FC<{
 
   const handleSave = async () => {
     if (saving) return;
-    if (!docNo.trim()) {
-      setError('Enquiry No. is required.');
+    const actor = currentMember?.displayName || user?.displayName || 'GVPL';
+    const party = parties.find((p) => p.companyName.toLowerCase() === supplierName.trim().toLowerCase());
+    const check = validateAndNormalizePurchaseDoc({
+      raw: {
+        docType: 'RFQ',
+        docNo: docNo.trim(),
+        docDate: formatDateDmy(docDate || todayIsoDate()),
+        deliveryDate: editing?.deliveryDate || '',
+        partyName: supplierName.trim(),
+        gstin: party?.gstin || editing?.gstin || '',
+        refNo: editing?.refNo || '',
+        refDate: editing?.refDate || '',
+        indentRefNo: indentRefNo.trim(),
+        deliveryAddress: '',
+        deliveryPincode: '',
+        itemName: summarizeLineItemName(lines),
+        uom: lines[0]?.uom || 'NOS',
+        orderQty: lines.reduce((s, l) => s + l.qty, 0),
+        receiveQty: 0,
+        pendingQty: lines.reduce((s, l) => s + l.qty, 0),
+        rate: editing?.rate || lines[0]?.rate || 0,
+        discount: 0,
+        cgstPercent: 9,
+        sgstPercent: 9,
+        igstPercent: 0,
+        tcsPercent: 0,
+        tcsAmount: 0,
+        tdsPercent: 0,
+        tdsAmount: 0,
+        roundOff: 0,
+        subTotal: 0,
+        netAmount: 0,
+        leadTimeDays: editing?.leadTimeDays ?? 7,
+        moq: editing?.moq ?? 1,
+        quotNo: editing?.quotNo || '',
+        quotDate: editing?.quotDate || '',
+        feasible: editing?.feasible || 'PENDING',
+        quotRemark: editing?.quotRemark || '',
+        termsText: termsText.trim(),
+        status: editing?.status || 'PENDING',
+        lineItemsText: '',
+        remark: remark.trim(),
+        createdByName: editing?.createdByName || actor,
+        updatedByName: actor,
+      },
+      lines,
+      editingId: editing?.id || null,
+      existingDocs: allPurchaseDocs,
+      parties,
+      companyGstin: companyInfo?.gstin,
+      isAdmin,
+      actorName: actor,
+    });
+    if (!check.isValid) {
+      setError(check.hardErrors[0]);
       return;
     }
-    if (lines.length === 0) {
-      setError('Add at least one item to the Enquiry.');
-      return;
+    if (check.softWarnings.length > 0 && party && party.active === false) {
+      notify(check.softWarnings[0], 'info');
     }
     setError(null);
     setSaving(true);
     try {
-      const actor = currentMember?.displayName || user?.displayName || 'GVPL';
-      const party = parties.find((p) => p.companyName.toLowerCase() === supplierName.trim().toLowerCase());
-      const totalQty = lines.reduce((s, l) => s + l.qty, 0);
       await saveRecord(
         FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
         editing?.id || null,
-        {
-          docType: 'RFQ',
-          docNo: docNo.trim(),
-          docDate: formatDateDmy(docDate || todayIsoDate()),
-          deliveryDate: editing?.deliveryDate || '',
-          partyName: supplierName.trim(),
-          gstin: party?.gstin || editing?.gstin || '',
-          refNo: editing?.refNo || '',
-          refDate: editing?.refDate || '',
-          indentRefNo: indentRefNo.trim(),
-          deliveryAddress: '',
-          deliveryPincode: '',
-          itemName: summarizeLineItemName(lines),
-          uom: lines[0]?.uom || 'NOS',
-          orderQty: totalQty,
-          receiveQty: 0,
-          pendingQty: totalQty,
-          rate: editing?.rate || lines[0]?.rate || 0,
-          discount: 0,
-          cgstPercent: 9,
-          sgstPercent: 9,
-          igstPercent: 0,
-          tcsPercent: 0,
-          tcsAmount: 0,
-          tdsPercent: 0,
-          tdsAmount: 0,
-          roundOff: 0,
-          subTotal: 0,
-          netAmount: 0,
-          leadTimeDays: editing?.leadTimeDays ?? 7,
-          moq: editing?.moq ?? 1,
-          quotNo: editing?.quotNo || '',
-          quotDate: editing?.quotDate || '',
-          feasible: editing?.feasible || 'PENDING',
-          quotRemark: editing?.quotRemark || '',
-          termsText: termsText.trim(),
-          status: editing?.status || 'PENDING',
-          lineItemsText: serializePurchaseLineItems(lines),
-          remark: remark.trim(),
-          createdByName: editing?.createdByName || actor,
-          updatedByName: actor,
-        },
+        check.normalized,
         'Purchase Desk (RFQ)',
-        docNo.trim()
+        check.normalized.docNo
       );
 
       if (!editing && prefill?.sourceIndentIds?.length) {
@@ -583,6 +607,7 @@ export const PurchaseRfqFormModal: React.FC<{
       }
       clearLocalDraft(rfqSessionKey);
       setDraftRestoredAt(null);
+      onSaved?.(check.normalized.docNo);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save Enquiry.';
@@ -638,7 +663,7 @@ export const PurchaseRfqFormModal: React.FC<{
           <Field label="Enquiry No. *" value={docNo} onChange={setDocNo} mono />
           <Field label="Enquiry Date *" value={docDate} onChange={setDocDate} type="date" />
           <SearchableSelect
-            label="Supplier Name"
+            label="Supplier Name *"
             value={supplierName}
             options={parties
               .filter((p) => p.partyType === 'SUPPLIER' || p.partyType === 'VENDOR' || p.partyType === 'BOTH')
@@ -820,7 +845,7 @@ export const PurchaseRfqFormModal: React.FC<{
   );
 };
 
-// ---------------- 3. RECORD RFQ QUOTATION MODAL ----------------
+// ---------------- 3. RECORD RFQ QUOTATION MODAL (ITEM-WISE) ----------------
 export const RfqQuotationModal: React.FC<{
   open: boolean;
   doc: PurchaseDocRecord | null;
@@ -831,7 +856,8 @@ export const RfqQuotationModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
 
   const [moq, setMoq] = useState('1');
-  const [price, setPrice] = useState('0');
+  const [bulkPrice, setBulkPrice] = useState('0');
+  const [lineRates, setLineRates] = useState<Record<string, string>>({});
   const [leadTimeDays, setLeadTimeDays] = useState('7');
   const [quotNo, setQuotNo] = useState('');
   const [quotDate, setQuotDate] = useState(todayIsoDate());
@@ -839,6 +865,8 @@ export const RfqQuotationModal: React.FC<{
   const [feasible, setFeasible] = useState('YES');
   const [quotRemark, setQuotRemark] = useState('');
   const initSessionRef = useRef<string | null>(null);
+
+  const parsedLines = useMemo(() => (doc ? parsePurchaseLineItems(doc) : []), [doc]);
 
   useEffect(() => {
     if (!open || !doc) {
@@ -848,8 +876,14 @@ export const RfqQuotationModal: React.FC<{
     if (initSessionRef.current === doc.id) return;
     initSessionRef.current = doc.id;
     setError(null);
+    const itemsList = parsePurchaseLineItems(doc);
+    const initRates: Record<string, string> = {};
+    itemsList.forEach((l) => {
+      initRates[l.id] = String(l.rate > 0 ? l.rate : doc.rate || 0);
+    });
+    setLineRates(initRates);
     setMoq(String(doc.moq ?? 1));
-    setPrice(String(doc.rate ?? 0));
+    setBulkPrice(String(itemsList[0]?.rate || doc.rate || 0));
     setLeadTimeDays(String(doc.leadTimeDays ?? 7));
     setQuotNo(doc.quotNo || '');
     setQuotDate(toIsoInputDate(doc.quotDate) || todayIsoDate());
@@ -858,31 +892,75 @@ export const RfqQuotationModal: React.FC<{
     setQuotRemark(doc.quotRemark || '');
   }, [open, doc]);
 
+  const applyBulkPriceToAll = () => {
+    const num = Number(bulkPrice);
+    if (!Number.isFinite(num) || num < 0) return;
+    const next: Record<string, string> = {};
+    parsedLines.forEach((l) => {
+      next[l.id] = String(round2(num));
+    });
+    setLineRates(next);
+  };
+
   const handleSave = async () => {
     if (!doc || saving) return;
-    const rateNum = Number(price) || 0;
-    if (feasible === 'YES' && rateNum <= 0) {
-      setError('Enter quoted Price greater than 0 for a feasible quotation.');
+    const moqNum = Number(moq);
+    const leadNum = Number(leadTimeDays);
+    if (!Number.isFinite(moqNum) || moqNum < 0) {
+      setError('M.O.Q. must be 0 or greater.');
       return;
     }
+    if (!Number.isFinite(leadNum) || leadNum < 0) {
+      setError('Lead Time (Days) cannot be negative.');
+      return;
+    }
+    if (quotDate && !isValidPurchaseDate(quotDate)) {
+      setError('Quotation Date is invalid.');
+      return;
+    }
+    if (deliveryDate) {
+      if (!isValidPurchaseDate(deliveryDate)) {
+        setError('Delivery Date is invalid.');
+        return;
+      }
+      if (isEndDateBeforeStartDate(doc.docDate, deliveryDate)) {
+        setError('Quoted Delivery Date cannot be earlier than the Enquiry date.');
+        return;
+      }
+    }
+
+    const updatedLines = parsedLines.map((l, idx) => {
+      const rateVal = Number(lineRates[l.id] ?? bulkPrice ?? l.rate);
+      if (feasible === 'YES' && (!Number.isFinite(rateVal) || rateVal <= 0)) {
+        return { ...l, rate: -1, __invalidIdx: idx + 1 };
+      }
+      return {
+        ...l,
+        rate: Number.isFinite(rateVal) && rateVal >= 0 ? round2(rateVal) : 0,
+        deliveryDate: deliveryDate ? formatDateDmy(deliveryDate) : l.deliveryDate,
+      };
+    });
+
+    const invalidLine = updatedLines.find((l) => l.rate < 0);
+    if (invalidLine) {
+      setError(`Enter quoted Rate > 0 for "${invalidLine.itemName}" when quotation is feasible.`);
+      return;
+    }
+
     setError(null);
     setSaving(true);
     try {
       const actor = currentMember?.displayName || user?.displayName || 'GVPL';
-      const updatedLines = parsePurchaseLineItems(doc).map((l) => ({
-        ...l,
-        rate: rateNum > 0 ? rateNum : l.rate,
-        deliveryDate: deliveryDate ? formatDateDmy(deliveryDate) : l.deliveryDate,
-      }));
+      const firstRate = updatedLines[0]?.rate ?? (Number(bulkPrice) || 0);
       const nextStatus: PurchaseDocRecord['status'] = feasible === 'NO' ? 'REJECTED' : 'QUOTATION_RECEIVED';
       await saveRecord(
         FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
         doc.id,
         {
           ...doc,
-          moq: Number(moq) || 1,
-          rate: rateNum,
-          leadTimeDays: Math.max(0, Math.trunc(Number(leadTimeDays) || 0)),
+          moq: round2(moqNum || 1),
+          rate: firstRate,
+          leadTimeDays: Math.max(0, Math.trunc(leadNum || 0)),
           quotNo: quotNo.trim(),
           quotDate: quotDate ? formatDateDmy(quotDate) : '',
           deliveryDate: deliveryDate ? formatDateDmy(deliveryDate) : '',
@@ -910,7 +988,7 @@ export const RfqQuotationModal: React.FC<{
       open={open}
       onClose={() => !saving && onClose()}
       title={`Record Supplier Quotation — ${doc?.docNo || ''}`}
-      maxWidthClass="max-w-xl"
+      maxWidthClass="max-w-2xl"
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
@@ -921,31 +999,105 @@ export const RfqQuotationModal: React.FC<{
       }
     >
       <InlineFormError message={error} />
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Field label="Quot. No." value={quotNo} onChange={setQuotNo} mono placeholder="QTN-2026-01" />
         <Field label="Quot. Date" value={quotDate} onChange={setQuotDate} type="date" />
-        <Field label="Quoted Price (INR) *" value={price} onChange={setPrice} type="number" />
+        <SelectField label="Feasible *" value={feasible} options={['YES', 'NO']} onChange={setFeasible} />
         <Field label="M.O.Q." value={moq} onChange={setMoq} type="number" />
         <Field label="Lead Time (In Days)" value={leadTimeDays} onChange={setLeadTimeDays} type="number" />
         <Field label="Delivery Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
-        <SelectField label="Feasible *" value={feasible} options={['YES', 'NO']} onChange={setFeasible} />
       </div>
+
+      {parsedLines.length > 0 && (
+        <div className="space-y-2 border border-[var(--gvpl-border)] rounded-lg p-3 bg-[var(--gvpl-bg)]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-[var(--gvpl-text)]">
+              Item-wise Quoted Rates ({parsedLines.length})
+            </div>
+            {parsedLines.length > 1 && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  value={bulkPrice}
+                  onChange={(e) => setBulkPrice(e.target.value)}
+                  placeholder="Uniform rate"
+                  className="w-24 px-2 py-1 text-xs font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                />
+                <button
+                  type="button"
+                  onClick={applyBulkPriceToAll}
+                  className="px-2.5 py-1 text-[11px] font-semibold rounded border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition"
+                >
+                  Apply to All
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="space-y-1.5 max-h-56 overflow-y-auto">
+            {parsedLines.map((ln, idx) => (
+              <div
+                key={ln.id}
+                className="flex flex-wrap items-center justify-between gap-2 p-2 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-[var(--gvpl-text)] truncate">
+                    {idx + 1}. {ln.itemName}
+                  </div>
+                  <div className="text-[11px] text-[var(--gvpl-text-meta)] font-mono">
+                    Qty: {ln.qty} {ln.uom}
+                  </div>
+                </div>
+                <div className="w-32">
+                  <label className="text-[10px] font-semibold text-[var(--gvpl-text-sec)] block mb-0.5">Rate (INR) *</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={lineRates[ln.id] ?? '0'}
+                    onChange={(e) => setLineRates((prev) => ({ ...prev, [ln.id]: e.target.value }))}
+                    className="w-full px-2 py-1 text-xs font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <TextAreaField label="Quot. Remark" value={quotRemark} onChange={setQuotRemark} rows={2} />
     </Modal>
   );
 };
 
-// ---------------- 4. PO RECEIVE QTY MODAL ----------------
+// ---------------- 4. PO RECEIVE QTY MODAL (STORE-GRN FIRST + ADMIN OVERRIDE) ----------------
 export const PoReceiveQtyModal: React.FC<{
   open: boolean;
   doc: PurchaseDocRecord | null;
   onClose: () => void;
 }> = ({ open, doc, onClose }) => {
-  const { companyInfo, parties, currentMember, user, saveRecord, notify } = useErp();
+  const {
+    companyInfo,
+    parties,
+    storeTxns,
+    isAdmin,
+    setDestination,
+    setStoreSubSection,
+    currentMember,
+    user,
+    saveRecord,
+    notify,
+  } = useErp();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lines, setLines] = useState<PurchaseLineItem[]>([]);
+  const [recvInputs, setRecvInputs] = useState<Record<string, string>>({});
   const initSessionRef = useRef<string | null>(null);
+
+  const linkedGrns = useMemo(() => {
+    if (!doc) return [];
+    const target = doc.docNo.trim().toLowerCase();
+    return storeTxns.filter((s) => s.txnType === 'GRN' && (s.poNo || '').trim().toLowerCase() === target);
+  }, [doc, storeTxns]);
 
   useEffect(() => {
     if (!open || !doc) {
@@ -955,19 +1107,32 @@ export const PoReceiveQtyModal: React.FC<{
     if (initSessionRef.current === doc.id) return;
     initSessionRef.current = doc.id;
     setError(null);
-    setLines(parsePurchaseLineItems(doc));
+    const parsed = parsePurchaseLineItems(doc);
+    setLines(parsed);
+    const map: Record<string, string> = {};
+    parsed.forEach((l) => {
+      map[l.id] = String(l.receiveQty);
+    });
+    setRecvInputs(map);
   }, [open, doc]);
 
   const handleSave = async () => {
     if (!doc || saving) return;
+    const evalRes = validateManualPoReceive({ lines, recvInputs, isAdmin });
+    if (evalRes.hardErrors.length > 0) {
+      setError(evalRes.hardErrors[0]);
+      return;
+    }
     setError(null);
     setSaving(true);
     try {
       const actor = currentMember?.displayName || user?.displayName || 'GVPL';
       const party = parties.find((p) => p.companyName.toLowerCase() === doc.partyName.toLowerCase());
       const isInterstate = isInterstateTransaction(companyInfo?.gstin || '24AAKCG2599R1ZP', doc.gstin, party?.state);
-      const totals = calculatePurchaseTotals(lines, isInterstate, doc.tcsPercent || 0, doc.tdsPercent || 0);
-      const allCompleted = lines.length > 0 && lines.every((l) => l.receiveQty >= l.qty);
+      const totals = calculatePurchaseTotals(evalRes.updatedLines, isInterstate, doc.tcsPercent || 0, doc.tdsPercent || 0);
+      const allCompleted =
+        evalRes.updatedLines.length > 0 &&
+        evalRes.updatedLines.every((l) => l.shortClosed || l.receiveQty >= l.qty);
       await saveRecord(
         FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
         doc.id,
@@ -977,7 +1142,7 @@ export const PoReceiveQtyModal: React.FC<{
           receiveQty: totals.totalReceiveQty,
           pendingQty: totals.totalPendingQty,
           status: allCompleted ? 'COMPLETED' : 'APPROVED',
-          lineItemsText: serializePurchaseLineItems(lines),
+          lineItemsText: serializePurchaseLineItems(evalRes.updatedLines),
           updatedByName: actor,
         },
         'Purchase Order',
@@ -997,56 +1162,96 @@ export const PoReceiveQtyModal: React.FC<{
     <Modal
       open={open}
       onClose={() => !saving && onClose()}
-      title={`Update Material Receipt — ${doc?.docNo || ''}`}
+      title={`Material Receipt Status — ${doc?.docNo || ''}`}
       maxWidthClass="max-w-2xl"
       footer={
-        <div className="w-full flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setLines((prev) => prev.map((l) => ({ ...l, receiveQty: l.qty })))}
-            className="px-3 py-1.5 text-xs font-semibold rounded border border-emerald-600 text-emerald-700 dark:text-emerald-300"
-          >
-            Mark All 100% Received
-          </button>
+        <div className="w-full flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                setStoreSubSection('GRN');
+                setDestination('STORE');
+              }}
+              className="px-3 py-1.5 text-xs font-semibold rounded border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition"
+            >
+              Open Store GRN Entry
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextMap: Record<string, string> = {};
+                  lines.forEach((l) => {
+                    nextMap[l.id] = String(l.qty);
+                  });
+                  setRecvInputs(nextMap);
+                }}
+                className="px-3 py-1.5 text-xs font-semibold rounded border border-emerald-600 text-emerald-700 dark:text-emerald-300"
+              >
+                Mark All 100% Received
+              </button>
+            )}
+          </div>
           <div className="flex gap-2">
             <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
-              Cancel
+              {isAdmin ? 'Cancel' : 'Close'}
             </button>
-            <SaveActionButton saving={saving} label="Save Receipt" onClick={handleSave} />
+            {isAdmin && <SaveActionButton saving={saving} label="Save Admin Override" onClick={handleSave} />}
           </div>
         </div>
       }
     >
+      <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+        <div className="font-bold">
+          Store GRN is the primary receipt source ({linkedGrns.length} Store GRN{linkedGrns.length === 1 ? '' : 's'} linked to this PO).
+        </div>
+        <div>
+          {isAdmin
+            ? 'As Admin, you may manually override line received quantities here. Note: Store Stock Register entries come only from Store GRNs.'
+            : 'Use Store -> GRN Inward to post material inward so Store Stock Register and PO Pending quantities stay in sync.'}
+        </div>
+      </div>
+
       <InlineFormError message={error} />
       <div className="space-y-2">
-        {lines.map((line, idx) => (
-          <div
-            key={line.id}
-            className="p-3 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] flex flex-wrap items-center justify-between gap-3"
-          >
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold text-[var(--gvpl-text)]">{line.itemName}</div>
-              <div className="text-[11px] text-[var(--gvpl-text-meta)]">
-                Order Qty: <strong className="font-mono">{line.qty} {line.uom}</strong> • Pending:{' '}
-                <strong className="font-mono">{Math.max(0, line.qty - line.receiveQty)}</strong>
+        {lines.map((line) => {
+          const curRecv = Number(recvInputs[line.id] ?? line.receiveQty) || 0;
+          return (
+            <div
+              key={line.id}
+              className="p-3 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-[var(--gvpl-text)]">
+                  {line.itemName}
+                  {line.shortClosed && (
+                    <span className="ml-2 px-1.5 py-0.5 text-[10px] rounded bg-blue-500/15 text-blue-600">
+                      SHORT CLOSED
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-[var(--gvpl-text-meta)]">
+                  Order Qty: <strong className="font-mono">{line.qty} {line.uom}</strong> • Pending:{' '}
+                  <strong className="font-mono">{Math.max(0, round2(line.qty - curRecv))}</strong>
+                </div>
+              </div>
+              <div className="w-32">
+                <label className="text-[10px] font-semibold text-[var(--gvpl-text-sec)] block mb-0.5">Receive Qty</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={line.qty}
+                  disabled={!isAdmin}
+                  value={recvInputs[line.id] ?? String(line.receiveQty)}
+                  onChange={(e) => setRecvInputs((prev) => ({ ...prev, [line.id]: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] disabled:opacity-60"
+                />
               </div>
             </div>
-            <div className="w-32">
-              <label className="text-[10px] font-semibold text-[var(--gvpl-text-sec)] block mb-0.5">Receive Qty</label>
-              <input
-                type="number"
-                min={0}
-                max={line.qty}
-                value={line.receiveQty}
-                onChange={(e) => {
-                  const val = Math.max(0, Math.min(line.qty, Number(e.target.value) || 0));
-                  setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, receiveQty: val } : x)));
-                }}
-                className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
-              />
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </Modal>
   );

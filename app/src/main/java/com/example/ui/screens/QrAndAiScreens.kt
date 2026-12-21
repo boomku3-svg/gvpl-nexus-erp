@@ -1666,9 +1666,11 @@ fun AiAssistantDialog(
                                         Spacer(Modifier.height(6.dp))
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             msg.actions.forEach { action ->
+                                                val (actionAllowed, actionDenyReason) = com.example.data.AiActionExecutor.canExecuteAction(action.type, session)
                                                 AiActionPreviewCard(
                                                     action = action,
-                                                    canWrite = canWrite,
+                                                    canWrite = canWrite && actionAllowed,
+                                                    denyReason = actionDenyReason.ifBlank { null },
                                                     onExecute = { edited ->
                                                         viewModel.executeConfirmedAiAction(
                                                             action = action,

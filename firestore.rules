@@ -1337,6 +1337,8 @@ service cloud.firestore {
         reqString(data, 'recipientUid', 1, 128) &&
         optString(data, 'recipientName', 120) &&
         data.channel in ['GENERAL', 'PRODUCTION', 'QUALITY', 'DISPATCH', 'DIRECT'] &&
+        ((data.channel == 'DIRECT' && data.recipientUid != 'ALL' && data.recipientUid != data.senderUid) ||
+          (data.channel in ['GENERAL', 'PRODUCTION', 'QUALITY', 'DISPATCH'] && data.recipientUid == 'ALL')) &&
         reqString(data, 'messageText', 1, 2000) &&
         reqString(data, 'sentTimeText', 3, 40) &&
         data.priority in ['NORMAL', 'URGENT'] &&
@@ -1757,8 +1759,22 @@ service cloud.firestore {
 
       // --- LIVE ONLINE TEAM MESSAGING ---
       match /team_messages/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && isActiveMember(workspaceId);
-        allow list: if isSignedIn() && isActiveMember(workspaceId);
+        allow get: if isSignedIn() && isValidId(docId) && (
+          isWorkspaceAdmin(workspaceId) ||
+          (isActiveMember(workspaceId) && (
+            existing().channel in ['GENERAL', 'PRODUCTION', 'QUALITY', 'DISPATCH'] ||
+            existing().senderUid == request.auth.uid ||
+            existing().recipientUid == request.auth.uid
+          ))
+        );
+        allow list: if isSignedIn() && (
+          isWorkspaceAdmin(workspaceId) ||
+          (isActiveMember(workspaceId) && (
+            resource.data.channel in ['GENERAL', 'PRODUCTION', 'QUALITY', 'DISPATCH'] ||
+            resource.data.senderUid == request.auth.uid ||
+            resource.data.recipientUid == request.auth.uid
+          ))
+        );
         allow create: if isSignedIn() && isValidId(docId) &&
           isActiveMember(workspaceId) &&
           incoming().createdBy == request.auth.uid &&

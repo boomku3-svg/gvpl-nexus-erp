@@ -1,7 +1,9 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
+  Ban,
   Building2,
+  CheckCircle2,
   Cog,
   Edit2,
   Mail,
@@ -17,6 +19,7 @@ import { useErp } from '../context/ErpContext';
 import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import {
+  authenticGvplParties,
   COUNTRIES,
   INDIAN_STATES,
   parseExtraContacts,
@@ -47,9 +50,20 @@ import {
   useDraftAutoSave,
 } from '../lib/formDrafts';
 import { defaultLedgerGroupForPartyType, resolvePartyTaxDefaults } from '../lib/erpValidation';
+import {
+  isGstinRequired,
+  normalizeRegistrationType,
+  validateAndNormalizeParty,
+  validateContactToAdd,
+  validateGstBranchToAdd,
+  validateLeadConversion,
+  validatePartySettings,
+  validateVendorProcessToAdd,
+} from '../lib/accountValidation';
 
 type PrimaryTab = 'CUSTOMER' | 'SUPPLIER' | 'VENDOR';
 type CustomerSubTab = 'CUSTOMER' | 'LEAD';
+type StatusFilter = 'ALL' | 'ACTIVE' | 'INACTIVE';
 
 export const AccountMasterView: React.FC = () => {
   const {
@@ -58,7 +72,9 @@ export const AccountMasterView: React.FC = () => {
     members,
     configMasters,
     isAdmin,
-    canWrite,
+    canWriteModule,
+    canModifyModule,
+    canDeleteModule,
     saveRecord,
     deleteRecord,
     seedAccountDefaults,
@@ -67,8 +83,13 @@ export const AccountMasterView: React.FC = () => {
     notify,
   } = useErp();
 
+  const canAddAccount = canWriteModule('Account Master');
+  const canEditAccount = canModifyModule('Account Master');
+  const canDeleteAccount = canDeleteModule('Account Master');
+
   const [primaryTab, setPrimaryTab] = useState<PrimaryTab>('CUSTOMER');
   const [customerSubTab, setCustomerSubTab] = useState<CustomerSubTab>('CUSTOMER');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ACTIVE');
 
   // Form modal state
   const [editing, setEditing] = useState<PartyRecord | null>(null);
@@ -81,7 +102,7 @@ export const AccountMasterView: React.FC = () => {
   const [mobile, setMobile] = useState('');
   const [whatsapp, setWhatsapp] = useState('');
   const [email, setEmail] = useState('');
-  const [creditDays, setCreditDays] = useState('30');
+  const [creditDays, setCreditDays] = useState('0');
   const [registrationType, setRegistrationType] = useState('Registered');
   const [gstin, setGstin] = useState('');
   const [pan, setPan] = useState('');
@@ -89,9 +110,10 @@ export const AccountMasterView: React.FC = () => {
   const [currency, setCurrency] = useState('INR');
   const [country, setCountry] = useState('India');
   const [state, setState] = useState('Gujarat');
-  const [city, setCity] = useState('Rajkot');
-  const [pincode, setPincode] = useState('360024');
+  const [city, setCity] = useState('');
+  const [pincode, setPincode] = useState('');
   const [address, setAddress] = useState('');
+  const [active, setActive] = useState(true);
   const [verifyRes, setVerifyRes] = useState<GstinVerifyResult | null>(null);
   const [gstOnlineRes, setGstOnlineRes] = useState<GstOnlineLookupResult | null>(null);
   const [gstFetching, setGstFetching] = useState(false);
@@ -101,6 +123,8 @@ export const AccountMasterView: React.FC = () => {
   const [partyError, setPartyError] = useState<string | null>(null);
   const [savingSub, setSavingSub] = useState(false);
   const [subError, setSubError] = useState<string | null>(null);
+  const [subWarning, setSubWarning] = useState<string | null>(null);
+  const [confirmLead, setConfirmLead] = useState<PartyRecord | null>(null);
   const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
   const partyBaselineRef = useRef<string | null>(null);
 
@@ -196,10 +220,34 @@ export const AccountMasterView: React.FC = () => {
     return Array.from(new Set([...ERP_CONSTANTS.PROCESS_STAGES, ...custom]));
   }, [configMasters]);
 
-  const filteredRows = useMemo(
+  const typeRows = useMemo(
     () => parties.filter((p) => p.partyType === activePartyType),
     [parties, activePartyType]
   );
+
+  const statusCounts = useMemo(
+    () => ({
+      all: typeRows.length,
+      active: typeRows.filter((p) => p.active !== false).length,
+      inactive: typeRows.filter((p) => p.active === false).length,
+    }),
+    [typeRows]
+  );
+
+  const filteredRows = useMemo(() => {
+    if (statusFilter === 'ACTIVE') return typeRows.filter((p) => p.active !== false);
+    if (statusFilter === 'INACTIVE') return typeRows.filter((p) => p.active === false);
+    return typeRows;
+  }, [typeRows, statusFilter]);
+
+  const missingDefaultAccounts = useMemo(() => {
+    const existingKeys = new Set(
+      parties.map((p) => `${p.partyType.toUpperCase()}::${p.companyName.trim().toLowerCase()}`)
+    );
+    return authenticGvplParties().filter(
+      (p) => !existingKeys.has(`${p.partyType.toUpperCase()}::${p.companyName.trim().toLowerCase()}`)
+    ).length;
+  }, [parties]);
 
   const partyDraftKey = formOpen ? `party_form:${editing?.id || activePartyType}` : '';
 
@@ -212,17 +260,18 @@ export const AccountMasterView: React.FC = () => {
     mobile: p?.mobile || '',
     whatsapp: p?.whatsapp || '',
     email: p?.email || '',
-    creditDays: String(p?.creditDays ?? 30),
-    registrationType: p?.registrationType === 'Registerd' ? 'Registered' : p?.registrationType === 'Un-Registerd' ? 'Un-Registered' : (p?.registrationType || 'Registered'),
+    creditDays: String(p?.creditDays ?? 0),
+    registrationType: normalizeRegistrationType(p?.registrationType || 'Registered'),
     gstin: p?.gstin || '',
     pan: p?.pan || '',
     distanceKm: String(p?.distanceKm ?? 0),
     currency: p?.currency || 'INR',
     country: p?.country || 'India',
     state: p?.state || 'Gujarat',
-    city: p?.city || 'Rajkot',
-    pincode: p?.pincode || '360024',
+    city: p?.city || '',
+    pincode: p?.pincode || '',
     address: p?.address || '',
+    active: p?.active ?? true,
   }), []);
 
   const applyPartySnapshot = useCallback((v: ReturnType<typeof buildCleanPartySnapshot>) => {
@@ -235,7 +284,7 @@ export const AccountMasterView: React.FC = () => {
     setWhatsapp(v.whatsapp);
     setEmail(v.email);
     setCreditDays(v.creditDays);
-    setRegistrationType(v.registrationType);
+    setRegistrationType(normalizeRegistrationType(v.registrationType));
     setGstin(v.gstin);
     setPan(v.pan);
     setDistanceKm(v.distanceKm);
@@ -245,6 +294,7 @@ export const AccountMasterView: React.FC = () => {
     setCity(v.city);
     setPincode(v.pincode);
     setAddress(v.address);
+    setActive(v.active ?? true);
   }, []);
 
   const partyDraftSnapshot = useMemo(
@@ -268,6 +318,7 @@ export const AccountMasterView: React.FC = () => {
       city,
       pincode,
       address,
+      active,
     }),
     [
       companyName,
@@ -289,8 +340,77 @@ export const AccountMasterView: React.FC = () => {
       city,
       pincode,
       address,
+      active,
     ]
   );
+
+  const gstRequired = isGstinRequired(registrationType);
+  const livePartyValidation = useMemo(() => {
+    if (!formOpen) return null;
+    return validateAndNormalizeParty({
+      raw: {
+        partyType: editing?.partyType || activePartyType,
+        partyCode,
+        companyName,
+        salesExecutive: salesExecutive === 'None' ? '' : salesExecutive,
+        contactPerson,
+        designation: isCustomerOrLead ? designation : '',
+        mobile,
+        whatsapp,
+        email,
+        gstin,
+        pan,
+        creditDays: Number(creditDays) || 0,
+        registrationType,
+        currency: (currency || 'INR').trim() || 'INR',
+        distanceKm: isCustomerOrLead ? Number(distanceKm) || 0 : 0,
+        country,
+        state,
+        city,
+        pincode,
+        address,
+        extraContacts: editing?.extraContacts || '',
+        gstDetails: editing?.gstDetails || '',
+        vendorProcesses: editing?.vendorProcesses || '',
+        ledgerGroup: editing?.ledgerGroup || defaultLedgerGroupForPartyType(editing?.partyType || activePartyType),
+        tdsApplicable: editing?.tdsApplicable ?? false,
+        tdsPercent: editing?.tdsPercent ?? 0,
+        tcsApplicable: editing?.tcsApplicable ?? false,
+        tcsPercent: editing?.tcsPercent ?? 0,
+        active,
+      },
+      editingId: editing?.id || null,
+      existingParties: parties,
+      creditDaysText: creditDays,
+      distanceKmText: distanceKm,
+    });
+  }, [
+    formOpen,
+    editing,
+    activePartyType,
+    partyCode,
+    companyName,
+    salesExecutive,
+    contactPerson,
+    isCustomerOrLead,
+    designation,
+    mobile,
+    whatsapp,
+    email,
+    gstin,
+    pan,
+    creditDays,
+    registrationType,
+    currency,
+    distanceKm,
+    country,
+    state,
+    city,
+    pincode,
+    address,
+    active,
+    parties,
+  ]);
 
   useDraftAutoSave({
     open: formOpen,
@@ -321,36 +441,32 @@ export const AccountMasterView: React.FC = () => {
 
   const handleSaveParty = async () => {
     if (savingParty) return;
-    if (!companyName.trim()) {
-      const msg = 'Company Name is required.';
-      setPartyError(msg);
-      notify(msg, 'error');
+    if (editing ? !canEditAccount : !canAddAccount) {
+      notify('You do not have Account Master permission for this action.', 'error');
       return;
     }
-    setPartyError(null);
-    setSavingParty(true);
-    try {
-      const payload = {
+    const validation = livePartyValidation ?? validateAndNormalizeParty({
+      raw: {
         partyType: editing?.partyType || activePartyType,
-        partyCode: partyCode.trim().toUpperCase(),
-        companyName: companyName.trim(),
+        partyCode,
+        companyName,
         salesExecutive: salesExecutive === 'None' ? '' : salesExecutive,
-        contactPerson: contactPerson.trim(),
-        designation: isCustomerOrLead ? designation.trim() : '',
-        mobile: mobile.trim(),
-        whatsapp: whatsapp.trim(),
-        email: email.trim(),
-        gstin: gstin.trim().toUpperCase(),
-        pan: pan.trim().toUpperCase(),
-        creditDays: Math.max(0, parseInt(creditDays, 10) || 0),
+        contactPerson,
+        designation: isCustomerOrLead ? designation : '',
+        mobile,
+        whatsapp,
+        email,
+        gstin,
+        pan,
+        creditDays: Number(creditDays) || 0,
         registrationType,
         currency: (currency || 'INR').trim() || 'INR',
         distanceKm: isCustomerOrLead ? Number(distanceKm) || 0 : 0,
         country,
         state,
-        city: city.trim(),
-        pincode: pincode.trim(),
-        address: address.trim(),
+        city,
+        pincode,
+        address,
         extraContacts: editing?.extraContacts || '',
         gstDetails: editing?.gstDetails || '',
         vendorProcesses: editing?.vendorProcesses || '',
@@ -359,8 +475,23 @@ export const AccountMasterView: React.FC = () => {
         tdsPercent: editing?.tdsPercent ?? 0,
         tcsApplicable: editing?.tcsApplicable ?? false,
         tcsPercent: editing?.tcsPercent ?? 0,
-        active: editing?.active ?? true,
-      };
+        active,
+      },
+      editingId: editing?.id || null,
+      existingParties: parties,
+      creditDaysText: creditDays,
+      distanceKmText: distanceKm,
+    });
+    if (!validation.isValid) {
+      const msg = validation.hardErrors.join(' ');
+      setPartyError(msg);
+      notify(validation.hardErrors[0], 'error');
+      return;
+    }
+    setPartyError(null);
+    setSavingParty(true);
+    try {
+      const payload = validation.normalized;
       await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, editing?.id || null, payload, 'Account Master', `${payload.partyType}: ${payload.companyName}`);
       clearLocalDraft(partyDraftKey);
       setDraftRestoredAt(null);
@@ -372,34 +503,81 @@ export const AccountMasterView: React.FC = () => {
     }
   };
 
+  const handleTogglePartyActive = async (row: PartyRecord) => {
+    if (!canEditAccount) {
+      notify('Account Master modify permission required.', 'error');
+      return;
+    }
+    const { id, memberUids: _m, createdBy: _c, ...rest } = row;
+    const nextActive = row.active === false;
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.PARTIES,
+      id,
+      { ...rest, active: nextActive },
+      'Account Master',
+      `Marked ${row.companyName} ${nextActive ? 'Active' : 'Inactive'}`
+    );
+  };
+
   const convertLead = async (lead: PartyRecord) => {
-    const { id, memberUids: _m, createdBy: _c, ...rest } = lead;
-    await saveRecord(FIRESTORE_COLLECTIONS.PARTIES, id, { ...rest, partyType: 'CUSTOMER' }, 'Account Master', `Converted Lead -> Customer: ${lead.companyName}`);
+    if (!canEditAccount) {
+      notify('Account Master modify permission required.', 'error');
+      return;
+    }
+    const check = validateLeadConversion(lead, parties);
+    if (!check.isValid) {
+      notify(check.hardErrors[0], 'error');
+      setConfirmLead(null);
+      return;
+    }
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.PARTIES,
+      lead.id,
+      check.normalized,
+      'Account Master',
+      `Converted Lead -> Customer: ${lead.companyName}`
+    );
+    setConfirmLead(null);
     setCustomerSubTab('CUSTOMER');
+  };
+
+  const formatPartyBadgeName = (r: PartyRecord) => {
+    const flags: string[] = [];
+    if (r.active === false) flags.push('INACTIVE');
+    if (r.tdsApplicable) flags.push('TDS');
+    if (r.tcsApplicable) flags.push('TCS');
+    const cCount = parseExtraContacts(r.extraContacts).length;
+    const bCount = parseGstBranches(r.gstDetails).length;
+    if (cCount > 0) flags.push(`+${cCount}c`);
+    if (bCount > 0) flags.push(`+${bCount}b`);
+    return flags.length ? `${r.companyName} [${flags.join(' · ')}]` : r.companyName;
   };
 
   const columns = useMemo<ColumnDef<PartyRecord>[]>(() => {
     if (activePartyType === 'CUSTOMER' || activePartyType === 'LEAD') {
       return [
-        { key: 'companyName', label: 'Company Name', accessor: (r) => r.companyName },
+        { key: 'companyName', label: 'Company Name', accessor: formatPartyBadgeName },
         { key: 'contactPerson', label: 'Contact Person', accessor: (r) => r.contactPerson || '-' },
         { key: 'mobile', label: 'Contact No.', mono: true, accessor: (r) => r.mobile || '-' },
+        { key: 'gstin', label: 'GSTIN', mono: true, accessor: (r) => r.gstin || '-' },
         { key: 'partyCode', label: 'Party Code', mono: true, accessor: (r) => r.partyCode || '-' },
         { key: 'currency', label: 'Currency', mono: true, accessor: (r) => r.currency || 'INR' },
       ];
     }
     if (activePartyType === 'SUPPLIER') {
       return [
-        { key: 'companyName', label: 'Company Name', accessor: (r) => r.companyName },
+        { key: 'companyName', label: 'Company Name', accessor: formatPartyBadgeName },
         { key: 'contactPerson', label: 'Contact Person', accessor: (r) => r.contactPerson || '-' },
         { key: 'mobile', label: 'Contact No.', mono: true, accessor: (r) => r.mobile || '-' },
+        { key: 'gstin', label: 'GSTIN', mono: true, accessor: (r) => r.gstin || '-' },
         { key: 'partyCode', label: 'Party Code', mono: true, accessor: (r) => r.partyCode || '-' },
       ];
     }
     return [
-      { key: 'companyName', label: 'Company Name', accessor: (r) => r.companyName },
+      { key: 'companyName', label: 'Company Name', accessor: formatPartyBadgeName },
       { key: 'contactPerson', label: 'Contact Person', accessor: (r) => r.contactPerson || '-' },
       { key: 'mobile', label: 'Contact No.', mono: true, accessor: (r) => r.mobile || '-' },
+      { key: 'gstin', label: 'GSTIN', mono: true, accessor: (r) => r.gstin || '-' },
       { key: 'address', label: 'Party Address', accessor: (r) => r.address || [r.city, r.state].filter(Boolean).join(', ') || '-' },
       { key: 'partyCode', label: 'Party Code', mono: true, accessor: (r) => r.partyCode || '-' },
     ];
@@ -439,47 +617,74 @@ export const AccountMasterView: React.FC = () => {
           ))}
         </div>
 
-        {isAdmin && showSampleAndDefaultLoaders && parties.length < 26 && (
+        {isAdmin && showSampleAndDefaultLoaders && missingDefaultAccounts > 0 && activePartyType !== 'LEAD' && (
           <button
             type="button"
             onClick={() => void seedAccountDefaults()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] hover:opacity-90"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            Load 26 GVPL Accounts
+            Load {missingDefaultAccounts} Missing GVPL Accounts
           </button>
         )}
       </div>
 
-      {/* Customer | New Lead Sub-Tabs */}
-      {primaryTab === 'CUSTOMER' && (
+      {/* Customer | New Lead Sub-Tabs + Status Filter Pills */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {primaryTab === 'CUSTOMER' ? (
+          <div className="inline-flex rounded-md border border-[var(--gvpl-border)] overflow-hidden bg-[var(--gvpl-card)]">
+            <button
+              type="button"
+              onClick={() => setCustomerSubTab('CUSTOMER')}
+              className={`px-4 py-1.5 text-xs font-semibold ${
+                customerSubTab === 'CUSTOMER' ? 'bg-cyan-600 text-white' : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+              }`}
+            >
+              Customer ({counts.CUSTOMER})
+            </button>
+            <button
+              type="button"
+              onClick={() => setCustomerSubTab('LEAD')}
+              className={`px-4 py-1.5 text-xs font-semibold border-l border-[var(--gvpl-border)] ${
+                customerSubTab === 'LEAD' ? 'bg-cyan-600 text-white' : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+              }`}
+            >
+              New Lead ({counts.LEAD})
+            </button>
+          </div>
+        ) : (
+          <div />
+        )}
+
         <div className="inline-flex rounded-md border border-[var(--gvpl-border)] overflow-hidden bg-[var(--gvpl-card)]">
-          <button
-            type="button"
-            onClick={() => setCustomerSubTab('CUSTOMER')}
-            className={`px-4 py-1.5 text-xs font-semibold ${
-              customerSubTab === 'CUSTOMER' ? 'bg-cyan-600 text-white' : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
-            }`}
-          >
-            Customer ({counts.CUSTOMER})
-          </button>
-          <button
-            type="button"
-            onClick={() => setCustomerSubTab('LEAD')}
-            className={`px-4 py-1.5 text-xs font-semibold border-l border-[var(--gvpl-border)] ${
-              customerSubTab === 'LEAD' ? 'bg-cyan-600 text-white' : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
-            }`}
-          >
-            New Lead ({counts.LEAD})
-          </button>
+          {(
+            [
+              ['ALL', `All (${statusCounts.all})`],
+              ['ACTIVE', `Active (${statusCounts.active})`],
+              ['INACTIVE', `Inactive (${statusCounts.inactive})`],
+            ] as const
+          ).map(([key, label], idx) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setStatusFilter(key)}
+              className={`px-3 py-1.5 text-xs font-semibold ${idx > 0 ? 'border-l border-[var(--gvpl-border)]' : ''} ${
+                statusFilter === key
+                  ? 'bg-[var(--gvpl-accent)] text-white'
+                  : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-      )}
+      </div>
 
       <DataGrid
         rows={filteredRows}
         columns={columns}
         addLabel={
-          canWrite
+          canAddAccount
             ? activePartyType === 'LEAD'
               ? 'Add Lead'
               : activePartyType === 'CUSTOMER'
@@ -489,12 +694,29 @@ export const AccountMasterView: React.FC = () => {
               : 'Add Vendor'
             : undefined
         }
-        onAdd={canWrite ? () => openPartyForm(null) : undefined}
+        onAdd={canAddAccount ? () => openPartyForm(null) : undefined}
         onExport={(rows) =>
           exportToCsv(
             `GVPL_${activePartyType}.csv`,
-            ['Company Name', 'Party Code', 'Contact Person', 'Mobile', 'Email', 'GSTIN', 'PAN', 'City', 'State', 'Currency'],
-            rows.map((r) => [r.companyName, r.partyCode, r.contactPerson, r.mobile, r.email, r.gstin, r.pan, r.city, r.state, r.currency])
+            ['Status', 'Company Name', 'Party Code', 'Contact Person', 'Mobile', 'Email', 'GSTIN', 'PAN', 'Registration', 'Credit Days', 'Ledger Group', 'TDS %', 'TCS %', 'City', 'State', 'Currency'],
+            rows.map((r) => [
+              r.active === false ? 'Inactive' : 'Active',
+              r.companyName,
+              r.partyCode,
+              r.contactPerson,
+              r.mobile,
+              r.email,
+              r.gstin,
+              r.pan,
+              normalizeRegistrationType(r.registrationType),
+              String(r.creditDays ?? 0),
+              r.ledgerGroup || defaultLedgerGroupForPartyType(r.partyType),
+              r.tdsApplicable ? String(r.tdsPercent ?? 0) : '0',
+              r.tcsApplicable ? String(r.tcsPercent ?? 0) : '0',
+              r.city,
+              r.state,
+              r.currency,
+            ])
           )
         }
         renderActions={(row) => (
@@ -504,6 +726,7 @@ export const AccountMasterView: React.FC = () => {
               title="Contact Details"
               onClick={() => {
                 setSubError(null);
+                setSubWarning(null);
                 setContactsParty(row);
                 setContactItems(parseExtraContacts(row.extraContacts));
               }}
@@ -516,6 +739,7 @@ export const AccountMasterView: React.FC = () => {
               title="GST & Delivery Details"
               onClick={() => {
                 setSubError(null);
+                setSubWarning(null);
                 setGstParty(row);
                 setGstBranches(parseGstBranches(row.gstDetails));
               }}
@@ -528,6 +752,7 @@ export const AccountMasterView: React.FC = () => {
               title="Party Settings (Unit Ledger Group, TDS & TCS)"
               onClick={() => {
                 setSubError(null);
+                setSubWarning(null);
                 const resolved = resolvePartyTaxDefaults(row);
                 setPsLedgerGroup(resolved.ledgerGroup);
                 setPsTdsApplicable(resolved.tdsApplicable);
@@ -546,6 +771,7 @@ export const AccountMasterView: React.FC = () => {
                 title="Vendor Jobwork Processes"
                 onClick={() => {
                   setSubError(null);
+                  setSubWarning(null);
                   setProcParty(row);
                   setProcItems(parseVendorProcesses(row.vendorProcesses));
                 }}
@@ -554,17 +780,31 @@ export const AccountMasterView: React.FC = () => {
                 <Cog className="w-3.5 h-3.5" />
               </button>
             )}
-            {row.partyType === 'LEAD' && canWrite && (
+            {row.partyType === 'LEAD' && canEditAccount && (
               <button
                 type="button"
                 title="Convert Lead to Customer"
-                onClick={() => void convertLead(row)}
+                onClick={() => setConfirmLead(row)}
                 className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/25"
               >
                 <ArrowRightLeft className="w-3.5 h-3.5" />
               </button>
             )}
-            {canWrite && (
+            {canEditAccount && (
+              <button
+                type="button"
+                title={row.active === false ? 'Reactivate Account' : 'Mark Account Inactive'}
+                onClick={() => void handleTogglePartyActive(row)}
+                className={`p-1.5 rounded-full ${
+                  row.active === false
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/25'
+                    : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25'
+                }`}
+              >
+                {row.active === false ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
+              </button>
+            )}
+            {canEditAccount && (
               <button
                 type="button"
                 title="Edit Account"
@@ -574,7 +814,7 @@ export const AccountMasterView: React.FC = () => {
                 <Edit2 className="w-3.5 h-3.5" />
               </button>
             )}
-            {isAdmin && (
+            {canDeleteAccount && (
               <button
                 type="button"
                 title="Delete Account"
@@ -614,6 +854,12 @@ export const AccountMasterView: React.FC = () => {
         }
       >
         <InlineFormError message={partyError} />
+        {!partyError && livePartyValidation && livePartyValidation.softWarnings.length > 0 && (
+          <div className="px-3 py-2 rounded-md border border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:border-amber-800 dark:text-amber-200 text-xs">
+            <span className="font-semibold">Recommended fields / checks ({livePartyValidation.softWarnings.length}): </span>
+            {livePartyValidation.softWarnings.join(' • ')}
+          </div>
+        )}
         <DraftRestoredBanner
           restoredAt={draftRestoredAt}
           onDiscard={() => {
@@ -669,7 +915,7 @@ export const AccountMasterView: React.FC = () => {
           <div className="sm:col-span-2 flex gap-2 items-end">
             <div className="flex-1">
               <Field
-                label="Party GSTIN * (Auto-Fetch on 15 chars)"
+                label={gstRequired ? 'Party GSTIN * (Auto-Fetch on 15 chars)' : 'Party GSTIN (Optional / Auto-Fetch)'}
                 value={gstin}
                 onChange={(v) => {
                   const next = v.toUpperCase().replace(/\s+/g, '').slice(0, 15);
@@ -770,10 +1016,29 @@ export const AccountMasterView: React.FC = () => {
             placeholder="Search state..."
             allowCustom
           />
-          <Field label="City *" value={city} onChange={setCity} />
-          <Field label="Pincode *" value={pincode} onChange={setPincode} mono />
+          <Field label="City" value={city} onChange={setCity} />
+          <Field label="Pincode" value={pincode} onChange={setPincode} mono />
         </div>
-        <TextAreaField label="Address *" value={address} onChange={setAddress} rows={2} />
+        <TextAreaField label="Address" value={address} onChange={setAddress} rows={2} />
+        <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--gvpl-border)]">
+          <div>
+            <div className="text-xs font-semibold text-[var(--gvpl-text)]">Account Status</div>
+            <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+              Inactive accounts are hidden from new entries while preserving transaction history.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActive((v) => !v)}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md border ${
+              active
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-300'
+                : 'border-amber-300 bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:border-amber-800 dark:text-amber-300'
+            }`}
+          >
+            {active ? 'Active' : 'Inactive'}
+          </button>
+        </div>
       </Modal>
 
       {/* Contacts Modal */}
@@ -786,7 +1051,7 @@ export const AccountMasterView: React.FC = () => {
             <button type="button" disabled={savingSub} onClick={() => setContactsParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">
               Close
             </button>
-            {canWrite && contactsParty && (
+            {canEditAccount && contactsParty && (
               <SaveActionButton
                 saving={savingSub}
                 label="Save Contacts"
@@ -848,7 +1113,7 @@ export const AccountMasterView: React.FC = () => {
                     {[c.mobile, c.email].filter(Boolean).join(' | ')}
                   </div>
                 </div>
-                {canWrite && (
+                {canEditAccount && (
                   <button type="button" onClick={() => setContactItems((prev) => prev.filter((_, i) => i !== idx))} className="text-rose-500 p-1">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -856,19 +1121,30 @@ export const AccountMasterView: React.FC = () => {
               </div>
             ))}
 
-            {canWrite && (
+            {canEditAccount && (
               <div className="pt-2 border-t border-[var(--gvpl-border)] space-y-2">
                 <div className="grid grid-cols-2 gap-2">
-                  <Field label="Name" value={newContact.name} onChange={(v) => setNewContact({ ...newContact, name: v })} />
+                  <Field label="Name *" value={newContact.name} onChange={(v) => { setNewContact({ ...newContact, name: v }); setSubError(null); }} />
                   <Field label="Designation" value={newContact.designation} onChange={(v) => setNewContact({ ...newContact, designation: v })} />
-                  <Field label="Mobile" value={newContact.mobile} onChange={(v) => setNewContact({ ...newContact, mobile: v })} mono />
-                  <Field label="Email" value={newContact.email} onChange={(v) => setNewContact({ ...newContact, email: v })} />
+                  <Field label="Mobile" value={newContact.mobile} onChange={(v) => { setNewContact({ ...newContact, mobile: v }); setSubError(null); }} mono />
+                  <Field label="Email" value={newContact.email} onChange={(v) => { setNewContact({ ...newContact, email: v }); setSubError(null); }} />
                 </div>
                 <button
                   type="button"
                   onClick={() => {
-                    if (!newContact.name.trim() && !newContact.mobile.trim()) return;
-                    setContactItems((prev) => [...prev, newContact]);
+                    const candidate: PartyContactItem = {
+                      name: newContact.name.trim(),
+                      designation: newContact.designation.trim(),
+                      mobile: newContact.mobile.trim(),
+                      email: newContact.email.trim(),
+                    };
+                    const check = validateContactToAdd(candidate, contactItems);
+                    if (!check.isValid) {
+                      setSubError(check.hardErrors[0]);
+                      return;
+                    }
+                    setSubError(null);
+                    setContactItems((prev) => [...prev, candidate]);
                     setNewContact({ name: '', designation: '', mobile: '', email: '' });
                   }}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] font-semibold"
@@ -891,7 +1167,7 @@ export const AccountMasterView: React.FC = () => {
             <button type="button" disabled={savingSub} onClick={() => setGstParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">
               Close
             </button>
-            {canWrite && gstParty && (
+            {canEditAccount && gstParty && (
               <SaveActionButton
                 saving={savingSub}
                 label="Save GST Details"
@@ -914,12 +1190,17 @@ export const AccountMasterView: React.FC = () => {
         }
       >
         <InlineFormError message={subError} />
+        {!subError && subWarning && (
+          <div className="px-3 py-2 rounded-md border border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:border-amber-800 dark:text-amber-200 text-xs">
+            {subWarning}
+          </div>
+        )}
         {gstParty && (
           <div className="space-y-3 text-xs">
             <div className="p-3 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] grid grid-cols-2 gap-2">
               <div><span className="text-[var(--gvpl-text-meta)]">Primary GSTIN:</span> <span className="font-mono font-bold">{gstParty.gstin || '-'}</span></div>
               <div><span className="text-[var(--gvpl-text-meta)]">PAN:</span> <span className="font-mono font-bold">{gstParty.pan || '-'}</span></div>
-              <div><span className="text-[var(--gvpl-text-meta)]">Registration:</span> {gstParty.registrationType}</div>
+              <div><span className="text-[var(--gvpl-text-meta)]">Registration:</span> {normalizeRegistrationType(gstParty.registrationType)}</div>
               <div><span className="text-[var(--gvpl-text-meta)]">Billing City:</span> {[gstParty.city, gstParty.state].filter(Boolean).join(', ')}</div>
             </div>
 
@@ -930,7 +1211,7 @@ export const AccountMasterView: React.FC = () => {
                   <div className="text-[var(--gvpl-text-sec)]">{[br.city, br.state, br.pincode].filter(Boolean).join(', ')}</div>
                   {br.deliveryAddress && <div className="text-[var(--gvpl-text)]">{br.deliveryAddress}</div>}
                 </div>
-                {canWrite && (
+                {canEditAccount && (
                   <button type="button" onClick={() => setGstBranches((prev) => prev.filter((_, i) => i !== idx))} className="text-rose-500 p-1">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -938,10 +1219,15 @@ export const AccountMasterView: React.FC = () => {
               </div>
             ))}
 
-            {canWrite && (
+            {canEditAccount && (
               <div className="pt-2 border-t border-[var(--gvpl-border)] space-y-2">
                 <div className="grid grid-cols-2 gap-2">
-                  <Field label="Branch GSTIN" value={newBranch.gstin} onChange={(v) => setNewBranch({ ...newBranch, gstin: v.toUpperCase().slice(0, 15) })} mono />
+                  <Field
+                    label="Branch GSTIN"
+                    value={newBranch.gstin}
+                    onChange={(v) => { setNewBranch({ ...newBranch, gstin: v.toUpperCase().replace(/\s+/g, '').slice(0, 15) }); setSubError(null); setSubWarning(null); }}
+                    mono
+                  />
                   <SearchableSelect
                     label="State"
                     value={newBranch.state}
@@ -950,15 +1236,29 @@ export const AccountMasterView: React.FC = () => {
                     placeholder="Search state..."
                   />
                   <Field label="City" value={newBranch.city} onChange={(v) => setNewBranch({ ...newBranch, city: v })} />
-                  <Field label="Pincode" value={newBranch.pincode} onChange={(v) => setNewBranch({ ...newBranch, pincode: v })} mono />
+                  <Field label="Pincode" value={newBranch.pincode} onChange={(v) => { setNewBranch({ ...newBranch, pincode: v }); setSubError(null); }} mono />
                 </div>
-                <Field label="Delivery Address" value={newBranch.deliveryAddress} onChange={(v) => setNewBranch({ ...newBranch, deliveryAddress: v })} />
+                <Field label="Delivery Address" value={newBranch.deliveryAddress} onChange={(v) => { setNewBranch({ ...newBranch, deliveryAddress: v }); setSubError(null); }} />
                 <button
                   type="button"
                   onClick={() => {
-                    if (!newBranch.gstin.trim() && !newBranch.deliveryAddress.trim()) return;
-                    setGstBranches((prev) => [...prev, newBranch]);
-                    setNewBranch({ gstin: '', state: 'Gujarat', city: '', pincode: '', deliveryAddress: '' });
+                    const candidate: PartyGstBranchItem = {
+                      gstin: newBranch.gstin.trim().toUpperCase().replace(/\s+/g, ''),
+                      state: newBranch.state,
+                      city: newBranch.city.trim(),
+                      pincode: newBranch.pincode.trim(),
+                      deliveryAddress: newBranch.deliveryAddress.trim(),
+                    };
+                    const check = validateGstBranchToAdd(candidate, gstBranches, gstParty.gstin);
+                    if (!check.isValid) {
+                      setSubError(check.hardErrors[0]);
+                      setSubWarning(null);
+                      return;
+                    }
+                    setSubError(null);
+                    setSubWarning(check.softWarnings[0] || null);
+                    setGstBranches((prev) => [...prev, candidate]);
+                    setNewBranch({ gstin: '', state: gstParty.state || 'Gujarat', city: '', pincode: '', deliveryAddress: '' });
                   }}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] font-semibold"
                 >
@@ -980,7 +1280,7 @@ export const AccountMasterView: React.FC = () => {
             <button type="button" disabled={savingSub} onClick={() => setProcParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">
               Close
             </button>
-            {canWrite && procParty && (
+            {canEditAccount && procParty && (
               <SaveActionButton
                 saving={savingSub}
                 label="Save Processes"
@@ -1012,21 +1312,21 @@ export const AccountMasterView: React.FC = () => {
                   {pr.ratePerUnit ? `INR ${pr.ratePerUnit} / ${pr.unit}` : pr.unit} {pr.remark ? `• ${pr.remark}` : ''}
                 </div>
               </div>
-              {canWrite && (
+              {canEditAccount && (
                 <button type="button" onClick={() => setProcItems((prev) => prev.filter((_, i) => i !== idx))} className="text-rose-500 p-1">
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
           ))}
-          {canWrite && (
+          {canEditAccount && (
             <div className="pt-2 border-t border-[var(--gvpl-border)] space-y-2">
               <div className="grid grid-cols-3 gap-2">
                 <SearchableSelect
                   label="Process Stage"
                   value={newProc.processName}
                   options={processStageOptions.map((s) => ({ value: s, label: s }))}
-                  onChange={(v) => setNewProc({ ...newProc, processName: v })}
+                  onChange={(v) => { setNewProc({ ...newProc, processName: v }); setSubError(null); }}
                   placeholder="Search stage..."
                   allowCustom
                   addNewLabel="+ Add Process Stage"
@@ -1035,14 +1335,26 @@ export const AccountMasterView: React.FC = () => {
                     navigateToMasterCreator('Account Master Vendor Process', 'PRODUCTION', 'PROCESS_MASTER');
                   }}
                 />
-                <Field label="Rate (INR)" value={newProc.ratePerUnit} onChange={(v) => setNewProc({ ...newProc, ratePerUnit: v })} type="number" />
+                <Field label="Rate (INR)" value={newProc.ratePerUnit} onChange={(v) => { setNewProc({ ...newProc, ratePerUnit: v }); setSubError(null); }} type="number" />
                 <SelectField label="Unit" value={newProc.unit} options={['NOS', 'KG', 'SET', 'LOT', 'HR']} onChange={(v) => setNewProc({ ...newProc, unit: v })} />
               </div>
               <Field label="Remark / Specification" value={newProc.remark} onChange={(v) => setNewProc({ ...newProc, remark: v })} />
               <button
                 type="button"
                 onClick={() => {
-                  setProcItems((prev) => [...prev, newProc]);
+                  const candidate: VendorProcessRateItem = {
+                    processName: newProc.processName.trim(),
+                    ratePerUnit: newProc.ratePerUnit.trim(),
+                    unit: newProc.unit,
+                    remark: newProc.remark.trim(),
+                  };
+                  const check = validateVendorProcessToAdd(candidate, procItems);
+                  if (!check.isValid) {
+                    setSubError(check.hardErrors[0]);
+                    return;
+                  }
+                  setSubError(null);
+                  setProcItems((prev) => [...prev, candidate]);
                   setNewProc({ ...newProc, ratePerUnit: '', remark: '' });
                 }}
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-emerald-600 text-emerald-700 dark:text-emerald-300 font-semibold"
@@ -1066,19 +1378,20 @@ export const AccountMasterView: React.FC = () => {
             <button type="button" disabled={savingSub} onClick={() => setSettingsParty(null)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)] disabled:opacity-50">
               Cancel
             </button>
-            {canWrite && settingsParty && (
+            {canEditAccount && settingsParty && (
               <SaveActionButton
                 saving={savingSub}
                 label="Save Settings"
                 onClick={async () => {
-                  const tdsPct = psTdsApplicable ? Math.max(0, Math.min(100, Number(psTdsPercent) || 0)) : 0;
-                  const tcsPct = psTcsApplicable ? Math.max(0, Math.min(100, Number(psTcsPercent) || 0)) : 0;
-                  if (psTdsApplicable && (Number(psTdsPercent) < 0 || Number(psTdsPercent) > 100)) {
-                    setSubError('TDS % must be between 0 and 100.');
-                    return;
-                  }
-                  if (psTcsApplicable && (Number(psTcsPercent) < 0 || Number(psTcsPercent) > 100)) {
-                    setSubError('TCS % must be between 0 and 100.');
+                  const check = validatePartySettings({
+                    ledgerGroup: psLedgerGroup,
+                    tdsApplicable: psTdsApplicable,
+                    tdsPercentText: psTdsPercent,
+                    tcsApplicable: psTcsApplicable,
+                    tcsPercentText: psTcsPercent,
+                  });
+                  if (!check.isValid) {
+                    setSubError(check.hardErrors[0]);
                     return;
                   }
                   setSubError(null);
@@ -1092,9 +1405,9 @@ export const AccountMasterView: React.FC = () => {
                         ...rest,
                         ledgerGroup: psLedgerGroup.trim() || defaultLedgerGroupForPartyType(settingsParty.partyType),
                         tdsApplicable: psTdsApplicable,
-                        tdsPercent: tdsPct,
+                        tdsPercent: check.tdsPercent,
                         tcsApplicable: psTcsApplicable,
-                        tcsPercent: tcsPct,
+                        tcsPercent: check.tcsPercent,
                       },
                       'Account Master',
                       `Party Settings: ${settingsParty.companyName}`
@@ -1114,70 +1427,111 @@ export const AccountMasterView: React.FC = () => {
         <InlineFormError message={subError} />
         {settingsParty && (
           <div className="space-y-4 text-xs">
-            <SearchableSelect
-              label="Ledger Group *"
-              value={psLedgerGroup}
-              options={ledgerGroupOptions.map((g) => ({ value: g, label: g }))}
-              onChange={setPsLedgerGroup}
-              placeholder="Select Ledger Group..."
-              allowCustom
-            />
-            <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]/50 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="font-bold text-[var(--gvpl-text)]">TDS Applicable</div>
-                  <div className="text-[11px] text-[var(--gvpl-text-meta)]">Auto-deducted in Purchase Orders &amp; Purchase Bills</div>
+            {!canEditAccount ? (
+              <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]/50 space-y-2">
+                <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+                  Read-only view — Account Master modify permission required to edit these settings.
                 </div>
-                <SelectField
-                  label="TDS"
-                  value={psTdsApplicable ? 'YES' : 'NO'}
-                  options={['NO', 'YES']}
-                  onChange={(v) => {
-                    const yes = v === 'YES';
-                    setPsTdsApplicable(yes);
-                    if (!yes) setPsTdsPercent('0');
-                  }}
-                />
+                <div><span className="text-[var(--gvpl-text-meta)]">Ledger Group:</span> <span className="font-semibold">{psLedgerGroup}</span></div>
+                <div><span className="text-[var(--gvpl-text-meta)]">TDS:</span> <span className="font-semibold">{psTdsApplicable ? `YES (${psTdsPercent}%)` : 'NO'}</span></div>
+                <div><span className="text-[var(--gvpl-text-meta)]">TCS:</span> <span className="font-semibold">{psTcsApplicable ? `YES (${psTcsPercent}%)` : 'NO'}</span></div>
               </div>
-              {psTdsApplicable && (
-                <Field
-                  label="Default TDS %"
-                  value={psTdsPercent}
-                  onChange={setPsTdsPercent}
-                  type="number"
-                  placeholder="e.g. 0.1 or 1 or 2"
+            ) : (
+              <>
+                <SearchableSelect
+                  label="Ledger Group *"
+                  value={psLedgerGroup}
+                  options={ledgerGroupOptions.map((g) => ({ value: g, label: g }))}
+                  onChange={(v) => { setPsLedgerGroup(v); setSubError(null); }}
+                  placeholder="Select Ledger Group..."
+                  allowCustom
                 />
-              )}
-            </div>
-            <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]/50 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="font-bold text-[var(--gvpl-text)]">TCS Applicable</div>
-                  <div className="text-[11px] text-[var(--gvpl-text-meta)]">Auto-added in Sales Invoices &amp; Purchase Orders</div>
+                <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]/50 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-[var(--gvpl-text)]">TDS Applicable</div>
+                      <div className="text-[11px] text-[var(--gvpl-text-meta)]">Auto-deducted in Purchase Orders &amp; Purchase Bills</div>
+                    </div>
+                    <SelectField
+                      label="TDS"
+                      value={psTdsApplicable ? 'YES' : 'NO'}
+                      options={['NO', 'YES']}
+                      onChange={(v) => {
+                        const yes = v === 'YES';
+                        setPsTdsApplicable(yes);
+                        setSubError(null);
+                        if (!yes) setPsTdsPercent('0');
+                      }}
+                    />
+                  </div>
+                  {psTdsApplicable && (
+                    <Field
+                      label="Default TDS %"
+                      value={psTdsPercent}
+                      onChange={(v) => { setPsTdsPercent(v); setSubError(null); }}
+                      type="number"
+                      placeholder="e.g. 0.1 or 1 or 2"
+                    />
+                  )}
                 </div>
-                <SelectField
-                  label="TCS"
-                  value={psTcsApplicable ? 'YES' : 'NO'}
-                  options={['NO', 'YES']}
-                  onChange={(v) => {
-                    const yes = v === 'YES';
-                    setPsTcsApplicable(yes);
-                    if (!yes) setPsTcsPercent('0');
-                  }}
-                />
-              </div>
-              {psTcsApplicable && (
-                <Field
-                  label="Default TCS %"
-                  value={psTcsPercent}
-                  onChange={setPsTcsPercent}
-                  type="number"
-                  placeholder="e.g. 0.1 or 1"
-                />
-              )}
-            </div>
+                <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]/50 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-[var(--gvpl-text)]">TCS Applicable</div>
+                      <div className="text-[11px] text-[var(--gvpl-text-meta)]">Auto-added in Sales Invoices &amp; Purchase Orders</div>
+                    </div>
+                    <SelectField
+                      label="TCS"
+                      value={psTcsApplicable ? 'YES' : 'NO'}
+                      options={['NO', 'YES']}
+                      onChange={(v) => {
+                        const yes = v === 'YES';
+                        setPsTcsApplicable(yes);
+                        setSubError(null);
+                        if (!yes) setPsTcsPercent('0');
+                      }}
+                    />
+                  </div>
+                  {psTcsApplicable && (
+                    <Field
+                      label="Default TCS %"
+                      value={psTcsPercent}
+                      onChange={(v) => { setPsTcsPercent(v); setSubError(null); }}
+                      type="number"
+                      placeholder="e.g. 0.1 or 1"
+                    />
+                  )}
+                </div>
+              </>
+            )}
           </div>
         )}
+      </Modal>
+
+      {/* Convert Lead Confirmation Modal */}
+      <Modal
+        open={Boolean(confirmLead)}
+        onClose={() => setConfirmLead(null)}
+        title="Convert Lead to Customer?"
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <button type="button" onClick={() => setConfirmLead(null)} className="px-4 py-2 text-xs rounded-md border border-[var(--gvpl-border)]">
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => confirmLead && void convertLead(confirmLead)}
+              className="px-4 py-2 text-xs font-semibold rounded-md bg-emerald-600 text-white hover:bg-emerald-700"
+            >
+              Convert to Customer
+            </button>
+          </>
+        }
+      >
+        <p className="text-xs text-[var(--gvpl-text-sec)]">
+          Convert <span className="font-semibold text-[var(--gvpl-text)]">{confirmLead?.companyName}</span> into an active Customer under <span className="font-semibold">Sundry Debtors</span>? Duplicate customer names are automatically blocked.
+        </p>
       </Modal>
     </div>
   );

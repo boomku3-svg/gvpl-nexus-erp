@@ -606,6 +606,7 @@ private fun AdaptiveErpShell(
     val sanitizedDocWarningCount by viewModel.sanitizedDocWarningCount.collectAsStateWithLifecycle()
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
+    val unreadChatCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
     val availableFinancialYears by viewModel.availableFinancialYears.collectAsStateWithLifecycle()
     val selectedFinancialYear by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val diagnosticIssues by viewModel.diagnosticIssues.collectAsStateWithLifecycle()
@@ -649,18 +650,13 @@ private fun AdaptiveErpShell(
         }
     }
 
+    LaunchedEffect(appSettings.lowStockMultiplier) {
+        viewModel.setLowStockMultiplier(appSettings.lowStockMultiplier)
+    }
+
     val activeAlertCount = remember(smartAlerts, appSettings) {
-        if (!appSettings.alertsEnabled) 0
-        else smartAlerts.count { alert ->
-            when (alert.category) {
-                "Inventory" -> appSettings.alertLowStock
-                "Production", "Logistics" -> appSettings.alertDelayedPrcDispatch
-                "Quality" -> appSettings.alertQcHoldReject
-                "Outsource" -> appSettings.alertPendingOutsource
-                "Maintenance" -> appSettings.alertMachineDowntime
-                "Security" -> appSettings.alertPendingApprovals
-                else -> true
-            }
+        smartAlerts.count { alert ->
+            com.example.data.SmartAlertsEngine.isCategoryEnabled(alert.category, appSettings)
         }
     }
 
@@ -956,7 +952,7 @@ private fun AdaptiveErpShell(
                                         }
                                     }
 
-                                    // Live Online Team Chat shortcut with green online count badge
+                                    // Live Online Team Chat shortcut with unread count (priority) or green online badge
                                     IconButton(
                                         onClick = { viewModel.navigateTo(ErpDestination.TEAM_CHAT) },
                                         modifier = Modifier.testTag("topbar_team_chat_btn")
@@ -964,21 +960,27 @@ private fun AdaptiveErpShell(
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = GvplIcons.TeamChat,
-                                                contentDescription = "Open Online Team Chat",
-                                                tint = if (activeDestination == ErpDestination.TEAM_CHAT) t.accentPrimary else t.textPrimary,
+                                                contentDescription = if (unreadChatCount > 0) "Open Team Chat, $unreadChatCount unread messages" else "Open Online Team Chat",
+                                                tint = when {
+                                                    activeDestination == ErpDestination.TEAM_CHAT -> t.accentPrimary
+                                                    unreadChatCount > 0 -> t.successInk
+                                                    else -> t.textPrimary
+                                                },
                                                 modifier = Modifier.size(20.dp)
                                             )
-                                            if (onlineStaffCount > 0) {
+                                            val showUnread = unreadChatCount > 0
+                                            val badgeCount = if (showUnread) unreadChatCount else onlineStaffCount
+                                            if (badgeCount > 0) {
                                                 Box(
                                                     modifier = Modifier
                                                         .align(Alignment.TopEnd)
-                                                        .size(15.dp)
+                                                        .size(16.dp)
                                                         .clip(CircleShape)
-                                                        .background(Color(0xFF16A34A)),
+                                                        .background(if (showUnread) t.dangerInk else t.successInk),
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Text(
-                                                        text = if (onlineStaffCount > 9) "9+" else onlineStaffCount.toString(),
+                                                        text = if (badgeCount > 9) "9+" else badgeCount.toString(),
                                                         color = Color.White,
                                                         fontSize = 8.sp,
                                                         fontWeight = FontWeight.Bold
@@ -1523,6 +1525,7 @@ private fun AdaptiveErpShell(
                         availableFinancialYears = availableFinancialYears,
                         alertCount = activeAlertCount,
                         onlineCount = onlineStaffCount,
+                        unreadChatCount = unreadChatCount,
                         pendingApprovalCount = if (session.isAdmin) pendingApprovalCount else 0,
                         onSelect = navigateAndCloseDrawer,
                         onOpenAi = { showAiAssistant = true },
@@ -1573,6 +1576,7 @@ private fun AdaptiveErpShell(
                             availableFinancialYears = availableFinancialYears,
                             alertCount = activeAlertCount,
                             onlineCount = onlineStaffCount,
+                            unreadChatCount = unreadChatCount,
                             pendingApprovalCount = if (session.isAdmin) pendingApprovalCount else 0,
                             onSelect = navigateAndCloseDrawer,
                             onOpenAi = {
@@ -1688,10 +1692,23 @@ private fun AdaptiveErpShell(
     }
 
     if (showAutoFixDialog) {
+        val autoFixAuditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
+        val canUndoLast = lastAutoFixUndo?.let { entry ->
+            session.isAdmin || (
+                com.example.data.AiActionExecutor.canUserWrite(session) &&
+                    entry.patches.all { patch ->
+                        val mod = com.example.data.ErpDiagnostics.collectionToModuleKey(patch.collectionName) ?: return@all false
+                        com.example.data.GvplUserCatalog.canPerformModuleAction(session.member, session.isAdmin, mod, 'W')
+                    }
+                )
+        } ?: false
         AutoFixDiagnosticsDialog(
             issues = diagnosticIssues,
             isApplying = isApplyingAutoFix,
             lastUndo = lastAutoFixUndo,
+            auditLogs = autoFixAuditLogs,
+            canApplyIssue = { issue -> com.example.data.ErpDiagnostics.canApplyIssue(issue, session) },
+            canUndoLast = canUndoLast,
             onApplyFixes = { ids -> viewModel.applyAutoFixIssues(ids) },
             onUndoLast = { viewModel.undoLastAutoFix() },
             onClose = { viewModel.closeAutoFixDialog() }
@@ -1818,6 +1835,7 @@ private fun ErpSidebarContent(
     availableFinancialYears: List<String>,
     alertCount: Int,
     onlineCount: Int,
+    unreadChatCount: Int = 0,
     pendingApprovalCount: Int,
     onSelect: (ErpDestination) -> Unit,
     onOpenAi: () -> Unit,
@@ -1973,13 +1991,17 @@ private fun ErpSidebarContent(
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                 )
                             }
-                        } else if (dest == ErpDestination.TEAM_CHAT && onlineCount > 0) {
+                        } else if (dest == ErpDestination.TEAM_CHAT && (unreadChatCount > 0 || onlineCount > 0)) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFF16A34A)
+                                color = if (unreadChatCount > 0) t.dangerInk else t.successInk
                             ) {
                                 Text(
-                                    text = "$onlineCount ON",
+                                    text = if (unreadChatCount > 0) {
+                                        if (unreadChatCount > 99) "99+" else unreadChatCount.toString()
+                                    } else {
+                                        "$onlineCount ON"
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)

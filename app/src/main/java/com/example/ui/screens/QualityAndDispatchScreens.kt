@@ -39,6 +39,7 @@ import com.example.data.ItemRecord
 import com.example.data.PartyRecord
 import com.example.data.PrcRecord
 import com.example.data.QcRecord
+import com.example.data.QualityValidation
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.DriveAttachmentCardViewer
@@ -92,6 +93,9 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
     val canWriteQc = remember(session) { viewModel.canCurrentUserWrite("Quality & NDT") }
     val canModifyQc = remember(session) { viewModel.canCurrentUserModify("Quality & NDT") }
     val canDeleteQc = remember(session) { viewModel.canCurrentUserDelete("Quality & NDT") }
+    val rbac = remember(session, canWriteQc, canModifyQc, canDeleteQc) {
+        QualityValidation.buildRbacCapabilities(session.isAdmin, canWriteQc, canModifyQc, canDeleteQc)
+    }
 
     var categoryTab by remember { mutableStateOf("ALL") }
     var searchQuery by remember { mutableStateOf("") }
@@ -161,8 +165,8 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
                 subtitle = "API 598 Shell/Seat Hydrostatic tests, RT/MPI/UT/DP/PMI logs & Printable Test Certificates",
                 searchQuery = searchQuery,
                 onSearchChange = { searchQuery = it },
-                addButtonLabel = if (canWriteQc) "New QC Report" else null,
-                onAddClick = if (canWriteQc) ({ showAdd = true }) else null,
+                addButtonLabel = if (rbac.canWriteQuality) "New QC Report" else null,
+                onAddClick = if (rbac.canWriteQuality) ({ showAdd = true }) else null,
                 onExportCsv = {
                     val res = PrintAndExportService.exportCsvAndShare(
                         context = context,
@@ -181,9 +185,9 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
             item {
                 EmptyStateCard(
                     title = "No QC / NDT records found",
-                    subtitle = if (canWriteQc) "Log Hydrostatic Shell/Seat pressure tests, Radiography, MPI, UT, DP, or PMI inspections." else "No QC/NDT records available yet (Read-Only access).",
-                    actionLabel = if (canWriteQc) "Log QC Test" else null,
-                    onAction = if (canWriteQc) ({ showAdd = true }) else null
+                    subtitle = if (rbac.canWriteQuality) "Log Hydrostatic Shell/Seat pressure tests, Radiography, MPI, UT, DP, or PMI inspections." else "No QC/NDT records available yet (Read-Only access).",
+                    actionLabel = if (rbac.canWriteQuality) "Log QC Test" else null,
+                    onAction = if (rbac.canWriteQuality) ({ showAdd = true }) else null
                 )
             }
         } else {
@@ -220,7 +224,7 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
                             ) {
                                 Icon(GvplIcons.PrintDoc, contentDescription = "Print QC Test Certificate PDF", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
                             }
-                            if (canModifyQc) {
+                            if (rbac.canModifyQuality) {
                                 IconButton(
                                     onClick = { editingQc = qc },
                                     modifier = Modifier.testTag("edit_qc_${qc.id}")
@@ -228,7 +232,7 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
                                     Icon(GvplIcons.EditPen, contentDescription = "Edit QC report", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
                                 }
                             }
-                            if (canDeleteQc) {
+                            if (rbac.canDeleteQuality) {
                                 IconButton(onClick = { viewModel.deleteRecord("qc_records", qc.id, qc.reportNo) }) {
                                     Icon(GvplIcons.TrashDelete, contentDescription = "Delete QC report", tint = MutedCrimson, modifier = Modifier.size(18.dp))
                                 }
@@ -283,6 +287,7 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
         QcFormDialog(
             viewModel = viewModel,
             initial = base,
+            existingQcRecords = allQcRecords,
             prcs = prcPool,
             employees = employees,
             configMasters = configMasters,
@@ -308,6 +313,7 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
 private fun QcFormDialog(
     viewModel: ErpViewModel,
     initial: QcRecord,
+    existingQcRecords: List<QcRecord>,
     prcs: List<PrcRecord>,
     employees: List<EmployeeRecord>,
     configMasters: List<ConfigMasterRecord>,
@@ -336,6 +342,7 @@ private fun QcFormDialog(
     var result by remember { mutableStateOf(initial.result) }
     var remarks by remember { mutableStateOf(initial.remarks) }
     var photoProofDataUrl by remember { mutableStateOf(initial.photoProofDataUrl) }
+    var errorText by remember(initial.id) { mutableStateOf<String?>(null) }
 
     val prcOptions = remember(prcs) {
         prcs.filter { it.prcNo.isNotBlank() }.map { p ->
@@ -370,8 +377,34 @@ private fun QcFormDialog(
     ErpFormDialog(
         title = if (initial.id.isBlank()) "Log QC / NDT / Hydro Test" else "Edit QC Report ${initial.reportNo}",
         onDismiss = onDismiss,
-        confirmEnabled = reportNo.isNotBlank() && productName.isNotBlank(),
         onConfirm = {
+            val shellVal = if (shellBar.isBlank()) 0.0 else shellBar.toDoubleOrNull() ?: -1.0
+            val seatVal = if (seatBar.isBlank()) 0.0 else seatBar.toDoubleOrNull() ?: -1.0
+            val pneuVal = if (pneuBar.isBlank()) 0.0 else pneuBar.toDoubleOrNull() ?: -1.0
+            val holdVal = if (holdSec.isBlank()) 0 else holdSec.toIntOrNull() ?: -1
+            val inspVal = if (inspected.isBlank()) 0.0 else inspected.toDoubleOrNull() ?: -1.0
+            val accVal = if (accepted.isBlank()) 0.0 else accepted.toDoubleOrNull() ?: -1.0
+            val rejVal = if (rejected.isBlank()) 0.0 else rejected.toDoubleOrNull() ?: -1.0
+            val check = QualityValidation.validateHydroNdtRecord(
+                reportNo = reportNo.trim(),
+                inspectionDate = date.trim(),
+                productName = productName.trim(),
+                testCategory = category,
+                shellPressureBar = shellVal,
+                seatPressureBar = seatVal,
+                pneumaticPressureBar = pneuVal,
+                holdTimeSec = holdVal,
+                inspectedQty = inspVal,
+                acceptedQty = accVal,
+                rejectedQty = rejVal,
+                existingQcRecords = existingQcRecords,
+                editingId = initial.id
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            errorText = null
             onSave(
                 initial.copy(
                     reportNo = reportNo.trim(),
@@ -384,13 +417,13 @@ private fun QcFormDialog(
                     testCategory = category,
                     testMethod = method,
                     standardSpec = standardSpec.trim(),
-                    shellPressureBar = shellBar.toDoubleOrNull() ?: 0.0,
-                    seatPressureBar = seatBar.toDoubleOrNull() ?: 0.0,
-                    pneumaticPressureBar = pneuBar.toDoubleOrNull() ?: 0.0,
-                    holdTimeSec = holdSec.toIntOrNull() ?: 60,
-                    inspectedQty = inspected.toDoubleOrNull() ?: 0.0,
-                    acceptedQty = accepted.toDoubleOrNull() ?: 0.0,
-                    rejectedQty = rejected.toDoubleOrNull() ?: 0.0,
+                    shellPressureBar = shellVal,
+                    seatPressureBar = seatVal,
+                    pneumaticPressureBar = pneuVal,
+                    holdTimeSec = holdVal,
+                    inspectedQty = inspVal,
+                    acceptedQty = accVal,
+                    rejectedQty = rejVal,
                     inspectorName = inspector.trim(),
                     result = result,
                     remarks = remarks.trim(),
@@ -399,6 +432,7 @@ private fun QcFormDialog(
             )
         }
     ) {
+        QualityDialogErrorBanner(errorText)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(reportNo, { reportNo = it }, "Report No. *", modifier = Modifier.weight(1f))
             ErpTextField(date, { date = it }, "Test Date", modifier = Modifier.weight(1f))

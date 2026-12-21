@@ -1,5 +1,18 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Download, Mail, MessageCircle, Plus, Printer, ReceiptText, Trash2, Wallet } from 'lucide-react';
+import {
+  Ban,
+  Download,
+  Lock,
+  Mail,
+  MessageCircle,
+  Pencil,
+  Plus,
+  Printer,
+  ReceiptText,
+  RotateCcw,
+  Trash2,
+  Wallet,
+} from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { FIRESTORE_COLLECTIONS, type DispatchRecord, type FinanceVoucherRecord } from '../types/erp';
 import {
@@ -11,10 +24,30 @@ import {
   generateGstr3bCsv,
   generateNicEwayBillJson,
   generateTallyPrimeXml,
-  nextVoucherNo,
   openEmailShare,
   openWhatsAppShare,
 } from '../lib/enterpriseEngines';
+import {
+  type AccountsGstCapabilities,
+  SETTLEABLE_TYPES,
+  VALID_GST_SLABS,
+  buildInvoiceFromDispatchPlan,
+  canCancelVoucher,
+  canDeleteVoucher,
+  canEditVoucher,
+  canReopenVoucher,
+  computeVoucherTotals,
+  evaluateThreeWayMatch,
+  hasIrn,
+  isVoucherCancelled,
+  isVoucherLocked,
+  nextVoucherDocNo,
+  normalizeIsoDate,
+  round2,
+  validateSettlement,
+  validateVoucher,
+  voucherLockReason,
+} from '../lib/accountsGstValidation';
 import { printGstTaxInvoiceWeb } from '../lib/thermalLabelsAndMtcPrint';
 import { Modal } from '../components/UiPrimitives';
 import { ExportInvoicesTab, FactoryExpensesTab, MiracleSyncHubSection } from './AccountsPhase3Tabs';
@@ -42,6 +75,11 @@ type AccountsTab =
 
 const fmt = (n: number) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+function todayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export const AccountsBillingView: React.FC = () => {
   const {
     financeVouchers,
@@ -56,20 +94,47 @@ export const AccountsBillingView: React.FC = () => {
     companyInfo,
     financialYear,
     isAdmin,
+    canWriteModule,
+    canModifyModule,
+    canDeleteModule,
     saveRecord,
     deleteRecord,
+    logAdminAudit,
     notify,
   } = useErp();
+
+  const caps = useMemo<AccountsGstCapabilities>(
+    () => ({
+      canWrite: canWriteModule('Account Master'),
+      canModify: canModifyModule('Account Master'),
+      canDelete: canDeleteModule('Account Master'),
+      isAdmin,
+    }),
+    [canWriteModule, canModifyModule, canDeleteModule, isAdmin]
+  );
 
   const [tab, setTab] = useState<AccountsTab>('SALES_INVOICES');
   const [search, setSearch] = useState('');
   const [modalType, setModalType] = useState<FinanceVoucherRecord['voucherType'] | null>(null);
+  const [editingVoucher, setEditingVoucher] = useState<FinanceVoucherRecord | null>(null);
+
   const [settleTarget, setSettleTarget] = useState<FinanceVoucherRecord | null>(null);
   const [settleAmt, setSettleAmt] = useState('');
   const [settleMode, setSettleMode] = useState('NEFT / RTGS');
   const [settleRef, setSettleRef] = useState('');
+  const [settleErrors, setSettleErrors] = useState<string[]>([]);
+  const [settleWarnings, setSettleWarnings] = useState<string[]>([]);
 
-  // New voucher form state
+  const [reasonModal, setReasonModal] = useState<{
+    action: 'CANCEL' | 'REOPEN' | 'DELETE';
+    voucher: FinanceVoucherRecord;
+  } | null>(null);
+  const [reasonText, setReasonText] = useState('');
+  const [reasonError, setReasonError] = useState('');
+
+  // Voucher form state
+  const [voucherDate, setVoucherDate] = useState(todayIso());
+  const [dueDate, setDueDate] = useState('');
   const [partyName, setPartyName] = useState('');
   const [partyGstin, setPartyGstin] = useState('');
   const [refDocNo, setRefDocNo] = useState('');
@@ -78,6 +143,8 @@ export const AccountsBillingView: React.FC = () => {
   const [hsnCode, setHsnCode] = useState('84818030');
   const [qty, setQty] = useState('10');
   const [rate, setRate] = useState('1250');
+  const [freightAmt, setFreightAmt] = useState('0');
+  const [packingAmt, setPackingAmt] = useState('0');
   const [gstPct, setGstPct] = useState('18');
   const [tdsPct, setTdsPct] = useState('0');
   const [tcsPct, setTcsPct] = useState('0');
@@ -87,12 +154,17 @@ export const AccountsBillingView: React.FC = () => {
   const [paymentMode, setPaymentMode] = useState('NEFT / RTGS');
   const [paymentRef, setPaymentRef] = useState('');
   const [remark, setRemark] = useState('');
+  const [overrideReason, setOverrideReason] = useState('');
+  const [formErrors, setFormErrors] = useState<string[]>([]);
+  const [formWarnings, setFormWarnings] = useState<string[]>([]);
   const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
   const voucherBaselineRef = useRef<string | null>(null);
 
-  const voucherDraftKey = modalType ? `voucher_form:${modalType}` : '';
+  const voucherDraftKey = modalType && !editingVoucher ? `voucher_form:${modalType}` : '';
 
   const buildCleanVoucherSnapshot = useCallback(() => ({
+    voucherDate: todayIso(),
+    dueDate: normalizeIsoDate(addDaysDmy(todayIso(), 30)),
     partyName: '',
     partyGstin: '',
     refDocNo: '',
@@ -101,6 +173,8 @@ export const AccountsBillingView: React.FC = () => {
     hsnCode: '84818030',
     qty: '10',
     rate: '1250',
+    freightAmt: '0',
+    packingAmt: '0',
     gstPct: '18',
     tdsPct: '0',
     tcsPct: '0',
@@ -113,6 +187,8 @@ export const AccountsBillingView: React.FC = () => {
   }), []);
 
   const applyVoucherSnapshot = useCallback((v: ReturnType<typeof buildCleanVoucherSnapshot>) => {
+    setVoucherDate(v.voucherDate || todayIso());
+    setDueDate(v.dueDate || '');
     setPartyName(v.partyName);
     setPartyGstin(v.partyGstin);
     setRefDocNo(v.refDocNo);
@@ -121,6 +197,8 @@ export const AccountsBillingView: React.FC = () => {
     setHsnCode(v.hsnCode);
     setQty(v.qty);
     setRate(v.rate);
+    setFreightAmt(v.freightAmt || '0');
+    setPackingAmt(v.packingAmt || '0');
     setGstPct(v.gstPct);
     setTdsPct(v.tdsPct || '0');
     setTcsPct(v.tcsPct || '0');
@@ -133,6 +211,14 @@ export const AccountsBillingView: React.FC = () => {
   }, []);
 
   const openVoucherModal = useCallback((type: FinanceVoucherRecord['voucherType']) => {
+    if (!caps.canWrite && !caps.isAdmin) {
+      notify('Permission denied: Account Master write access required.', 'error');
+      return;
+    }
+    setEditingVoucher(null);
+    setOverrideReason('');
+    setFormErrors([]);
+    setFormWarnings([]);
     const clean = buildCleanVoucherSnapshot();
     const key = `voucher_form:${type}`;
     voucherBaselineRef.current = JSON.stringify(clean);
@@ -145,10 +231,67 @@ export const AccountsBillingView: React.FC = () => {
       setDraftRestoredAt(null);
     }
     setModalType(type);
-  }, [buildCleanVoucherSnapshot, applyVoucherSnapshot]);
+  }, [buildCleanVoucherSnapshot, applyVoucherSnapshot, caps.canWrite, caps.isAdmin, notify]);
+
+  const openEditVoucherModal = useCallback((v: FinanceVoucherRecord) => {
+    if (!canEditVoucher(v, caps)) {
+      notify(`Voucher ${v.voucherNo} is locked (${voucherLockReason(v) || 'RBAC'}).`, 'error');
+      return;
+    }
+    setEditingVoucher(v);
+    setDraftRestoredAt(null);
+    setOverrideReason('');
+    setFormErrors([]);
+    setFormWarnings([]);
+    let firstItem = { itemName: 'Industrial Valves Supply', hsnCode: '84818030', qty: 1, rate: v.subTotal, gstPercent: 18 };
+    try {
+      const parsed = JSON.parse(v.itemsJson || '[]');
+      if (Array.isArray(parsed) && parsed[0]) {
+        firstItem = {
+          itemName: String(parsed[0].itemName || 'Industrial Valves Supply'),
+          hsnCode: String(parsed[0].hsnCode || '84818030'),
+          qty: Number(parsed[0].qty || 1),
+          rate: Number(parsed[0].rate ?? parsed[0].price ?? v.subTotal),
+          gstPercent: Number(parsed[0].gstPercent ?? 18),
+        };
+      }
+    } catch {
+      // keep default
+    }
+    const taxTotal = Number(v.cgstAmount || 0) + Number(v.sgstAmount || 0) + Number(v.igstAmount || 0);
+    const taxableBase = Number(v.subTotal || 0) + Number(v.freightAmount || 0) + Number(v.packingAmount || 0);
+    const inferredTdsPct = Number(v.subTotal || 0) > 0 && Number(v.tdsAmount || 0) > 0 ? round2((v.tdsAmount / v.subTotal) * 100) : 0;
+    const tcsBase = taxableBase + taxTotal;
+    const inferredTcsPct = tcsBase > 0 && Number(v.tcsAmount || 0) > 0 ? round2((v.tcsAmount / tcsBase) * 100) : 0;
+
+    setVoucherDate(normalizeIsoDate(v.voucherDate) || todayIso());
+    setDueDate(normalizeIsoDate(v.dueDate || ''));
+    setPartyName(v.partyName);
+    setPartyGstin(v.partyGstin || '');
+    setRefDocNo(v.refDocNo || '');
+    setSoOrPoNo(v.soOrPoNo || '');
+    setItemDesc(firstItem.itemName);
+    setHsnCode(firstItem.hsnCode);
+    setQty(String(firstItem.qty));
+    setRate(String(v.voucherType === 'RECEIPT' || v.voucherType === 'PAYMENT' ? v.netAmount : firstItem.rate));
+    setFreightAmt(String(v.freightAmount || 0));
+    setPackingAmt(String(v.packingAmount || 0));
+    setGstPct(String(firstItem.gstPercent));
+    setTdsPct(String(inferredTdsPct));
+    setTcsPct(String(inferredTcsPct));
+    setEwayBillNo(v.ewayBillNo || '');
+    setVehicleNo(v.vehicleNo || '');
+    setTransportName(v.transportName || '');
+    setPaymentMode(v.paymentMode || 'NEFT / RTGS');
+    setPaymentRef(v.paymentRef || '');
+    setRemark(v.remark || '');
+    setModalType(v.voucherType);
+  }, [caps, notify]);
 
   const voucherDraftSnapshot = useMemo(
     () => ({
+      voucherDate,
+      dueDate,
       partyName,
       partyGstin,
       refDocNo,
@@ -157,6 +300,8 @@ export const AccountsBillingView: React.FC = () => {
       hsnCode,
       qty,
       rate,
+      freightAmt,
+      packingAmt,
       gstPct,
       tdsPct,
       tcsPct,
@@ -168,6 +313,8 @@ export const AccountsBillingView: React.FC = () => {
       remark,
     }),
     [
+      voucherDate,
+      dueDate,
       partyName,
       partyGstin,
       refDocNo,
@@ -176,6 +323,8 @@ export const AccountsBillingView: React.FC = () => {
       hsnCode,
       qty,
       rate,
+      freightAmt,
+      packingAmt,
       gstPct,
       tdsPct,
       tcsPct,
@@ -189,7 +338,7 @@ export const AccountsBillingView: React.FC = () => {
   );
 
   useDraftAutoSave({
-    open: modalType !== null,
+    open: modalType !== null && !editingVoucher,
     draftKey: voucherDraftKey,
     sessionKey: voucherDraftKey,
     snapshot: voucherDraftSnapshot,
@@ -202,9 +351,18 @@ export const AccountsBillingView: React.FC = () => {
       financeVouchers.filter(
         (v) =>
           v.voucherType === 'SALES_INVOICE' &&
-          (!q || v.voucherNo.toLowerCase().includes(q) || v.partyName.toLowerCase().includes(q) || v.refDocNo.toLowerCase().includes(q))
+          (!q ||
+            v.voucherNo.toLowerCase().includes(q) ||
+            v.partyName.toLowerCase().includes(q) ||
+            v.refDocNo.toLowerCase().includes(q) ||
+            v.partyGstin.toLowerCase().includes(q))
       ),
     [financeVouchers, q]
+  );
+
+  const exportInvoicesAll = useMemo(
+    () => financeVouchers.filter((v) => (v.voucherType === 'EXPORT_INVOICE' || v.isExport) && !isVoucherCancelled(v)),
+    [financeVouchers]
   );
 
   const purchaseBills = useMemo(
@@ -212,7 +370,11 @@ export const AccountsBillingView: React.FC = () => {
       financeVouchers.filter(
         (v) =>
           v.voucherType === 'PURCHASE_BILL' &&
-          (!q || v.voucherNo.toLowerCase().includes(q) || v.partyName.toLowerCase().includes(q) || v.soOrPoNo.toLowerCase().includes(q))
+          (!q ||
+            v.voucherNo.toLowerCase().includes(q) ||
+            v.partyName.toLowerCase().includes(q) ||
+            v.soOrPoNo.toLowerCase().includes(q) ||
+            v.refDocNo.toLowerCase().includes(q))
       ),
     [financeVouchers, q]
   );
@@ -222,7 +384,7 @@ export const AccountsBillingView: React.FC = () => {
       financeVouchers.filter(
         (v) =>
           ['RECEIPT', 'PAYMENT', 'CREDIT_NOTE', 'DEBIT_NOTE'].includes(v.voucherType) &&
-          (!q || v.voucherNo.toLowerCase().includes(q) || v.partyName.toLowerCase().includes(q))
+          (!q || v.voucherNo.toLowerCase().includes(q) || v.partyName.toLowerCase().includes(q) || v.refDocNo.toLowerCase().includes(q))
       ),
     [financeVouchers, q]
   );
@@ -238,28 +400,75 @@ export const AccountsBillingView: React.FC = () => {
   const unbilledChallans = useMemo(() => {
     const billed = new Set(
       allFinanceVouchers
-        .filter((v) => v.voucherType === 'SALES_INVOICE' && v.status !== 'CANCELLED')
+        .filter((v) => (v.voucherType === 'SALES_INVOICE' || v.voucherType === 'EXPORT_INVOICE') && !isVoucherCancelled(v))
         .map((v) => v.refDocNo.trim().toUpperCase())
     );
     return dispatchRecords
-      .filter((d) => d.recordType !== 'PACKING' && d.dispatchNo && !billed.has(d.dispatchNo.trim().toUpperCase()))
+      .filter(
+        (d) =>
+          d.recordType !== 'PACKING' &&
+          String(d.status || '').trim().toUpperCase() !== 'CANCELLED' &&
+          d.dispatchNo &&
+          !billed.has(d.dispatchNo.trim().toUpperCase())
+      )
       .slice(0, 8);
   }, [dispatchRecords, allFinanceVouchers]);
 
-  const totalReceivable = salesInvoices.filter((v) => v.status !== 'CANCELLED').reduce((s, v) => s + Number(v.balanceAmount || 0), 0);
-  const totalPayable = purchaseBills.filter((v) => v.status !== 'CANCELLED').reduce((s, v) => s + Number(v.balanceAmount || 0), 0);
-  const outGst = salesInvoices.filter((v) => v.status !== 'CANCELLED').reduce((s, v) => s + Number(v.cgstAmount || 0) + Number(v.sgstAmount || 0) + Number(v.igstAmount || 0), 0);
-  const inItc = purchaseBills.filter((v) => v.status !== 'CANCELLED').reduce((s, v) => s + Number(v.cgstAmount || 0) + Number(v.sgstAmount || 0) + Number(v.igstAmount || 0), 0);
+  const activeSales = salesInvoices.filter((v) => !isVoucherCancelled(v));
+  const activePurchases = purchaseBills.filter((v) => !isVoucherCancelled(v));
+
+  const totalReceivable =
+    activeSales.reduce((s, v) => s + Number(v.balanceAmount || 0), 0) +
+    exportInvoicesAll.reduce((s, v) => s + Number(v.balanceAmount || 0) * (Number(v.exchangeRate || 0) > 0 ? Number(v.exchangeRate) : 1), 0);
+  const totalPayable = activePurchases.reduce((s, v) => s + Number(v.balanceAmount || 0), 0);
+  const outGst =
+    activeSales.reduce((s, v) => s + Number(v.cgstAmount || 0) + Number(v.sgstAmount || 0) + Number(v.igstAmount || 0), 0) +
+    exportInvoicesAll.reduce(
+      (s, v) =>
+        s +
+        (Number(v.cgstAmount || 0) + Number(v.sgstAmount || 0) + Number(v.igstAmount || 0)) *
+          (Number(v.exchangeRate || 0) > 0 ? Number(v.exchangeRate) : 1),
+      0
+    );
+  const inItc = activePurchases.reduce((s, v) => s + Number(v.cgstAmount || 0) + Number(v.sgstAmount || 0) + Number(v.igstAmount || 0), 0);
+
+  const liveModalTotals = useMemo(() => {
+    const isDirectPay = modalType === 'RECEIPT' || modalType === 'PAYMENT';
+    const qVal = isDirectPay ? 1 : Number(qty || 0);
+    const rVal = Number(rate || 0);
+    const frVal = isDirectPay ? 0 : Number(freightAmt || 0);
+    const pkVal = isDirectPay ? 0 : Number(packingAmt || 0);
+    const gVal = isDirectPay ? 0 : Number(gstPct || 0);
+    const sub = round2((Number.isFinite(qVal) && qVal > 0 ? qVal : 0) * (Number.isFinite(rVal) && rVal > 0 ? rVal : 0));
+    const tdsRate = isDirectPay ? 0 : Math.max(0, Math.min(100, Number(tdsPct || 0)));
+    const tcsRate = isDirectPay ? 0 : Math.max(0, Math.min(100, Number(tcsPct || 0)));
+    const tdsAmt = round2((sub * tdsRate) / 100);
+    const compState = (companyInfo?.gstin || '24').slice(0, 2);
+    const isInter = !isDirectPay && partyGstin.trim().length >= 2 && partyGstin.trim().slice(0, 2) !== compState;
+    return computeVoucherTotals({
+      subTotal: sub,
+      freightAmount: frVal,
+      packingAmount: pkVal,
+      gstType: isDirectPay ? 'EXEMPT' : isInter ? 'IGST' : 'CGST_SGST',
+      gstPercent: gVal,
+      tcsPercent: tcsRate,
+      tdsAmount: tdsAmt,
+      applyRoundOff: !isDirectPay,
+    });
+  }, [modalType, qty, rate, freightAmt, packingAmt, gstPct, tdsPct, tcsPct, partyGstin, companyInfo?.gstin]);
 
   const handleInvoiceFromDc = async (dc: DispatchRecord) => {
+    if (!caps.canWrite && !caps.isAdmin) {
+      notify('Permission denied: Account Master write access required.', 'error');
+      return;
+    }
     const party = parties.find((p) => p.companyName.toUpperCase() === dc.customerName.toUpperCase());
-    const linkedSo = salesDocs.find((s) => s.docNo.toUpperCase() === (dc.soNo || '').toUpperCase());
     const compState = (companyInfo?.gstin || '24').slice(0, 2);
     const custGstin = dc.customerGstin || party?.gstin || '';
     const isInter = custGstin.length >= 2 && custGstin.slice(0, 2) !== compState;
     const itemRec = items.find((i) => i.itemName.toUpperCase() === (dc.productName || '').toUpperCase());
-    const hsnCode = itemRec?.hsnCode || '84818030';
-    const hsnRec = configMasters.find((c) => c.masterType === 'HSN' && c.code.toUpperCase() === hsnCode.toUpperCase());
+    const hsnCodeVal = itemRec?.hsnCode || '84818030';
+    const hsnRec = configMasters.find((c) => c.masterType === 'HSN' && c.code.toUpperCase() === hsnCodeVal.toUpperCase());
     const hsnGst = hsnRec
       ? (() => {
           const a = Number(hsnRec.numericA || 0);
@@ -270,172 +479,227 @@ export const AccountsBillingView: React.FC = () => {
         })()
       : 0;
     const effectiveGst = Number(itemRec?.gstPercent || 0) > 0 ? Number(itemRec!.gstPercent) : hsnGst > 0 ? hsnGst : 18;
-    const unitRate =
-      itemRec && itemRec.price > 0
-        ? itemRec.price
-        : linkedSo && dc.totalQty > 0
-          ? linkedSo.subTotal / dc.totalQty
-          : 1250;
-    const lineQty = Math.max(1, Number(dc.totalQty || 1));
-    const sub = lineQty * unitRate;
-    const tax = (sub * effectiveGst) / 100;
-    const partyTax = resolvePartyTaxDefaults(party);
-    const tcsAmt = partyTax.tcsApplicable ? Number(((sub * partyTax.tcsPercent) / 100).toFixed(2)) : 0;
-    const tdsAmt = partyTax.tdsApplicable ? Number(((sub * partyTax.tdsPercent) / 100).toFixed(2)) : 0;
-    const net = Number((sub + tax + tcsAmt - tdsAmt).toFixed(2));
-    const today = formatDmy(new Date());
-    const invNo = nextVoucherNo(allFinanceVouchers, 'SALES_INVOICE', financialYear);
-    await saveRecord(
-      FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
-      null,
-      {
-        voucherType: 'SALES_INVOICE',
-        voucherNo: invNo,
-        voucherDate: today,
-        dueDate: addDaysDmy(today, Math.max(7, Number(party?.creditDays || 30))),
-        partyName: dc.customerName,
-        partyGstin: custGstin,
-        partyType: 'CUSTOMER',
-        gstType: isInter ? 'IGST' : 'CGST_SGST',
-        refDocNo: dc.dispatchNo,
-        soOrPoNo: dc.soNo || '',
-        ewayBillNo: '',
-        vehicleNo: dc.vehicleNo || '',
-        transportName: dc.transportName || '',
-        itemsJson: JSON.stringify([
-          {
-            itemName: dc.productName || `Industrial Valves (${dc.prcNo})`,
-            hsnCode,
-            uom: itemRec?.uom || 'NOS',
-            qty: lineQty,
-            rate: unitRate,
-            gstPercent: effectiveGst,
-            batchOrHeatNo: dc.prcNo,
-          },
-        ]),
-        subTotal: sub,
-        freightAmount: 0,
-        packingAmount: 0,
-        cgstAmount: isInter ? 0 : tax / 2,
-        sgstAmount: isInter ? 0 : tax / 2,
-        igstAmount: isInter ? tax : 0,
-        tcsAmount: tcsAmt,
-        tdsAmount: tdsAmt,
-        roundOffAmount: 0,
-        netAmount: net,
-        paidAmount: 0,
-        balanceAmount: net,
-        paymentMode: '',
-        paymentRef: '',
-        status: 'UNPAID',
-        remark: `Auto-generated from Delivery Challan ${dc.dispatchNo}`,
-      },
-      'Accounts & Billing',
-      invNo
-    );
-    notify(`Generated GST Tax Invoice ${invNo} from ${dc.dispatchNo}.`, 'success');
-  };
-
-  const handleSaveNewVoucher = async () => {
-    if (!modalType || !partyName.trim()) {
-      notify('Enter Party Name to save voucher.', 'error');
+    const today = todayIso();
+    const dueIso = normalizeIsoDate(addDaysDmy(today, Math.max(7, Number(party?.creditDays || 30))));
+    const plan = buildInvoiceFromDispatchPlan({
+      dc: { ...dc, customerGstin: custGstin },
+      salesDocs,
+      existingVouchers: allFinanceVouchers,
+      todayIso: today,
+      dueDateIso: dueIso,
+      gstType: isInter ? 'IGST' : 'CGST_SGST',
+      defaultGstPercent: effectiveGst,
+    });
+    if (!plan.isValid || !plan.voucher) {
+      notify(plan.hardErrors[0] || `Cannot invoice ${dc.dispatchNo}.`, 'error');
       return;
     }
-    const today = formatDmy(new Date());
-    const vNo = nextVoucherNo(allFinanceVouchers, modalType, financialYear);
-    const isDirectPay = modalType === 'RECEIPT' || modalType === 'PAYMENT';
-    const qVal = isDirectPay ? 1 : Math.max(0.01, Number(qty || 1));
-    const rVal = Math.max(0, Number(rate || 0));
-    const gVal = isDirectPay ? 0 : Math.max(0, Number(gstPct || 18));
-    const sub = qVal * rVal;
-    const tax = (sub * gVal) / 100;
-    const tcsRate = isDirectPay ? 0 : Math.max(0, Math.min(100, Number(tcsPct || 0)));
-    const tdsRate = isDirectPay ? 0 : Math.max(0, Math.min(100, Number(tdsPct || 0)));
-    const tcsAmt = Number(((sub * tcsRate) / 100).toFixed(2));
-    const tdsAmt = Number(((sub * tdsRate) / 100).toFixed(2));
-    const compState = (companyInfo?.gstin || '24').slice(0, 2);
-    const isInter = !isDirectPay && partyGstin.trim().length >= 2 && partyGstin.trim().slice(0, 2) !== compState;
-    const net = Number(Math.max(0, sub + tax + tcsAmt - tdsAmt).toFixed(2));
-
-    await saveRecord(
+    const partyTax = resolvePartyTaxDefaults(party);
+    const tdsAmt = partyTax.tdsApplicable ? round2((plan.voucher.subTotal * partyTax.tdsPercent) / 100) : 0;
+    const totals = computeVoucherTotals({
+      subTotal: plan.voucher.subTotal,
+      freightAmount: plan.voucher.freightAmount,
+      packingAmount: plan.voucher.packingAmount,
+      gstType: plan.voucher.gstType,
+      gstPercent: effectiveGst,
+      tcsPercent: partyTax.tcsApplicable ? partyTax.tcsPercent : 0,
+      tdsAmount: tdsAmt,
+      applyRoundOff: true,
+    });
+    const finalVoucher = {
+      ...plan.voucher,
+      cgstAmount: totals.cgstAmount,
+      sgstAmount: totals.sgstAmount,
+      igstAmount: totals.igstAmount,
+      tcsAmount: totals.tcsAmount,
+      tdsAmount: totals.tdsAmount,
+      roundOffAmount: totals.roundOffAmount,
+      netAmount: totals.netAmount,
+      balanceAmount: totals.netAmount,
+    };
+    const savedId = await saveRecord(
       FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
       null,
-      {
-        voucherType: modalType,
-        voucherNo: vNo,
-        voucherDate: today,
-        dueDate: addDaysDmy(today, 30),
-        partyName: partyName.trim(),
-        partyGstin: partyGstin.trim().toUpperCase(),
-        partyType: ['PURCHASE_BILL', 'PAYMENT', 'DEBIT_NOTE'].includes(modalType) ? 'SUPPLIER' : 'CUSTOMER',
-        gstType: isDirectPay ? 'EXEMPT' : isInter ? 'IGST' : 'CGST_SGST',
-        refDocNo: refDocNo.trim(),
-        soOrPoNo: soOrPoNo.trim(),
-        ewayBillNo: ewayBillNo.trim(),
-        vehicleNo: vehicleNo.trim().toUpperCase(),
-        transportName: transportName.trim(),
-        itemsJson: isDirectPay ? '[]' : JSON.stringify([{ itemName: itemDesc, hsnCode, uom: 'NOS', qty: qVal, rate: rVal, gstPercent: gVal }]),
-        subTotal: sub,
-        freightAmount: 0,
-        packingAmount: 0,
-        cgstAmount: isInter || isDirectPay ? 0 : tax / 2,
-        sgstAmount: isInter || isDirectPay ? 0 : tax / 2,
-        igstAmount: isInter && !isDirectPay ? tax : 0,
-        tcsAmount: tcsAmt,
-        tdsAmount: tdsAmt,
-        roundOffAmount: 0,
-        netAmount: net,
-        paidAmount: isDirectPay ? net : 0,
-        balanceAmount: isDirectPay ? 0 : net,
-        paymentMode,
-        paymentRef,
-        status: isDirectPay ? 'PAID' : 'UNPAID',
-        remark: remark.trim(),
-      },
+      finalVoucher,
+      'Accounts & Billing',
+      finalVoucher.voucherNo
+    );
+    if (savedId) {
+      notify(`Generated GST Tax Invoice ${finalVoucher.voucherNo} from ${dc.dispatchNo}.`, 'success');
+    }
+  };
+
+  const handleSaveVoucher = async () => {
+    if (!modalType) return;
+    const isEdit = Boolean(editingVoucher);
+    if (isEdit) {
+      if (!canEditVoucher(editingVoucher!, caps)) {
+        setFormErrors([`Permission denied or voucher locked (${voucherLockReason(editingVoucher!) || 'RBAC'}).`]);
+        return;
+      }
+    } else if (!caps.canWrite && !caps.isAdmin) {
+      setFormErrors(['Permission denied: Account Master write access required.']);
+      return;
+    }
+
+    const cleanDate = normalizeIsoDate(voucherDate || todayIso());
+    const cleanDue = dueDate ? normalizeIsoDate(dueDate) : '';
+    const vNo = isEdit ? editingVoucher!.voucherNo : nextVoucherDocNo(modalType, financialYear, allFinanceVouchers);
+    const isDirectPay = modalType === 'RECEIPT' || modalType === 'PAYMENT';
+    const qVal = isDirectPay ? 1 : Number(qty || 0);
+    const rVal = Number(rate || 0);
+    const gVal = isDirectPay ? 0 : Number(gstPct || 0);
+    const frVal = isDirectPay ? 0 : Number(freightAmt || 0);
+    const pkVal = isDirectPay ? 0 : Number(packingAmt || 0);
+    const sub = round2((Number.isFinite(qVal) && qVal > 0 ? qVal : 0) * (Number.isFinite(rVal) && rVal > 0 ? rVal : 0));
+    const tcsRate = isDirectPay ? 0 : Math.max(0, Math.min(100, Number(tcsPct || 0)));
+    const tdsRate = isDirectPay ? 0 : Math.max(0, Math.min(100, Number(tdsPct || 0)));
+    const tdsAmt = round2((sub * tdsRate) / 100);
+    const compState = (companyInfo?.gstin || '24').slice(0, 2);
+    const isInter = !isDirectPay && partyGstin.trim().length >= 2 && partyGstin.trim().slice(0, 2) !== compState;
+
+    const totals = computeVoucherTotals({
+      subTotal: sub,
+      freightAmount: frVal,
+      packingAmount: pkVal,
+      gstType: isDirectPay ? 'EXEMPT' : isInter ? 'IGST' : 'CGST_SGST',
+      gstPercent: gVal,
+      tcsPercent: tcsRate,
+      tdsAmount: tdsAmt,
+      applyRoundOff: !isDirectPay,
+    });
+
+    const paid = isDirectPay ? totals.netAmount : isEdit ? Number(editingVoucher!.paidAmount || 0) : 0;
+    const bal = isDirectPay ? 0 : round2(Math.max(0, totals.netAmount - paid));
+    const nextStatus =
+      isEdit && isVoucherCancelled(editingVoucher!)
+        ? 'CANCELLED'
+        : isDirectPay || bal <= 0.01
+          ? 'PAID'
+          : paid > 0
+            ? 'PARTIAL'
+            : 'UNPAID';
+
+    const payload: Omit<FinanceVoucherRecord, 'id' | 'memberUids' | 'createdBy'> = {
+      voucherType: modalType,
+      voucherNo: vNo,
+      voucherDate: cleanDate,
+      dueDate: isDirectPay ? '' : cleanDue,
+      partyName: partyName.trim(),
+      partyGstin: partyGstin.trim().toUpperCase(),
+      partyType: ['PURCHASE_BILL', 'PAYMENT', 'DEBIT_NOTE'].includes(modalType) ? 'SUPPLIER' : 'CUSTOMER',
+      gstType: isDirectPay ? 'EXEMPT' : isInter ? 'IGST' : 'CGST_SGST',
+      refDocNo: refDocNo.trim(),
+      soOrPoNo: soOrPoNo.trim(),
+      ewayBillNo: ewayBillNo.trim(),
+      vehicleNo: vehicleNo.trim().toUpperCase(),
+      transportName: transportName.trim(),
+      itemsJson: isDirectPay
+        ? '[]'
+        : JSON.stringify([{ itemName: itemDesc.trim(), hsnCode: hsnCode.trim(), uom: 'NOS', qty: qVal, rate: rVal, price: rVal, gstPercent: gVal }]),
+      subTotal: totals.subTotal,
+      freightAmount: totals.freightAmount,
+      packingAmount: totals.packingAmount,
+      cgstAmount: totals.cgstAmount,
+      sgstAmount: totals.sgstAmount,
+      igstAmount: totals.igstAmount,
+      tcsAmount: totals.tcsAmount,
+      tdsAmount: totals.tdsAmount,
+      roundOffAmount: totals.roundOffAmount,
+      netAmount: totals.netAmount,
+      paidAmount: paid,
+      balanceAmount: bal,
+      paymentMode: paymentMode.trim(),
+      paymentRef: paymentRef.trim(),
+      status: nextStatus,
+      remark: remark.trim(),
+      irnNo: isEdit ? editingVoucher!.irnNo || '' : '',
+      ackNo: isEdit ? editingVoucher!.ackNo || '' : '',
+      ackDate: isEdit ? editingVoucher!.ackDate || '' : '',
+      signedQrText: isEdit ? editingVoucher!.signedQrText || '' : '',
+    };
+
+    const check = validateVoucher({
+      voucher: { ...payload, id: editingVoucher?.id },
+      existingVouchers: allFinanceVouchers,
+      purchaseDocs,
+      storeTxns,
+      isEdit,
+      previousVoucher: editingVoucher,
+      gstPercent: isDirectPay ? undefined : gVal,
+      isAdmin: caps.isAdmin,
+      overrideReason,
+      strictThreeWay: true,
+    });
+    setFormErrors(check.hardErrors);
+    setFormWarnings(check.softWarnings);
+    if (!check.isValid) return;
+
+    const savedId = await saveRecord(
+      FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+      editingVoucher?.id ?? null,
+      payload,
       'Accounts & Billing',
       vNo
     );
-    clearLocalDraft(voucherDraftKey);
+    if (!savedId) return;
+    if (isEdit && overrideReason.trim()) {
+      await logAdminAudit('Accounts & Billing', 'UPDATE', vNo, `Admin override edit: ${overrideReason.trim()}`);
+    } else if (!isEdit && modalType === 'PURCHASE_BILL' && overrideReason.trim()) {
+      await logAdminAudit('Accounts & Billing', 'CREATE', vNo, `Admin 3-way override: ${overrideReason.trim()}`);
+    }
+    if (!isEdit && voucherDraftKey) {
+      clearLocalDraft(voucherDraftKey);
+    }
     setDraftRestoredAt(null);
+    setEditingVoucher(null);
     setModalType(null);
-    setRefDocNo('');
-    setSoOrPoNo('');
-    setRemark('');
-    notify(`Saved ${modalType.replace('_', ' ')} ${vNo}.`, 'success');
+    notify(`${isEdit ? 'Updated' : 'Saved'} ${modalType.replace('_', ' ')} ${vNo}.`, 'success');
+  };
+
+  const openSettleModal = (v: FinanceVoucherRecord) => {
+    setSettleTarget(v);
+    setSettleAmt(Math.max(0, round2(v.netAmount - v.paidAmount)).toFixed(2));
+    setSettleMode('NEFT / RTGS');
+    setSettleRef('');
+    setSettleErrors([]);
+    setSettleWarnings([]);
   };
 
   const handleSettle = async () => {
     if (!settleTarget) return;
-    const rawAmt = Number(settleAmt || 0);
-    if (rawAmt <= 0) return;
-    const currentBal = Math.max(0, Number(settleTarget.balanceAmount || 0));
-    if (currentBal <= 0.01) {
-      notify(`Voucher ${settleTarget.voucherNo} is already settled.`, 'info');
-      setSettleTarget(null);
+    if (!caps.canModify && !caps.isAdmin) {
+      setSettleErrors(['Permission denied: Account Master modify access required to record settlements.']);
       return;
     }
-    const amt = Math.min(rawAmt, currentBal);
-    if (rawAmt > currentBal + 0.01) {
-      notify(`Settlement capped at remaining balance INR ${fmt(currentBal)}.`, 'info');
-    }
-    const newPaid = Math.min(settleTarget.netAmount, Number(settleTarget.paidAmount || 0) + amt);
-    const newBal = Math.max(0, Number(settleTarget.netAmount || 0) - newPaid);
-    const newStatus = newBal <= 0.5 ? 'PAID' : 'PARTIAL';
-    await saveRecord(
+    const rawAmt = Number(settleAmt || 0);
+    const check = validateSettlement({
+      voucher: settleTarget,
+      amount: rawAmt,
+      paymentMode: settleMode,
+      paymentRef: settleRef,
+    });
+    setSettleErrors(check.hardErrors);
+    setSettleWarnings(check.softWarnings);
+    if (!check.isValid) return;
+
+    const updatedId = await saveRecord(
       FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
       settleTarget.id,
       {
-        paidAmount: newPaid,
-        balanceAmount: newBal,
-        status: newStatus,
-        paymentMode: settleMode,
-        paymentRef: settleRef,
+        paidAmount: check.newPaidAmount,
+        balanceAmount: check.newBalanceAmount,
+        status: check.newStatus,
+        paymentMode: settleMode.trim(),
+        paymentRef: settleRef.trim(),
       },
       'Accounts & Billing',
       settleTarget.voucherNo
     );
+    if (!updatedId) return;
+
     const contraType = settleTarget.voucherType === 'PURCHASE_BILL' ? 'PAYMENT' : 'RECEIPT';
-    const contraNo = nextVoucherNo(allFinanceVouchers, contraType, financialYear);
+    const contraNo = nextVoucherDocNo(contraType, financialYear, allFinanceVouchers);
     await saveRecord(
       FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
       null,
@@ -454,7 +718,7 @@ export const AccountsBillingView: React.FC = () => {
         vehicleNo: '',
         transportName: '',
         itemsJson: '[]',
-        subTotal: amt,
+        subTotal: check.normalizedAmount,
         freightAmount: 0,
         packingAmount: 0,
         cgstAmount: 0,
@@ -463,19 +727,125 @@ export const AccountsBillingView: React.FC = () => {
         tcsAmount: 0,
         tdsAmount: 0,
         roundOffAmount: 0,
-        netAmount: amt,
-        paidAmount: amt,
+        netAmount: check.normalizedAmount,
+        paidAmount: check.normalizedAmount,
         balanceAmount: 0,
-        paymentMode: settleMode,
-        paymentRef: settleRef,
+        paymentMode: settleMode.trim(),
+        paymentRef: settleRef.trim(),
         status: 'PAID',
         remark: `Settlement against ${settleTarget.voucherNo}`,
       },
       'Accounts & Billing',
       contraNo
     );
+    notify(`Recorded INR ${fmt(check.normalizedAmount)} against ${settleTarget.voucherNo}.`, 'success');
     setSettleTarget(null);
-    notify(`Recorded INR ${fmt(amt)} against ${settleTarget.voucherNo}.`, 'success');
+  };
+
+  const openCancelDialog = (v: FinanceVoucherRecord) => {
+    setReasonModal({ action: 'CANCEL', voucher: v });
+    setReasonText('');
+    setReasonError('');
+  };
+
+  const openReopenDialog = (v: FinanceVoucherRecord) => {
+    setReasonModal({ action: 'REOPEN', voucher: v });
+    setReasonText('');
+    setReasonError('');
+  };
+
+  const openDeleteDialog = (v: FinanceVoucherRecord) => {
+    if (!canDeleteVoucher(v, caps)) {
+      notify(`Cannot delete ${v.voucherNo}: ${voucherLockReason(v) || 'Permission denied'}.`, 'error');
+      return;
+    }
+    if (isVoucherLocked(v)) {
+      setReasonModal({ action: 'DELETE', voucher: v });
+      setReasonText('');
+      setReasonError('');
+      return;
+    }
+    void deleteRecord(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, v.id, 'Accounts & Billing', v.voucherNo);
+  };
+
+  const confirmReasonAction = async () => {
+    if (!reasonModal) return;
+    const { action, voucher } = reasonModal;
+    const cleanReason = reasonText.trim();
+    if (!cleanReason) {
+      setReasonError(`A reason is required to ${action.toLowerCase()} ${voucher.voucherNo}.`);
+      return;
+    }
+    if (action === 'CANCEL') {
+      if (!canCancelVoucher(voucher, caps)) {
+        setReasonError('Permission denied or Admin override required to cancel this voucher.');
+        return;
+      }
+      const nextRemark = `${voucher.remark ? `${voucher.remark} | ` : ''}[CANCELLED: ${cleanReason}]`;
+      const id = await saveRecord(
+        FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+        voucher.id,
+        { status: 'CANCELLED', balanceAmount: 0, remark: nextRemark },
+        'Accounts & Billing',
+        voucher.voucherNo
+      );
+      if (!id) return;
+      await logAdminAudit('Accounts & Billing', 'UPDATE', voucher.voucherNo, `Cancelled voucher: ${cleanReason}`);
+      notify(`Cancelled ${voucher.voucherNo}.`, 'success');
+    } else if (action === 'REOPEN') {
+      if (!canReopenVoucher(voucher, caps)) {
+        setReasonError('Admin privileges are required to reopen a cancelled voucher.');
+        return;
+      }
+      const bal = round2(Math.max(0, voucher.netAmount - voucher.paidAmount));
+      const newStatus = bal <= 0.01 ? 'PAID' : voucher.paidAmount > 0 ? 'PARTIAL' : 'UNPAID';
+      const nextRemark = `${voucher.remark ? `${voucher.remark} | ` : ''}[REOPENED: ${cleanReason}]`;
+      const id = await saveRecord(
+        FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+        voucher.id,
+        { status: newStatus, balanceAmount: bal, remark: nextRemark },
+        'Accounts & Billing',
+        voucher.voucherNo
+      );
+      if (!id) return;
+      await logAdminAudit('Accounts & Billing', 'UPDATE', voucher.voucherNo, `Reopened voucher: ${cleanReason}`);
+      notify(`Reopened ${voucher.voucherNo} as ${newStatus}.`, 'success');
+    } else if (action === 'DELETE') {
+      if (!caps.isAdmin) {
+        setReasonError('Admin privileges are required to delete a locked voucher.');
+        return;
+      }
+      const ok = await deleteRecord(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, voucher.id, 'Accounts & Billing', voucher.voucherNo);
+      if (!ok) return;
+      await logAdminAudit('Accounts & Billing', 'DELETE', voucher.voucherNo, `Admin override delete (${voucherLockReason(voucher)}): ${cleanReason}`);
+      notify(`Deleted locked voucher ${voucher.voucherNo}.`, 'success');
+    }
+    setReasonModal(null);
+  };
+
+  const renderStatusBadges = (v: FinanceVoucherRecord) => {
+    const cancelled = isVoucherCancelled(v);
+    const statusCls = cancelled
+      ? 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+      : v.status === 'PAID'
+        ? 'bg-emerald-100 text-emerald-700'
+        : v.status === 'PARTIAL'
+          ? 'bg-amber-100 text-amber-700'
+          : 'bg-rose-100 text-rose-700';
+    return (
+      <div className="space-y-1">
+        <div>
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${statusCls}`}>{v.status}</span>
+        </div>
+        {hasIrn(v) && (
+          <div>
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200 text-[9px] font-bold">
+              <Lock className="w-2.5 h-2.5" /> IRN LOCKED
+            </span>
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -490,18 +860,20 @@ export const AccountsBillingView: React.FC = () => {
             GST Tax Invoices, USD/EUR Export Commercial Invoices, 3-Way Purchase Bills, Factory Expenses, 30/60/90d Ageing & Miracle/Tally/GSTR Sync
           </p>
         </div>
-        <button
-          onClick={() => openVoucherModal(tab === 'PURCHASE_BILLS' ? 'PURCHASE_BILL' : tab === 'RECEIPTS_NOTES' ? 'RECEIPT' : 'SALES_INVOICE')}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"
-        >
-          <Plus className="w-4 h-4" /> New Voucher
-        </button>
+        {(caps.canWrite || caps.isAdmin) && (
+          <button
+            onClick={() => openVoucherModal(tab === 'PURCHASE_BILLS' ? 'PURCHASE_BILL' : tab === 'RECEIPTS_NOTES' ? 'RECEIPT' : 'SALES_INVOICE')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"
+          >
+            <Plus className="w-4 h-4" /> New Voucher
+          </button>
+        )}
       </div>
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="p-3 rounded-xl border border-amber-200 bg-amber-50/70 dark:bg-amber-950/30 dark:border-amber-800">
-          <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">Receivable Due</div>
+          <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">Receivable Due (incl. Exports INR)</div>
           <div className="text-lg font-bold text-slate-900 dark:text-white">INR {fmt(totalReceivable)}</div>
         </div>
         <div className="p-3 rounded-xl border border-rose-200 bg-rose-50/70 dark:bg-rose-950/30 dark:border-rose-800">
@@ -509,7 +881,7 @@ export const AccountsBillingView: React.FC = () => {
           <div className="text-lg font-bold text-slate-900 dark:text-white">INR {fmt(totalPayable)}</div>
         </div>
         <div className="p-3 rounded-xl border border-blue-200 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-800">
-          <div className="text-[11px] font-semibold text-blue-800 dark:text-blue-300">Output GST (Sales)</div>
+          <div className="text-[11px] font-semibold text-blue-800 dark:text-blue-300">Output GST (Sales + Exports)</div>
           <div className="text-lg font-bold text-slate-900 dark:text-white">INR {fmt(outGst)}</div>
         </div>
         <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-800">
@@ -560,7 +932,7 @@ export const AccountsBillingView: React.FC = () => {
       {/* Tab 1: Sales Invoices */}
       {tab === 'SALES_INVOICES' && (
         <div className="space-y-3">
-          {unbilledChallans.length > 0 && (
+          {unbilledChallans.length > 0 && (caps.canWrite || caps.isAdmin) && (
             <div className="p-3 rounded-xl border border-blue-200 bg-blue-50/60 dark:bg-blue-950/20 dark:border-blue-800">
               <div className="text-xs font-bold text-blue-900 dark:text-blue-200 mb-2">
                 1-Click Generate GST Tax Invoice from Unbilled Delivery Challans ({unbilledChallans.length})
@@ -596,22 +968,28 @@ export const AccountsBillingView: React.FC = () => {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {salesInvoices.map((inv) => {
                   const p = parties.find((x) => x.companyName.toUpperCase() === inv.partyName.toUpperCase());
+                  const cancelled = isVoucherCancelled(inv);
                   return (
-                    <tr key={inv.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                    <tr key={inv.id} className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/30 ${cancelled ? 'opacity-65' : ''}`}>
                       <td className="p-2.5 font-bold text-blue-700 dark:text-blue-400">{inv.voucherNo}</td>
                       <td className="p-2.5">{inv.voucherDate}<div className="text-[10px] text-slate-500">Due: {inv.dueDate || '-'}</div></td>
                       <td className="p-2.5 font-medium">{inv.partyName}<div className="text-[10px] text-slate-500">{inv.partyGstin || 'URP'}</div></td>
                       <td className="p-2.5 text-[11px]">{inv.refDocNo || '-'} / {inv.soOrPoNo || '-'}<div className="text-[10px] text-slate-500">EWB: {inv.ewayBillNo || 'Pending'}</div></td>
                       <td className="p-2.5 text-right font-semibold">INR {fmt(inv.netAmount)}</td>
                       <td className="p-2.5 text-right font-bold text-rose-600">INR {fmt(inv.balanceAmount)}</td>
-                      <td className="p-2.5 text-center">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${inv.status === 'PAID' ? 'bg-emerald-100 text-emerald-700' : inv.status === 'PARTIAL' ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'}`}>
-                          {inv.status}
-                        </span>
-                      </td>
+                      <td className="p-2.5 text-center">{renderStatusBadges(inv)}</td>
                       <td className="p-2.5 text-right whitespace-nowrap space-x-1">
-                        {inv.balanceAmount > 0.5 && (
-                          <button onClick={() => { setSettleTarget(inv); setSettleAmt(inv.balanceAmount.toFixed(2)); }} title="Record Payment" className="p-1.5 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100"><Wallet className="w-3.5 h-3.5 inline" /></button>
+                        {!cancelled && inv.balanceAmount > 0.5 && (caps.canModify || caps.isAdmin) && (
+                          <button onClick={() => openSettleModal(inv)} title="Record Payment" className="p-1.5 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100"><Wallet className="w-3.5 h-3.5 inline" /></button>
+                        )}
+                        {canEditVoucher(inv, caps) && (
+                          <button onClick={() => openEditVoucherModal(inv)} title={isVoucherLocked(inv) ? 'Admin Override Edit' : 'Edit Invoice'} className="p-1.5 rounded bg-blue-50 text-blue-700"><Pencil className="w-3.5 h-3.5 inline" /></button>
+                        )}
+                        {canCancelVoucher(inv, caps) && (
+                          <button onClick={() => openCancelDialog(inv)} title="Cancel Invoice" className="p-1.5 rounded bg-amber-50 text-amber-700"><Ban className="w-3.5 h-3.5 inline" /></button>
+                        )}
+                        {canReopenVoucher(inv, caps) && (
+                          <button onClick={() => openReopenDialog(inv)} title="Admin Reopen" className="p-1.5 rounded bg-indigo-50 text-indigo-700"><RotateCcw className="w-3.5 h-3.5 inline" /></button>
                         )}
                         <button onClick={() => printGstTaxInvoiceWeb(companyInfo, inv, p)} title="Print Tax Invoice" className="p-1.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200"><Printer className="w-3.5 h-3.5 inline" /></button>
                         <button
@@ -624,8 +1002,8 @@ export const AccountsBillingView: React.FC = () => {
                           title="Send Email"
                           className="p-1.5 rounded bg-blue-50 text-blue-700 hover:bg-blue-100"
                         ><Mail className="w-3.5 h-3.5 inline" /></button>
-                        {isAdmin && (
-                          <button onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, inv.id, 'Accounts & Billing', inv.voucherNo)} title="Delete" className="p-1.5 rounded bg-rose-50 text-rose-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
+                        {canDeleteVoucher(inv, caps) && (
+                          <button onClick={() => openDeleteDialog(inv)} title="Delete" className="p-1.5 rounded bg-rose-50 text-rose-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
                         )}
                       </td>
                     </tr>
@@ -649,48 +1027,74 @@ export const AccountsBillingView: React.FC = () => {
                 <th className="p-2.5 text-left">Bill No</th>
                 <th className="p-2.5 text-left">Supplier</th>
                 <th className="p-2.5 text-left">PO / GRN Ref</th>
-                <th className="p-2.5 text-left">3-Way Match Status</th>
+                <th className="p-2.5 text-left">3-Way Match</th>
                 <th className="p-2.5 text-right">Bill Total</th>
                 <th className="p-2.5 text-right">Balance</th>
+                <th className="p-2.5 text-center">Status</th>
                 <th className="p-2.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {purchaseBills.map((bill) => {
-                const po = purchaseDocs.find((x) => x.docNo.toUpperCase() === (bill.soOrPoNo || '').toUpperCase());
-                const grn = storeTxns.find((x) => x.txnType === 'GRN' && x.docNo.toUpperCase() === (bill.refDocNo || '').toUpperCase());
-                const variance = po ? Math.abs(Number(bill.netAmount) - Number(po.netAmount)) : -1;
-                const matchText =
-                  po && grn && variance <= 10
-                    ? '3-WAY MATCHED (PO+GRN OK)'
-                    : po && grn
-                      ? `VARIANCE INR ${fmt(variance)} vs PO`
-                      : po || grn
-                        ? `PARTIAL (${po ? 'PO OK' : 'GRN OK'})`
-                        : 'DIRECT BILL';
+                const match = evaluateThreeWayMatch({
+                  bill,
+                  purchaseDocs,
+                  storeTxns,
+                  existingVouchers: allFinanceVouchers,
+                });
+                const badgeCls =
+                  match.status === 'MATCHED'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : match.status === 'DUPLICATE_BILL' || match.status === 'MISMATCH'
+                      ? 'bg-rose-100 text-rose-800'
+                      : 'bg-amber-100 text-amber-800';
+                const matchLabel =
+                  match.status === 'MATCHED'
+                    ? '3-WAY MATCHED'
+                    : match.status === 'DUPLICATE_BILL'
+                      ? 'DUPLICATE REF'
+                      : match.status === 'MISMATCH'
+                        ? `MISMATCH (₹${fmt(Math.abs(match.varianceAmount))})`
+                        : match.status === 'NO_GRN'
+                          ? 'NO GRN'
+                          : 'NO PO';
                 const p = parties.find((x) => x.companyName.toUpperCase() === bill.partyName.toUpperCase());
+                const cancelled = isVoucherCancelled(bill);
                 return (
-                  <tr key={bill.id}>
+                  <tr key={bill.id} className={cancelled ? 'opacity-65' : ''}>
                     <td className="p-2.5 font-bold">{bill.voucherNo}<div className="text-[10px] text-slate-500">{bill.voucherDate}</div></td>
-                    <td className="p-2.5">{bill.partyName}</td>
-                    <td className="p-2.5">PO: {bill.soOrPoNo || '-'} / GRN: {bill.refDocNo || '-'}</td>
-                    <td className="p-2.5"><span className={`px-2 py-0.5 rounded text-[10px] font-bold ${matchText.includes('MATCHED') ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>{matchText}</span></td>
+                    <td className="p-2.5">{bill.partyName}<div className="text-[10px] text-slate-500">{bill.partyGstin || 'URP'}</div></td>
+                    <td className="p-2.5">PO: {bill.soOrPoNo || '-'} / Vendor Ref: {bill.refDocNo || '-'}</td>
+                    <td className="p-2.5" title={[...match.issues, ...match.warnings].join(' | ')}>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${badgeCls}`}>{matchLabel}</span>
+                      {match.issues[0] && <div className="text-[10px] text-rose-600 mt-0.5 max-w-[180px] truncate">{match.issues[0]}</div>}
+                    </td>
                     <td className="p-2.5 text-right font-semibold">INR {fmt(bill.netAmount)}</td>
                     <td className="p-2.5 text-right font-bold text-rose-600">INR {fmt(bill.balanceAmount)}</td>
+                    <td className="p-2.5 text-center">{renderStatusBadges(bill)}</td>
                     <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
-                      {bill.balanceAmount > 0.5 && (
-                        <button onClick={() => { setSettleTarget(bill); setSettleAmt(bill.balanceAmount.toFixed(2)); }} className="p-1.5 rounded bg-emerald-50 text-emerald-700"><Wallet className="w-3.5 h-3.5 inline" /></button>
+                      {!cancelled && bill.balanceAmount > 0.5 && (caps.canModify || caps.isAdmin) && (
+                        <button onClick={() => openSettleModal(bill)} title="Record Payment" className="p-1.5 rounded bg-emerald-50 text-emerald-700"><Wallet className="w-3.5 h-3.5 inline" /></button>
                       )}
-                      <button onClick={() => printGstTaxInvoiceWeb(companyInfo, bill, p)} className="p-1.5 rounded bg-slate-100 text-slate-700"><Printer className="w-3.5 h-3.5 inline" /></button>
-                      {isAdmin && (
-                        <button onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, bill.id, 'Accounts & Billing', bill.voucherNo)} className="p-1.5 rounded bg-rose-50 text-rose-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
+                      {canEditVoucher(bill, caps) && (
+                        <button onClick={() => openEditVoucherModal(bill)} title="Edit Bill" className="p-1.5 rounded bg-blue-50 text-blue-700"><Pencil className="w-3.5 h-3.5 inline" /></button>
+                      )}
+                      {canCancelVoucher(bill, caps) && (
+                        <button onClick={() => openCancelDialog(bill)} title="Cancel Bill" className="p-1.5 rounded bg-amber-50 text-amber-700"><Ban className="w-3.5 h-3.5 inline" /></button>
+                      )}
+                      {canReopenVoucher(bill, caps) && (
+                        <button onClick={() => openReopenDialog(bill)} title="Admin Reopen" className="p-1.5 rounded bg-indigo-50 text-indigo-700"><RotateCcw className="w-3.5 h-3.5 inline" /></button>
+                      )}
+                      <button onClick={() => printGstTaxInvoiceWeb(companyInfo, bill, p)} title="Print" className="p-1.5 rounded bg-slate-100 text-slate-700"><Printer className="w-3.5 h-3.5 inline" /></button>
+                      {canDeleteVoucher(bill, caps) && (
+                        <button onClick={() => openDeleteDialog(bill)} title="Delete" className="p-1.5 rounded bg-rose-50 text-rose-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
                       )}
                     </td>
                   </tr>
                 );
               })}
               {purchaseBills.length === 0 && (
-                <tr><td colSpan={7} className="p-8 text-center text-slate-400">No Supplier Purchase Bills recorded yet.</td></tr>
+                <tr><td colSpan={8} className="p-8 text-center text-slate-400">No Supplier Purchase Bills recorded yet.</td></tr>
               )}
             </tbody>
           </table>
@@ -700,13 +1104,15 @@ export const AccountsBillingView: React.FC = () => {
       {/* Tab 3: Receipts / Payments / Credit & Debit Notes */}
       {tab === 'RECEIPTS_NOTES' && (
         <div className="space-y-3">
-          <div className="flex flex-wrap gap-2">
-            {(['RECEIPT', 'PAYMENT', 'CREDIT_NOTE', 'DEBIT_NOTE'] as FinanceVoucherRecord['voucherType'][]).map((t) => (
-              <button key={t} onClick={() => openVoucherModal(t)} className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 text-xs font-semibold hover:bg-slate-50">
-                + {t.replace('_', ' ')}
-              </button>
-            ))}
-          </div>
+          {(caps.canWrite || caps.isAdmin) && (
+            <div className="flex flex-wrap gap-2">
+              {(['RECEIPT', 'PAYMENT', 'CREDIT_NOTE', 'DEBIT_NOTE'] as FinanceVoucherRecord['voucherType'][]).map((t) => (
+                <button key={t} onClick={() => openVoucherModal(t)} className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50">
+                  + {t.replace('_', ' ')}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="overflow-x-auto bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
             <table className="w-full text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800/60">
@@ -717,25 +1123,46 @@ export const AccountsBillingView: React.FC = () => {
                   <th className="p-2.5 text-left">Party</th>
                   <th className="p-2.5 text-left">Mode / Ref</th>
                   <th className="p-2.5 text-right">Amount</th>
+                  <th className="p-2.5 text-center">Status</th>
                   <th className="p-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {otherVouchers.map((v) => (
-                  <tr key={v.id}>
-                    <td className="p-2.5 font-bold">{v.voucherNo}</td>
-                    <td className="p-2.5">{v.voucherType.replace('_', ' ')}</td>
-                    <td className="p-2.5">{v.voucherDate}</td>
-                    <td className="p-2.5">{v.partyName}</td>
-                    <td className="p-2.5">{v.paymentMode || '-'} / {v.paymentRef || v.refDocNo || '-'}</td>
-                    <td className="p-2.5 text-right font-bold">INR {fmt(v.netAmount)}</td>
-                    <td className="p-2.5 text-right">
-                      <button onClick={() => printGstTaxInvoiceWeb(companyInfo, v)} className="p-1.5 rounded bg-slate-100 text-slate-700"><Printer className="w-3.5 h-3.5 inline" /></button>
-                    </td>
-                  </tr>
-                ))}
+                {otherVouchers.map((v) => {
+                  const cancelled = isVoucherCancelled(v);
+                  const settleable = SETTLEABLE_TYPES.has(String(v.voucherType).toUpperCase()) && !cancelled && v.balanceAmount > 0.5;
+                  return (
+                    <tr key={v.id} className={cancelled ? 'opacity-65' : ''}>
+                      <td className="p-2.5 font-bold">{v.voucherNo}</td>
+                      <td className="p-2.5">{v.voucherType.replace('_', ' ')}</td>
+                      <td className="p-2.5">{v.voucherDate}</td>
+                      <td className="p-2.5">{v.partyName}</td>
+                      <td className="p-2.5">{v.paymentMode || '-'} / {v.paymentRef || v.refDocNo || '-'}</td>
+                      <td className="p-2.5 text-right font-bold">INR {fmt(v.netAmount)}</td>
+                      <td className="p-2.5 text-center">{renderStatusBadges(v)}</td>
+                      <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
+                        {settleable && (caps.canModify || caps.isAdmin) && (
+                          <button onClick={() => openSettleModal(v)} title="Settle Note" className="p-1.5 rounded bg-emerald-50 text-emerald-700"><Wallet className="w-3.5 h-3.5 inline" /></button>
+                        )}
+                        {canEditVoucher(v, caps) && (
+                          <button onClick={() => openEditVoucherModal(v)} title="Edit Voucher" className="p-1.5 rounded bg-blue-50 text-blue-700"><Pencil className="w-3.5 h-3.5 inline" /></button>
+                        )}
+                        {canCancelVoucher(v, caps) && (
+                          <button onClick={() => openCancelDialog(v)} title="Cancel Voucher" className="p-1.5 rounded bg-amber-50 text-amber-700"><Ban className="w-3.5 h-3.5 inline" /></button>
+                        )}
+                        {canReopenVoucher(v, caps) && (
+                          <button onClick={() => openReopenDialog(v)} title="Admin Reopen" className="p-1.5 rounded bg-indigo-50 text-indigo-700"><RotateCcw className="w-3.5 h-3.5 inline" /></button>
+                        )}
+                        <button onClick={() => printGstTaxInvoiceWeb(companyInfo, v)} title="Print" className="p-1.5 rounded bg-slate-100 text-slate-700"><Printer className="w-3.5 h-3.5 inline" /></button>
+                        {canDeleteVoucher(v, caps) && (
+                          <button onClick={() => openDeleteDialog(v)} title="Delete" className="p-1.5 rounded bg-rose-50 text-rose-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
                 {otherVouchers.length === 0 && (
-                  <tr><td colSpan={7} className="p-8 text-center text-slate-400">No Receipts, Payments, Credit Notes, or Debit Notes yet.</td></tr>
+                  <tr><td colSpan={8} className="p-8 text-center text-slate-400">No Receipts, Payments, Credit Notes, or Debit Notes yet.</td></tr>
                 )}
               </tbody>
             </table>
@@ -797,91 +1224,138 @@ export const AccountsBillingView: React.FC = () => {
       {tab === 'EXPORT_INVOICES' && (
         <ExportInvoicesTab
           search={search}
-          onSettle={(inv) => {
-            setSettleTarget(inv);
-            setSettleAmt(inv.balanceAmount.toFixed(2));
-          }}
+          caps={caps}
+          onSettle={openSettleModal}
+          onCancel={openCancelDialog}
+          onReopen={openReopenDialog}
+          onDelete={openDeleteDialog}
         />
       )}
 
       {/* Tab: Phase 4 e-Invoice, PDC/Bank, TDS/TCS & Order Job Costing */}
-      {tab === 'E_INVOICE' && <EInvoiceTab search={search} />}
-      {tab === 'PDC_BANK' && <PdcBankReconTab search={search} />}
-      {tab === 'TDS_TCS' && <TdsTcsTab search={search} />}
+      {tab === 'E_INVOICE' && <EInvoiceTab search={search} caps={caps} />}
+      {tab === 'PDC_BANK' && <PdcBankReconTab search={search} caps={caps} />}
+      {tab === 'TDS_TCS' && <TdsTcsTab search={search} caps={caps} />}
       {tab === 'JOB_COSTING' && <OrderJobCostingTab search={search} />}
 
       {/* Tab: Factory Expenses & Petty Cash */}
-      {tab === 'FACTORY_EXPENSES' && <FactoryExpensesTab search={search} />}
+      {tab === 'FACTORY_EXPENSES' && <FactoryExpensesTab search={search} caps={caps} />}
 
       {/* Tab: Miracle Sync Hub + Tally Prime XML, GSTR-1/3B CSV, NIC E-Way JSON */}
       {tab === 'EXPORTS' && (
         <div className="space-y-4">
-          <MiracleSyncHubSection />
+          <MiracleSyncHubSection caps={caps} />
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-            <h3 className="font-bold text-sm">Tally Prime XML Import Envelope</h3>
-            <p className="text-xs text-slate-500">Exports all {financeVouchers.length} Sales, Purchase, Receipt, Payment, Credit Note & Debit Note vouchers ready for Tally Prime Import Data.</p>
-            <button
-              onClick={() => {
-                downloadTextFile(`GVPL_Tally_Vouchers_FY${financialYear}.xml`, generateTallyPrimeXml(companyInfo, financeVouchers), 'application/xml');
-                notify('Downloaded Tally Prime XML file.', 'success');
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold"
-            ><Download className="w-4 h-4" /> Download Tally Prime XML</button>
-          </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+              <h3 className="font-bold text-sm">Tally Prime XML Import Envelope</h3>
+              <p className="text-xs text-slate-500">Exports all {financeVouchers.length} Sales, Export, Purchase, Receipt, Payment, Credit Note & Debit Note vouchers balanced for Tally Prime Import Data.</p>
+              <button
+                onClick={() => {
+                  downloadTextFile(`GVPL_Tally_Vouchers_FY${financialYear}.xml`, generateTallyPrimeXml(companyInfo, financeVouchers), 'application/xml');
+                  notify('Downloaded Tally Prime XML file.', 'success');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold"
+              ><Download className="w-4 h-4" /> Download Tally Prime XML</button>
+            </div>
 
-          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-            <h3 className="font-bold text-sm">GSTR-1 Outward Supplies + HSN Summary (CSV)</h3>
-            <p className="text-xs text-slate-500">GST B2B sales invoice register ({salesInvoices.length} invoices) with automatic HSN-wise CGST/SGST/IGST aggregation.</p>
-            <button
-              onClick={() => {
-                downloadTextFile(`GVPL_GSTR1_FY${financialYear}.csv`, generateGstr1Csv(financeVouchers), 'text/csv');
-                notify('Downloaded GSTR-1 CSV.', 'success');
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
-            ><Download className="w-4 h-4" /> Download GSTR-1 CSV</button>
-          </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+              <h3 className="font-bold text-sm">GSTR-1 Outward Supplies + HSN Summary (CSV)</h3>
+              <p className="text-xs text-slate-500">B2B, B2CS/B2CL, Export (EXPWP/EXPWOP), and Credit/Debit Note (CDNR/CDNUR) register with HSN summary.</p>
+              <button
+                onClick={() => {
+                  downloadTextFile(`GVPL_GSTR1_FY${financialYear}.csv`, generateGstr1Csv(financeVouchers, companyInfo?.gstin || '24'), 'text/csv');
+                  notify('Downloaded GSTR-1 CSV.', 'success');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
+              ><Download className="w-4 h-4" /> Download GSTR-1 CSV</button>
+            </div>
 
-          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-            <h3 className="font-bold text-sm">GSTR-3B Monthly Tax & ITC Summary (CSV)</h3>
-            <p className="text-xs text-slate-500">Output Tax: INR {fmt(outGst)} | Eligible ITC: INR {fmt(inItc)} | Net Payable: INR {fmt(outGst - inItc)}</p>
-            <button
-              onClick={() => {
-                downloadTextFile(`GVPL_GSTR3B_FY${financialYear}.csv`, generateGstr3bCsv(financeVouchers), 'text/csv');
-                notify('Downloaded GSTR-3B CSV.', 'success');
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold"
-            ><Download className="w-4 h-4" /> Download GSTR-3B CSV</button>
-          </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+              <h3 className="font-bold text-sm">GSTR-3B Monthly Tax & ITC Summary (CSV)</h3>
+              <p className="text-xs text-slate-500">Output Tax: INR {fmt(outGst)} | Eligible ITC: INR {fmt(inItc)} | Net Payable: INR {fmt(outGst - inItc)}</p>
+              <button
+                onClick={() => {
+                  downloadTextFile(`GVPL_GSTR3B_FY${financialYear}.csv`, generateGstr3bCsv(financeVouchers), 'text/csv');
+                  notify('Downloaded GSTR-3B CSV.', 'success');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold"
+              ><Download className="w-4 h-4" /> Download GSTR-3B CSV</button>
+            </div>
 
-          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-            <h3 className="font-bold text-sm">NIC E-Way Bill Bulk JSON (v1.0.0421)</h3>
-            <p className="text-xs text-slate-500">Direct JSON upload file for ewaybillgst.gov.in with Supplier/Recipient GSTIN, Pincode, HSN, Transport & Vehicle details.</p>
-            <button
-              onClick={() => {
-                downloadTextFile(`GVPL_EWayBill_FY${financialYear}.json`, generateNicEwayBillJson(companyInfo, financeVouchers, parties), 'application/json');
-                notify('Downloaded NIC E-Way Bill JSON.', 'success');
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 text-white text-xs font-semibold"
-            ><Download className="w-4 h-4" /> Download E-Way Bill JSON</button>
-          </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+              <h3 className="font-bold text-sm">NIC E-Way Bill Bulk JSON (v1.0.0421)</h3>
+              <p className="text-xs text-slate-500">Direct JSON upload file for ewaybillgst.gov.in with Supplier/Recipient GSTIN, Pincode, HSN, Transport & Vehicle details.</p>
+              <button
+                onClick={() => {
+                  downloadTextFile(`GVPL_EWayBill_FY${financialYear}.json`, generateNicEwayBillJson(companyInfo, financeVouchers, parties), 'application/json');
+                  notify('Downloaded NIC E-Way Bill JSON.', 'success');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 text-white text-xs font-semibold"
+              ><Download className="w-4 h-4" /> Download E-Way Bill JSON</button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Create Voucher Modal */}
-      <Modal open={modalType !== null} onClose={() => setModalType(null)} title={`Create ${(modalType || '').replace('_', ' ')}`} maxWidthClass="max-w-xl">
+      {/* Create / Edit Voucher Modal */}
+      <Modal
+        open={modalType !== null}
+        onClose={() => { setModalType(null); setEditingVoucher(null); }}
+        title={`${editingVoucher ? `Edit ${editingVoucher.voucherNo}` : `Create ${(modalType || '').replace('_', ' ')}`}`}
+        maxWidthClass="max-w-xl"
+      >
         <div className="space-y-3 text-xs">
-          <DraftRestoredBanner
-            restoredAt={draftRestoredAt}
-            onDiscard={() => {
-              clearLocalDraft(voucherDraftKey);
-              const clean = buildCleanVoucherSnapshot();
-              voucherBaselineRef.current = JSON.stringify(clean);
-              applyVoucherSnapshot(clean);
-              setDraftRestoredAt(null);
-            }}
-          />
+          {!editingVoucher && (
+            <DraftRestoredBanner
+              restoredAt={draftRestoredAt}
+              onDiscard={() => {
+                clearLocalDraft(voucherDraftKey);
+                const clean = buildCleanVoucherSnapshot();
+                voucherBaselineRef.current = JSON.stringify(clean);
+                applyVoucherSnapshot(clean);
+                setDraftRestoredAt(null);
+              }}
+            />
+          )}
+          {formErrors.length > 0 && (
+            <div className="p-2.5 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-200 space-y-0.5">
+              {formErrors.map((err, i) => <div key={i}>• {err}</div>)}
+            </div>
+          )}
+          {formWarnings.length > 0 && (
+            <div className="p-2.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-200 space-y-0.5">
+              {formWarnings.map((w, i) => <div key={i}>! {w}</div>)}
+            </div>
+          )}
+          {((editingVoucher && isVoucherLocked(editingVoucher)) || (caps.isAdmin && modalType === 'PURCHASE_BILL')) && (
+            <div className="p-2.5 rounded-lg border border-indigo-300 bg-indigo-50 text-indigo-900 dark:bg-indigo-950/40 dark:border-indigo-700 dark:text-indigo-200 space-y-1">
+              <div className="font-bold">
+                {editingVoucher && isVoucherLocked(editingVoucher)
+                  ? `Locked Document (${voucherLockReason(editingVoucher)}) — Admin Override Reason Required`
+                  : 'Admin Override Reason (Optional — required if bypassing 3-Way PO/GRN check)'}
+              </div>
+              <input
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+                placeholder="Enter reason for override..."
+                className="w-full px-2.5 py-1.5 rounded border border-indigo-300 bg-white dark:bg-slate-900"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="font-semibold">Voucher Date *</label>
+              <input type="date" value={voucherDate} onChange={(e) => setVoucherDate(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+            </div>
+            {modalType !== 'RECEIPT' && modalType !== 'PAYMENT' && (
+              <div>
+                <label className="font-semibold">Due Date</label>
+                <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="font-semibold">Party Name *</label>
@@ -906,17 +1380,23 @@ export const AccountsBillingView: React.FC = () => {
             </div>
             <div>
               <label className="font-semibold">Party GSTIN</label>
-              <input value={partyGstin} onChange={(e) => setPartyGstin(e.target.value.toUpperCase())} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              <input value={partyGstin} onChange={(e) => setPartyGstin(e.target.value.toUpperCase().slice(0, 15))} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono" />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="font-semibold">Ref DC / GRN No</label>
+              <label className="font-semibold">
+                {modalType === 'PURCHASE_BILL'
+                  ? 'Vendor Bill / Ref No'
+                  : modalType === 'CREDIT_NOTE' || modalType === 'DEBIT_NOTE'
+                    ? 'Original Invoice / Bill Ref *'
+                    : 'Ref DC / Invoice No'}
+              </label>
               <input value={refDocNo} onChange={(e) => setRefDocNo(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
             </div>
             <div>
-              <label className="font-semibold">Ref SO / PO No</label>
+              <label className="font-semibold">{modalType === 'PURCHASE_BILL' ? 'PO No (3-Way Match) *' : 'Ref SO / PO No'}</label>
               <input value={soOrPoNo} onChange={(e) => setSoOrPoNo(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
             </div>
           </div>
@@ -929,13 +1409,26 @@ export const AccountsBillingView: React.FC = () => {
               </div>
               <div className="grid grid-cols-4 gap-2">
                 <div><label className="font-semibold">HSN</label><input value={hsnCode} onChange={(e) => setHsnCode(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
-                <div><label className="font-semibold">Qty</label><input value={qty} onChange={(e) => setQty(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
-                <div><label className="font-semibold">Rate (INR)</label><input value={rate} onChange={(e) => setRate(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
-                <div><label className="font-semibold">GST %</label><input value={gstPct} onChange={(e) => setGstPct(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+                <div><label className="font-semibold">Qty *</label><input type="number" step="0.01" value={qty} onChange={(e) => setQty(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+                <div><label className="font-semibold">Rate (INR) *</label><input type="number" step="0.01" value={rate} onChange={(e) => setRate(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+                <div>
+                  <label className="font-semibold">GST % *</label>
+                  <select value={gstPct} onChange={(e) => setGstPct(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
+                    {VALID_GST_SLABS.map((s) => <option key={s} value={String(s)}>{s}%</option>)}
+                  </select>
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-4 gap-2">
+                <div><label className="font-semibold">Freight (INR)</label><input type="number" step="0.01" value={freightAmt} onChange={(e) => setFreightAmt(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+                <div><label className="font-semibold">Packing (INR)</label><input type="number" step="0.01" value={packingAmt} onChange={(e) => setPackingAmt(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
                 <div><label className="font-semibold">TDS (-) %</label><input type="number" step="0.01" value={tdsPct} onChange={(e) => setTdsPct(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
-                <div><label className="font-semibold">TCS (+) %</label><input type="number" step="0.01" value={tcsPct} onChange={(e) => setTcsPct(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+                <div><label className="font-semibold">TCS (+) % (GST-incl.)</label><input type="number" step="0.01" value={tcsPct} onChange={(e) => setTcsPct(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+              </div>
+              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-4 gap-2 text-[11px]">
+                <div>Taxable: <b>₹{fmt(liveModalTotals.taxableTotal)}</b></div>
+                <div>Tax: <b>₹{fmt(liveModalTotals.totalTax)}</b></div>
+                <div>TCS / TDS: <b>+₹{fmt(liveModalTotals.tcsAmount)} / -₹{fmt(liveModalTotals.tdsAmount)}</b></div>
+                <div className="text-right">Net: <b className="text-blue-700 dark:text-blue-400">₹{fmt(liveModalTotals.netAmount)}</b></div>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div><label className="font-semibold">E-Way Bill No</label><input value={ewayBillNo} onChange={(e) => setEwayBillNo(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
@@ -945,7 +1438,7 @@ export const AccountsBillingView: React.FC = () => {
             </>
           ) : (
             <div className="grid grid-cols-3 gap-2">
-              <div><label className="font-semibold">Amount (INR) *</label><input value={rate} onChange={(e) => setRate(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+              <div><label className="font-semibold">Amount (INR) *</label><input type="number" step="0.01" value={rate} onChange={(e) => setRate(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
               <div><label className="font-semibold">Payment Mode</label><input value={paymentMode} onChange={(e) => setPaymentMode(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
               <div><label className="font-semibold">UTR / Cheque Ref</label><input value={paymentRef} onChange={(e) => setPaymentRef(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
             </div>
@@ -957,8 +1450,10 @@ export const AccountsBillingView: React.FC = () => {
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button onClick={() => setModalType(null)} className="px-3 py-1.5 rounded-lg border border-slate-300">Cancel</button>
-            <button onClick={() => void handleSaveNewVoucher()} className="px-4 py-1.5 rounded-lg bg-blue-600 text-white font-semibold">Save Voucher</button>
+            <button onClick={() => { setModalType(null); setEditingVoucher(null); }} className="px-3 py-1.5 rounded-lg border border-slate-300">Cancel</button>
+            <button onClick={() => void handleSaveVoucher()} className="px-4 py-1.5 rounded-lg bg-blue-600 text-white font-semibold">
+              {editingVoucher ? 'Update Voucher' : 'Save Voucher'}
+            </button>
           </div>
         </div>
       </Modal>
@@ -966,13 +1461,68 @@ export const AccountsBillingView: React.FC = () => {
       {/* Settlement Modal */}
       <Modal open={settleTarget !== null} onClose={() => setSettleTarget(null)} title={`Record Payment — ${settleTarget?.voucherNo || ''}`} maxWidthClass="max-w-md">
         <div className="space-y-3 text-xs">
-          <div className="text-slate-600">Party: <b>{settleTarget?.partyName}</b> | Balance: <b>INR {fmt(settleTarget?.balanceAmount || 0)}</b></div>
-          <div><label className="font-semibold">Amount (INR)</label><input value={settleAmt} onChange={(e) => setSettleAmt(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
-          <div><label className="font-semibold">Mode</label><input value={settleMode} onChange={(e) => setSettleMode(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+          {settleErrors.length > 0 && (
+            <div className="p-2.5 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-200 space-y-0.5">
+              {settleErrors.map((err, i) => <div key={i}>• {err}</div>)}
+            </div>
+          )}
+          {settleWarnings.length > 0 && (
+            <div className="p-2.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-200 space-y-0.5">
+              {settleWarnings.map((w, i) => <div key={i}>! {w}</div>)}
+            </div>
+          )}
+          <div className="text-slate-600 dark:text-slate-300">
+            Party: <b>{settleTarget?.partyName}</b> | Pending Balance: <b>{settleTarget?.isExport ? `${settleTarget.currency || 'USD'} ` : 'INR '}{fmt(Math.max(0, (settleTarget?.netAmount || 0) - (settleTarget?.paidAmount || 0)))}</b>
+          </div>
+          <div><label className="font-semibold">Amount *</label><input type="number" step="0.01" value={settleAmt} onChange={(e) => setSettleAmt(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+          <div><label className="font-semibold">Mode *</label><input value={settleMode} onChange={(e) => setSettleMode(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
           <div><label className="font-semibold">UTR / Cheque Ref</label><input value={settleRef} onChange={(e) => setSettleRef(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
           <div className="flex justify-end gap-2 pt-2">
             <button onClick={() => setSettleTarget(null)} className="px-3 py-1.5 rounded-lg border border-slate-300">Cancel</button>
             <button onClick={() => void handleSettle()} className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold">Post Settlement</button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Cancel / Reopen / Locked Delete Reason Modal */}
+      <Modal
+        open={reasonModal !== null}
+        onClose={() => setReasonModal(null)}
+        title={
+          reasonModal?.action === 'CANCEL'
+            ? `Cancel Voucher — ${reasonModal.voucher.voucherNo}`
+            : reasonModal?.action === 'REOPEN'
+              ? `Admin Reopen — ${reasonModal.voucher.voucherNo}`
+              : `Delete Locked Voucher — ${reasonModal?.voucher.voucherNo || ''}`
+        }
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-3 text-xs">
+          {reasonError && (
+            <div className="p-2 rounded border border-rose-300 bg-rose-50 text-rose-800">{reasonError}</div>
+          )}
+          <div className="text-slate-600 dark:text-slate-300">
+            {reasonModal?.action === 'CANCEL'
+              ? `Provide a mandatory audit reason to cancel ${reasonModal.voucher.voucherNo}.`
+              : reasonModal?.action === 'REOPEN'
+                ? `Provide an Admin override reason to reopen cancelled voucher ${reasonModal.voucher.voucherNo}.`
+                : `Voucher ${reasonModal?.voucher.voucherNo} is locked (${reasonModal ? voucherLockReason(reasonModal.voucher) : ''}). Provide an Admin override reason to permanently delete it.`}
+          </div>
+          <textarea
+            rows={3}
+            value={reasonText}
+            onChange={(e) => setReasonText(e.target.value)}
+            placeholder="Enter mandatory reason..."
+            className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <button onClick={() => setReasonModal(null)} className="px-3 py-1.5 rounded-lg border border-slate-300">Back</button>
+            <button
+              onClick={() => void confirmReasonAction()}
+              className={`px-4 py-1.5 rounded-lg text-white font-semibold ${reasonModal?.action === 'DELETE' ? 'bg-rose-600' : reasonModal?.action === 'CANCEL' ? 'bg-amber-600' : 'bg-indigo-600'}`}
+            >
+              Confirm {reasonModal?.action === 'DELETE' ? 'Delete' : reasonModal?.action === 'CANCEL' ? 'Cancel' : 'Reopen'}
+            </button>
           </div>
         </div>
       </Modal>

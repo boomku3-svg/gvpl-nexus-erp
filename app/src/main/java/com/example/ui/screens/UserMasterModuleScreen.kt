@@ -44,6 +44,7 @@ import com.example.data.EmployeeRecord
 import com.example.data.ErpDestination
 import com.example.data.GvplUserCatalog
 import com.example.data.UserMasterSection
+import com.example.data.UserValidation
 import com.example.data.WorkspaceMember
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
@@ -59,6 +60,20 @@ import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
+
+private data class PendingMemberSyncConfirm(
+    val member: WorkspaceMember,
+    val linkedEmployee: EmployeeRecord,
+    val role: String,
+    val active: Boolean,
+    val permissions: Map<String, String>,
+    val driftSummary: String
+)
+
+private data class PendingEmpToggleConfirm(
+    val employee: EmployeeRecord,
+    val linkedMember: WorkspaceMember
+)
 
 @Composable
 fun UserMasterModuleScreen(viewModel: ErpViewModel) {
@@ -76,6 +91,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
     var selectedSection by remember { mutableStateOf(UserMasterSection.USER_MASTER) }
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf("ACTIVE") }
+    var linkFilter by remember { mutableStateOf("ALL") }
     var showCloudPanel by remember { mutableStateOf(false) }
     var permTargetKey by remember { mutableStateOf("") }
 
@@ -83,6 +99,8 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
     var editingEmp by remember { mutableStateOf<EmployeeRecord?>(null) }
     var editingMember by remember { mutableStateOf<WorkspaceMember?>(null) }
     var adminConfirmTarget by remember { mutableStateOf<Pair<WorkspaceMember, Boolean>?>(null) }
+    var memberSyncConfirm by remember { mutableStateOf<PendingMemberSyncConfirm?>(null) }
+    var empToggleConfirm by remember { mutableStateOf<PendingEmpToggleConfirm?>(null) }
     var showAddHrConfig by remember { mutableStateOf(false) }
     var editingHrConfig by remember { mutableStateOf<ConfigMasterRecord?>(null) }
 
@@ -100,6 +118,17 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
     val designations = remember(configMasters) { configMasters.filter { it.masterType == "DESIGNATION" } }
     val shifts = remember(configMasters) { configMasters.filter { it.masterType == "SHIFT" } }
 
+    val missingDefaultsCount = remember(configMasters) {
+        val existingIds = configMasters.map { it.id }.toSet()
+        val existingTypeNames = configMasters.map {
+            "${it.masterType.trim().uppercase()}::${it.name.trim().lowercase()}"
+        }.toSet()
+        GvplUserCatalog.authenticUserMasterDefaults().count { (defId, rec) ->
+            val key = "${rec.masterType.trim().uppercase()}::${rec.name.trim().lowercase()}"
+            defId !in existingIds && key !in existingTypeNames
+        }
+    }
+
     val activeEmployees = remember(employees) { employees.filter { it.active } }
     val inactiveEmployees = remember(employees) { employees.filter { !it.active } }
     val pendingMembers = remember(members) { members.filter { !it.active || it.role == "pending" } }
@@ -108,16 +137,52 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
             .sortedWith(compareByDescending<WorkspaceMember> { it.online }.thenBy { it.displayName.lowercase() })
     }
 
-    val filteredEmployees = remember(activeFilter, activeEmployees, inactiveEmployees, searchQuery) {
-        val base = if (activeFilter == "ACTIVE") activeEmployees else inactiveEmployees
-        base.filter {
-            searchQuery.isBlank() ||
-                it.name.contains(searchQuery, true) ||
-                it.empCode.contains(searchQuery, true) ||
-                it.department.contains(searchQuery, true) ||
-                it.designation.contains(searchQuery, true) ||
-                it.category.contains(searchQuery, true) ||
-                it.phone.contains(searchQuery, true)
+    val employeeMetaById = remember(employees, members) {
+        employees.associate { emp ->
+            val matched = UserValidation.findLinkedMember(emp, members)
+            val drift = UserValidation.evaluateSyncDrift(emp, matched)
+            emp.id to (matched to drift)
+        }
+    }
+
+    val baseByActive = remember(activeFilter, activeEmployees, inactiveEmployees) {
+        if (activeFilter == "ACTIVE") activeEmployees else inactiveEmployees
+    }
+
+    val linkCounts = remember(baseByActive, employeeMetaById) {
+        var linked = 0
+        var unlinked = 0
+        var drift = 0
+        baseByActive.forEach { emp ->
+            val (mem, d) = employeeMetaById[emp.id] ?: (null to null)
+            if (mem != null) {
+                linked++
+                if (d?.hasDrift == true) drift++
+            } else {
+                unlinked++
+            }
+        }
+        Triple(linked, unlinked, drift)
+    }
+
+    val filteredEmployees = remember(baseByActive, linkFilter, searchQuery, employeeMetaById) {
+        baseByActive.filter { emp ->
+            val (mem, drift) = employeeMetaById[emp.id] ?: (null to null)
+            val linkOk = when (linkFilter) {
+                "LINKED" -> mem != null
+                "UNLINKED" -> mem == null
+                "DRIFT" -> mem != null && drift?.hasDrift == true
+                else -> true
+            }
+            val searchOk = searchQuery.isBlank() ||
+                emp.name.contains(searchQuery, true) ||
+                emp.empCode.contains(searchQuery, true) ||
+                emp.department.contains(searchQuery, true) ||
+                emp.designation.contains(searchQuery, true) ||
+                emp.category.contains(searchQuery, true) ||
+                emp.phone.contains(searchQuery, true) ||
+                emp.email.contains(searchQuery, true)
+            linkOk && searchOk
         }
     }
 
@@ -125,10 +190,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
         val out = mutableListOf<AndroidPermissionSubject>()
         val linkedIds = mutableSetOf<String>()
         employees.forEach { emp ->
-            val matched = members.firstOrNull { m ->
-                (emp.linkedUid.isNotBlank() && (m.uid == emp.linkedUid || m.id == emp.linkedUid)) ||
-                    (emp.email.isNotBlank() && m.email.equals(emp.email.trim(), ignoreCase = true))
-            }
+            val matched = UserValidation.findLinkedMember(emp, members)
             if (matched != null) linkedIds += matched.id.ifBlank { matched.uid }
             val merged = when {
                 GvplUserCatalog.isGranularConfigured(emp.permissions) -> emp.permissions
@@ -176,6 +238,33 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
         }
     }
 
+    fun requestMemberAccessUpdate(
+        member: WorkspaceMember,
+        role: String,
+        active: Boolean,
+        permissions: Map<String, String>
+    ) {
+        val linkedEmp = UserValidation.findLinkedEmployee(member, employees)
+        if (linkedEmp != null) {
+            val drift = UserValidation.evaluateSyncDrift(
+                emp = linkedEmp,
+                member = member.copy(role = role, active = active, permissions = permissions)
+            )
+            if (drift.hasDrift) {
+                memberSyncConfirm = PendingMemberSyncConfirm(
+                    member = member,
+                    linkedEmployee = linkedEmp,
+                    role = role,
+                    active = active,
+                    permissions = permissions,
+                    driftSummary = drift.summary
+                )
+                return
+            }
+        }
+        viewModel.updateMemberAccess(member, role, active, permissions, syncLinkedEmployee = true)
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -206,6 +295,18 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
 
         // ===== 1. USER MASTER (Employees + Active/Inactive + Cloud Access) =====
         if (selectedSection == UserMasterSection.USER_MASTER) {
+            if (!session.isAdmin) {
+                item {
+                    GvplCard(backgroundColor = t.warningBg, borderColor = t.warningBorder, contentPadding = PaddingValues(12.dp)) {
+                        Text(
+                            "View-only mode: Only Workspace Administrators can add, edit, deactivate, or manage users and access roles.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = t.warningInk
+                        )
+                    }
+                }
+            }
+
             if (session.isAdmin && pendingMembers.isNotEmpty()) {
                 item {
                     GvplCard(
@@ -232,7 +333,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                             }
                             Button(
                                 onClick = { showCloudPanel = true },
-                                modifier = Modifier.heightIn(min = 44.dp).testTag("review_pending_btn"),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("review_pending_btn"),
                                 shape = RoundedCornerShape(6.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = t.warningInk)
                             ) {
@@ -243,7 +344,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                 }
             }
 
-            // Active / Inactive pills + Cloud Access toggle
+            // Active / Inactive pills + Link/Drift quick filter + Cloud Access toggle
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -252,7 +353,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                 ) {
                     Button(
                         onClick = { activeFilter = "ACTIVE" },
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("emp_filter_active"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("emp_filter_active"),
                         shape = RoundedCornerShape(6.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (activeFilter == "ACTIVE") t.successInk else t.cardSurface,
@@ -264,7 +365,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                     }
                     Button(
                         onClick = { activeFilter = "INACTIVE" },
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("emp_filter_inactive"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("emp_filter_inactive"),
                         shape = RoundedCornerShape(6.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (activeFilter == "INACTIVE") t.dangerInk else t.cardSurface,
@@ -276,9 +377,21 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                FilterChipStrip(
+                    options = listOf(
+                        "ALL" to "All (${baseByActive.size})",
+                        "LINKED" to "Linked (${linkCounts.first})",
+                        "UNLINKED" to "Unlinked (${linkCounts.second})",
+                        "DRIFT" to "Drift (${linkCounts.third})"
+                    ),
+                    selectedKey = linkFilter,
+                    onSelect = { linkFilter = it },
+                    testTagPrefix = "emp_link_filter"
+                )
+                Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = { showCloudPanel = !showCloudPanel },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("toggle_cloud_members_btn"),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("toggle_cloud_members_btn"),
                     shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(1.dp, t.accentPrimary)
                 ) {
@@ -347,6 +460,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                     val isProtectedOwner = remember(m, session.workspace?.ownerUid) {
                         viewModel.isProtectedOwnerMember(m)
                     }
+                    val isSelfAdmin = m.uid == session.member?.uid && m.role.equals("admin", ignoreCase = true)
                     GvplCard(contentPadding = PaddingValues(14.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
@@ -390,6 +504,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                     val targetIsAdmin = m.role.equals("admin", ignoreCase = true)
                                     Button(
                                         onClick = { adminConfirmTarget = m to !targetIsAdmin },
+                                        enabled = !isSelfAdmin,
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("toggle_admin_${m.uid}"),
                                         shape = RoundedCornerShape(6.dp),
                                         colors = ButtonDefaults.buttonColors(
@@ -404,15 +519,14 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                     }
                                     OutlinedButton(
                                         onClick = { editingMember = m },
+                                        enabled = !isSelfAdmin,
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("edit_role_${m.uid}"),
                                         shape = RoundedCornerShape(6.dp),
                                         border = BorderStroke(1.dp, t.border)
-                                    ) { Text("Role", color = t.textPrimary) }
+                                    ) { Text("Role", color = if (isSelfAdmin) t.textSecondary else t.textPrimary) }
                                     OutlinedButton(
                                         onClick = {
-                                            val linkedEmp = employees.firstOrNull {
-                                                it.linkedUid == m.uid || (it.email.isNotBlank() && it.email.equals(m.email, true))
-                                            }
+                                            val linkedEmp = UserValidation.findLinkedEmployee(m, employees)
                                             permTargetKey = if (linkedEmp != null) "emp:${linkedEmp.id}" else "mem:${m.id.ifBlank { m.uid }}"
                                             selectedSection = UserMasterSection.USER_PERMISSION
                                         },
@@ -427,6 +541,13 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                         color = t.accentPrimary
                                     )
                                 }
+                            }
+                            if (isSelfAdmin && !isProtectedOwner) {
+                                Text(
+                                    text = "Safety Lock: You cannot remove your own Admin role or suspend your active session.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = t.warningInk
+                                )
                             }
                         }
                     }
@@ -445,9 +566,22 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                         val res = PrintAndExportService.exportCsvAndShare(
                             context = context,
                             fileNamePrefix = "GVPL_Employees_$activeFilter",
-                            headers = listOf("Emp Code", "Employee Name", "Department", "Designation", "Category", "Shift", "Contact No.", "Email", "Status"),
-                            rows = filteredEmployees.map {
-                                listOf(it.empCode, it.name, it.department, it.designation, it.category, it.shift, it.phone, it.email, if (it.active) "ACTIVE" else "INACTIVE")
+                            headers = listOf(
+                                "Emp Code", "Employee Name", "Department", "Designation", "Category", "Shift",
+                                "Contact No.", "Emergency Contact", "Email", "Joining Date", "Gender",
+                                "Status", "Cloud Linked", "Role", "Access Mode"
+                            ),
+                            rows = filteredEmployees.map { emp ->
+                                val mem = employeeMetaById[emp.id]?.first
+                                val effMode = GvplUserCatalog.effectiveAccessMode(emp.permissions, mem?.role ?: emp.role)
+                                listOf(
+                                    emp.empCode, emp.name, emp.department, emp.designation, emp.category, emp.shift,
+                                    emp.phone, emp.emergencyContact, emp.email, emp.joiningDate, emp.gender,
+                                    if (emp.active) "ACTIVE" else "INACTIVE",
+                                    if (mem != null) "YES" else "NO",
+                                    (mem?.role ?: emp.role).uppercase(),
+                                    effMode
+                                )
                             }
                         )
                         viewModel.showMessage(res.getOrElse { "CSV export failed" })
@@ -459,15 +593,19 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
             if (filteredEmployees.isEmpty()) {
                 item {
                     EmptyStateCard(
-                        title = "No ${activeFilter.lowercase()} employees",
-                        subtitle = if (activeFilter == "ACTIVE") "Tap Add Employee to create GVPL staff profiles." else "Deactivated employees appear here."
+                        title = "No matching ${activeFilter.lowercase()} employees",
+                        subtitle = if (linkFilter != "ALL") "Try switching the Cloud Link filter back to All."
+                        else if (activeFilter == "ACTIVE") "Tap Add Employee to create GVPL staff profiles."
+                        else "Deactivated employees appear here."
                     )
                 }
             } else {
                 items(filteredEmployees, key = { it.id }) { emp ->
+                    val (matchedMember, syncDrift) = employeeMetaById[emp.id] ?: (null to null)
+                    val isOwnerEmp = matchedMember != null && viewModel.isProtectedOwnerMember(matchedMember)
                     val (gCount, rCount) = remember(emp.permissions) { GvplUserCatalog.countGranted(emp.permissions) }
-                    val empEffMode = remember(emp.permissions, emp.role) {
-                        GvplUserCatalog.effectiveAccessMode(emp.permissions, emp.role)
+                    val empEffMode = remember(emp.permissions, emp.role, matchedMember?.role) {
+                        GvplUserCatalog.effectiveAccessMode(emp.permissions, matchedMember?.role ?: emp.role)
                     }
                     GvplCard(contentPadding = PaddingValues(14.dp)) {
                         Row(
@@ -478,7 +616,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(emp.empCode, style = MonoCodeStyle, color = t.accentPrimary)
-                                    StatusBadge(if (emp.active) "ACTIVE" else "INACTIVE")
+                                    StatusBadge(if (emp.active) "ACTIVE" else "INACTIVE", if (emp.active) BadgeTone.SUCCESS else BadgeTone.DANGER)
                                     StatusBadge(
                                         label = empEffMode,
                                         tone = when (empEffMode) {
@@ -488,6 +626,19 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                             else -> BadgeTone.SUCCESS
                                         }
                                     )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    StatusBadge(
+                                        label = if (matchedMember != null) "CLOUD LINKED" else "UNLINKED",
+                                        tone = if (matchedMember != null) BadgeTone.INFO else BadgeTone.NEUTRAL
+                                    )
+                                    if (syncDrift?.hasDrift == true) {
+                                        StatusBadge("DRIFT", BadgeTone.WARNING)
+                                    }
+                                    if (isOwnerEmp) {
+                                        StatusBadge("OWNER", BadgeTone.INFO)
+                                    }
                                     if (gCount + rCount > 0) {
                                         StatusBadge("${gCount}P/${rCount}R", BadgeTone.INFO)
                                     }
@@ -517,11 +668,13 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                     ) {
                                         Icon(GvplIcons.EditPen, contentDescription = "Edit Employee", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
                                     }
-                                    IconButton(
-                                        onClick = { viewModel.deleteRecord("employees", emp.id, emp.name) },
-                                        modifier = Modifier.testTag("del_emp_${emp.id}")
-                                    ) {
-                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete Employee", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                    if (!isOwnerEmp) {
+                                        IconButton(
+                                            onClick = { viewModel.deleteRecord("employees", emp.id, emp.name) },
+                                            modifier = Modifier.testTag("del_emp_${emp.id}")
+                                        ) {
+                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete Employee", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
@@ -532,11 +685,25 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                         if (emp.email.isNotBlank()) {
                             KeyValueLine("Email ID", emp.email, isMono = true)
                         }
-                        if (session.isAdmin) {
+                        if (syncDrift?.hasDrift == true) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Drift: ${syncDrift.summary}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.warningInk
+                            )
+                        }
+                        if (session.isAdmin && !isOwnerEmp) {
                             Spacer(Modifier.height(8.dp))
                             OutlinedButton(
-                                onClick = { viewModel.toggleEmployeeActive(emp) },
-                                modifier = Modifier.heightIn(min = 42.dp).testTag("toggle_active_${emp.id}"),
+                                onClick = {
+                                    if (matchedMember != null) {
+                                        empToggleConfirm = PendingEmpToggleConfirm(emp, matchedMember)
+                                    } else {
+                                        viewModel.toggleEmployeeActive(emp, syncLinkedMember = true)
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("toggle_active_${emp.id}"),
                                 shape = RoundedCornerShape(6.dp),
                                 border = BorderStroke(1.dp, if (emp.active) t.dangerInk else t.successInk)
                             ) {
@@ -551,18 +718,18 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
             }
         }
 
-        // ===== 2. USER PERMISSION (71 General Pages + 26 Reports + Copy) =====
+        // ===== 2. USER PERMISSION (Dynamic General Pages + Reports + Copy) =====
         if (selectedSection == UserMasterSection.USER_PERMISSION) {
             item {
                 UserPermissionMatrixSection(
                     subjects = subjects,
                     initialTargetKey = permTargetKey,
                     isAdmin = session.isAdmin,
-                    onSavePermissions = { subj, perms ->
-                        viewModel.saveGranularPermissions(subj.employee, subj.member, perms)
+                    onSavePermissions = { subj, perms, onResult ->
+                        viewModel.saveGranularPermissions(subj.employee, subj.member, perms, onResult)
                     },
-                    onCopyPermissions = { from, to ->
-                        viewModel.copyPermissions(from.permissions, to.employee, to.member)
+                    onCopyPermissions = { from, to, onResult ->
+                        viewModel.copyPermissions(from.permissions, to.employee, to.member, onResult)
                     }
                 )
             }
@@ -576,17 +743,30 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                 UserMasterSection.SHIFT
             )
         ) {
-            if (session.isAdmin && showSampleLoaders) {
+            if (!session.isAdmin) {
+                item {
+                    GvplCard(backgroundColor = t.warningBg, borderColor = t.warningBorder, contentPadding = PaddingValues(12.dp)) {
+                        Text(
+                            "View-only mode: Only Workspace Administrators can modify HR configuration masters.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = t.warningInk
+                        )
+                    }
+                }
+            }
+
+            if (session.isAdmin && showSampleLoaders && missingDefaultsCount > 0) {
                 item {
                     OutlinedButton(
                         onClick = { viewModel.seedUserMasterDefaults() },
                         enabled = !isSeeding,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("load_user_defaults_btn"),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("load_user_defaults_btn"),
                         shape = RoundedCornerShape(6.dp),
                         border = BorderStroke(1.dp, t.accentPrimary)
                     ) {
                         Text(
-                            text = if (isSeeding) "Loading GVPL User Master Defaults..." else "Load GVPL HR Defaults (Categories, Departments, 17 Designations & Shifts)",
+                            text = if (isSeeding) "Loading Missing GVPL Defaults..."
+                            else "Load $missingDefaultsCount Missing GVPL Defaults",
                             color = t.accentPrimary
                         )
                     }
@@ -609,15 +789,15 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                     onAddClick = if (session.isAdmin) ({ showAddHrConfig = true }) else null,
                     onExportCsv = {
                         val headers = when (selectedSection) {
-                            UserMasterSection.USER_CATEGORY -> listOf("Category Name", "Over Time")
-                            UserMasterSection.SHIFT -> listOf("Shift Name", "Start Time", "End Time", "Production Time", "Lunch Time", "Shift Hour")
-                            else -> listOf("${selectedSection.shortLabel} Name", "Remark")
+                            UserMasterSection.USER_CATEGORY -> listOf("Code", "Category Name", "Over Time")
+                            UserMasterSection.SHIFT -> listOf("Code", "Shift Name", "Start Time", "End Time", "Production Time", "Lunch Time", "Shift Hour")
+                            else -> listOf("Code", "${selectedSection.shortLabel} Name", "Remark")
                         }
                         val rows = hrSectionRecords.map { r ->
                             when (selectedSection) {
-                                UserMasterSection.USER_CATEGORY -> listOf(r.name, if (r.flagA) "Yes" else "No")
-                                UserMasterSection.SHIFT -> listOf(r.name, r.entryType, r.calcType, r.refCode, r.ledgerName, r.subtitle)
-                                else -> listOf(r.name, r.details)
+                                UserMasterSection.USER_CATEGORY -> listOf(r.code, r.name, if (r.flagA) "Yes" else "No")
+                                UserMasterSection.SHIFT -> listOf(r.code, r.name, r.entryType, r.calcType, r.refCode, r.ledgerName, r.subtitle)
+                                else -> listOf(r.code, r.name, r.details)
                             }
                         }
                         val res = PrintAndExportService.exportCsvAndShare(context, "GVPL_${selectedSection.name}", headers, rows)
@@ -631,7 +811,8 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                 item {
                     EmptyStateCard(
                         title = "No ${selectedSection.label} records",
-                        subtitle = if (showSampleLoaders) "Tap Add or Load GVPL HR Defaults to populate this section." else "Tap Add to populate this section."
+                        subtitle = if (showSampleLoaders && missingDefaultsCount > 0) "Tap Add or Load Missing GVPL Defaults to populate this section."
+                        else "Tap Add to populate this section."
                     )
                 }
             } else {
@@ -643,6 +824,9 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                if (rec.code.isNotBlank()) {
+                                    Text(rec.code, style = MonoCodeStyle, color = t.accentPrimary)
+                                }
                                 Text(rec.name, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                 if (selectedSection == UserMasterSection.USER_CATEGORY) {
                                     Spacer(Modifier.height(4.dp))
@@ -690,11 +874,12 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
 
     // Dialogs
     if (showAddEmp || editingEmp != null) {
-        val base = editingEmp ?: EmployeeRecord(empCode = "EMP-${String.format("%03d", employees.size + 1)}")
+        val base = editingEmp ?: EmployeeRecord(empCode = UserValidation.nextEmpCode(employees.map { it.empCode }))
         EmployeeMasterFormDialog(
             initial = base,
             configMasters = configMasters,
             members = members,
+            existingEmployees = employees,
             onNavigateToCreator = { label, dest, sub ->
                 showAddEmp = false
                 editingEmp = null
@@ -704,8 +889,8 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                 showAddEmp = false
                 editingEmp = null
             },
-            onSave = {
-                viewModel.saveEmployee(it)
+            onSave = { savedEmp, syncLinkedMember ->
+                viewModel.saveEmployee(savedEmp, syncLinkedMember = syncLinkedMember)
                 showAddEmp = false
                 editingEmp = null
             }
@@ -713,12 +898,15 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
     }
 
     if (editingMember != null) {
+        val m = editingMember!!
+        val isSelfAdmin = m.uid == session.member?.uid && m.role.equals("admin", ignoreCase = true)
         QuickMemberRoleDialog(
-            member = editingMember!!,
+            member = m,
+            isSelfAdmin = isSelfAdmin,
             onDismiss = { editingMember = null },
             onSave = { role, active ->
-                viewModel.updateMemberAccess(editingMember!!, role, active, editingMember!!.permissions)
                 editingMember = null
+                requestMemberAccessUpdate(m, role, active, m.permissions)
             }
         )
     }
@@ -737,7 +925,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
             text = {
                 Text(
                     text = if (makeAdmin) {
-                        "$targetLabel (${targetMember.email}) will receive full unrestricted Admin powers across all 71 pages, 26 reports, user approvals, locked-record overrides, force deletes, backups, and promoting other Admins. The Primary Owner remains protected."
+                        "$targetLabel (${targetMember.email}) will receive full unrestricted Admin powers across all ${GvplUserCatalog.TOTAL_GENERAL_PAGES} pages, ${GvplUserCatalog.TOTAL_REPORT_PAGES} reports, user approvals, locked-record overrides, force deletes, backups, and promoting other Admins. The Primary Owner remains protected."
                     } else {
                         "Remove Admin privileges from $targetLabel (${targetMember.email}) and switch their role to Standard Staff?"
                     },
@@ -747,8 +935,10 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.promoteOrDemoteAdmin(targetMember, makeAdmin)
+                        val role = if (makeAdmin) "admin" else "staff"
+                        val perms = GvplUserCatalog.buildRolePreset(role)
                         adminConfirmTarget = null
+                        requestMemberAccessUpdate(targetMember, role, true, perms)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (makeAdmin) t.accentPrimary else t.warningInk
@@ -769,10 +959,108 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
         )
     }
 
+    // Cloud Member <-> Employee Sync Overwrite Confirmation
+    val mSync = memberSyncConfirm
+    if (mSync != null) {
+        AlertDialog(
+            onDismissRequest = { memberSyncConfirm = null },
+            title = {
+                Text(
+                    text = "Sync Linked Employee Profile?",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    text = "Updating ${mSync.member.displayName.ifBlank { mSync.member.email }} creates differences with linked employee ${mSync.linkedEmployee.name} (${mSync.linkedEmployee.empCode}):\n\n${mSync.driftSummary}\n\nChoose whether to update both records or only the Cloud account.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.updateMemberAccess(mSync.member, mSync.role, mSync.active, mSync.permissions, syncLinkedEmployee = true)
+                        memberSyncConfirm = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = t.warningInk),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("member_sync_both_btn")
+                ) {
+                    Text("Sync Both", color = Color.White)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = { memberSyncConfirm = null },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Cancel") }
+                    TextButton(
+                        onClick = {
+                            viewModel.updateMemberAccess(mSync.member, mSync.role, mSync.active, mSync.permissions, syncLinkedEmployee = false)
+                            memberSyncConfirm = null
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("member_sync_cloud_only_btn")
+                    ) { Text("Cloud Only") }
+                }
+            }
+        )
+    }
+
+    // Employee Active Toggle <-> Linked Cloud Member Overwrite Confirmation
+    val eToggle = empToggleConfirm
+    if (eToggle != null) {
+        val nextState = if (eToggle.employee.active) "INACTIVE" else "ACTIVE"
+        AlertDialog(
+            onDismissRequest = { empToggleConfirm = null },
+            title = {
+                Text(
+                    text = "Mark Employee $nextState?",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    text = "${eToggle.employee.name} is linked to Google Cloud account ${eToggle.linkedMember.email}. Should we also set their Cloud Sign-In access to $nextState?",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.toggleEmployeeActive(eToggle.employee, syncLinkedMember = true)
+                        empToggleConfirm = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (eToggle.employee.active) t.dangerInk else t.successInk
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("emp_toggle_sync_both_btn")
+                ) {
+                    Text("Sync Both", color = Color.White)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = { empToggleConfirm = null },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Cancel") }
+                    TextButton(
+                        onClick = {
+                            viewModel.toggleEmployeeActive(eToggle.employee, syncLinkedMember = false)
+                            empToggleConfirm = null
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("emp_toggle_emp_only_btn")
+                    ) { Text("Employee Only") }
+                }
+            }
+        )
+    }
+
     if (showAddHrConfig || editingHrConfig != null) {
         HrConfigFormDialog(
             section = selectedSection,
             initial = editingHrConfig,
+            existingConfigs = configMasters,
             onDismiss = {
                 showAddHrConfig = false
                 editingHrConfig = null

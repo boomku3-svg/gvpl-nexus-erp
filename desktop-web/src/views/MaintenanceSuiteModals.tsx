@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Lock, Plus, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
   Field,
@@ -18,14 +18,28 @@ import {
   MAINTENANCE_FREQUENCIES,
   computeDowntimeMinutes,
   computeNextDueDate,
+  computeSignedDowntimeMinutes,
+  computeSparesTotalCost,
   nowDisplayDateTime,
   parseActivityFrequencies,
+  parseFlexibleDate,
   parseMaintenanceSpares,
   serializeMaintenanceSpares,
   todayDmy,
   type ComputedDuePmRow,
   type MaintenanceSpareItem,
 } from '../lib/maintenanceHelpers';
+import {
+  MAINT_EPS,
+  normMaintKey,
+  validateBreakdownSave,
+  validateHandoverComplete,
+  validateMaintenanceSparesBatch,
+  validateManualPmPlan,
+  validatePreventiveActivity,
+  validateResolveBreakdown,
+  validateSchedulePmRows,
+} from '../lib/maintenanceValidation';
 import {
   FIRESTORE_COLLECTIONS,
   type ConfigMasterRecord,
@@ -38,10 +52,16 @@ const SparesEditorPanel: React.FC<{
   onChange: (next: MaintenanceSpareItem[]) => void;
   onQuickAddSpare: (q: string) => void;
 }> = ({ spares, onChange, onQuickAddSpare }) => {
-  const { items } = useErp();
+  const { items, canWriteModule, isAdmin } = useErp();
+  const canWriteStore = isAdmin || canWriteModule('Store');
+  const canWritePurchase = isAdmin || canWriteModule('Purchase');
+
   const [pickItem, setPickItem] = useState('');
   const [pickQty, setPickQty] = useState('1');
-  const [pickSource, setPickSource] = useState<MaintenanceSpareItem['source']>('STORE_ISSUE');
+  const [pickSource, setPickSource] = useState<MaintenanceSpareItem['source']>(
+    canWriteStore ? 'STORE_ISSUE' : canWritePurchase ? 'PURCHASE_INDENT' : 'EXISTING'
+  );
+  const [lineError, setLineError] = useState<string | null>(null);
 
   const itemOptions = useMemo(
     () =>
@@ -61,21 +81,66 @@ const SparesEditorPanel: React.FC<{
     () => items.find((i) => i.itemName.toLowerCase() === pickItem.trim().toLowerCase()) || null,
     [items, pickItem]
   );
-  const reqQty = Number(pickQty) || 1;
-  const lowStock = Boolean(matched && Number(matched.stockQty || 0) < reqQty);
+  const alreadyReservedInBatch = useMemo(() => {
+    if (!matched) return 0;
+    return spares
+      .filter(
+        (s) =>
+          !s.synced &&
+          !s.syncedDocNo &&
+          s.source === 'STORE_ISSUE' &&
+          normMaintKey(s.itemName) === normMaintKey(matched.itemName)
+      )
+      .reduce((sum, s) => sum + Number(s.qty || 0), 0);
+  }, [matched, spares]);
+
+  const remainingStock = matched ? Math.max(0, Number(matched.stockQty || 0) - alreadyReservedInBatch) : 0;
+  const reqQty = Number(pickQty) || 0;
+  const lowStock = Boolean(matched && reqQty > remainingStock + MAINT_EPS);
+  const totalSpareCost = useMemo(() => computeSparesTotalCost(spares, items), [spares, items]);
 
   const addLine = () => {
+    setLineError(null);
     const clean = pickItem.trim();
     const qtyNum = Number(pickQty);
-    if (!clean || !Number.isFinite(qtyNum) || qtyNum <= 0) return;
+    if (!clean) {
+      setLineError('Select a spare or consumable item first.');
+      return;
+    }
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setLineError('Spare quantity must be greater than 0.');
+      return;
+    }
+    if (pickSource === 'STORE_ISSUE') {
+      if (!canWriteStore) {
+        setLineError('Store Write permission is required to issue spares from Store.');
+        return;
+      }
+      if (!matched) {
+        setLineError(`"${clean}" is not in Store Item Master. Create it first or choose Raise Purchase Indent.`);
+        return;
+      }
+      if (qtyNum > remainingStock + MAINT_EPS) {
+        setLineError(
+          `Insufficient Store stock for "${matched.itemName}": available ${remainingStock} ${matched.uom || 'NOS'}.`
+        );
+        return;
+      }
+    } else if (pickSource === 'PURCHASE_INDENT' && !canWritePurchase) {
+      setLineError('Purchase Write permission is required to raise a Purchase Indent.');
+      return;
+    }
+
     onChange([
       ...spares,
       {
-        itemName: clean,
+        itemName: matched ? matched.itemName : clean,
         itemCode: matched?.itemCode || '',
         qty: qtyNum,
         uom: matched?.uom || 'NOS',
         source: pickSource,
+        unitCost: Number(matched?.price || 0),
+        synced: false,
       },
     ]);
     setPickItem('');
@@ -84,14 +149,28 @@ const SparesEditorPanel: React.FC<{
 
   return (
     <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]/50 p-3 space-y-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-bold text-[var(--gvpl-text)]">
           Spare Parts Used (Auto-syncs Store Issue or Purchase Indent)
         </span>
-        {matched && (
-          <StatusBadge label={lowStock ? 'LOW STOCK - RAISE INDENT' : `IN STOCK (${matched.stockQty} ${matched.uom || 'NOS'})`} />
-        )}
+        <div className="flex items-center gap-2">
+          {matched && (
+            <StatusBadge
+              label={
+                lowStock
+                  ? `LOW STOCK (${remainingStock} ${matched.uom || 'NOS'})`
+                  : `IN STOCK (${remainingStock} ${matched.uom || 'NOS'})`
+              }
+            />
+          )}
+          {totalSpareCost > 0 && (
+            <StatusBadge label={`Total: INR ${totalSpareCost.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`} />
+          )}
+        </div>
       </div>
+
+      <InlineFormError message={lineError} />
+
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
         <div className="sm:col-span-6">
           <SearchableSelect
@@ -99,9 +178,19 @@ const SparesEditorPanel: React.FC<{
             value={pickItem}
             options={itemOptions}
             onChange={(val) => {
+              setLineError(null);
               setPickItem(val);
               const m = items.find((i) => i.itemName.toLowerCase() === val.trim().toLowerCase());
-              if (m) setPickSource(Number(m.stockQty || 0) < (Number(pickQty) || 1) ? 'PURCHASE_INDENT' : 'STORE_ISSUE');
+              if (m) {
+                const want = Number(pickQty) || 1;
+                if (canWriteStore && Number(m.stockQty || 0) >= want) {
+                  setPickSource('STORE_ISSUE');
+                } else if (canWritePurchase) {
+                  setPickSource('PURCHASE_INDENT');
+                } else {
+                  setPickSource('EXISTING');
+                }
+              }
             }}
             placeholder="Search Item Master..."
             allowCustom
@@ -110,13 +199,24 @@ const SparesEditorPanel: React.FC<{
           />
         </div>
         <div className="sm:col-span-2">
-          <Field label="Qty" value={pickQty} onChange={setPickQty} type="number" />
+          <Field
+            label="Qty"
+            value={pickQty}
+            onChange={(v) => {
+              setLineError(null);
+              setPickQty(v);
+            }}
+            type="number"
+          />
         </div>
         <div className="sm:col-span-4">
           <SelectField
             label="Action on Save"
             value={pickSource}
-            onChange={(v) => setPickSource(v as MaintenanceSpareItem['source'])}
+            onChange={(v) => {
+              setLineError(null);
+              setPickSource(v as MaintenanceSpareItem['source']);
+            }}
             options={[
               { value: 'STORE_ISSUE', label: 'Issue from Store' },
               { value: 'PURCHASE_INDENT', label: 'Raise Purchase Indent' },
@@ -142,30 +242,59 @@ const SparesEditorPanel: React.FC<{
                 <th className="px-2.5 py-1.5 text-left">#</th>
                 <th className="px-2.5 py-1.5 text-left">Item</th>
                 <th className="px-2.5 py-1.5 text-right">Qty</th>
-                <th className="px-2.5 py-1.5 text-left">Sync Action</th>
+                <th className="px-2.5 py-1.5 text-right">Cost</th>
+                <th className="px-2.5 py-1.5 text-left">Sync Status</th>
                 <th className="px-2.5 py-1.5 text-center w-10">Del</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
-              {spares.map((sp, idx) => (
-                <tr key={`${sp.itemName}-${idx}`}>
-                  <td className="px-2.5 py-1.5 font-mono">{idx + 1}</td>
-                  <td className="px-2.5 py-1.5 font-medium">{sp.itemName}</td>
-                  <td className="px-2.5 py-1.5 text-right font-mono">{sp.qty} {sp.uom}</td>
-                  <td className="px-2.5 py-1.5">
-                    {sp.source === 'PURCHASE_INDENT' ? 'Raise Purchase Indent' : sp.source === 'EXISTING' ? 'Log Only' : 'Issue from Store'}
-                  </td>
-                  <td className="px-2.5 py-1.5 text-center">
-                    <button
-                      type="button"
-                      onClick={() => onChange(spares.filter((_, i) => i !== idx))}
-                      className="p-1 rounded text-rose-600 hover:bg-rose-500/15"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {spares.map((sp, idx) => {
+                const rate =
+                  Number(sp.unitCost || 0) > 0
+                    ? Number(sp.unitCost || 0)
+                    : Number(items.find((i) => normMaintKey(i.itemName) === normMaintKey(sp.itemName))?.price || 0);
+                const lineCost = Math.round(rate * Number(sp.qty || 0) * 100) / 100;
+                const isLocked = Boolean(sp.synced || sp.syncedDocNo);
+                return (
+                  <tr key={`${sp.itemName}-${idx}`}>
+                    <td className="px-2.5 py-1.5 font-mono">{idx + 1}</td>
+                    <td className="px-2.5 py-1.5 font-medium">{sp.itemName}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">
+                      {sp.qty} {sp.uom}
+                    </td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">
+                      {lineCost > 0 ? `INR ${lineCost.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '-'}
+                    </td>
+                    <td className="px-2.5 py-1.5">
+                      {isLocked ? (
+                        <StatusBadge label={sp.syncedDocNo ? `Synced • ${sp.syncedDocNo}` : 'Synced'} />
+                      ) : sp.source === 'PURCHASE_INDENT' ? (
+                        'Raise Purchase Indent'
+                      ) : sp.source === 'EXISTING' ? (
+                        'Log Only'
+                      ) : (
+                        'Issue from Store'
+                      )}
+                    </td>
+                    <td className="px-2.5 py-1.5 text-center">
+                      {isLocked ? (
+                        <span title="Already synced to Store/Purchase ledger" className="inline-flex text-[var(--gvpl-text-meta)]">
+                          <Lock className="w-3.5 h-3.5" />
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onChange(spares.filter((_, i) => i !== idx))}
+                          className="p-1 rounded text-rose-600 hover:bg-rose-500/15"
+                          title="Remove spare line"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -181,7 +310,7 @@ export const BreakdownFormModal: React.FC<{
   onClose: () => void;
   onSaveRecord: (payload: Omit<MachineDowntimeRecord, 'id'>, existingId: string | null) => Promise<void>;
 }> = ({ open, initial, onClose, onSaveRecord }) => {
-  const { configMasters, prcOrders, employees, parties, currentMember } = useErp();
+  const { configMasters, prcOrders, employees, parties, machineDowntime, currentMember } = useErp();
   const [startTime, setStartTime] = useState('');
   const [prcNo, setPrcNo] = useState('');
   const [machineName, setMachineName] = useState('');
@@ -245,44 +374,50 @@ export const BreakdownFormModal: React.FC<{
   }, [idleReasons]);
 
   const handleSave = async () => {
-    if (!machineName.trim() || !startTime.trim()) {
-      setError('Breakdown Time and Machine are required.');
+    const payload: Omit<MachineDowntimeRecord, 'id'> = {
+      logNo: initial?.logNo || '',
+      logDate: initial?.logDate || new Date().toISOString().slice(0, 10),
+      machineName: machineName.trim(),
+      department: department.trim() || 'Production',
+      category,
+      startTime: startTime.trim(),
+      endTime: initial?.endTime || '',
+      downtimeMinutes: initial?.downtimeMinutes || 0,
+      reportedBy: initial?.reportedBy || currentMember?.displayName || 'Maintenance',
+      rootCause: initial?.rootCause || idleReason.trim(),
+      actionTaken: initial?.actionTaken || '',
+      status: initial?.status || 'OPEN',
+      recordType: 'BREAKDOWN',
+      prcNo: prcNo.trim(),
+      idleReason: idleReason.trim(),
+      activityName: '',
+      frequency: '',
+      lastMaintenanceDate: '',
+      dueDate: '',
+      scheduleDate: '',
+      workflowStage: '',
+      assignedTo: assignedTo.trim(),
+      vendorName: vendorName.trim(),
+      sparesJson: initial?.sparesJson || '',
+      spareCostTotal: initial?.spareCostTotal || 0,
+      remark: remark.trim(),
+      memberUids: initial?.memberUids || [],
+      createdBy: initial?.createdBy || currentMember?.uid || '',
+    };
+
+    const check = validateBreakdownSave({
+      record: { id: initial?.id || '', ...payload },
+      existingRecords: machineDowntime,
+      editingId: initial?.id || null,
+    });
+    if (!check.valid) {
+      setError(check.errors[0]);
       return;
     }
+
     try {
       setSaving(true);
-      await onSaveRecord(
-        {
-          logNo: initial?.logNo || '',
-          logDate: initial?.logDate || new Date().toISOString().slice(0, 10),
-          machineName: machineName.trim(),
-          department: department.trim() || 'Production',
-          category,
-          startTime: startTime.trim(),
-          endTime: initial?.endTime || '',
-          downtimeMinutes: initial?.downtimeMinutes || 0,
-          reportedBy: initial?.reportedBy || currentMember?.displayName || 'Maintenance',
-          rootCause: initial?.rootCause || idleReason.trim(),
-          actionTaken: initial?.actionTaken || '',
-          status: initial?.status || 'OPEN',
-          recordType: 'BREAKDOWN',
-          prcNo: prcNo.trim(),
-          idleReason: idleReason.trim(),
-          activityName: '',
-          frequency: '',
-          lastMaintenanceDate: '',
-          dueDate: '',
-          scheduleDate: '',
-          workflowStage: '',
-          assignedTo: assignedTo.trim(),
-          vendorName: vendorName.trim(),
-          sparesJson: initial?.sparesJson || '',
-          remark: remark.trim(),
-          memberUids: initial?.memberUids || [],
-          createdBy: initial?.createdBy || currentMember?.uid || '',
-        },
-        initial?.id || null
-      );
+      await onSaveRecord(payload, initial?.id || null);
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save breakdown.');
@@ -309,7 +444,16 @@ export const BreakdownFormModal: React.FC<{
       >
         <InlineFormError message={error} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Breakdown Time *" value={startTime} onChange={setStartTime} mono placeholder="dd-mm-yyyy hh:mm:ss AM/PM" />
+          <Field
+            label="Breakdown Time *"
+            value={startTime}
+            onChange={(v) => {
+              setError(null);
+              setStartTime(v);
+            }}
+            mono
+            placeholder="dd-mm-yyyy hh:mm:ss AM/PM"
+          />
           <SearchableSelect
             label="PRC No."
             value={prcNo}
@@ -335,6 +479,7 @@ export const BreakdownFormModal: React.FC<{
               badge: m.flagA ? 'PM' : 'MC',
             }))}
             onChange={(val) => {
+              setError(null);
               setMachineName(val);
               const m = machines.find((x) => x.name.toLowerCase() === val.toLowerCase());
               if (m?.refCode) setDepartment(m.refCode);
@@ -348,7 +493,10 @@ export const BreakdownFormModal: React.FC<{
             label="Idle Reason"
             value={idleReason}
             options={reasonOptions}
-            onChange={setIdleReason}
+            onChange={(v) => {
+              setError(null);
+              setIdleReason(v);
+            }}
             placeholder="Select Idle Reason..."
             allowCustom
             addNewLabel="+ Add Idle Reason"
@@ -406,6 +554,10 @@ export const ResolveBreakdownModal: React.FC<{
   onClose: () => void;
   onResolve: (updated: MachineDowntimeRecord, spares: MaintenanceSpareItem[]) => Promise<void>;
 }> = ({ record, onClose, onResolve }) => {
+  const { items, allStoreTxns, allPurchaseDocs, canWriteModule, isAdmin } = useErp();
+  const canWriteStore = isAdmin || canWriteModule('Store');
+  const canWritePurchase = isAdmin || canWriteModule('Purchase');
+
   const [endTime, setEndTime] = useState('');
   const [downtimeMins, setDowntimeMins] = useState('0');
   const [rootCause, setRootCause] = useState('');
@@ -439,22 +591,40 @@ export const ResolveBreakdownModal: React.FC<{
   if (!record) return null;
 
   const handleConfirm = async () => {
-    if (!endTime.trim() || !actionTaken.trim()) {
-      setError('End Time and Corrective Action Taken are required.');
+    setError(null);
+    const minsParsed = Number(downtimeMins);
+    const mins = Number.isFinite(minsParsed) ? Math.round(minsParsed) : NaN;
+    const check = validateResolveBreakdown({
+      startTime: record.startTime,
+      endTime: endTime.trim(),
+      downtimeMinutes: mins,
+      actionTaken: actionTaken.trim(),
+      spares,
+      items,
+      canWriteStore,
+      canWritePurchase,
+      existingStoreTxns: allStoreTxns,
+      existingPurchaseDocs: allPurchaseDocs,
+      refDocNo: record.logNo,
+    });
+    if (!check.valid) {
+      setError(check.errors[0]);
       return;
     }
+
     try {
       setSaving(true);
-      const mins = Number(downtimeMins);
+      const totalSpareCost = computeSparesTotalCost(spares, items);
       await onResolve(
         {
           ...record,
           endTime: endTime.trim(),
-          downtimeMinutes: Number.isFinite(mins) && mins >= 0 ? Math.round(mins) : computeDowntimeMinutes(record.startTime, endTime),
+          downtimeMinutes: Math.round(mins),
           rootCause: rootCause.trim(),
           actionTaken: actionTaken.trim(),
           remark: remark.trim(),
           sparesJson: serializeMaintenanceSpares(spares),
+          spareCostTotal: totalSpareCost,
           status: 'RESOLVED',
         },
         spares
@@ -490,21 +660,43 @@ export const ResolveBreakdownModal: React.FC<{
               label="End Time *"
               value={endTime}
               onChange={(v) => {
+                setError(null);
                 setEndTime(v);
-                const c = computeDowntimeMinutes(record.startTime, v);
-                if (c > 0) setDowntimeMins(String(c));
+                const signed = computeSignedDowntimeMinutes(record.startTime, v);
+                if (signed !== null && signed >= 0) {
+                  setDowntimeMins(String(signed));
+                }
               }}
               mono
             />
           </div>
-          <Field label="Downtime (min)" value={downtimeMins} onChange={setDowntimeMins} type="number" />
+          <Field
+            label="Downtime (min) *"
+            value={downtimeMins}
+            onChange={(v) => {
+              setError(null);
+              setDowntimeMins(v);
+            }}
+            type="number"
+          />
         </div>
         <Field label="Root Cause" value={rootCause} onChange={setRootCause} />
-        <TextAreaField label="Corrective Action Taken *" value={actionTaken} onChange={setActionTaken} rows={2} />
+        <TextAreaField
+          label="Corrective Action Taken *"
+          value={actionTaken}
+          onChange={(v) => {
+            setError(null);
+            setActionTaken(v);
+          }}
+          rows={2}
+        />
         <Field label="Closing Remark" value={remark} onChange={setRemark} />
         <SparesEditorPanel
           spares={spares}
-          onChange={setSpares}
+          onChange={(next) => {
+            setError(null);
+            setSpares(next);
+          }}
           onQuickAddSpare={(q) => setQuickAdd({ type: 'SUB_ITEM', defaultItemType: 'CONSUMABLE', initialQuery: q })}
         />
       </Modal>
@@ -513,7 +705,7 @@ export const ResolveBreakdownModal: React.FC<{
         target={quickAdd}
         onClose={() => setQuickAdd(null)}
         onCreated={(created) => {
-          setSpares((prev) => [...prev, { itemName: created, qty: 1, uom: 'NOS', source: 'PURCHASE_INDENT' }]);
+          setSpares((prev) => [...prev, { itemName: created, qty: 1, uom: 'NOS', source: 'PURCHASE_INDENT', synced: false }]);
         }}
       />
     </>
@@ -526,7 +718,7 @@ export const PreventiveActivityModal: React.FC<{
   initial: ConfigMasterRecord | null;
   onClose: () => void;
 }> = ({ open, initial, onClose }) => {
-  const { items, saveRecord } = useErp();
+  const { items, configMasters, saveRecord } = useErp();
   const [name, setName] = useState('');
   const [freqs, setFreqs] = useState<string[]>(['Monthly']);
   const [defaultSpare, setDefaultSpare] = useState('');
@@ -552,12 +744,19 @@ export const PreventiveActivityModal: React.FC<{
   }, [open, initial]);
 
   const toggleFreq = (f: string) => {
+    setError(null);
     setFreqs((prev) => (prev.includes(f) ? prev.filter((x) => x !== f) : [...prev, f]));
   };
 
   const handleSave = async () => {
-    if (!name.trim() || freqs.length === 0) {
-      setError('Activity name and at least one Frequency are required.');
+    const check = validatePreventiveActivity({
+      name: name.trim(),
+      frequencies: freqs,
+      existingActivities: configMasters,
+      editingId: initial?.id || null,
+    });
+    if (!check.valid) {
+      setError(check.errors[0]);
       return;
     }
     try {
@@ -623,7 +822,15 @@ export const PreventiveActivityModal: React.FC<{
       }
     >
       <InlineFormError message={error} />
-      <Field label="Activities *" value={name} onChange={setName} placeholder="e.g. Lubrication Oil, Machine Spindle" />
+      <Field
+        label="Activities *"
+        value={name}
+        onChange={(v) => {
+          setError(null);
+          setName(v);
+        }}
+        placeholder="e.g. Lubrication Oil, Machine Spindle"
+      />
       <div className="space-y-1.5">
         <label className="block text-xs font-medium text-[var(--gvpl-text-sec)]">Frequency * (Multi-select)</label>
         <div className="flex flex-wrap gap-2">
@@ -667,7 +874,7 @@ export const SchedulePmModal: React.FC<{
   onClose: () => void;
   onConfirmSchedule: (scheduleDate: string, assignedTo: string, vendorName: string, remark: string) => Promise<void>;
 }> = ({ rows, onClose, onConfirmSchedule }) => {
-  const { employees, parties } = useErp();
+  const { employees, parties, machineDowntime } = useErp();
   const [scheduleDate, setScheduleDate] = useState('');
   const [assignedTo, setAssignedTo] = useState('');
   const [vendorName, setVendorName] = useState('');
@@ -698,8 +905,13 @@ export const SchedulePmModal: React.FC<{
   const vendors = parties.filter((p) => p.active && ['VENDOR', 'SUPPLIER', 'BOTH'].includes(p.partyType));
 
   const handleSave = async () => {
-    if (!scheduleDate.trim()) {
-      setError('Schedule Date is required.');
+    const check = validateSchedulePmRows({
+      rows,
+      scheduleDate: scheduleDate.trim(),
+      existingRecords: machineDowntime,
+    });
+    if (!check.valid) {
+      setError(check.errors[0]);
       return;
     }
     try {
@@ -739,7 +951,15 @@ export const SchedulePmModal: React.FC<{
           ))}
           {rows.length > 6 && <div className="text-xs text-[var(--gvpl-text-sec)]">+ {rows.length - 6} more tasks</div>}
         </div>
-        <Field label="Schedule Date (dd-mm-yyyy) *" value={scheduleDate} onChange={setScheduleDate} mono />
+        <Field
+          label="Schedule Date (dd-mm-yyyy) *"
+          value={scheduleDate}
+          onChange={(v) => {
+            setError(null);
+            setScheduleDate(v);
+          }}
+          mono
+        />
         <SearchableSelect
           label="Assigned Technician"
           value={assignedTo}
@@ -776,7 +996,7 @@ export const AddManualPmModal: React.FC<{
   onClose: () => void;
   onSavePlan: (payload: Omit<MachineDowntimeRecord, 'id'>) => Promise<void>;
 }> = ({ open, onClose, onSavePlan }) => {
-  const { configMasters, currentMember } = useErp();
+  const { configMasters, machineDowntime, currentMember } = useErp();
   const [machineName, setMachineName] = useState('');
   const [activityName, setActivityName] = useState('');
   const [frequency, setFrequency] = useState('Monthly');
@@ -810,8 +1030,16 @@ export const AddManualPmModal: React.FC<{
   }, [open]);
 
   const handleSave = async () => {
-    if (!machineName.trim() || !activityName.trim()) {
-      setError('Machine and Preventive Activity are required.');
+    const check = validateManualPmPlan({
+      machineName: machineName.trim(),
+      activityName: activityName.trim(),
+      frequency,
+      lastMaintenanceDate: lastDate.trim(),
+      dueDate: dueDate.trim(),
+      existingRecords: machineDowntime,
+    });
+    if (!check.valid) {
+      setError(check.errors[0]);
       return;
     }
     try {
@@ -842,6 +1070,7 @@ export const AddManualPmModal: React.FC<{
         assignedTo: '',
         vendorName: '',
         sparesJson: '',
+        spareCostTotal: 0,
         remark: remark.trim(),
         memberUids: [],
         createdBy: currentMember?.uid || '',
@@ -876,7 +1105,10 @@ export const AddManualPmModal: React.FC<{
           label="Machine *"
           value={machineName}
           options={machines.map((m) => ({ value: m.name, label: m.code ? `${m.code} - ${m.name}` : m.name, sublabel: m.refCode }))}
-          onChange={setMachineName}
+          onChange={(v) => {
+            setError(null);
+            setMachineName(v);
+          }}
           allowCustom
           addNewLabel="+ Add Machine"
           onAddNew={(q) => setQuickAdd({ type: 'MACHINE', initialQuery: q })}
@@ -886,12 +1118,15 @@ export const AddManualPmModal: React.FC<{
           value={activityName}
           options={activities.map((a) => ({ value: a.name, label: a.name, sublabel: a.category || a.subtitle }))}
           onChange={(val) => {
+            setError(null);
             setActivityName(val);
             const act = activities.find((a) => a.name.toLowerCase() === val.toLowerCase());
             if (act) {
               const f = parseActivityFrequencies(act)[0] || 'Monthly';
               setFrequency(f);
-              setDueDate(computeNextDueDate(lastDate, f));
+              if (parseFlexibleDate(lastDate)) {
+                setDueDate(computeNextDueDate(lastDate, f));
+              }
             }
           }}
           allowCustom
@@ -900,8 +1135,11 @@ export const AddManualPmModal: React.FC<{
           label="Frequency *"
           value={frequency}
           onChange={(v) => {
+            setError(null);
             setFrequency(v);
-            setDueDate(computeNextDueDate(lastDate, v));
+            if (parseFlexibleDate(lastDate)) {
+              setDueDate(computeNextDueDate(lastDate, v));
+            }
           }}
           options={MAINTENANCE_FREQUENCIES.map((f) => ({ value: f, label: f }))}
         />
@@ -910,12 +1148,23 @@ export const AddManualPmModal: React.FC<{
             label="Last Maintenance Date"
             value={lastDate}
             onChange={(v) => {
+              setError(null);
               setLastDate(v);
-              setDueDate(computeNextDueDate(v, frequency));
+              if (parseFlexibleDate(v)) {
+                setDueDate(computeNextDueDate(v, frequency));
+              }
             }}
             mono
           />
-          <Field label="Due Date *" value={dueDate} onChange={setDueDate} mono />
+          <Field
+            label="Due Date *"
+            value={dueDate}
+            onChange={(v) => {
+              setError(null);
+              setDueDate(v);
+            }}
+            mono
+          />
         </div>
         <Field label="Remark" value={remark} onChange={setRemark} />
       </Modal>
@@ -931,6 +1180,10 @@ export const HandoverCompleteModal: React.FC<{
   onClose: () => void;
   onComplete: (updated: MachineDowntimeRecord, spares: MaintenanceSpareItem[]) => Promise<void>;
 }> = ({ record, onClose, onComplete }) => {
+  const { items, allStoreTxns, allPurchaseDocs, canWriteModule, isAdmin } = useErp();
+  const canWriteStore = isAdmin || canWriteModule('Store');
+  const canWritePurchase = isAdmin || canWriteModule('Purchase');
+
   const [actionTaken, setActionTaken] = useState('');
   const [durationMins, setDurationMins] = useState('30');
   const [remark, setRemark] = useState('');
@@ -948,7 +1201,7 @@ export const HandoverCompleteModal: React.FC<{
     if (initHandoverRef.current === record.id) return;
     initHandoverRef.current = record.id;
     setActionTaken(record.actionTaken || 'Preventive checklist verified and machine tested OK.');
-    setDurationMins(String(record.downtimeMinutes || 30));
+    setDurationMins(String(record.downtimeMinutes > 0 ? record.downtimeMinutes : 30));
     setRemark(record.remark || '');
     setSpares(parseMaintenanceSpares(record.sparesJson));
     setError(null);
@@ -958,19 +1211,36 @@ export const HandoverCompleteModal: React.FC<{
   if (!record) return null;
 
   const handleSave = async () => {
-    if (!actionTaken.trim()) {
-      setError('Enter completed work / checklist notes.');
+    setError(null);
+    const parsedDur = durationMins.trim() === '' ? NaN : Number(durationMins);
+    const durRounded = Number.isFinite(parsedDur) ? Math.round(parsedDur) : NaN;
+    const check = validateHandoverComplete({
+      record,
+      actionTaken: actionTaken.trim(),
+      durationMinutes: durRounded,
+      spares,
+      items,
+      canWriteStore,
+      canWritePurchase,
+      existingStoreTxns: allStoreTxns,
+      existingPurchaseDocs: allPurchaseDocs,
+    });
+    if (!check.valid) {
+      setError(check.errors[0]);
       return;
     }
+
     try {
       setSaving(true);
+      const totalSpareCost = computeSparesTotalCost(spares, items);
       await onComplete(
         {
           ...record,
           actionTaken: actionTaken.trim(),
-          downtimeMinutes: Math.max(0, Math.round(Number(durationMins) || 30)),
+          downtimeMinutes: Math.round(durRounded),
           remark: remark.trim(),
           sparesJson: serializeMaintenanceSpares(spares),
+          spareCostTotal: totalSpareCost,
           workflowStage: 'ACCEPTANCE',
           status: 'IN_REPAIR',
           endTime: nowDisplayDateTime(),
@@ -1002,16 +1272,35 @@ export const HandoverCompleteModal: React.FC<{
         }
       >
         <InlineFormError message={error} />
-        <TextAreaField label="Checklist & Work Completed *" value={actionTaken} onChange={setActionTaken} rows={2} />
+        <TextAreaField
+          label="Checklist & Work Completed *"
+          value={actionTaken}
+          onChange={(v) => {
+            setError(null);
+            setActionTaken(v);
+          }}
+          rows={2}
+        />
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Field label="Duration (min)" value={durationMins} onChange={setDurationMins} type="number" />
+          <Field
+            label="Duration (min) *"
+            value={durationMins}
+            onChange={(v) => {
+              setError(null);
+              setDurationMins(v);
+            }}
+            type="number"
+          />
           <div className="sm:col-span-2">
             <Field label="Handover Remark" value={remark} onChange={setRemark} />
           </div>
         </div>
         <SparesEditorPanel
           spares={spares}
-          onChange={setSpares}
+          onChange={(next) => {
+            setError(null);
+            setSpares(next);
+          }}
           onQuickAddSpare={(q) => setQuickAdd({ type: 'SUB_ITEM', defaultItemType: 'CONSUMABLE', initialQuery: q })}
         />
       </Modal>
@@ -1020,7 +1309,7 @@ export const HandoverCompleteModal: React.FC<{
         target={quickAdd}
         onClose={() => setQuickAdd(null)}
         onCreated={(created) => {
-          setSpares((prev) => [...prev, { itemName: created, qty: 1, uom: 'NOS', source: 'PURCHASE_INDENT' }]);
+          setSpares((prev) => [...prev, { itemName: created, qty: 1, uom: 'NOS', source: 'PURCHASE_INDENT', synced: false }]);
         }}
       />
     </>

@@ -24,8 +24,10 @@ import {
   formatAuditTimestamp,
   formatDateDmy,
   parsePurchaseLineItems,
+  serializePurchaseLineItems,
   type PurchaseLineItem,
 } from '../data/purchaseCatalog';
+import { poLineBucketMatches } from '../lib/purchaseValidation';
 import {
   FIRESTORE_COLLECTIONS,
   PURCHASE_SECTIONS,
@@ -61,7 +63,10 @@ export const PurchaseView: React.FC = () => {
     purchaseSubSection,
     setPurchaseSubSection,
     isAdmin,
-    canWrite,
+    canWriteModule,
+    canModifyModule,
+    canDeleteModule,
+    canApproveModule,
     currentMember,
     user,
     saveRecord,
@@ -76,6 +81,11 @@ export const PurchaseView: React.FC = () => {
     confirmAction,
     notify,
   } = useErp();
+
+  const canWritePurchase = isAdmin || canWriteModule('Purchase');
+  const canModifyPurchase = isAdmin || canModifyModule('Purchase');
+  const canDeletePurchase = isAdmin || canDeleteModule('Purchase');
+  const canApprovePurchase = isAdmin || canApproveModule('Purchase');
 
   // Status tabs per sub-module
   const [indentStatus, setIndentStatus] = useState<'PENDING' | 'COMPLETED' | 'CLOSED'>('PENDING');
@@ -190,30 +200,78 @@ export const PurchaseView: React.FC = () => {
     return out;
   }, [pos]);
 
-  const poBucketMatches = (row: PoExpandedRow, bucket: typeof poStatus): boolean => {
-    const st = row.doc.status;
-    if (bucket === 'PENDING') return st === 'PENDING';
-    if (bucket === 'SHORT_CLOSE') return st === 'SHORT_CLOSE';
-    if (bucket === 'COMPLETED') {
-      return st === 'COMPLETED' || (st === 'APPROVED' && row.orderQty > 0 && row.receiveQty >= row.orderQty);
-    }
-    // APPROVED bucket: approved lines that still have pending qty
-    return st === 'APPROVED' && (row.orderQty <= 0 || row.receiveQty < row.orderQty);
-  };
+  const poBucketMatches = (row: PoExpandedRow, bucket: typeof poStatus): boolean =>
+    poLineBucketMatches(row.doc.status, row.line, bucket);
 
   const filteredPoRows = useMemo(
     () => allExpandedPoRows.filter((r) => poBucketMatches(r, poStatus)),
     [allExpandedPoRows, poStatus]
   );
 
-  const updateDocStatus = async (doc: PurchaseDocRecord, nextStatus: PurchaseDocRecord['status'], label: string) => {
+  const updateDocStatus = async (
+    doc: PurchaseDocRecord,
+    nextStatus: PurchaseDocRecord['status'],
+    label: string,
+    allowApproveAction = false
+  ) => {
     try {
       await saveRecord(
         FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
         doc.id,
         { ...doc, status: nextStatus, updatedByName: actorName },
         label,
-        doc.docNo
+        doc.docNo,
+        { allowApproveAction }
+      );
+    } catch {
+      // handled by context toast
+    }
+  };
+
+  const togglePoLineShortClose = async (row: PoExpandedRow) => {
+    const existingLines = parsePurchaseLineItems(row.doc);
+    if (existingLines.length === 0) {
+      await updateDocStatus(
+        row.doc,
+        row.doc.status === 'SHORT_CLOSE' ? 'APPROVED' : 'SHORT_CLOSE',
+        'Purchase Order'
+      );
+      return;
+    }
+    const targetShort = !row.line.shortClosed;
+    const updatedLines = existingLines.map((ln, idx) =>
+      idx === row.lineIndex ? { ...ln, shortClosed: targetShort } : ln
+    );
+    const allShortClosed = updatedLines.every((ln) => Boolean(ln.shortClosed));
+    const allActiveReceived = updatedLines
+      .filter((ln) => !ln.shortClosed)
+      .every((ln) => ln.qty > 0 && ln.receiveQty >= ln.qty);
+    const nextDocStatus: PurchaseDocRecord['status'] = allShortClosed
+      ? 'SHORT_CLOSE'
+      : allActiveReceived && updatedLines.some((ln) => !ln.shortClosed)
+      ? 'COMPLETED'
+      : 'APPROVED';
+    const nextPending = updatedLines
+      .filter((ln) => !ln.shortClosed)
+      .reduce((sum, ln) => sum + Math.max(0, ln.qty - ln.receiveQty), 0);
+
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+        row.doc.id,
+        {
+          ...row.doc,
+          status: nextDocStatus,
+          pendingQty: Math.round(nextPending * 100) / 100,
+          lineItemsText: serializePurchaseLineItems(updatedLines),
+          updatedByName: actorName,
+        },
+        'Purchase Order Line',
+        row.doc.docNo
+      );
+      notify(
+        `${row.line.itemName} ${targetShort ? 'short-closed' : 'reopened'} on ${row.doc.docNo}.`,
+        'success'
       );
     } catch {
       // handled by context toast
@@ -250,7 +308,6 @@ export const PurchaseView: React.FC = () => {
       });
       setPoModalOpen(true);
     }
-    setSelectedIndentIds([]);
   };
 
   const convertRfqToPo = (rfq: PurchaseDocRecord) => {
@@ -339,6 +396,11 @@ export const PurchaseView: React.FC = () => {
               MD APPROVAL &gt;50K
             </span>
           )}
+          {r.line.shortClosed && (
+            <span className="inline-block ml-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-500/15 text-blue-600 border border-blue-500/30">
+              LINE SHORT-CLOSED
+            </span>
+          )}
         </div>
       ),
     },
@@ -408,7 +470,7 @@ export const PurchaseView: React.FC = () => {
           ))}
         </div>
 
-        {purchaseSubSection === 'PURCHASE_ORDER' && canWrite && showSampleAndDefaultLoaders && (
+        {purchaseSubSection === 'PURCHASE_ORDER' && canWritePurchase && showSampleAndDefaultLoaders && (
           <button
             type="button"
             disabled={seedingSamples}
@@ -456,7 +518,7 @@ export const PurchaseView: React.FC = () => {
               ))}
             </div>
 
-            {indentStatus === 'PENDING' && canWrite && (
+            {indentStatus === 'PENDING' && canWritePurchase && (
               <div className="flex flex-wrap items-center gap-2">
                 {filteredIndents.length > 0 && (
                   <button
@@ -494,9 +556,9 @@ export const PurchaseView: React.FC = () => {
           <DataGrid
             rows={filteredIndents}
             columns={indentCols}
-            addLabel={canWrite ? 'Add Indent' : undefined}
+            addLabel={canWritePurchase ? 'Add Indent' : undefined}
             onAdd={
-              canWrite
+              canWritePurchase
                 ? () => {
                     setEditingIndent(null);
                     setIndentModalOpen(true);
@@ -512,24 +574,26 @@ export const PurchaseView: React.FC = () => {
             }
             renderActions={(row) => (
               <div className="flex items-center gap-1">
-                {canWrite && row.status === 'PENDING' && (
+                {canWritePurchase && row.status === 'PENDING' && (
+                  <button
+                    type="button"
+                    title="Convert to RFQ"
+                    onClick={() => {
+                      setEditingRfq(null);
+                      setRfqPrefill({
+                        indentRefNo: row.docNo,
+                        lines: parsePurchaseLineItems(row),
+                        sourceIndentIds: [row.id],
+                      });
+                      setRfqModalOpen(true);
+                    }}
+                    className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
+                  >
+                    <ArrowRightCircle className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {canModifyPurchase && row.status === 'PENDING' && (
                   <>
-                    <button
-                      type="button"
-                      title="Convert to RFQ"
-                      onClick={() => {
-                        setEditingRfq(null);
-                        setRfqPrefill({
-                          indentRefNo: row.docNo,
-                          lines: parsePurchaseLineItems(row),
-                          sourceIndentIds: [row.id],
-                        });
-                        setRfqModalOpen(true);
-                      }}
-                      className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
-                    >
-                      <ArrowRightCircle className="w-3.5 h-3.5" />
-                    </button>
                     <button
                       type="button"
                       title="Close Indent"
@@ -551,7 +615,7 @@ export const PurchaseView: React.FC = () => {
                     </button>
                   </>
                 )}
-                {canWrite && row.status === 'CLOSED' && (
+                {canModifyPurchase && row.status === 'CLOSED' && (
                   <button
                     type="button"
                     title="Reopen Indent"
@@ -561,7 +625,15 @@ export const PurchaseView: React.FC = () => {
                     <RotateCcw className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {isAdmin && (
+                <button
+                  type="button"
+                  title="Print Purchase Indent"
+                  onClick={() => handlePrintPo(row)}
+                  className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                </button>
+                {canDeletePurchase && (
                   <button
                     type="button"
                     title="Delete Indent"
@@ -608,7 +680,7 @@ export const PurchaseView: React.FC = () => {
               ))}
             </div>
 
-            {canWrite && (
+            {canWritePurchase && (
               <button
                 type="button"
                 onClick={() => {
@@ -635,7 +707,7 @@ export const PurchaseView: React.FC = () => {
             }
             renderActions={(row) => (
               <div className="flex items-center gap-1">
-                {canWrite && (row.status === 'PENDING' || row.status === 'QUOTATION_RECEIVED') && (
+                {canModifyPurchase && (row.status === 'PENDING' || row.status === 'QUOTATION_RECEIVED') && (
                   <button
                     type="button"
                     title="Record / Update Quotation"
@@ -645,12 +717,12 @@ export const PurchaseView: React.FC = () => {
                     <ClipboardCheck className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {canWrite && row.status === 'QUOTATION_RECEIVED' && (
+                {canApprovePurchase && row.status === 'QUOTATION_RECEIVED' && (
                   <>
                     <button
                       type="button"
                       title="Approve Quotation"
-                      onClick={() => void updateDocStatus(row, 'APPROVED', 'Purchase Desk (RFQ)')}
+                      onClick={() => void updateDocStatus(row, 'APPROVED', 'Purchase Desk (RFQ)', true)}
                       className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -658,14 +730,14 @@ export const PurchaseView: React.FC = () => {
                     <button
                       type="button"
                       title="Mark Rejected / Not Feasible"
-                      onClick={() => void updateDocStatus(row, 'REJECTED', 'Purchase Desk (RFQ)')}
+                      onClick={() => void updateDocStatus(row, 'REJECTED', 'Purchase Desk (RFQ)', true)}
                       className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
                     >
                       <XCircle className="w-3.5 h-3.5" />
                     </button>
                   </>
                 )}
-                {canWrite && row.status === 'APPROVED' && (
+                {canWritePurchase && row.status === 'APPROVED' && (
                   <button
                     type="button"
                     title="Convert to Purchase Order"
@@ -675,7 +747,7 @@ export const PurchaseView: React.FC = () => {
                     <ArrowRightCircle className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {canWrite && row.status !== 'COMPLETED' && (
+                {canModifyPurchase && row.status !== 'COMPLETED' && (
                   <button
                     type="button"
                     title="Edit Enquiry"
@@ -689,7 +761,15 @@ export const PurchaseView: React.FC = () => {
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {isAdmin && (
+                <button
+                  type="button"
+                  title="Print Purchase Enquiry (RFQ)"
+                  onClick={() => handlePrintPo(row)}
+                  className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                </button>
+                {canDeletePurchase && (
                   <button
                     type="button"
                     title="Delete Enquiry"
@@ -733,7 +813,7 @@ export const PurchaseView: React.FC = () => {
               ))}
             </div>
 
-            {canWrite && (
+            {canWritePurchase && (
               <button
                 type="button"
                 onClick={() => {
@@ -760,10 +840,11 @@ export const PurchaseView: React.FC = () => {
             }
             renderActions={(row) => {
               const needsAdmin = requiresManagementApproval(row.doc);
+              const canApproveThisPo = needsAdmin ? isAdmin : canApprovePurchase;
               const matchedParty = parties.find((p) => p.companyName.toLowerCase() === row.doc.partyName.toLowerCase());
               return (
               <div className="flex items-center gap-1">
-                {canWrite && poStatus === 'PENDING' && (!needsAdmin || isAdmin) && (
+                {poStatus === 'PENDING' && canApproveThisPo && (
                   <button
                     type="button"
                     title={needsAdmin ? 'MD Approve High-Value PO (>50,000 INR)' : 'Approve Purchase Order'}
@@ -773,51 +854,82 @@ export const PurchaseView: React.FC = () => {
                     <CheckCircle2 className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {canWrite && poStatus === 'APPROVED' && (
+                {poStatus === 'APPROVED' && (
                   <>
                     <button
                       type="button"
-                      title="Record Receive Qty"
+                      title={isAdmin ? 'Store GRN & Admin Manual Receive Override' : 'View Store GRN Receipt Status'}
                       onClick={() => setReceiveTarget(row.doc)}
                       className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
                     >
                       <PackageCheck className="w-3.5 h-3.5" />
                     </button>
-                    <button
-                      type="button"
-                      title="Short Close PO"
-                      onClick={() => {
-                        void (async () => {
-                          const ok = await confirmAction({
-                            title: 'Short Close Purchase Order?',
-                            message: `Are you sure you want to short close PO ${row.doc.docNo}?`,
-                            confirmLabel: 'Yes, Short Close',
-                            cancelLabel: 'No, Cancel',
-                            tone: 'danger',
-                          });
-                          if (ok) void updateDocStatus(row.doc, 'SHORT_CLOSE', 'Purchase Order');
-                        })();
-                      }}
-                      className="p-1.5 rounded-full bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                    </button>
+                    {canModifyPurchase && (
+                      <>
+                        <button
+                          type="button"
+                          title={`Short Close Line (${row.line.itemName})`}
+                          onClick={() => {
+                            void (async () => {
+                              const ok = await confirmAction({
+                                title: 'Short Close This PO Line?',
+                                message: `Short close line "${row.line.itemName}" on PO ${row.doc.docNo}?`,
+                                confirmLabel: 'Short Close Line',
+                                cancelLabel: 'Cancel',
+                                tone: 'danger',
+                              });
+                              if (ok) void togglePoLineShortClose(row);
+                            })();
+                          }}
+                          className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Short Close Entire PO"
+                          onClick={() => {
+                            void (async () => {
+                              const ok = await confirmAction({
+                                title: 'Short Close Entire Purchase Order?',
+                                message: `Are you sure you want to short close PO ${row.doc.docNo}?`,
+                                confirmLabel: 'Yes, Short Close PO',
+                                cancelLabel: 'No, Cancel',
+                                tone: 'danger',
+                              });
+                              if (ok) void updateDocStatus(row.doc, 'SHORT_CLOSE', 'Purchase Order');
+                            })();
+                          }}
+                          className="p-1.5 rounded-full bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
                   </>
                 )}
-                {canWrite && poStatus === 'SHORT_CLOSE' && (
+                {canModifyPurchase && poStatus === 'SHORT_CLOSE' && (
                   <button
                     type="button"
-                    title="Reopen to Approved"
+                    title={row.line.shortClosed && row.doc.status !== 'SHORT_CLOSE' ? 'Reopen PO Line' : 'Reopen PO to Approved'}
                     onClick={() => {
                       void (async () => {
+                        const isLineOnly = Boolean(row.line.shortClosed) && row.doc.status !== 'SHORT_CLOSE';
                         const ok = await confirmAction({
-                          title: 'Reopen Purchase Order?',
-                          message: `Do you want to reopen PO ${row.doc.docNo} as APPROVED?`,
+                          title: isLineOnly ? 'Reopen PO Line?' : 'Reopen Purchase Order?',
+                          message: isLineOnly
+                            ? `Reopen line "${row.line.itemName}" on PO ${row.doc.docNo}?`
+                            : `Do you want to reopen PO ${row.doc.docNo} as APPROVED?`,
                           confirmLabel: 'Yes, Reopen',
                           cancelLabel: 'No, Cancel',
                           tone: 'primary',
                         });
-                        if (ok) void updateDocStatus(row.doc, 'APPROVED', 'Purchase Order');
+                        if (!ok) return;
+                        if (isLineOnly) {
+                          void togglePoLineShortClose(row);
+                        } else {
+                          void updateDocStatus(row.doc, 'APPROVED', 'Purchase Order');
+                        }
                       })();
                     }}
                     className="p-1.5 rounded-full bg-amber-500/15 text-amber-600"
@@ -860,7 +972,7 @@ export const PurchaseView: React.FC = () => {
                 >
                   <Mail className="w-3.5 h-3.5" />
                 </button>
-                {canWrite && poStatus === 'PENDING' && (
+                {canModifyPurchase && poStatus === 'PENDING' && (
                   <button
                     type="button"
                     title="Edit Purchase Order"
@@ -874,7 +986,7 @@ export const PurchaseView: React.FC = () => {
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {isAdmin && poStatus === 'PENDING' && (
+                {canDeletePurchase && poStatus === 'PENDING' && (
                   <button
                     type="button"
                     title="Delete Purchase Order"
@@ -916,6 +1028,10 @@ export const PurchaseView: React.FC = () => {
           setEditingRfq(null);
           setRfqPrefill(null);
         }}
+        onSaved={() => {
+          setSelectedIndentIds([]);
+          setPurchaseSubSection('PURCHASE_RFQ');
+        }}
       />
       <RfqQuotationModal
         open={quoteTarget !== null}
@@ -932,6 +1048,7 @@ export const PurchaseView: React.FC = () => {
           setPoPrefill(null);
         }}
         onSaved={() => {
+          setSelectedIndentIds([]);
           setPurchaseSubSection('PURCHASE_ORDER');
           setPoStatus('PENDING');
         }}

@@ -805,19 +805,21 @@ fun ErpDropdownField(
     selectedValue: String,
     options: List<String>,
     onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     val t = LocalGvplTheme.current
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(
-        expanded = expanded,
-        onExpandedChange = { expanded = !expanded },
+        expanded = enabled && expanded,
+        onExpandedChange = { if (enabled) expanded = !expanded },
         modifier = modifier.fillMaxWidth()
     ) {
         OutlinedTextField(
             value = selectedValue,
             onValueChange = {},
             readOnly = true,
+            enabled = enabled,
             singleLine = true,
             label = {
                 Text(
@@ -827,22 +829,25 @@ fun ErpDropdownField(
                     overflow = TextOverflow.Ellipsis
                 )
             },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = enabled && expanded) },
             modifier = Modifier
                 .fillMaxWidth()
-                .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true),
+                .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = enabled),
             shape = RoundedCornerShape(6.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = t.accentPrimary,
                 unfocusedBorderColor = t.border,
+                disabledBorderColor = t.border.copy(alpha = 0.6f),
                 focusedTextColor = t.textPrimary,
                 unfocusedTextColor = t.textPrimary,
+                disabledTextColor = t.textSecondary,
                 focusedLabelColor = t.accentPrimary,
-                unfocusedLabelColor = t.textSecondary
+                unfocusedLabelColor = t.textSecondary,
+                disabledLabelColor = t.textMeta
             )
         )
         ExposedDropdownMenu(
-            expanded = expanded,
+            expanded = enabled && expanded,
             onDismissRequest = { expanded = false },
             containerColor = t.cardSurface
         ) {
@@ -919,64 +924,152 @@ fun PcResponsiveTable(
 @Composable
 fun SalesTrendLineChart(
     monthlyData: List<Pair<String, Double>>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    invoiceMonthlyData: List<Pair<String, Double>> = emptyList()
 ) {
     val t = LocalGvplTheme.current
-    val maxVal = (monthlyData.maxOfOrNull { it.second } ?: 1.0).coerceAtLeast(1.0)
+    val hasInvoiceSeries = invoiceMonthlyData.isNotEmpty()
+    val allValues = monthlyData.map { it.second } + invoiceMonthlyData.map { it.second }
+    val hasAnyNonZero = allValues.any { it > 0.0 }
+    val maxVal = (allValues.maxOrNull() ?: 1.0).coerceAtLeast(1.0)
     Column(modifier = modifier.fillMaxWidth()) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(150.dp)
-                .padding(horizontal = 8.dp, vertical = 8.dp)
-        ) {
-            val w = size.width
-            val h = size.height
-            if (monthlyData.size < 2) return@Canvas
+        if (hasInvoiceSeries) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(t.accentPrimary, shape = RoundedCornerShape(5.dp))
+                    )
+                    Text(
+                        text = "Sales Orders (${ErpFormatters.inrCompact(monthlyData.sumOf { it.second })})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.textSecondary
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(t.successInk, shape = RoundedCornerShape(5.dp))
+                    )
+                    Text(
+                        text = "Invoices (${ErpFormatters.inrCompact(invoiceMonthlyData.sumOf { it.second })})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.textSecondary
+                    )
+                }
+            }
+        }
+        if (!hasAnyNonZero) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(110.dp),
+                shape = RoundedCornerShape(6.dp),
+                color = t.headerSurface,
+                border = BorderStroke(1.dp, t.border)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "No dated Sales Orders or Invoices recorded in this Financial Year yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textMeta
+                    )
+                }
+            }
+        } else {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(150.dp)
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                if (monthlyData.size < 2) return@Canvas
 
-            for (i in 0..3) {
-                val y = h * (i / 3f)
-                drawLine(
-                    color = t.border,
-                    start = Offset(0f, y),
-                    end = Offset(w, y),
-                    strokeWidth = 1.dp.toPx()
+                for (i in 0..3) {
+                    val y = h * (i / 3f)
+                    drawLine(
+                        color = t.border,
+                        start = Offset(0f, y),
+                        end = Offset(w, y),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+
+                val stepX = w / (monthlyData.size - 1)
+                fun toPoints(series: List<Pair<String, Double>>): List<Offset> =
+                    series.mapIndexed { idx, (_, value) ->
+                        val ratio = (value / maxVal).toFloat().coerceIn(0f, 1f)
+                        Offset(idx * stepX, h - (ratio * (h - 14f)) - 4f)
+                    }
+
+                val orderPoints = toPoints(monthlyData)
+                val fillPath = Path().apply {
+                    moveTo(orderPoints.first().x, h)
+                    orderPoints.forEach { lineTo(it.x, it.y) }
+                    lineTo(orderPoints.last().x, h)
+                    close()
+                }
+                drawPath(path = fillPath, color = t.accentPrimary.copy(alpha = 0.10f))
+
+                val linePath = Path().apply {
+                    moveTo(orderPoints.first().x, orderPoints.first().y)
+                    orderPoints.drop(1).forEach { lineTo(it.x, it.y) }
+                }
+                drawPath(
+                    path = linePath,
+                    color = t.accentPrimary,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
-            }
 
-            val stepX = w / (monthlyData.size - 1)
-            val points = monthlyData.mapIndexed { idx, (_, value) ->
-                val ratio = (value / maxVal).toFloat().coerceIn(0f, 1f)
-                Offset(idx * stepX, h - (ratio * (h - 12f)) - 6f)
-            }
+                if (invoiceMonthlyData.size == monthlyData.size) {
+                    val invPoints = toPoints(invoiceMonthlyData)
+                    val invPath = Path().apply {
+                        moveTo(invPoints.first().x, invPoints.first().y)
+                        invPoints.drop(1).forEach { lineTo(it.x, it.y) }
+                    }
+                    drawPath(
+                        path = invPath,
+                        color = t.successInk,
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    invPoints.forEachIndexed { idx, pt ->
+                        if (invoiceMonthlyData[idx].second > 0.0) {
+                            drawCircle(color = t.cardSurface, radius = 4.dp.toPx(), center = pt)
+                            drawCircle(color = t.successInk, radius = 2.75.dp.toPx(), center = pt)
+                        }
+                    }
+                }
 
-            val fillPath = Path().apply {
-                moveTo(points.first().x, h)
-                points.forEach { lineTo(it.x, it.y) }
-                lineTo(points.last().x, h)
-                close()
-            }
-            drawPath(path = fillPath, color = t.accentPrimary.copy(alpha = 0.12f))
-
-            val linePath = Path().apply {
-                moveTo(points.first().x, points.first().y)
-                points.drop(1).forEach { lineTo(it.x, it.y) }
-            }
-            drawPath(
-                path = linePath,
-                color = t.accentPrimary,
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-
-            points.forEach { pt ->
-                drawCircle(color = t.cardSurface, radius = 4.dp.toPx(), center = pt)
-                drawCircle(color = t.accentPrimary, radius = 3.dp.toPx(), center = pt)
+                orderPoints.forEachIndexed { idx, pt ->
+                    if (monthlyData[idx].second > 0.0) {
+                        drawCircle(color = t.cardSurface, radius = 4.dp.toPx(), center = pt)
+                        drawCircle(color = t.accentPrimary, radius = 3.dp.toPx(), center = pt)
+                    } else {
+                        drawCircle(color = t.border, radius = 1.75.dp.toPx(), center = pt)
+                    }
+                }
             }
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             monthlyData.forEach { (month, _) ->

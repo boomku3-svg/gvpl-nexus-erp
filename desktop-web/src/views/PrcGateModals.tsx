@@ -14,6 +14,7 @@ import {
   type PrcProcessStep,
   type PrcRequiredMaterialLine,
 } from '../data/productionCatalog';
+import { evaluatePrcStartGateBom, roundProdQty } from '../lib/productionValidation';
 import { FIRESTORE_COLLECTIONS, type PrcRecord } from '../types/erp';
 
 // ---------------- 1. PRC REQUIRED MATERIAL MODAL ----------------
@@ -62,9 +63,14 @@ export const PrcRequiredMaterialModal: React.FC<PrcRequiredMaterialModalProps> =
   const handleAddLine = () => {
     const clean = addItemName.trim();
     if (!clean) return;
+    const rawPerPc = Number(addQtyPerPc);
+    if (!Number.isFinite(rawPerPc) || rawPerPc <= 0) {
+      notify('Qty per piece must be greater than 0.', 'error');
+      return;
+    }
     const comp = items.find((i) => safeLower(i.itemName) === safeLower(clean));
-    const perPc = Math.max(0.001, Number(addQtyPerPc) || 1);
-    const req = Math.round(perPc * Math.max(1, Number(prc.qty || 1)) * 1000) / 1000;
+    const perPc = roundProdQty(rawPerPc);
+    const req = roundProdQty(perPc * Math.max(1, Number(prc.qty || 1)));
     setLines((prev) => [
       ...prev,
       {
@@ -480,6 +486,11 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
     [prc, items, bomDefinitions]
   );
 
+  const bomSummary = useMemo(
+    () => (prc ? evaluatePrcStartGateBom(materials, items) : null),
+    [prc, materials, items]
+  );
+
   useEffect(() => {
     if (!prc) return;
     setSteps(buildDefaultPrcRoute(prc, items, bomDefinitions, configMasters));
@@ -613,6 +624,15 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
                   </div>
                 );
               })}
+            </div>
+          )}
+          {bomSummary && bomSummary.warnings.length > 0 && (
+            <div className="mt-2 p-2 rounded border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 space-y-0.5">
+              {bomSummary.warnings.map((w, idx) => (
+                <div key={idx} className="text-[11px] font-medium">
+                  • {w}
+                </div>
+              ))}
             </div>
           )}
         </div>

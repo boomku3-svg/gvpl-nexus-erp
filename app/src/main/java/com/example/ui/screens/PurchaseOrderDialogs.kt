@@ -1,14 +1,12 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,6 +32,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AccountValidation
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.ErpDestination
@@ -43,6 +42,8 @@ import com.example.data.ItemRecord
 import com.example.data.PartyRecord
 import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
+import com.example.data.PurchaseValidation
+import com.example.data.StoreTxnRecord
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -64,6 +65,9 @@ fun PurchaseOrderFormDialog(
     parties: List<PartyRecord>,
     itemsList: List<ItemRecord>,
     configMasters: List<ConfigMasterRecord>,
+    existingDocs: List<PurchaseDocRecord> = emptyList(),
+    isAdmin: Boolean = false,
+    actorName: String = "GVPL",
     onQuickAddParty: (PartyRecord) -> Unit,
     onQuickAddItem: (ItemRecord) -> Unit = {},
     onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
@@ -108,6 +112,9 @@ fun PurchaseOrderFormDialog(
         )
     }
     var lines by remember { mutableStateOf(initialLines) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var pendingSoftWarnings by remember { mutableStateOf<List<String>>(emptyList()) }
+    var confirmedWarnings by remember { mutableStateOf(false) }
 
     var showLineEditor by remember { mutableStateOf(false) }
     var editingLineIndex by remember { mutableStateOf<Int?>(null) }
@@ -117,65 +124,115 @@ fun PurchaseOrderFormDialog(
     val matchedParty = remember(parties, partyName) {
         parties.firstOrNull { it.companyName.equals(partyName.trim(), ignoreCase = true) }
     }
-    val isInterstate = remember(company.gstin, gstin, matchedParty?.state) {
-        GvplPurchaseCatalog.isInterstateTransaction(company.gstin, gstin, matchedParty?.state)
+    val effectiveGstin = gstin.trim().ifBlank { matchedParty?.gstin.orEmpty() }
+    val isInterstate = remember(company.gstin, effectiveGstin, matchedParty?.state) {
+        GvplPurchaseCatalog.isInterstateTransaction(company.gstin, effectiveGstin, matchedParty?.state)
     }
     val tcsPct = tcsPercentText.toDoubleOrNull() ?: 0.0
     val tdsPct = tdsPercentText.toDoubleOrNull() ?: 0.0
     val totals = remember(lines, isInterstate, tcsPct, tdsPct) {
         GvplPurchaseCatalog.calculatePurchaseTotals(lines, isInterstate, tcsPct, tdsPct)
     }
-
-    val partyOptions = remember(parties) {
-        parties.map { it.companyName }.distinct().sorted()
+    val slabSummary = remember(lines, isInterstate) {
+        PurchaseValidation.summarizePurchaseTaxSlabs(lines, isInterstate)
     }
 
     ErpFormDialog(
         title = if (initial.id.isBlank()) "Add Purchase Order" else "Edit Purchase Order — ${initial.docNo}",
-        confirmLabel = "Save PO",
+        confirmLabel = if (confirmedWarnings || pendingSoftWarnings.isEmpty()) "Save PO" else "Confirm & Save PO",
         onDismiss = onDismiss,
         confirmEnabled = docNo.isNotBlank() && partyName.isNotBlank() && lines.isNotEmpty(),
         onConfirm = {
-            val serialized = GvplPurchaseCatalog.serializePurchaseLineItems(lines)
-            val effectiveDelDate = deliveryDate.trim().ifBlank { lines.firstOrNull()?.deliveryDate.orEmpty() }
-            onSave(
-                initial.copy(
-                    docType = "PO",
-                    docNo = docNo.trim(),
-                    docDate = docDate.trim(),
-                    deliveryDate = effectiveDelDate,
-                    partyName = partyName.trim(),
-                    gstin = gstin.trim().uppercase(),
-                    refNo = refNo.trim(),
-                    refDate = refDate.trim(),
-                    indentRefNo = indentRefNo.trim(),
-                    deliveryAddress = deliveryAddress.trim(),
-                    deliveryPincode = deliveryPincode.trim(),
-                    itemName = GvplPurchaseCatalog.summarizeLineItemName(lines),
-                    uom = lines.firstOrNull()?.uom ?: "NOS",
-                    orderQty = totals.totalQty,
-                    receiveQty = totals.totalReceiveQty,
-                    pendingQty = totals.totalPendingQty,
-                    rate = lines.firstOrNull()?.rate ?: 0.0,
-                    discount = totals.discountTotal,
-                    cgstPercent = totals.effectiveCgstPercent,
-                    sgstPercent = totals.effectiveSgstPercent,
-                    igstPercent = totals.effectiveIgstPercent,
-                    tcsPercent = totals.tcsPercent,
-                    tcsAmount = totals.tcsAmount,
-                    tdsPercent = totals.tdsPercent,
-                    tdsAmount = totals.tdsAmount,
-                    roundOff = totals.roundOff,
-                    subTotal = totals.subTotal,
-                    netAmount = totals.netAmount,
-                    termsText = termsText.trim(),
-                    status = status,
-                    lineItemsText = serialized,
-                    remark = remark.trim()
-                )
+            errorMsg = null
+            val tcsParsed = tcsPercentText.trim().let { if (it.isEmpty()) 0.0 else it.toDoubleOrNull() }
+            val tdsParsed = tdsPercentText.trim().let { if (it.isEmpty()) 0.0 else it.toDoubleOrNull() }
+            if (tcsParsed == null || tdsParsed == null) {
+                errorMsg = "TCS % and TDS % must be valid numbers."
+                return@ErpFormDialog
+            }
+            val candidate = initial.copy(
+                docType = "PO",
+                docNo = docNo.trim(),
+                docDate = docDate.trim(),
+                deliveryDate = deliveryDate.trim(),
+                partyName = partyName.trim(),
+                gstin = gstin.trim().uppercase(),
+                refNo = refNo.trim(),
+                refDate = refDate.trim(),
+                indentRefNo = indentRefNo.trim(),
+                deliveryAddress = deliveryAddress.trim(),
+                deliveryPincode = deliveryPincode.trim(),
+                tcsPercent = tcsParsed,
+                tdsPercent = tdsParsed,
+                termsText = termsText.trim(),
+                status = if (isAdmin) status else if (status == "SHORT_CLOSE") "SHORT_CLOSE" else "PENDING",
+                remark = remark.trim()
             )
+            val check = PurchaseValidation.validateAndNormalizePurchaseDoc(
+                raw = candidate,
+                lines = lines,
+                editingId = initial.id.ifBlank { null },
+                existingDocs = existingDocs,
+                parties = parties,
+                companyGstin = company.gstin,
+                isAdmin = isAdmin,
+                actorName = actorName
+            )
+            if (!check.isValid) {
+                errorMsg = check.hardErrors.joinToString("\n")
+                pendingSoftWarnings = emptyList()
+                confirmedWarnings = false
+                return@ErpFormDialog
+            }
+            if (check.softWarnings.isNotEmpty() && !confirmedWarnings) {
+                pendingSoftWarnings = check.softWarnings
+                confirmedWarnings = true
+                return@ErpFormDialog
+            }
+            onSave(check.normalized)
         }
     ) {
+        if (!errorMsg.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerInk.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, t.dangerInk),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorMsg!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+        if (pendingSoftWarnings.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.warningInk.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, t.warningInk),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Review Warning Before Saving:",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = t.warningInk
+                    )
+                    pendingSoftWarnings.forEach { w ->
+                        Text("• $w", style = MaterialTheme.typography.bodySmall, color = t.textPrimary)
+                    }
+                    Text(
+                        text = "Tap 'Confirm & Save PO' again to proceed.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.textSecondary
+                    )
+                }
+            }
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(docNo, { docNo = it }, "PO No. *", modifier = Modifier.weight(1f))
             ErpTextField(docDate, { docDate = it }, "PO Date *", modifier = Modifier.weight(1f))
@@ -185,7 +242,6 @@ fun PurchaseOrderFormDialog(
             ErpTextField(refDate, { refDate = it }, "Ref. Date", modifier = Modifier.weight(1f))
         }
 
-        // Supplier selection + inline + Supplier / + Customer quick create
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -225,13 +281,15 @@ fun PurchaseOrderFormDialog(
                     SearchableOption(
                         value = p.companyName,
                         label = p.companyName,
-                        sublabel = listOf(p.partyType, p.city, p.gstin).filter { it.isNotBlank() }.joinToString(" • "),
+                        sublabel = listOf(p.partyType, p.city, p.gstin, if (!p.active) "INACTIVE" else "").filter { it.isNotBlank() }.joinToString(" • "),
                         badge = p.state.ifBlank { p.partyType }
                     )
                 }
             },
             onSelect = { chosen ->
                 partyName = chosen
+                confirmedWarnings = false
+                pendingSoftWarnings = emptyList()
                 val p = parties.firstOrNull { it.companyName.equals(chosen, ignoreCase = true) }
                 if (p != null) {
                     if (p.gstin.isNotBlank()) gstin = p.gstin
@@ -245,9 +303,9 @@ fun PurchaseOrderFormDialog(
             onAddNewWithQuery = { _ -> quickPartyType = "SUPPLIER" },
             testTag = "po_party_search_picker"
         )
-        ErpTextField(partyName, { partyName = it }, "Party / Supplier Name *")
+        ErpTextField(partyName, { partyName = it; confirmedWarnings = false }, "Party / Supplier Name *")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ErpTextField(gstin, { gstin = it.uppercase() }, "Supplier GSTIN", modifier = Modifier.weight(1.2f))
+            ErpTextField(gstin, { gstin = it.uppercase(); confirmedWarnings = false }, "Supplier GSTIN", modifier = Modifier.weight(1.2f))
             StatusBadge(
                 label = if (isInterstate) "IGST Interstate" else "CGST + SGST (GJ)",
                 tone = if (isInterstate) BadgeTone.WARNING else BadgeTone.INFO
@@ -255,13 +313,23 @@ fun PurchaseOrderFormDialog(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(indentRefNo, { indentRefNo = it }, "Indent / Enq. Ref", modifier = Modifier.weight(1f))
-            ErpDropdownField(
-                label = "PO Status",
-                selectedValue = status,
-                options = if (status in listOf("APPROVED", "COMPLETED")) listOf("PENDING", "APPROVED", "COMPLETED", "SHORT_CLOSE") else listOf("PENDING", "SHORT_CLOSE"),
-                onSelect = { status = it },
-                modifier = Modifier.weight(1f)
-            )
+            if (isAdmin) {
+                ErpDropdownField(
+                    label = "PO Status",
+                    selectedValue = status,
+                    options = listOf("PENDING", "APPROVED", "COMPLETED", "SHORT_CLOSE"),
+                    onSelect = { status = it },
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                ErpDropdownField(
+                    label = "PO Status",
+                    selectedValue = if (status == "SHORT_CLOSE") "SHORT_CLOSE" else "PENDING",
+                    options = listOf("PENDING", "SHORT_CLOSE"),
+                    onSelect = { status = it },
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
         ErpTextField(deliveryAddress, { deliveryAddress = it }, "Delivery Address", singleLine = false, minLines = 2)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -271,7 +339,6 @@ fun PurchaseOrderFormDialog(
 
         HorizontalDivider(color = t.border)
 
-        // Multi-item section
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -340,16 +407,17 @@ fun PurchaseOrderFormDialog(
                                     onClick = {
                                         editingLineIndex = idx
                                         showLineEditor = true
-                                    },
-                                    modifier = Modifier.size(40.dp)
+                                    }
                                 ) {
-                                    Icon(GvplIcons.EditPen, contentDescription = "Edit line item", tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+                                    Icon(GvplIcons.EditPen, contentDescription = "Edit line item", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(
-                                    onClick = { lines = lines.filterIndexed { i, _ -> i != idx } },
-                                    modifier = Modifier.size(40.dp)
+                                    onClick = {
+                                        lines = lines.filterIndexed { i, _ -> i != idx }
+                                        confirmedWarnings = false
+                                    }
                                 ) {
-                                    Icon(GvplIcons.TrashDelete, contentDescription = "Remove line item", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                                    Icon(GvplIcons.TrashDelete, contentDescription = "Remove line item", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -380,7 +448,6 @@ fun PurchaseOrderFormDialog(
 
         HorizontalDivider(color = t.border)
 
-        // TCS / TDS + Live Summary Card
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(tcsPercentText, { tcsPercentText = it }, "TCS %", modifier = Modifier.weight(1f))
             ErpTextField(tdsPercentText, { tdsPercentText = it }, "TDS %", modifier = Modifier.weight(1f))
@@ -403,10 +470,13 @@ fun PurchaseOrderFormDialog(
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 KeyValueLine("Sub Total (Taxable)", ErpFormatters.inr(totals.subTotal), isMono = true)
                 if (isInterstate) {
-                    KeyValueLine("IGST (${totals.effectiveIgstPercent}%)", ErpFormatters.inr(totals.igstTotal), isMono = true)
-                } else {
+                    KeyValueLine(slabSummary.slabLabel, ErpFormatters.inr(totals.igstTotal), isMono = true)
+                } else if (!slabSummary.isMixedSlabs) {
                     KeyValueLine("CGST (${totals.effectiveCgstPercent}%)", ErpFormatters.inr(totals.cgstTotal), isMono = true)
                     KeyValueLine("SGST (${totals.effectiveSgstPercent}%)", ErpFormatters.inr(totals.sgstTotal), isMono = true)
+                } else {
+                    KeyValueLine("CGST (${slabSummary.slabLabel})", ErpFormatters.inr(totals.cgstTotal), isMono = true)
+                    KeyValueLine("SGST (${slabSummary.slabLabel})", ErpFormatters.inr(totals.sgstTotal), isMono = true)
                 }
                 if (totals.tcsAmount > 0.0) KeyValueLine("TCS (+)", ErpFormatters.inr(totals.tcsAmount), isMono = true)
                 if (totals.tdsAmount > 0.0) KeyValueLine("TDS (-)", "-${ErpFormatters.inr(totals.tdsAmount)}", isMono = true)
@@ -469,6 +539,8 @@ fun PurchaseOrderFormDialog(
                 } else {
                     lines + savedLine
                 }
+                confirmedWarnings = false
+                pendingSoftWarnings = emptyList()
                 showLineEditor = false
             }
         )
@@ -493,6 +565,7 @@ fun PurchaseOrderFormDialog(
     if (quickPartyType != null) {
         QuickAddPartyDialog(
             partyType = quickPartyType!!,
+            existingParties = parties,
             onDismiss = { quickPartyType = null },
             onSave = { newParty ->
                 onQuickAddParty(newParty)
@@ -521,6 +594,7 @@ fun PurchaseLineItemDialog(
     onDismiss: () -> Unit,
     onSave: (PurchaseLineItem) -> Unit
 ) {
+    val t = LocalGvplTheme.current
     var itemType by remember { mutableStateOf(initial.itemType.ifBlank { "Raw Material" }) }
     var itemName by remember { mutableStateOf(initial.itemName) }
     var hsnCode by remember { mutableStateOf(initial.hsnCode) }
@@ -532,9 +606,9 @@ fun PurchaseLineItemDialog(
     var gstPct by remember { mutableStateOf(initial.gstPercent.toString()) }
     var deliveryDate by remember { mutableStateOf(initial.deliveryDate) }
     var remark by remember { mutableStateOf(initial.remark) }
+    var lineErr by remember { mutableStateOf<String?>(null) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
-    val itemNames = remember(itemsList) { itemsList.map { it.itemName }.distinct().sorted() }
     val hsnOptions = remember(configMasters) {
         configMasters.filter { it.masterType == "HSN" && (it.code.isNotBlank() || it.name.isNotBlank()) }.map { c ->
             val hsnVal = c.code.ifBlank { c.name }
@@ -552,10 +626,39 @@ fun PurchaseLineItemDialog(
 
     ErpFormDialog(
         title = if (initial.itemName.isBlank()) "Add Order Item" else "Edit Order Item",
-        confirmLabel = "Add Item",
+        confirmLabel = "Save Item",
         onDismiss = onDismiss,
-        confirmEnabled = itemName.isNotBlank() && (qty.toDoubleOrNull() ?: 0.0) > 0.0,
+        confirmEnabled = itemName.isNotBlank() && qty.isNotBlank(),
         onConfirm = {
+            val q = qty.trim().toDoubleOrNull()
+            val r = if (rate.trim().isEmpty()) 0.0 else rate.trim().toDoubleOrNull()
+            val d = if (discountPct.trim().isEmpty()) 0.0 else discountPct.trim().toDoubleOrNull()
+            val g = if (gstPct.trim().isEmpty()) 18.0 else gstPct.trim().toDoubleOrNull()
+            if (itemName.isBlank()) {
+                lineErr = "Item Description is required."
+                return@ErpFormDialog
+            }
+            if (q == null || q <= 0.0) {
+                lineErr = "Quantity must be greater than 0."
+                return@ErpFormDialog
+            }
+            if (r == null || r < 0.0) {
+                lineErr = "Rate cannot be negative."
+                return@ErpFormDialog
+            }
+            if (d == null || d < 0.0 || d > 100.0) {
+                lineErr = "Discount % must be between 0 and 100."
+                return@ErpFormDialog
+            }
+            if (g == null || g < 0.0 || g > 100.0) {
+                lineErr = "GST % must be between 0 and 100."
+                return@ErpFormDialog
+            }
+            if (deliveryDate.isNotBlank() && !PurchaseValidation.isValidPurchaseDate(deliveryDate)) {
+                lineErr = "Delivery Date is invalid (expected DD-MM-YYYY or YYYY-MM-DD)."
+                return@ErpFormDialog
+            }
+            lineErr = null
             onSave(
                 initial.copy(
                     itemType = itemType,
@@ -563,16 +666,31 @@ fun PurchaseLineItemDialog(
                     hsnCode = hsnCode.trim(),
                     materialGrade = materialGrade.trim(),
                     uom = uom.trim().ifBlank { "NOS" },
-                    qty = qty.toDoubleOrNull() ?: 0.0,
-                    rate = rate.toDoubleOrNull() ?: 0.0,
-                    discountPercent = discountPct.toDoubleOrNull() ?: 0.0,
-                    gstPercent = gstPct.toDoubleOrNull() ?: 18.0,
+                    qty = GvplPurchaseCatalog.round2(q),
+                    rate = GvplPurchaseCatalog.round2(r),
+                    discountPercent = GvplPurchaseCatalog.round2(d),
+                    gstPercent = GvplPurchaseCatalog.round2(g),
                     deliveryDate = deliveryDate.trim(),
                     remark = remark.trim()
                 )
             )
         }
     ) {
+        if (!lineErr.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerInk.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, t.dangerInk),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = lineErr!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
         ErpDropdownField("Item Type", itemType, GvplPurchaseCatalog.PURCHASE_ITEM_TYPES, { itemType = it })
         ErpSearchableDropdownField(
             label = "Search Item Master (Live Stock & Auto-fill)",
@@ -735,9 +853,11 @@ fun PurchaseTermsDialog(
 @Composable
 private fun QuickAddPartyDialog(
     partyType: String,
+    existingParties: List<PartyRecord> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (PartyRecord) -> Unit
 ) {
+    val t = LocalGvplTheme.current
     var companyName by remember { mutableStateOf("") }
     var gstin by remember { mutableStateOf("") }
     var contactPerson by remember { mutableStateOf("") }
@@ -745,6 +865,7 @@ private fun QuickAddPartyDialog(
     var city by remember { mutableStateOf("Rajkot") }
     var state by remember { mutableStateOf("Gujarat") }
     var address by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = "Quick Add ${if (partyType == "CUSTOMER") "Customer" else "Supplier"}",
@@ -752,25 +873,47 @@ private fun QuickAddPartyDialog(
         onDismiss = onDismiss,
         confirmEnabled = companyName.isNotBlank(),
         onConfirm = {
-            onSave(
-                PartyRecord(
-                    partyType = partyType,
-                    partyCode = "${if (partyType == "CUSTOMER") "C" else "S"}-${(100..999).random()}",
-                    companyName = companyName.trim().uppercase(),
-                    gstin = gstin.trim().uppercase(),
-                    contactPerson = contactPerson.trim(),
-                    mobile = mobile.trim(),
-                    city = city.trim(),
-                    state = state.trim(),
-                    country = "India",
-                    address = address.trim(),
-                    active = true
-                )
+            val cleanGstin = gstin.trim().uppercase()
+            val candidate = PartyRecord(
+                partyType = partyType,
+                partyCode = PurchaseValidation.nextSequentialPartyCode(existingParties),
+                companyName = companyName.trim().uppercase(),
+                gstin = cleanGstin,
+                registrationType = if (cleanGstin.isNotBlank()) "Registered" else "Unregistered",
+                contactPerson = contactPerson.trim(),
+                mobile = mobile.trim(),
+                city = city.trim(),
+                state = state.trim(),
+                country = "India",
+                address = address.trim(),
+                active = true
             )
+            val validation = AccountValidation.validateAndNormalizeParty(candidate, existingParties)
+            if (!validation.isValid) {
+                errorMsg = validation.hardErrors.joinToString("\n")
+                return@ErpFormDialog
+            }
+            errorMsg = null
+            onSave(validation.normalized)
         }
     ) {
+        if (!errorMsg.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerInk.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, t.dangerInk),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorMsg!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
         ErpTextField(companyName, { companyName = it }, "Company Name *")
-        ErpTextField(gstin, { gstin = it.uppercase() }, "GSTIN (e.g. 24...)")
+        ErpTextField(gstin, { gstin = it.uppercase() }, "GSTIN (e.g. 24AAKCG2599R1ZP)")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(contactPerson, { contactPerson = it }, "Contact Person", modifier = Modifier.weight(1f))
             ErpTextField(mobile, { mobile = it }, "Mobile", modifier = Modifier.weight(1f))
@@ -787,30 +930,48 @@ private fun QuickAddPartyDialog(
 fun PoReceiveQtyDialog(
     doc: PurchaseDocRecord,
     companyGstin: String,
+    storeTxns: List<StoreTxnRecord> = emptyList(),
+    isAdmin: Boolean = false,
+    onOpenStoreGrn: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (PurchaseDocRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
     val initialLines = remember(doc.id, doc.lineItemsText) { GvplPurchaseCatalog.parsePurchaseLineItems(doc) }
-    var receiveInputs by remember(initialLines) {
-        mutableStateOf(initialLines.map { it.receiveQty.toString() })
+    val linkedGrns = remember(storeTxns, doc.docNo) {
+        storeTxns.filter { it.txnType == "GRN" && it.poNo.trim().equals(doc.docNo.trim(), ignoreCase = true) }
     }
+    var receiveInputs by remember(initialLines) {
+        mutableStateOf(initialLines.associate { it.id to it.receiveQty.toString() })
+    }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
-        title = "Update Receive Qty — ${doc.docNo}",
-        confirmLabel = "Update Receipt",
+        title = if (isAdmin) "Store GRN & Receive Override — ${doc.docNo}" else "Store GRN Receipt Status — ${doc.docNo}",
+        confirmLabel = if (isAdmin) "Save Override" else "Done",
         onDismiss = onDismiss,
+        confirmEnabled = true,
         onConfirm = {
-            val updatedLines = initialLines.mapIndexed { idx, line ->
-                val v = (receiveInputs.getOrNull(idx)?.toDoubleOrNull() ?: line.receiveQty)
-                    .coerceIn(0.0, line.qty)
-                line.copy(receiveQty = GvplPurchaseCatalog.round2(v))
+            if (!isAdmin) {
+                onDismiss()
+                return@ErpFormDialog
             }
+            val eval = PurchaseValidation.validateManualPoReceive(
+                lines = initialLines,
+                recvInputs = receiveInputs,
+                isAdmin = true
+            )
+            if (!eval.isValid) {
+                errorMsg = eval.hardErrors.joinToString("\n")
+                return@ErpFormDialog
+            }
+            errorMsg = null
+            val updatedLines = eval.updatedLines
             val isInterstate = GvplPurchaseCatalog.isInterstateTransaction(companyGstin, doc.gstin)
             val totals = GvplPurchaseCatalog.calculatePurchaseTotals(updatedLines, isInterstate, doc.tcsPercent, doc.tdsPercent)
-            val allReceived = updatedLines.isNotEmpty() && updatedLines.all { it.receiveQty >= it.qty }
+            val allReceived = updatedLines.isNotEmpty() && updatedLines.all { it.shortClosed || it.receiveQty >= it.qty }
             val nextStatus = when {
-                allReceived -> "COMPLETED"
+                allReceived && updatedLines.any { !it.shortClosed } -> "COMPLETED"
                 doc.status == "COMPLETED" -> "APPROVED"
                 else -> doc.status
             }
@@ -824,17 +985,81 @@ fun PoReceiveQtyDialog(
             )
         }
     ) {
-        OutlinedButton(
-            onClick = { receiveInputs = initialLines.map { it.qty.toString() } },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+        Surface(
             shape = RoundedCornerShape(6.dp),
-            border = BorderStroke(1.dp, t.successInk)
+            color = t.accentContainer,
+            border = BorderStroke(1.dp, t.accentBorder),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Mark All Items Fully Received", color = t.successInk)
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Store GRN Recommended Flow (${linkedGrns.size} linked GRNs)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = t.accentPrimary
+                )
+                Text(
+                    text = "Receipts should normally be recorded via Store -> GRN Inward so raw material stock and heat/batch tracking stay synced.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.textPrimary
+                )
+                if (onOpenStoreGrn != null) {
+                    OutlinedButton(
+                        onClick = onOpenStoreGrn,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("open_store_grn_btn"),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, t.accentPrimary)
+                    ) {
+                        Text("Open Store GRN Entry", color = t.accentPrimary)
+                    }
+                }
+            }
         }
+
+        if (!isAdmin) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.warningInk.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, t.warningInk),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Read-Only View: Manual Receive Qty override in Purchase is restricted to Admins.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.warningInk,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        } else {
+            OutlinedButton(
+                onClick = { receiveInputs = initialLines.associate { it.id to it.qty.toString() } },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, t.successInk)
+            ) {
+                Text("Mark All Items Fully Received (Admin Override)", color = t.successInk)
+            }
+        }
+
+        if (!errorMsg.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerInk.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, t.dangerInk),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorMsg!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+
         initialLines.forEachIndexed { idx, line ->
-            val currentVal = receiveInputs.getOrNull(idx) ?: "0"
-            val entered = (currentVal.toDoubleOrNull() ?: 0.0).coerceIn(0.0, line.qty)
+            val currentVal = receiveInputs[line.id] ?: line.receiveQty.toString()
+            val entered = (currentVal.toDoubleOrNull() ?: line.receiveQty).coerceIn(0.0, line.qty)
             val pending = (line.qty - entered).coerceAtLeast(0.0)
             Surface(
                 shape = RoundedCornerShape(6.dp),
@@ -852,14 +1077,21 @@ fun PoReceiveQtyDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ErpTextField(
-                            value = currentVal,
-                            onValueChange = { nv ->
-                                receiveInputs = receiveInputs.toMutableList().apply { this[idx] = nv }
-                            },
-                            label = "Receive Qty (Order: ${ErpFormatters.qty(line.qty)} ${line.uom})",
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (isAdmin) {
+                            ErpTextField(
+                                value = currentVal,
+                                onValueChange = { nv -> receiveInputs = receiveInputs + (line.id to nv) },
+                                label = "Receive Qty (Order: ${ErpFormatters.qty(line.qty)} ${line.uom})",
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Text(
+                                text = "Ordered: ${ErpFormatters.qty(line.qty)} ${line.uom} | Received: ${ErpFormatters.qty(line.receiveQty)} ${line.uom}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         StatusBadge(
                             label = if (pending <= 0.0) "FULL" else "Pend: ${ErpFormatters.qty(pending)}",
                             tone = if (pending <= 0.0) BadgeTone.SUCCESS else BadgeTone.WARNING

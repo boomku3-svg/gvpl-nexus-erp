@@ -1,41 +1,61 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowUpRight,
+  Ban,
   CheckCircle2,
   ClipboardCheck,
   Clock,
   Factory,
   FileSpreadsheet,
+  Layers,
+  PackagePlus,
   Printer,
+  RotateCcw,
   ShoppingCart,
   Sparkles,
   XCircle,
-  Plus,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
   DataGrid,
-  Field,
   KpiCard,
-  Modal,
-  SaveActionButton,
   StatusBadge,
-  TextAreaField,
   type ColumnDef,
 } from '../components/UiPrimitives';
-import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
+import type { SearchableOption } from '../components/SearchableSelect';
 import { exportToCsv } from '../lib/csv';
-import { openBrandedPrintPopup, gvplLetterheadHtml, gvplWatermarkHtml, GVPL_BRAND_PRINT_CSS } from '../lib/gvplPrintBrand';
-import { parseSalesLines } from '../lib/salesHelpers';
-import { FIRESTORE_COLLECTIONS, type SalesDocRecord } from '../types/erp';
-
-type NpdQueueTab = 'PENDING' | 'ACCEPTED' | 'REJECTED';
-
-const DEFAULT_NF_REASONS = [
-  'NF - 001 — Manufacturing facility not available.',
-  'NF - 002 — Critical Parts',
-  "NF - 003 — Customer's stringent requirement",
-  'NF - 004 — Not suitable for our machines.',
-];
+import {
+  openBrandedPrintPopup,
+  gvplLetterheadHtml,
+  gvplWatermarkHtml,
+  GVPL_BRAND_PRINT_CSS,
+} from '../lib/gvplPrintBrand';
+import {
+  NPD_DEFAULT_NF_REASONS,
+  buildNpdRbacCapabilities,
+  classifyEnquiryQueue,
+  escapeNpdHtml,
+  extractEnquiryRefsForItem,
+  findEnquiryLinkedDocs,
+  formatNpdQty,
+  isCancelledEnquiry,
+  isClosedLockedEnquiry,
+  type NpdQueueTab,
+} from '../lib/npdValidation';
+import { parseSalesLines, type SalesLineItem } from '../lib/salesHelpers';
+import {
+  FIRESTORE_COLLECTIONS,
+  type ItemRecord,
+  type PrcRecord,
+  type SalesDocRecord,
+} from '../types/erp';
+import {
+  NpdApproveModal,
+  NpdHandoffLinePickerModal,
+  NpdReadOnlyBanner,
+  NpdRejectModal,
+  NpdReopenModal,
+} from './NpdModals';
 
 export const NpdView: React.FC = () => {
   const {
@@ -43,611 +63,879 @@ export const NpdView: React.FC = () => {
     financialYear,
     salesDocs,
     items,
+    allPrcOrders: prcs,
+    purchaseDocs,
     configMasters,
     saveRecord,
     canAccess,
     isAdmin,
     approveNpdEnquiry,
     rejectNpdEnquiry,
+    reopenNpdEnquiry,
+    promoteNewEnquiryItem,
     requestSalesQuotationFromEnquiry,
     requestSamplePrcFromEnquiry,
-    requestPurchaseIndent,
+    requestPurchaseIndentFromEnquiry,
+    setProductionSubSection,
+    setDestination,
     notify,
   } = useErp();
 
-  const canModifyNpd =
-    isAdmin || canAccess('gen:npd:sales_enquiry', 'M') || canAccess('gen:sales:sales_enquiry', 'M');
-  const canHandoff =
-    isAdmin || canAccess('gen:sales:sales_quotation', 'W') || canAccess('gen:production:sop_desk', 'W');
+  const rbac = useMemo(
+    () =>
+      buildNpdRbacCapabilities({
+        isAdmin,
+        canApproveNpd: canAccess('gen:npd:sales_enquiry', 'A'),
+        canModifyNpd: canAccess('gen:npd:sales_enquiry', 'M'),
+        canWriteSales: canAccess('gen:sales:sales_quotation', 'W'),
+        canWriteProduction: canAccess('gen:production:sop_desk', 'W'),
+        canWritePurchase: canAccess('gen:purchase:purchase_indent', 'W'),
+      }),
+    [isAdmin, canAccess]
+  );
 
   const [tab, setTab] = useState<NpdQueueTab>('PENDING');
   const [search, setSearch] = useState('');
 
-  // Approve modal state
   const [approveDoc, setApproveDoc] = useState<SalesDocRecord | null>(null);
-  const [approveNote, setApproveNote] = useState('');
-  const [promoteItems, setPromoteItems] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-
-  // Reject modal state
   const [rejectDoc, setRejectDoc] = useState<SalesDocRecord | null>(null);
-  const [rejectReason, setRejectReason] = useState('');
-  const [rejectDetails, setRejectDetails] = useState('');
-  const [addReasonOpen, setAddReasonOpen] = useState(false);
-  const [newReasonCode, setNewReasonCode] = useState('');
-  const [newReasonName, setNewReasonName] = useState('');
+  const [reopenDoc, setReopenDoc] = useState<SalesDocRecord | null>(null);
+  const [handoffState, setHandoffState] = useState<{
+    mode: 'SAMPLE_PRC' | 'INDENT';
+    enquiry: SalesDocRecord;
+  } | null>(null);
+  const [promotingId, setPromotingId] = useState<string | null>(null);
 
   const enquiries = useMemo(
     () => salesDocs.filter((d) => String(d.docType || '').toUpperCase() === 'ENQUIRY'),
     [salesDocs]
   );
 
-  const pendingList = useMemo(
-    () =>
-      enquiries.filter(
-        (e) =>
-          String(e.feasibleStatus || 'PENDING').toUpperCase() === 'PENDING' &&
-          String(e.status || '').toUpperCase() !== 'REGRETTED'
-      ),
-    [enquiries]
-  );
+  const buckets = useMemo(() => {
+    const pending: SalesDocRecord[] = [];
+    const accepted: SalesDocRecord[] = [];
+    const rejected: SalesDocRecord[] = [];
+    enquiries.forEach((e) => {
+      const b = classifyEnquiryQueue(e);
+      if (b === 'PENDING') pending.push(e);
+      else if (b === 'ACCEPTED') accepted.push(e);
+      else if (b === 'REJECTED') rejected.push(e);
+    });
+    return { pending, accepted, rejected };
+  }, [enquiries]);
 
-  const acceptedList = useMemo(
-    () => enquiries.filter((e) => String(e.feasibleStatus || '').toUpperCase() === 'FEASIBLE'),
-    [enquiries]
-  );
-
-  const rejectedList = useMemo(
-    () =>
-      enquiries.filter(
-        (e) =>
-          String(e.feasibleStatus || '').toUpperCase() === 'NOT_FEASIBLE' ||
-          String(e.status || '').toUpperCase() === 'REGRETTED'
-      ),
-    [enquiries]
-  );
-
-  const newEnquiryItemsCount = useMemo(
-    () => items.filter((it) => String(it.enquiryStatus || '').toUpperCase() === 'NEW_ENQUIRY').length,
+  const newEnquiryItems = useMemo(
+    () => items.filter((it) => String(it.enquiryStatus || '').toUpperCase() === 'NEW_ENQUIRY'),
     [items]
   );
 
-  const activeList = useMemo(() => {
-    const base = tab === 'PENDING' ? pendingList : tab === 'ACCEPTED' ? acceptedList : rejectedList;
-    const q = search.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter((e) =>
-      [e.docNo, e.docDate, e.customerName, e.itemsJson, e.remark, e.refNo]
-        .join(' ')
-        .toLowerCase()
-        .includes(q)
-    );
-  }, [tab, pendingList, acceptedList, rejectedList, search]);
+  const samplePrcs = useMemo(
+    () => prcs.filter((p) => String(p.mfgRoute || '').toUpperCase() === 'NPD'),
+    [prcs]
+  );
+
+  const activeSamplePrcCount = useMemo(
+    () =>
+      samplePrcs.filter((p) => ['PLANNING', 'IN_PROGRESS', 'ON_HOLD'].includes(String(p.status || '').toUpperCase()))
+        .length,
+    [samplePrcs]
+  );
 
   const nfReasonOptions = useMemo<SearchableOption[]>(() => {
     const cfg = configMasters
-      .filter((c) => c.masterType === 'NON_FEASIBILITY_REASON' && c.status !== 'INACTIVE')
+      .filter((c) => c.masterType === 'NON_FEASIBILITY_REASON' && String(c.status || '').toUpperCase() !== 'INACTIVE')
       .map((c) => {
         const lbl = [c.code, c.name].filter(Boolean).join(' — ');
         return { value: lbl, label: lbl, badge: c.code || 'NF' };
       });
     return cfg.length
       ? cfg
-      : DEFAULT_NF_REASONS.map((r) => ({ value: r, label: r, badge: 'NF' }));
+      : NPD_DEFAULT_NF_REASONS.map((r) => ({ value: r, label: r, badge: 'NF' }));
   }, [configMasters]);
 
-  const openApproveModal = (doc: SalesDocRecord) => {
-    setApproveDoc(doc);
-    setApproveNote('');
-    setPromoteItems(true);
-  };
-
-  const openRejectModal = (doc: SalesDocRecord) => {
-    setRejectDoc(doc);
-    setRejectReason(nfReasonOptions[0]?.value || DEFAULT_NF_REASONS[0]);
-    setRejectDetails('');
-    setAddReasonOpen(false);
-  };
-
-  const handleConfirmApprove = async () => {
-    if (!approveDoc || submitting) return;
-    setSubmitting(true);
-    try {
-      await approveNpdEnquiry(approveDoc, approveNote, promoteItems);
-      setApproveDoc(null);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleConfirmReject = async () => {
-    if (!rejectDoc || submitting) return;
-    setSubmitting(true);
-    try {
-      await rejectNpdEnquiry(rejectDoc, rejectReason, rejectDetails);
-      setRejectDoc(null);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleSaveNewReason = async () => {
-    const name = newReasonName.trim();
-    if (!name) return;
-    const code = newReasonCode.trim() || `NF - ${String(nfReasonOptions.length + 1).padStart(3, '0')}`;
-    await saveRecord(
-      FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
-      null,
-      {
-        masterType: 'NON_FEASIBILITY_REASON',
-        code,
-        name,
-        category: 'NON_FEASIBILITY_REASON',
-        status: 'ACTIVE',
-      },
-      'Non Feasibility Reason',
-      code
+  const filteredEnquiries = useMemo(() => {
+    const base =
+      tab === 'PENDING'
+        ? buckets.pending
+        : tab === 'ACCEPTED'
+        ? buckets.accepted
+        : tab === 'REJECTED'
+        ? buckets.rejected
+        : enquiries;
+    const q = search.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((e) =>
+      [e.docNo, e.docDate, e.customerName, e.itemsJson, e.remark, e.refNo, e.status, e.feasibleStatus]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
     );
-    setRejectReason(`${code} — ${name}`);
-    setAddReasonOpen(false);
-    setNewReasonCode('');
-    setNewReasonName('');
+  }, [tab, buckets, enquiries, search]);
+
+  const filteredNewItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return newEnquiryItems;
+    return newEnquiryItems.filter((it) =>
+      [it.itemCode, it.itemName, it.category, it.materialGrade, it.bomSummary, it.uom]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [newEnquiryItems, search]);
+
+  const filteredSamplePrcs = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return samplePrcs;
+    return samplePrcs.filter((p) =>
+      [p.prcNo, p.soNo, p.customerName, p.productName, p.currentStage, p.status]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [samplePrcs, search]);
+
+  const handleAddNfReason = async (code: string, name: string): Promise<boolean> => {
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+        null,
+        {
+          masterType: 'NON_FEASIBILITY_REASON',
+          code,
+          name,
+          status: 'ACTIVE',
+          flagA: false,
+          flagB: false,
+          numericValue: 0,
+          details: 'Added from NPD Feasibility Review',
+        },
+        'Non-Feasibility Reason',
+        code
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handlePromoteItem = async (item: ItemRecord) => {
+    if (promotingId) return;
+    setPromotingId(item.id);
+    try {
+      await promoteNewEnquiryItem(item);
+    } finally {
+      setPromotingId(null);
+    }
   };
 
   const handleExportCsv = () => {
-    const headers = ['Enq. No.', 'Enq. Date', 'Customer Name', 'Items', 'Total Qty', 'Drawing Receipt', 'Feasibility Status', 'Status', 'Remarks'];
-    const rows = activeList.map((e) => {
-      const lines = parseSalesLines(e.itemsJson);
-      return [
-        e.docNo,
-        e.docDate,
-        e.customerName,
-        lines.map((l) => `${l.itemName} (${l.qty} ${l.uom})`).join('; '),
-        lines.reduce((s, l) => s + l.qty, 0),
-        lines.map((l) => l.drawingReceipt).join(', '),
-        e.feasibleStatus,
-        e.status,
-        e.remark || '',
+    const filename = `gvpl_npd_${tab.toLowerCase()}_${financialYear.replace(/\s+/g, '_')}.csv`;
+    if (tab === 'NEW_ITEMS') {
+      const headers = ['Sr', 'Code', 'Item Name', 'Category', 'Grade', 'BOM Summary', 'Enquiries', 'Status'];
+      const rows = filteredNewItems.map((it, idx) => [
+        idx + 1,
+        it.itemCode,
+        it.itemName,
+        it.category,
+        it.materialGrade || '-',
+        it.bomSummary || '-',
+        extractEnquiryRefsForItem(it, enquiries).map((e) => e.docNo).join(', ') || '-',
+        it.enquiryStatus || 'NEW_ENQUIRY',
+      ]);
+      exportToCsv(filename, headers, rows);
+      notify(`Exported ${rows.length} row(s) from NPD ${tab}.`, 'success');
+    } else if (tab === 'SAMPLE_PRCS') {
+      const headers = ['Sr', 'PRC No', 'Enquiry No', 'Customer', 'Product', 'Qty', 'Stage', 'Status'];
+      const rows = filteredSamplePrcs.map((p, idx) => [
+        idx + 1,
+        p.prcNo,
+        p.soNo || '-',
+        p.customerName,
+        p.productName,
+        formatNpdQty(p.qty),
+        p.currentStage || '-',
+        p.status,
+      ]);
+      exportToCsv(filename, headers, rows);
+      notify(`Exported ${rows.length} row(s) from NPD ${tab}.`, 'success');
+    } else {
+      const headers = [
+        'Sr',
+        'Enquiry No',
+        'Date',
+        'Customer',
+        'Ref No',
+        'Items',
+        'Tooling Total',
+        'Feasibility',
+        'Status',
+        'Quotation',
+        'Sample PRCs',
+        'Indents',
+        'Reviewed By',
+        'Review Date',
+        'Remark',
       ];
-    });
-    exportToCsv(`GVPL_NPD_${tab}_${financialYear}`, headers, rows);
-    notify(`Exported ${rows.length} NPD enquiry records.`, 'success');
+      const rows = filteredEnquiries.map((e, idx) => {
+        const lines = parseSalesLines(e.itemsJson);
+        const links = findEnquiryLinkedDocs({ enquiry: e, salesDocs, prcs, purchaseDocs });
+        return [
+          idx + 1,
+          e.docNo,
+          e.docDate,
+          e.customerName,
+          e.refNo || '-',
+          lines.map((l) => `${l.itemName} (${formatNpdQty(l.qty)} ${l.uom}, ${l.feasibilityStatus || 'PENDING'})`).join('; '),
+          lines.reduce((s, l) => s + Number(l.toolCost || 0), 0),
+          e.feasibleStatus,
+          e.status,
+          links.activeQuotation?.docNo || '-',
+          links.samplePrcs.map((p) => p.prcNo).join(', ') || '-',
+          links.indents.map((i) => i.docNo).join(', ') || '-',
+          e.approvedBy || '-',
+          e.approvedDate || '-',
+          e.remark || '-',
+        ];
+      });
+      exportToCsv(filename, headers, rows);
+      notify(`Exported ${rows.length} row(s) from NPD ${tab}.`, 'success');
+    }
   };
 
   const handlePrintRegister = () => {
-    const rowsHtml = activeList.length
-      ? activeList
-          .map((e, idx) => {
-            const lines = parseSalesLines(e.itemsJson);
-            const itemsSummary = lines
-              .map((l) => `${l.itemName} (${l.qty} ${l.uom}, Drg: ${l.drawingReceipt})`)
-              .join('<br/>');
-            const totalQty = lines.reduce((s, l) => s + l.qty, 0);
-            return `<tr>
-              <td>${idx + 1}</td>
-              <td><strong>${e.docNo}</strong><br/><span style="color:#64748b">${e.docDate}</span></td>
-              <td>${e.customerName}</td>
-              <td>${itemsSummary || '-'}</td>
-              <td style="text-align:right;font-weight:bold">${totalQty}</td>
-              <td><strong>${e.feasibleStatus}</strong><br/>${e.status}</td>
-              <td>${e.remark || '-'}</td>
-            </tr>`;
-          })
-          .join('')
-      : `<tr><td colspan="7" style="text-align:center;color:#64748b;padding:16px">No records in ${tab} queue.</td></tr>`;
+    const bodyRows = filteredEnquiries
+      .map((e, i) => {
+        const lines = parseSalesLines(e.itemsJson);
+        const links = findEnquiryLinkedDocs({ enquiry: e, salesDocs, prcs, purchaseDocs });
+        const lineHtml = lines.length
+          ? lines
+              .map(
+                (l) =>
+                  `${escapeNpdHtml(l.itemName)} (${escapeNpdHtml(formatNpdQty(l.qty))} ${escapeNpdHtml(l.uom || 'NOS')}, Drg:${escapeNpdHtml(l.drawingReceipt || 'NO')}, ${escapeNpdHtml(l.feasibilityStatus || 'PENDING')})`
+              )
+              .join('<br/>')
+          : '-';
+        const linkSummary = [
+          links.activeQuotation ? `QT: ${escapeNpdHtml(links.activeQuotation.docNo)}` : '',
+          links.samplePrcs.length ? `PRC: ${escapeNpdHtml(links.samplePrcs.map((p) => p.prcNo).join(', '))}` : '',
+          links.indents.length ? `IND: ${escapeNpdHtml(links.indents.map((d) => d.docNo).join(', '))}` : '',
+        ]
+          .filter(Boolean)
+          .join('<br/>');
+        return `
+          <tr>
+            <td>${i + 1}</td>
+            <td><strong>${escapeNpdHtml(e.docNo)}</strong><br/><span>${escapeNpdHtml(e.docDate)}</span></td>
+            <td>${escapeNpdHtml(e.customerName)}<br/><span>${escapeNpdHtml(e.refNo || '-')}</span></td>
+            <td>${lineHtml}</td>
+            <td><strong>${escapeNpdHtml(e.feasibleStatus)}</strong><br/>${escapeNpdHtml(e.status)}</td>
+            <td>${linkSummary || '-'}</td>
+            <td>${escapeNpdHtml(e.approvedBy || '-')}</td>
+            <td>${escapeNpdHtml(e.remark || '-')}</td>
+          </tr>
+        `;
+      })
+      .join('');
 
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>GVPL NPD Feasibility Register</title>
-      <style>
-        @page { size: A4 landscape; margin: 10mm; }
-        body { font-family: Arial, sans-serif; color: #0f172a; font-size: 11px; margin: 0; }
-        .sheet { position: relative; border: 1.5px solid #1e293b; background: #fff; }
-        .head-bar { display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; background: #f1f5f9; border-bottom: 1.5px solid #1e293b; font-weight: bold; }
-        table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-        th, td { border: 1px solid #475569; padding: 5px 7px; text-align: left; vertical-align: top; }
-        th { background: #e2e8f0; font-size: 10.5px; }
-        ${GVPL_BRAND_PRINT_CSS}
-      </style></head><body>
-      <div class="sheet">
-        ${gvplLetterheadHtml()}
-        <div class="head-bar">
-          <span>NPD ENGINEERING FEASIBILITY REGISTER — ${tab}</span>
-          <span>FY ${financialYear} | ${companyInfo?.companyName || 'Ghanshyam Valves Pvt. Ltd.'}</span>
-        </div>
-        <div style="position:relative;padding:10px;min-height:140mm;">
+    const printHtml = `
+      <!doctype html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>GVPL NPD Feasibility Register — ${escapeNpdHtml(tab)}</title>
+          <style>
+            ${GVPL_BRAND_PRINT_CSS}
+            table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 11px; }
+            th, td { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; text-align: left; }
+            th { background: #1E4E79; color: #fff; font-weight: 700; }
+            span { color: #64748b; font-size: 10px; }
+            .reg-hdr { display:flex; justify-content:space-between; align-items:center; background:#f1f5f9; border:1px solid #cbd5e1; padding:8px 10px; margin-top:8px; font-size:11px; }
+          </style>
+        </head>
+        <body>
           ${gvplWatermarkHtml()}
-          <div class="gvpl-content-above">
+          <div class="doc-sheet">
+            ${gvplLetterheadHtml()}
+            <div class="reg-hdr">
+              <strong>NPD FEASIBILITY REGISTER — ${escapeNpdHtml(tab)}</strong>
+              <span>${escapeNpdHtml(companyInfo?.companyName || 'GVPL')} • FY ${escapeNpdHtml(financialYear)} • ${filteredEnquiries.length} Enquiries</span>
+            </div>
             <table>
               <thead>
-                <tr><th>#</th><th>Enq. No. & Date</th><th>Customer Name</th><th>Item & Drawing</th><th style="text-align:right">Qty</th><th>Feasibility / Status</th><th>Remarks</th></tr>
+                <tr>
+                  <th>#</th>
+                  <th>Enquiry No / Date</th>
+                  <th>Customer / Ref</th>
+                  <th>Line Items (Qty, Drg, Feasibility)</th>
+                  <th>Status</th>
+                  <th>Linked Docs</th>
+                  <th>Reviewed By</th>
+                  <th>Remarks / NF Reason</th>
+                </tr>
               </thead>
-              <tbody>${rowsHtml}</tbody>
+              <tbody>${bodyRows || '<tr><td colspan="8">No records</td></tr>'}</tbody>
             </table>
           </div>
-        </div>
-      </div></body></html>`;
-    openBrandedPrintPopup(html, `GVPL NPD ${tab}`);
+        </body>
+      </html>
+    `;
+    const ok = openBrandedPrintPopup(printHtml, `GVPL NPD Feasibility Register — ${tab}`);
+    if (!ok) notify('Popup blocked. Allow popups to print.', 'error');
   };
 
-  const columns: ColumnDef<SalesDocRecord>[] = [
+  const enquiryColumns: ColumnDef<SalesDocRecord>[] = [
     {
       key: 'docNo',
-      label: 'Enq. No.',
-      mono: true,
+      label: 'Enquiry No',
       accessor: (r) => r.docNo,
-      render: (r) => <span className="font-mono font-bold text-[var(--gvpl-accent)]">{r.docNo}</span>,
-    },
-    {
-      key: 'docDate',
-      label: 'Enq. Date',
-      mono: true,
-      accessor: (r) => r.docDate,
-      render: (r) => <span className="font-mono text-xs">{r.docDate}</span>,
+      render: (r) => (
+        <div>
+          <div className="font-bold text-[var(--gvpl-primary)]">{r.docNo}</div>
+          <div className="text-[11px] text-[var(--gvpl-muted)]">
+            {r.docDate}
+            {r.refNo ? ` • Ref: ${r.refNo}` : ''}
+          </div>
+        </div>
+      ),
     },
     {
       key: 'customerName',
-      label: 'Customer Name',
+      label: 'Customer',
       accessor: (r) => r.customerName,
-      render: (r) => <div className="font-semibold text-[var(--gvpl-text)]">{r.customerName}</div>,
+      render: (r) => (
+        <div>
+          <div className="font-semibold text-[var(--gvpl-text)]">{r.customerName}</div>
+          {r.deliveryDate && (
+            <div className="text-[11px] text-[var(--gvpl-muted)]">Target: {r.deliveryDate}</div>
+          )}
+        </div>
+      ),
     },
     {
       key: 'items',
-      label: 'Item Name & Engineering Specs',
-      accessor: (r) => `${r.itemsJson || ''} ${r.remark || ''}`,
+      label: 'Items & Feasibility',
+      accessor: (r) => r.itemsJson,
       render: (r) => {
         const lines = parseSalesLines(r.itemsJson);
+        if (!lines.length) return <span className="text-[var(--gvpl-muted)]">—</span>;
+        const toolSum = lines.reduce((s, l) => s + Number(l.toolCost || 0), 0);
+        const feasibleCnt = lines.filter((l) => l.feasibilityStatus === 'FEASIBLE').length;
+        const notFeasCnt = lines.filter((l) => l.feasibilityStatus === 'NOT_FEASIBLE').length;
+        const drgYes = lines.filter((l) => l.drawingReceipt === 'YES').length;
         return (
-          <div className="space-y-1 max-w-md">
-            {lines.map((ln, i) => {
-              const matched = items.find(
-                (it) =>
-                  (ln.itemId && it.id === ln.itemId) ||
-                  it.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase()
-              );
-              return (
-                <div key={i} className="text-xs flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-[var(--gvpl-text)]">{ln.itemName}</span>
-                  <span className="px-1.5 py-0.5 rounded bg-[var(--gvpl-header)] font-mono text-[10px]">
-                    Drg: {ln.drawingReceipt}
+          <div className="space-y-0.5 text-xs">
+            <div className="font-semibold text-[var(--gvpl-text)]">
+              {lines[0].itemName}
+              {lines.length > 1 ? ` +${lines.length - 1} more` : ''}
+            </div>
+            <div className="text-[11px] text-[var(--gvpl-muted)]">
+              Qty: {formatNpdQty(lines.reduce((s, l) => s + Number(l.qty || 0), 0))} • Drg: {drgYes}/{lines.length}
+              {toolSum > 0 ? ` • Tool: ₹${toolSum.toLocaleString('en-IN')}` : ''}
+            </div>
+            {(feasibleCnt > 0 || notFeasCnt > 0) && (
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {feasibleCnt > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-bold">
+                    {feasibleCnt} Feasible
                   </span>
-                  {ln.materialGrade && (
-                    <span className="px-1.5 py-0.5 rounded bg-[var(--gvpl-header)] text-[10px]">
-                      {ln.materialGrade}
-                    </span>
-                  )}
-                  {matched?.enquiryStatus === 'NEW_ENQUIRY' && (
-                    <StatusBadge label="NEW ENQUIRY ITEM" />
-                  )}
-                </div>
-              );
-            })}
-            {r.remark && (
-              <div className="text-[11px] text-[var(--gvpl-text-meta)] truncate">{r.remark}</div>
+                )}
+                {notFeasCnt > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px] font-bold">
+                    {notFeasCnt} Not Feas.
+                  </span>
+                )}
+              </div>
             )}
           </div>
         );
       },
     },
     {
-      key: 'qty',
-      label: 'Qty',
-      align: 'right',
-      mono: true,
-      accessor: (r) => parseSalesLines(r.itemsJson).reduce((s, l) => s + l.qty, 0),
+      key: 'links',
+      label: 'Linked Docs',
+      accessor: (r) => r.docNo,
       render: (r) => {
-        const lines = parseSalesLines(r.itemsJson);
-        const total = lines.reduce((s, l) => s + l.qty, 0);
+        const links = findEnquiryLinkedDocs({ enquiry: r, salesDocs, prcs, purchaseDocs });
+        const hasAny =
+          Boolean(links.activeQuotation) || links.samplePrcs.length > 0 || links.indents.length > 0;
+        if (!hasAny) {
+          return <span className="text-[11px] text-[var(--gvpl-muted)]">None yet</span>;
+        }
         return (
-          <span className="font-mono font-bold">
-            {total} {lines[0]?.uom || 'NOS'}
-          </span>
+          <div className="flex flex-col gap-1 text-[10px]">
+            {links.activeQuotation && (
+              <span className="inline-flex w-fit items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-bold">
+                QT: {links.activeQuotation.docNo}
+              </span>
+            )}
+            {links.samplePrcs.length > 0 && (
+              <span className="inline-flex w-fit items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-bold">
+                PRC: {links.samplePrcs.length} ({links.activeSamplePrcs.length} open)
+              </span>
+            )}
+            {links.indents.length > 0 && (
+              <span className="inline-flex w-fit items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold">
+                IND: {links.indents.length} ({links.activeIndents.length} open)
+              </span>
+            )}
+          </div>
         );
       },
     },
     {
       key: 'feasibleStatus',
       label: 'Feasibility',
-      accessor: (r) => r.feasibleStatus || 'PENDING',
-      render: (r) => <StatusBadge label={r.feasibleStatus || 'PENDING'} />,
+      accessor: (r) => `${r.feasibleStatus} ${r.status}`,
+      render: (r) => (
+        <div className="flex flex-col gap-1">
+          <StatusBadge label={isCancelledEnquiry(r) ? 'CANCELLED' : r.feasibleStatus || 'PENDING'} />
+          {!isCancelledEnquiry(r) && r.status && r.status !== 'PENDING' && (
+            <span className="text-[10px] font-semibold text-[var(--gvpl-muted)]">{r.status}</span>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'approvedBy',
+      label: 'Reviewed By',
+      accessor: (r) => r.approvedBy || r.updatedByName || '-',
+      render: (r) => (
+        <div className="text-xs">
+          <div className="font-semibold text-[var(--gvpl-text)]">{r.approvedBy || '—'}</div>
+          {r.approvedDate && <div className="text-[11px] text-[var(--gvpl-muted)]">{r.approvedDate}</div>}
+        </div>
+      ),
+    },
+    {
+      key: 'remark',
+      label: 'Notes / NF Reason',
+      accessor: (r) => r.remark || '',
+      render: (r) => (
+        <div className="text-xs text-[var(--gvpl-muted)] max-w-xs line-clamp-2" title={r.remark || ''}>
+          {r.remark || '—'}
+        </div>
+      ),
     },
   ];
 
-  const matchingNewItems = useMemo(() => {
-    if (!approveDoc) return [];
-    const lines = parseSalesLines(approveDoc.itemsJson);
-    return lines
-      .map((ln) =>
-        items.find(
-          (it) =>
-            ((ln.itemId && it.id === ln.itemId) ||
-              it.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase()) &&
-            String(it.enquiryStatus || '').toUpperCase() === 'NEW_ENQUIRY'
-        )
-      )
-      .filter((x): x is NonNullable<typeof x> => Boolean(x));
-  }, [approveDoc, items]);
+  const newItemColumns: ColumnDef<ItemRecord>[] = [
+    {
+      key: 'itemCode',
+      label: 'Code',
+      accessor: (it) => it.itemCode,
+      render: (it) => <span className="font-bold text-[var(--gvpl-primary)]">{it.itemCode || '—'}</span>,
+    },
+    {
+      key: 'itemName',
+      label: 'New Enquiry Item',
+      accessor: (it) => it.itemName,
+      render: (it) => (
+        <div>
+          <div className="font-semibold text-[var(--gvpl-text)]">{it.itemName}</div>
+          <div className="text-[11px] text-[var(--gvpl-muted)]">
+            {it.category || '—'}
+            {it.materialGrade ? ` • ${it.materialGrade}` : ''}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'bomSummary',
+      label: 'BOM / UOM',
+      accessor: (it) => it.bomSummary || '',
+      render: (it) => (
+        <div className="text-xs">
+          <div>{it.bomSummary || 'Standard Route'}</div>
+          <div className="text-[11px] text-[var(--gvpl-muted)]">{it.uom || 'NOS'}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'enqRefs',
+      label: 'Linked Enquiries',
+      accessor: (it) => extractEnquiryRefsForItem(it, enquiries).map((e) => e.docNo).join(', '),
+      render: (it) => {
+        const refs = extractEnquiryRefsForItem(it, enquiries);
+        if (!refs.length) return <span className="text-[11px] text-[var(--gvpl-muted)]">Unlinked</span>;
+        return (
+          <div className="flex flex-wrap gap-1">
+            {refs.map((e) => (
+              <span
+                key={e.id}
+                className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px] font-bold"
+              >
+                {e.docNo} ({e.feasibleStatus})
+              </span>
+            ))}
+          </div>
+        );
+      },
+    },
+    {
+      key: 'status',
+      label: 'Item Status',
+      accessor: (it) => it.enquiryStatus || '',
+      render: (it) => <StatusBadge label={it.enquiryStatus || 'NEW_ENQUIRY'} />,
+    },
+  ];
+
+  const samplePrcColumns: ColumnDef<PrcRecord>[] = [
+    {
+      key: 'prcNo',
+      label: 'Sample PRC No',
+      accessor: (p) => p.prcNo,
+      render: (p) => (
+        <div>
+          <div className="font-bold text-[var(--gvpl-primary)]">{p.prcNo}</div>
+          <div className="text-[11px] text-[var(--gvpl-muted)]">{p.prcDate}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'soNo',
+      label: 'Enquiry Ref',
+      accessor: (p) => p.soNo || '',
+      render: (p) => (
+        <div>
+          <div className="font-semibold text-[var(--gvpl-text)]">{p.soNo || '—'}</div>
+          <div className="text-[11px] text-[var(--gvpl-muted)]">{p.customerName}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'productName',
+      label: 'Product / Qty',
+      accessor: (p) => p.productName,
+      render: (p) => (
+        <div>
+          <div className="font-semibold text-[var(--gvpl-text)]">{p.productName}</div>
+          <div className="text-[11px] text-[var(--gvpl-muted)]">
+            Qty: {formatNpdQty(p.qty)} • Done: {formatNpdQty(p.completedQty || 0)}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'stage',
+      label: 'Current Stage',
+      accessor: (p) => p.currentStage || '',
+      render: (p) => <span className="text-xs font-semibold">{p.currentStage || '—'}</span>,
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      accessor: (p) => p.status,
+      render: (p) => <StatusBadge label={p.status || 'PLANNING'} />,
+    },
+  ];
+
+  const tabs: Array<{ key: NpdQueueTab; label: string; count: number; icon: React.ReactNode }> = [
+    { key: 'PENDING', label: 'Pending', count: buckets.pending.length, icon: <Clock size={14} /> },
+    { key: 'ACCEPTED', label: 'Accepted', count: buckets.accepted.length, icon: <CheckCircle2 size={14} /> },
+    { key: 'REJECTED', label: 'Rejected', count: buckets.rejected.length, icon: <XCircle size={14} /> },
+    { key: 'NEW_ITEMS', label: 'New Items', count: newEnquiryItems.length, icon: <PackagePlus size={14} /> },
+    { key: 'SAMPLE_PRCS', label: 'Sample PRCs', count: samplePrcs.length, icon: <Factory size={14} /> },
+    { key: 'ALL', label: 'All Enquiries', count: enquiries.length, icon: <Layers size={14} /> },
+  ];
 
   return (
     <div className="space-y-4">
-      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-[var(--gvpl-text)]">NPD — Sales Enquiry Engineering</h2>
-          <p className="text-xs text-[var(--gvpl-text-sec)]">
-            Live feasibility review synced with Sales Enquiries, Item Master (New Enquiry promotion), Sample PRC &amp; Purchase Indent
+          <h2 className="text-xl font-extrabold tracking-tight text-[var(--gvpl-text)] flex items-center gap-2">
+            <Sparkles size={20} className="text-[var(--gvpl-primary)]" />
+            NPD — Sales Enquiry Feasibility
+          </h2>
+          <p className="text-xs text-[var(--gvpl-muted)] mt-0.5">
+            Per-line feasibility &amp; tooling review, New Enquiry item promotion, Sample PRCs &amp; Purchase Indents
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs font-semibold hover:border-[var(--gvpl-accent)]"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" /> Excel / CSV
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="gvpl-btn gvpl-btn-ghost" onClick={handleExportCsv}>
+            <FileSpreadsheet size={15} /> Export CSV
           </button>
-          <button
-            type="button"
-            onClick={handlePrintRegister}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs font-semibold hover:border-[var(--gvpl-accent)]"
-          >
-            <Printer className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" /> Print / PDF
-          </button>
-        </div>
-      </div>
-
-      {/* KPI Row */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <KpiCard title="Pending Review" value={pendingList.length} subtitle="Awaiting engineering sign-off" icon={<Clock className="w-4 h-4" />} />
-        <KpiCard title="Accepted (Feasible)" value={acceptedList.length} subtitle="Ready for Quotation / Sample PRC" icon={<CheckCircle2 className="w-4 h-4" />} />
-        <KpiCard title="Rejected (Not Feasible)" value={rejectedList.length} subtitle="Closed with NF Reason" icon={<XCircle className="w-4 h-4" />} />
-        <KpiCard title="New Enquiry Items" value={newEnquiryItemsCount} subtitle="In Item Master pending promotion" icon={<Sparkles className="w-4 h-4" />} />
-      </div>
-
-      {/* Tabs + Search */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'PENDING', label: `Pending (${pendingList.length})` },
-              { id: 'ACCEPTED', label: `Accepted (${acceptedList.length})` },
-              { id: 'REJECTED', label: `Rejected (${rejectedList.length})` },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition ${
-                tab === t.id
-                  ? 'bg-[var(--gvpl-accent)] text-white shadow-sm'
-                  : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border border-[var(--gvpl-border)] hover:text-[var(--gvpl-text)]'
-              }`}
-            >
-              {t.label}
+          {tab !== 'NEW_ITEMS' && tab !== 'SAMPLE_PRCS' && (
+            <button type="button" className="gvpl-btn gvpl-btn-primary" onClick={handlePrintRegister}>
+              <Printer size={15} /> Print Register
             </button>
-          ))}
+          )}
         </div>
+      </div>
 
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search Enq. No., Customer, Item Name, Grade..."
-          className="w-full sm:w-80 px-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
+      <NpdReadOnlyBanner visible={!rbac.canDecideNpd} />
+
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <KpiCard
+          title="Pending Review"
+          value={String(buckets.pending.length)}
+          subtitle="Active awaiting NPD"
+          icon={<Clock size={18} />}
+        />
+        <KpiCard
+          title="Feasible (Accepted)"
+          value={String(buckets.accepted.length)}
+          subtitle="Ready for QT / PRC"
+          icon={<CheckCircle2 size={18} />}
+        />
+        <KpiCard
+          title="Rejected / NF"
+          value={String(buckets.rejected.length)}
+          subtitle="Not Feasible / Regret"
+          icon={<XCircle size={18} />}
+        />
+        <KpiCard
+          title="New Enquiry Items"
+          value={String(newEnquiryItems.length)}
+          subtitle="Pending promotion"
+          icon={<PackagePlus size={18} />}
+        />
+        <KpiCard
+          title="Sample PRCs"
+          value={String(samplePrcs.length)}
+          subtitle={`${activeSamplePrcCount} active`}
+          icon={<Factory size={18} />}
         />
       </div>
 
-      {/* DataGrid */}
-      <DataGrid
-        rows={activeList}
-        columns={columns}
-        emptyTitle={`No ${tab.toLowerCase()} enquiries found.`}
-        emptyHint="Enquiries created in Sales automatically appear here for engineering feasibility review."
-        renderActions={(row) => {
-          const lines = parseSalesLines(row.itemsJson);
-          const firstLine = lines[0];
-          const isFeasible = String(row.feasibleStatus || '').toUpperCase() === 'FEASIBLE';
-          const isNotFeasible = String(row.feasibleStatus || '').toUpperCase() === 'NOT_FEASIBLE';
-          return (
-            <div className="inline-flex flex-wrap items-center justify-end gap-1">
-              {canModifyNpd && !isFeasible && (
-                <button
-                  type="button"
-                  onClick={() => openApproveModal(row)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
-                  title="Approve Engineering Feasibility"
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {tabs.map((t) => {
+            const active = tab === t.key;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => setTab(t.key)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                  active
+                    ? 'bg-[var(--gvpl-primary)] text-white border-[var(--gvpl-primary)]'
+                    : 'bg-[var(--gvpl-surface)] text-[var(--gvpl-muted)] border-[var(--gvpl-border)] hover:text-[var(--gvpl-text)]'
+                }`}
+              >
+                {t.icon}
+                {t.label}
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                    active ? 'bg-white/20 text-white' : 'bg-[var(--gvpl-surface-2)]'
+                  }`}
                 >
-                  <CheckCircle2 className="w-3 h-3" /> Accept
-                </button>
-              )}
-              {canModifyNpd && !isNotFeasible && (
-                <button
-                  type="button"
-                  onClick={() => openRejectModal(row)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300"
-                  title="Mark Not Feasible with Reason"
-                >
-                  <XCircle className="w-3 h-3" /> Reject
-                </button>
-              )}
-              {isFeasible && canHandoff && (
-                <>
+                  {t.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search enquiry, customer, item, PRC..."
+          className="gvpl-input max-w-xs h-9 text-xs"
+        />
+      </div>
+
+      {tab === 'NEW_ITEMS' ? (
+        <DataGrid
+          rows={filteredNewItems}
+          columns={newItemColumns}
+          emptyTitle="No New Enquiry Items"
+          emptyHint="Items flagged NEW_ENQUIRY in Item Master appear here until promoted to EXISTING."
+          renderActions={(item: ItemRecord) =>
+            rbac.canPromoteItems ? (
+              <button
+                type="button"
+                disabled={promotingId === item.id}
+                onClick={() => handlePromoteItem(item)}
+                className="gvpl-btn gvpl-btn-primary text-xs py-1 px-2.5 disabled:opacity-50"
+              >
+                <CheckCircle2 size={13} /> {promotingId === item.id ? 'Promoting...' : 'Promote to Existing'}
+              </button>
+            ) : null
+          }
+        />
+      ) : tab === 'SAMPLE_PRCS' ? (
+        <DataGrid
+          rows={filteredSamplePrcs}
+          columns={samplePrcColumns}
+          emptyTitle="No NPD Sample PRCs Yet"
+          emptyHint="Raise a Sample PRC (NPD) from any Accepted enquiry to track prototype development here."
+          renderActions={() => (
+            <button
+              type="button"
+              onClick={() => {
+                setProductionSubSection('SOP_DESK');
+                setDestination('PRODUCTION');
+              }}
+              className="gvpl-btn gvpl-btn-ghost text-xs py-1 px-2.5"
+            >
+              <ArrowUpRight size={13} /> Open PRC Desk
+            </button>
+          )}
+        />
+      ) : (
+        <DataGrid
+          rows={filteredEnquiries}
+          columns={enquiryColumns}
+          emptyTitle={`No Enquiries in ${tab}`}
+          emptyHint="Sales Enquiries automatically sync here for technical feasibility review and handoffs."
+          renderActions={(row: SalesDocRecord) => {
+            const isCancelled = isCancelledEnquiry(row);
+            const isLocked = isClosedLockedEnquiry(row);
+            const isFeasible = String(row.feasibleStatus || '').toUpperCase() === 'FEASIBLE';
+            const isNotFeasible =
+              String(row.feasibleStatus || '').toUpperCase() === 'NOT_FEASIBLE' ||
+              String(row.status || '').toUpperCase() === 'REGRETTED';
+            const links = findEnquiryLinkedDocs({ enquiry: row, salesDocs, prcs, purchaseDocs });
+            const hasLines = parseSalesLines(row.itemsJson).length > 0;
+            const canEditDecision = rbac.canDecideNpd && (!isLocked || rbac.canReopenOrOverride);
+            return (
+              <div className="flex flex-wrap items-center gap-1.5 justify-end">
+                {canEditDecision && (!isFeasible || isLocked) && (
+                  <button
+                    type="button"
+                    onClick={() => setApproveDoc(row)}
+                    className="gvpl-btn bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] py-1 px-2"
+                    title="Review per-line feasibility & mark Feasible"
+                  >
+                    <CheckCircle2 size={12} /> {isFeasible ? 'Edit Review' : 'Feasible'}
+                  </button>
+                )}
+                {canEditDecision && isFeasible && !isLocked && (
+                  <button
+                    type="button"
+                    onClick={() => setApproveDoc(row)}
+                    className="gvpl-btn gvpl-btn-ghost text-[11px] py-1 px-2"
+                    title="Update per-line feasibility / costing"
+                  >
+                    <ClipboardCheck size={12} /> Review
+                  </button>
+                )}
+                {canEditDecision && !isNotFeasible && !isCancelled && (
+                  <button
+                    type="button"
+                    onClick={() => setRejectDoc(row)}
+                    className="gvpl-btn bg-rose-600 hover:bg-rose-500 text-white text-[11px] py-1 px-2"
+                    title="Reject / Mark Not Feasible"
+                  >
+                    <XCircle size={12} /> Reject
+                  </button>
+                )}
+                {!isCancelled && !isNotFeasible && isFeasible && rbac.canWriteSales && !links.activeQuotation && (
                   <button
                     type="button"
                     onClick={() => requestSalesQuotationFromEnquiry(row)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
-                    title="Convert to Sales Quotation"
+                    className="gvpl-btn gvpl-btn-primary text-[11px] py-1 px-2"
+                    title="Create Sales Quotation from Enquiry"
                   >
-                    <ClipboardCheck className="w-3 h-3" /> Quote
+                    <ArrowUpRight size={12} /> Quotation
                   </button>
-                  {firstLine && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => requestSamplePrcFromEnquiry(row, firstLine.itemName, firstLine.qty)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
-                        title="Create Sample PRC (NPD Route)"
-                      >
-                        <Factory className="w-3 h-3" /> Sample PRC
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          requestPurchaseIndent({
-                            itemName: firstLine.itemName,
-                            itemType: 'Raw Material',
-                            uom: firstLine.uom || 'NOS',
-                            qty: firstLine.qty || 1,
-                            remark: `NPD Tooling / RM for ${row.docNo} (${row.customerName})`,
-                            sourceLabel: 'NPD Feasibility',
-                          })
-                        }
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300"
-                        title="Raise Purchase Indent for Sample Material / Tooling"
-                      >
-                        <ShoppingCart className="w-3 h-3" /> Indent
-                      </button>
-                    </>
-                  )}
-                </>
-              )}
-            </div>
+                )}
+                {!isCancelled && !isNotFeasible && isFeasible && hasLines && rbac.canWriteProduction && (
+                  <button
+                    type="button"
+                    onClick={() => setHandoffState({ mode: 'SAMPLE_PRC', enquiry: row })}
+                    className="gvpl-btn gvpl-btn-ghost text-[11px] py-1 px-2"
+                    title="Pick line & raise Sample PRC"
+                  >
+                    <Factory size={12} /> Sample PRC
+                  </button>
+                )}
+                {!isCancelled && !isNotFeasible && isFeasible && hasLines && rbac.canWritePurchase && (
+                  <button
+                    type="button"
+                    onClick={() => setHandoffState({ mode: 'INDENT', enquiry: row })}
+                    className="gvpl-btn gvpl-btn-ghost text-[11px] py-1 px-2"
+                    title="Pick line & raise Purchase Indent"
+                  >
+                    <ShoppingCart size={12} /> Indent
+                  </button>
+                )}
+                {rbac.canReopenOrOverride && (isFeasible || isNotFeasible || isLocked) && (
+                  <button
+                    type="button"
+                    onClick={() => setReopenDoc(row)}
+                    className="gvpl-btn gvpl-btn-ghost text-amber-300 text-[11px] py-1 px-2"
+                    title="Admin: Reopen back to Pending"
+                  >
+                    <RotateCcw size={12} /> Reopen
+                  </button>
+                )}
+                {isCancelled && !rbac.canReopenOrOverride && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--gvpl-muted)] px-2">
+                    <Ban size={12} /> Locked
+                  </span>
+                )}
+              </div>
+            );
+          }}
+        />
+      )}
+
+      <NpdApproveModal
+        enquiry={approveDoc}
+        items={items}
+        rbac={rbac}
+        onClose={() => setApproveDoc(null)}
+        onConfirm={async ({ note, promoteItems, lines, targetDate, estLeadTimeDays, overrideReason }) => {
+          if (!approveDoc) return false;
+          return approveNpdEnquiry(
+            approveDoc,
+            note,
+            promoteItems,
+            lines,
+            targetDate,
+            estLeadTimeDays,
+            overrideReason
           );
         }}
       />
 
-      {/* Approve Modal */}
-      <Modal
-        open={approveDoc !== null}
-        onClose={() => !submitting && setApproveDoc(null)}
-        title={`Approve NPD Feasibility — ${approveDoc?.docNo || ''}`}
-        maxWidthClass="max-w-xl"
-        footer={
-          <>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => setApproveDoc(null)}
-              className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]"
-            >
-              Cancel
-            </button>
-            <SaveActionButton saving={submitting} label="Mark Feasible" onClick={handleConfirmApprove} />
-          </>
-        }
-      >
-        {approveDoc && (
-          <div className="space-y-3">
-            <div className="text-xs font-semibold text-[var(--gvpl-text)]">
-              Customer: <span className="text-[var(--gvpl-accent)]">{approveDoc.customerName}</span> ({approveDoc.docDate})
-            </div>
-            <div className="space-y-1.5">
-              {parseSalesLines(approveDoc.itemsJson).map((ln, idx) => {
-                const matched = items.find((it) => it.itemName.toLowerCase() === ln.itemName.toLowerCase());
-                return (
-                  <div
-                    key={idx}
-                    className="p-2.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] text-xs flex items-center justify-between gap-2"
-                  >
-                    <div>
-                      <div className="font-semibold text-[var(--gvpl-text)]">
-                        {ln.itemName} ({ln.qty} {ln.uom})
-                      </div>
-                      <div className="text-[11px] text-[var(--gvpl-text-meta)]">
-                        BOM: {matched?.bomSummary || 'Standard valve routing'} | Stock: {matched?.stockQty ?? 0} | Tool Cost: {ln.toolCost || 0}
-                      </div>
-                    </div>
-                    <StatusBadge label={`Drg: ${ln.drawingReceipt}`} />
-                  </div>
-                );
-              })}
-            </div>
-            {matchingNewItems.length > 0 && (
-              <label className="flex items-start gap-2.5 p-2.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-accent-soft)] cursor-pointer text-xs">
-                <input
-                  type="checkbox"
-                  checked={promoteItems}
-                  onChange={(e) => setPromoteItems(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <div>
-                  <div className="font-bold text-[var(--gvpl-text)]">
-                    Promote {matchingNewItems.length} NEW_ENQUIRY item(s) to EXISTING in Item Master
-                  </div>
-                  <div className="text-[11px] text-[var(--gvpl-text-sec)]">
-                    {matchingNewItems.map((m) => m.itemName).join(', ')}
-                  </div>
-                </div>
-              </label>
-            )}
-            <TextAreaField
-              label="Engineering Feasibility Notes / Tooling Remarks"
-              value={approveNote}
-              onChange={setApproveNote}
-              rows={3}
-            />
-          </div>
-        )}
-      </Modal>
+      <NpdRejectModal
+        enquiry={rejectDoc}
+        nfReasonOptions={nfReasonOptions}
+        configMasters={configMasters}
+        salesDocs={salesDocs}
+        prcs={prcs}
+        rbac={rbac}
+        onAddNfReason={handleAddNfReason}
+        onClose={() => setRejectDoc(null)}
+        onConfirm={async ({ reason, details, overrideReason }) => {
+          if (!rejectDoc) return false;
+          return rejectNpdEnquiry(rejectDoc, reason, details, overrideReason);
+        }}
+      />
 
-      {/* Reject Modal */}
-      <Modal
-        open={rejectDoc !== null}
-        onClose={() => !submitting && setRejectDoc(null)}
-        title={`Reject Enquiry (Not Feasible) — ${rejectDoc?.docNo || ''}`}
-        maxWidthClass="max-w-lg"
-        footer={
-          <>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => setRejectDoc(null)}
-              className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]"
-            >
-              Cancel
-            </button>
-            <SaveActionButton saving={submitting} label="Confirm Non-Feasible" onClick={handleConfirmReject} />
-          </>
-        }
-      >
-        <div className="space-y-3">
-          <SearchableSelect
-            label="Non-Feasibility Reason *"
-            value={rejectReason}
-            options={nfReasonOptions}
-            onChange={setRejectReason}
-            placeholder="Search Non-Feasibility Reason..."
-            allowCustom
-            addNewLabel="+ Add Reason to Master"
-            onAddNew={(q) => {
-              setNewReasonName(q);
-              setAddReasonOpen(true);
-            }}
-          />
-          {addReasonOpen && (
-            <div className="p-3 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] space-y-2">
-              <div className="text-xs font-bold text-[var(--gvpl-text)]">Add Non-Feasibility Reason</div>
-              <div className="grid grid-cols-3 gap-2">
-                <Field label="Code" value={newReasonCode} onChange={setNewReasonCode} placeholder="NF - 005" />
-                <div className="col-span-2">
-                  <Field label="Description" value={newReasonName} onChange={setNewReasonName} placeholder="Reason name..." />
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleSaveNewReason}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[var(--gvpl-accent)] text-white text-xs font-semibold"
-              >
-                <Plus className="w-3.5 h-3.5" /> Save Reason
-              </button>
-            </div>
-          )}
-          <TextAreaField
-            label="Technical Details / Customer Feedback"
-            value={rejectDetails}
-            onChange={setRejectDetails}
-            rows={3}
-          />
-        </div>
-      </Modal>
+      <NpdReopenModal
+        enquiry={reopenDoc}
+        rbac={rbac}
+        onClose={() => setReopenDoc(null)}
+        onConfirm={async (reason) => {
+          if (!reopenDoc) return false;
+          return reopenNpdEnquiry(reopenDoc, reason);
+        }}
+      />
+
+      <NpdHandoffLinePickerModal
+        mode={handoffState?.mode || 'SAMPLE_PRC'}
+        enquiry={handoffState?.enquiry || null}
+        prcs={prcs}
+        purchaseDocs={purchaseDocs}
+        rbac={rbac}
+        onClose={() => setHandoffState(null)}
+        onConfirm={(line: SalesLineItem, qty: number) => {
+          if (!handoffState) return false;
+          if (handoffState.mode === 'SAMPLE_PRC') {
+            return requestSamplePrcFromEnquiry(handoffState.enquiry, line.itemName, qty, line.itemId);
+          }
+          return requestPurchaseIndentFromEnquiry(
+            handoffState.enquiry,
+            line.itemName,
+            qty,
+            line.uom || 'NOS',
+            line.itemId
+          );
+        }}
+      />
     </div>
   );
 };

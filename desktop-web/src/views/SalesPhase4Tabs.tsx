@@ -5,6 +5,13 @@ import { Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBad
 import { SearchableSelect } from '../components/SearchableSelect';
 import { exportToCsv } from '../lib/csv';
 import { daysUntilDate, fmtInr, todayDisplayDate } from '../lib/phase4Engines';
+import {
+  buildSalesRbacCapabilities,
+  isClosedCrmStatus,
+  nextCrmDocNo,
+  validateCrmServiceDelete,
+  validateCrmServiceSave,
+} from '../lib/salesValidation';
 import { FIRESTORE_COLLECTIONS, type CrmServiceRecord } from '../types/erp';
 
 interface Props {
@@ -21,20 +28,41 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
     valveSerials,
     employees,
     items,
-    canWrite,
+    financialYear,
+    isAdmin,
+    canWriteModule,
     canModifyModule,
     canDeleteModule,
     saveRecord,
     deleteRecord,
+    notify,
   } = useErp();
 
-  const canModify = canModifyModule('Sales Suite');
-  const canDelete = canDeleteModule('Sales Suite');
+  const canWrite = canWriteModule('Packing & Dispatch');
+  const canModify = canModifyModule('Packing & Dispatch');
+  const canDelete = canDeleteModule('Packing & Dispatch');
+  const salesRbac = useMemo(
+    () =>
+      buildSalesRbacCapabilities({
+        isAdmin,
+        canWriteSales: canWrite,
+        canModifySales: canModify,
+        canDeleteSales: canDelete,
+      }),
+    [isAdmin, canWrite, canModify, canDelete]
+  );
+  const fyShort = useMemo(() => {
+    const clean = (financialYear || '25-26').replace(/^20/, '').replace(/-20/, '-');
+    return clean || '25-26';
+  }, [financialYear]);
   const [stageFilter, setStageFilter] = useState('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CrmServiceRecord | null>(null);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [lostPromptRec, setLostPromptRec] = useState<CrmServiceRecord | null>(null);
+  const [lostPromptReason, setLostPromptReason] = useState('');
+  const [lostPromptErr, setLostPromptErr] = useState<string | null>(null);
 
   const [customerName, setCustomerName] = useState('');
   const [contactPerson, setContactPerson] = useState('');
@@ -102,44 +130,49 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
   );
 
   const handleSave = async () => {
-    if (!customerName.trim()) {
-      setErr('Customer Name is required.');
+    const parsedExpected = expectedValue.trim() === '' ? 0 : Number(expectedValue.trim());
+    const parsedCost = serviceCost.trim() === '' ? 0 : Number(serviceCost.trim());
+    const docNo = editing?.docNo || nextCrmDocNo(mode, fyShort, crmServiceRecords);
+    const candidatePayload = {
+      recordType: mode,
+      docNo,
+      customerName: customerName.trim(),
+      contactPerson: contactPerson.trim(),
+      phone: phone.trim(),
+      quotationNo: quotationNo.trim(),
+      soNo: soNo.trim(),
+      valveSerialNo: valveSerialNo.trim(),
+      productName: productName.trim(),
+      stage,
+      expectedValue: parsedExpected,
+      followUpDate: followUpDate.trim(),
+      lastContactDate: todayDisplayDate(),
+      lostReason: lostReason.trim(),
+      warrantyStartDate: warrantyStartDate.trim(),
+      warrantyEndDate: warrantyEndDate.trim(),
+      serviceType: serviceType.trim(),
+      assignedTo: assignedTo.trim(),
+      serviceCost: parsedCost,
+      status,
+      remark: remark.trim(),
+    };
+    const validation = validateCrmServiceSave({
+      rec: { id: editing?.id || '', ...candidatePayload },
+      existingRecords: crmServiceRecords,
+      previousRecord: editing,
+      rbac: salesRbac,
+    });
+    if (!validation.valid) {
+      setErr(validation.errors.join(' '));
       return;
     }
+    setErr(null);
     setSaving(true);
     try {
-      const pref = mode === 'WARRANTY_SERVICE' ? 'WRN' : 'CRM';
-      const maxSeq = modeRecords.reduce((max, r) => {
-        const m = (r.docNo || '').match(/(\d+)$/);
-        return Math.max(max, m ? Number(m[1]) : 0);
-      }, 0);
-      const docNo = editing?.docNo || `${pref}/${String(maxSeq + 1).padStart(3, '0')}`;
       await saveRecord(
         FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS,
         editing?.id || null,
-        {
-          recordType: mode,
-          docNo,
-          customerName: customerName.trim(),
-          contactPerson: contactPerson.trim(),
-          phone: phone.trim(),
-          quotationNo: quotationNo.trim(),
-          soNo: soNo.trim(),
-          valveSerialNo: valveSerialNo.trim(),
-          productName: productName.trim(),
-          stage,
-          expectedValue: Number(expectedValue) || 0,
-          followUpDate: followUpDate.trim(),
-          lastContactDate: todayDisplayDate(),
-          lostReason: lostReason.trim(),
-          warrantyStartDate: warrantyStartDate.trim(),
-          warrantyEndDate: warrantyEndDate.trim(),
-          serviceType: serviceType.trim(),
-          assignedTo: assignedTo.trim(),
-          serviceCost: Number(serviceCost) || 0,
-          status,
-          remark: remark.trim(),
-        },
+        candidatePayload,
         mode === 'CRM_FOLLOWUP' ? 'CRM Lead' : 'Warranty & AMC',
         docNo
       );
@@ -152,13 +185,38 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
   };
 
   const quickStatus = async (rec: CrmServiceRecord, nextStage: string, nextStatus: CrmServiceRecord['status'], lost?: string) => {
+    const updated = {
+      ...rec,
+      stage: nextStage,
+      status: nextStatus,
+      ...(lost !== undefined ? { lostReason: lost.trim() } : {}),
+    };
+    const validation = validateCrmServiceSave({
+      rec: updated,
+      existingRecords: crmServiceRecords,
+      previousRecord: rec,
+      rbac: salesRbac,
+    });
+    if (!validation.valid) {
+      notify(validation.errors.join(' '), 'error');
+      return;
+    }
     await saveRecord(
       FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS,
       rec.id,
-      { ...rec, stage: nextStage, status: nextStatus, ...(lost ? { lostReason: lost } : {}) } as unknown as Record<string, unknown>,
+      updated as unknown as Record<string, unknown>,
       mode === 'CRM_FOLLOWUP' ? 'CRM Lead' : 'Warranty & AMC',
       rec.docNo
     );
+  };
+
+  const handleDelete = async (rec: CrmServiceRecord) => {
+    const validation = validateCrmServiceDelete({ rec, rbac: salesRbac });
+    if (!validation.valid) {
+      notify(validation.errors.join(' '), 'error');
+      return;
+    }
+    await deleteRecord(FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS, rec.id, 'CRM / Service', rec.docNo);
   };
 
   const pipelineVal = modeRecords.filter((r) => r.status === 'OPEN').reduce((s, r) => s + Number(r.expectedValue || 0), 0);
@@ -311,14 +369,25 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
                       )}
                     </td>
                     <td className="px-3 py-2">
-                      <div className="flex flex-wrap gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
                         <StatusBadge label={rec.stage.replace('_', ' ')} />
+                        {isClosedCrmStatus(rec.status) && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                              isAdmin
+                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                                : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'
+                            }`}
+                          >
+                            {isAdmin ? 'ADMIN OVERRIDE' : 'LOCKED'}
+                          </span>
+                        )}
                         {rec.lostReason && <span className="text-[10px] text-rose-600">({rec.lostReason})</span>}
                       </div>
                     </td>
                     <td className="px-3 py-2 text-right">
                       <div className="inline-flex items-center gap-1">
-                        {canWrite && mode === 'CRM_FOLLOWUP' && rec.status === 'OPEN' && (
+                        {canModify && mode === 'CRM_FOLLOWUP' && rec.status === 'OPEN' && (
                           <>
                             <button
                               type="button"
@@ -329,14 +398,18 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
                             </button>
                             <button
                               type="button"
-                              onClick={() => void quickStatus(rec, 'LOST', 'LOST', rec.lostReason || 'Price / Lead Time')}
+                              onClick={() => {
+                                setLostPromptRec(rec);
+                                setLostPromptReason(rec.lostReason || '');
+                                setLostPromptErr(null);
+                              }}
                               className="inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-semibold bg-rose-600 text-white"
                             >
                               <XCircle className="w-3 h-3" /> Lost
                             </button>
                           </>
                         )}
-                        {canWrite && mode === 'WARRANTY_SERVICE' && rec.status !== 'CLOSED' && (
+                        {canModify && mode === 'WARRANTY_SERVICE' && !isClosedCrmStatus(rec.status) && (
                           <button
                             type="button"
                             onClick={() => void quickStatus(rec, 'RESOLVED', 'CLOSED')}
@@ -345,24 +418,22 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
                             <CheckCircle2 className="w-3 h-3" /> Resolve
                           </button>
                         )}
-                        {canModify && (
+                        {canModify && (!isClosedCrmStatus(rec.status) || isAdmin) && (
                           <button
                             type="button"
                             onClick={() => openModal(rec)}
                             className="p-1.5 rounded bg-[var(--gvpl-header)] text-[var(--gvpl-text)]"
-                            title="Edit"
+                            title={isClosedCrmStatus(rec.status) ? 'Admin Override Edit' : 'Edit'}
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        {canDelete && (
+                        {canDelete && (!isClosedCrmStatus(rec.status) || isAdmin) && (
                           <button
                             type="button"
-                            onClick={() =>
-                              void deleteRecord(FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS, rec.id, 'CRM / Service', rec.docNo)
-                            }
+                            onClick={() => void handleDelete(rec)}
                             className="p-1.5 rounded bg-rose-500/15 text-rose-600"
-                            title="Delete"
+                            title={isClosedCrmStatus(rec.status) ? 'Admin Override Delete' : 'Delete'}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -526,6 +597,49 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
               Cancel
             </button>
             <SaveActionButton saving={saving} onClick={() => void handleSave()} label="Save Record" />
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(lostPromptRec)}
+        onClose={() => setLostPromptRec(null)}
+        title={`Mark ${lostPromptRec?.docNo || ''} as LOST`}
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-3 text-xs">
+          {lostPromptErr && <InlineFormError message={lostPromptErr} />}
+          <Field
+            label="Lost Reason *"
+            value={lostPromptReason}
+            onChange={setLostPromptReason}
+            placeholder="Price / Lead Time / Technical Spec / Competitor"
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--gvpl-border)]">
+            <button
+              type="button"
+              onClick={() => setLostPromptRec(null)}
+              className="px-3.5 py-1.5 rounded-lg border border-[var(--gvpl-border)] font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!lostPromptRec) return;
+                if (!lostPromptReason.trim()) {
+                  setLostPromptErr('Lost Reason is required when marking a CRM Lead as LOST.');
+                  return;
+                }
+                const target = lostPromptRec;
+                const reason = lostPromptReason.trim();
+                setLostPromptRec(null);
+                await quickStatus(target, 'LOST', 'LOST', reason);
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-rose-600 text-white font-semibold"
+            >
+              Confirm Mark Lost
+            </button>
           </div>
         </div>
       </Modal>

@@ -36,6 +36,14 @@ import {
   useDraftAutoSave,
 } from '../lib/formDrafts';
 import { resolvePartyTaxDefaults } from '../lib/erpValidation';
+import { validateAndNormalizeParty } from '../lib/accountValidation';
+import {
+  isEndDateBeforeStartDate,
+  isValidPurchaseDate,
+  nextSequentialPartyCode,
+  summarizePurchaseTaxSlabs,
+  validateAndNormalizePurchaseDoc,
+} from '../lib/purchaseValidation';
 
 function toQuickAddItemType(label: string): 'RAW_MATERIAL' | 'SEMI_FINISH' | 'FINISH_GOODS' | 'CONSUMABLE' | 'PACKING_MATERIAL' {
   const up = label.toUpperCase();
@@ -75,6 +83,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
     configMasters,
     companyInfo,
     financialYear,
+    isAdmin,
     currentMember,
     user,
     saveRecord,
@@ -83,9 +92,12 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [softWarnings, setSoftWarnings] = useState<string[]>([]);
+  const [warningConfirmed, setWarningConfirmed] = useState(false);
 
   const [docNo, setDocNo] = useState('');
   const [docDate, setDocDate] = useState(todayIsoDate());
+  const [deliveryDate, setDeliveryDate] = useState('');
   const [partyName, setPartyName] = useState('');
   const [gstin, setGstin] = useState('');
   const [refNo, setRefNo] = useState('');
@@ -145,6 +157,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
       return {
         docNo: editing.docNo,
         docDate: toIsoInputDate(editing.docDate) || todayIsoDate(),
+        deliveryDate: toIsoInputDate(editing.deliveryDate) || '',
         partyName: editing.partyName || '',
         gstin: editing.gstin || '',
         refNo: editing.refNo || '',
@@ -165,6 +178,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
       return {
         docNo: nextPurchaseDocNo(allPurchaseDocs, 'PO', financialYear),
         docDate: todayIsoDate(),
+        deliveryDate: toIsoInputDate(prefill.lines[0]?.deliveryDate) || '',
         partyName: prefill.partyName || '',
         gstin: prefill.gstin || matched?.gstin || '',
         refNo: prefill.refNo || '',
@@ -182,6 +196,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
     return {
       docNo: nextPurchaseDocNo(allPurchaseDocs, 'PO', financialYear),
       docDate: todayIsoDate(),
+      deliveryDate: '',
       partyName: '',
       gstin: '',
       refNo: '',
@@ -200,6 +215,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
   const applyPoValues = useCallback((v: ReturnType<typeof buildCleanPoValues>) => {
     setDocNo(v.docNo);
     setDocDate(v.docDate);
+    setDeliveryDate(v.deliveryDate || '');
     setPartyName(v.partyName);
     setGstin(v.gstin);
     setRefNo(v.refNo);
@@ -222,6 +238,8 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
     if (initSessionRef.current === poSessionKey) return;
     initSessionRef.current = poSessionKey;
     setFormError(null);
+    setSoftWarnings([]);
+    setWarningConfirmed(false);
     setAddNewPartyMenu(false);
     const clean = buildCleanPoValues();
     baselineRef.current = JSON.stringify(clean);
@@ -239,6 +257,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
     () => ({
       docNo,
       docDate,
+      deliveryDate,
       partyName,
       gstin,
       refNo,
@@ -255,6 +274,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
     [
       docNo,
       docDate,
+      deliveryDate,
       partyName,
       gstin,
       refNo,
@@ -300,6 +320,8 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
     () => calculatePurchaseTotals(lines, isInterstate, Number(tcsPercent) || 0, Number(tdsPercent) || 0),
     [lines, isInterstate, tcsPercent, tdsPercent]
   );
+
+  const slabSummary = useMemo(() => summarizePurchaseTaxSlabs(lines, isInterstate), [lines, isInterstate]);
 
   const openItemDrawer = (idx: number | null) => {
     setEditLineIdx(idx);
@@ -355,6 +377,31 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
       setLnError('Quantity must be greater than 0.');
       return;
     }
+    const rateNum = Number(lnRate);
+    if (!Number.isFinite(rateNum) || rateNum < 0) {
+      setLnError('Rate cannot be negative.');
+      return;
+    }
+    const discNum = Number(lnDisc);
+    if (!Number.isFinite(discNum) || discNum < 0 || discNum > 100) {
+      setLnError('Discount % must be between 0 and 100.');
+      return;
+    }
+    const gstNum = Number(lnGst);
+    if (!Number.isFinite(gstNum) || gstNum < 0 || gstNum > 100) {
+      setLnError('GST % must be between 0 and 100.');
+      return;
+    }
+    if (lnDelivery.trim()) {
+      if (!isValidPurchaseDate(lnDelivery)) {
+        setLnError('Item Delivery Date is invalid.');
+        return;
+      }
+      if (isEndDateBeforeStartDate(docDate, lnDelivery)) {
+        setLnError('Item Delivery Date cannot be earlier than PO Date.');
+        return;
+      }
+    }
     const existingRecv = editLineIdx !== null ? lines[editLineIdx]?.receiveQty || 0 : 0;
     const nextLine: PurchaseLineItem = {
       id: editLineIdx !== null ? lines[editLineIdx].id : `ln_${Date.now()}_${lines.length + 1}`,
@@ -365,11 +412,12 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
       uom: lnUom.trim() || 'NOS',
       qty: qtyNum,
       receiveQty: Math.min(qtyNum, existingRecv),
-      rate: Math.max(0, Number(lnRate) || 0),
-      discountPercent: Math.max(0, Math.min(100, Number(lnDisc) || 0)),
-      gstPercent: Math.max(0, Math.min(100, Number(lnGst) || 0)),
+      rate: rateNum,
+      discountPercent: discNum,
+      gstPercent: gstNum,
       deliveryDate: lnDelivery ? formatDateDmy(lnDelivery) : '',
       remark: lnRemark.trim(),
+      shortClosed: editLineIdx !== null ? Boolean(lines[editLineIdx]?.shortClosed) : false,
     };
     setLines((prev) => {
       if (editLineIdx !== null) {
@@ -379,6 +427,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
       }
       return [...prev, nextLine];
     });
+    setWarningConfirmed(false);
     if (closeAfter) {
       setItemModalOpen(false);
     } else {
@@ -393,48 +442,53 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
 
   const handleSaveQuickParty = async () => {
     if (qpSaving) return;
-    if (!qpName.trim()) {
-      setQpError('Company / Party Name is required.');
+    const pType = quickPartyType || 'SUPPLIER';
+    const cleanGstin = qpGstin.trim().toUpperCase().replace(/\s+/g, '');
+    const validation = validateAndNormalizeParty({
+      raw: {
+        partyType: pType,
+        partyCode: nextSequentialPartyCode(parties),
+        companyName: qpName.trim(),
+        salesExecutive: '',
+        contactPerson: '',
+        designation: '',
+        mobile: qpMobile.trim(),
+        whatsapp: qpMobile.trim(),
+        email: '',
+        gstin: cleanGstin,
+        pan: cleanGstin.length >= 12 ? cleanGstin.slice(2, 12) : '',
+        creditDays: 30,
+        registrationType: cleanGstin ? 'Registered' : 'Unregistered',
+        currency: 'INR',
+        distanceKm: 0,
+        country: 'India',
+        state: qpState.trim() || 'Gujarat',
+        city: qpCity.trim() || 'Rajkot',
+        pincode: '',
+        address: qpAddress.trim(),
+        extraContacts: '',
+        gstDetails: '',
+        vendorProcesses: '',
+        active: true,
+      },
+      existingParties: parties,
+    });
+    if (!validation.isValid) {
+      setQpError(validation.hardErrors[0]);
       return;
     }
     setQpError(null);
     setQpSaving(true);
     try {
-      const pType = quickPartyType || 'SUPPLIER';
       await saveRecord(
         FIRESTORE_COLLECTIONS.PARTIES,
         null,
-        {
-          partyType: pType,
-          partyCode: `${pType === 'SUPPLIER' ? 'SUP' : 'CUS'}-${String(parties.length + 1).padStart(3, '0')}`,
-          companyName: qpName.trim().toUpperCase(),
-          salesExecutive: '',
-          contactPerson: '',
-          designation: '',
-          mobile: qpMobile.trim(),
-          whatsapp: qpMobile.trim(),
-          email: '',
-          gstin: qpGstin.trim().toUpperCase(),
-          pan: qpGstin.trim().length >= 12 ? qpGstin.trim().toUpperCase().slice(2, 12) : '',
-          creditDays: 30,
-          registrationType: qpGstin.trim() ? 'Registered' : 'Unregistered',
-          currency: 'INR',
-          distanceKm: 0,
-          country: 'India',
-          state: qpState.trim() || 'Gujarat',
-          city: qpCity.trim() || 'Rajkot',
-          pincode: '',
-          address: qpAddress.trim(),
-          extraContacts: '',
-          gstDetails: '',
-          vendorProcesses: '',
-          active: true,
-        },
+        validation.normalized,
         'Account Master',
-        qpName.trim().toUpperCase()
+        validation.normalized.companyName
       );
-      setPartyName(qpName.trim().toUpperCase());
-      setGstin(qpGstin.trim().toUpperCase());
+      setPartyName(validation.normalized.companyName);
+      setGstin(validation.normalized.gstin);
       setQuickPartyType(null);
       setQpName('');
       setQpGstin('');
@@ -449,30 +503,13 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
 
   const handleSaveOrder = async () => {
     if (saving) return;
-    if (!docNo.trim()) {
-      setFormError('PO Number is required.');
-      return;
-    }
-    if (!partyName.trim()) {
-      setFormError('Party Name is required.');
-      return;
-    }
-    if (lines.length === 0) {
-      setFormError('Add at least one item using "+ Add Item" before saving.');
-      return;
-    }
-    setFormError(null);
-    setSaving(true);
-    try {
-      const actor = currentMember?.displayName || user?.displayName || 'GVPL';
-      const firstDelivery = lines.find((l) => l.deliveryDate)?.deliveryDate || '';
-      const highValueHold = totals.netAmount > PO_APPROVAL_THRESHOLD_INR && !editing?.status?.includes('APPROVED');
-      const enforcedStatus = highValueHold ? 'PENDING' : editing?.status || 'PENDING';
-      const payload = {
-        docType: 'PO' as const,
+    const actor = currentMember?.displayName || user?.displayName || 'GVPL';
+    const check = validateAndNormalizePurchaseDoc({
+      raw: {
+        docType: 'PO',
         docNo: docNo.trim(),
         docDate: formatDateDmy(docDate || todayIsoDate()),
-        deliveryDate: firstDelivery,
+        deliveryDate: deliveryDate ? formatDateDmy(deliveryDate) : '',
         partyName: partyName.trim(),
         gstin: gstin.trim().toUpperCase(),
         refNo: refNo.trim(),
@@ -490,9 +527,9 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
         cgstPercent: totals.effectiveCgstPercent,
         sgstPercent: totals.effectiveSgstPercent,
         igstPercent: totals.effectiveIgstPercent,
-        tcsPercent: totals.tcsPercent,
+        tcsPercent: Number(tcsPercent) || 0,
         tcsAmount: totals.tcsAmount,
-        tdsPercent: totals.tdsPercent,
+        tdsPercent: Number(tdsPercent) || 0,
         tdsAmount: totals.tdsAmount,
         roundOff: totals.roundOff,
         subTotal: totals.subTotal,
@@ -504,19 +541,43 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
         feasible: editing?.feasible || '',
         quotRemark: editing?.quotRemark || '',
         termsText: termsText.trim(),
-        status: enforcedStatus,
-        lineItemsText: serializePurchaseLineItems(lines),
+        status: editing?.status || 'PENDING',
+        lineItemsText: '',
         remark: remark.trim(),
         createdByName: editing?.createdByName || actor,
         updatedByName: actor,
-      };
+      },
+      lines,
+      editingId: editing?.id || null,
+      existingDocs: allPurchaseDocs,
+      parties,
+      companyGstin: companyInfo?.gstin,
+      isAdmin,
+      actorName: actor,
+    });
+    if (!check.isValid) {
+      setFormError(check.hardErrors[0]);
+      setSoftWarnings([]);
+      return;
+    }
+    setFormError(null);
+    if (check.softWarnings.length > 0 && !warningConfirmed) {
+      setSoftWarnings(check.softWarnings);
+      return;
+    }
+    setSoftWarnings([]);
+    setSaving(true);
+    try {
       await saveRecord(
         FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
         editing?.id || null,
-        payload,
+        check.normalized,
         'Purchase Order',
-        docNo.trim()
+        check.normalized.docNo
       );
+      if (check.downgradedForMdApproval) {
+        notify(`PO ${check.normalized.docNo} exceeds ₹${PO_APPROVAL_THRESHOLD_INR.toLocaleString('en-IN')} and was queued for Admin / MD approval.`, 'info');
+      }
 
       // Mark source Indents or RFQ as COMPLETED when converted
       if (!editing && prefill?.sourceDocIds?.length) {
@@ -544,7 +605,7 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
 
       clearLocalDraft(poSessionKey);
       setDraftRestoredAt(null);
-      onSaved?.(docNo.trim());
+      onSaved?.(check.normalized.docNo);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save Purchase Order.';
@@ -601,11 +662,33 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
           }}
         />
         <InlineFormError message={formError} />
+        {softWarnings.length > 0 && (
+          <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 space-y-1.5">
+            <div className="font-bold">Please verify before saving:</div>
+            <ul className="list-disc pl-4 space-y-0.5">
+              {softWarnings.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              onClick={() => setWarningConfirmed(true)}
+              className={`px-3 py-1 text-[11px] font-bold rounded ${
+                warningConfirmed
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-amber-600 text-white hover:bg-amber-700'
+              }`}
+            >
+              {warningConfirmed ? 'Confirmed — Click Save Purchase Order' : 'Acknowledge & Allow Save'}
+            </button>
+          </div>
+        )}
 
         {/* Header Fields */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <Field label="PO. No. *" value={docNo} onChange={setDocNo} mono />
           <Field label="PO. Date *" value={docDate} onChange={setDocDate} type="date" />
+          <Field label="Delivery Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
 
           <div className="space-y-1 relative">
             <div className="flex items-center justify-between">
@@ -848,17 +931,23 @@ export const PurchaseOrderFormModal: React.FC<Props> = ({ open, editing, prefill
               </tr>
               {isInterstate ? (
                 <tr className="border-t border-[var(--gvpl-border)]">
-                  <td className="px-3 py-1.5 font-medium" colSpan={3}>IGST</td>
+                  <td className="px-3 py-1.5 font-medium" colSpan={3}>
+                    IGST <span className="text-[10px] text-[var(--gvpl-text-meta)]">({slabSummary.slabLabel})</span>
+                  </td>
                   <td className="px-3 py-1.5 text-right font-mono">{totals.igstTotal.toFixed(2)}</td>
                 </tr>
               ) : (
                 <>
                   <tr className="border-t border-[var(--gvpl-border)]">
-                    <td className="px-3 py-1.5 font-medium" colSpan={3}>CGST</td>
+                    <td className="px-3 py-1.5 font-medium" colSpan={3}>
+                      CGST <span className="text-[10px] text-[var(--gvpl-text-meta)]">({slabSummary.isMixedSlabs ? 'Mixed Slabs' : `${(slabSummary.distinctRates[0] / 2).toFixed(slabSummary.distinctRates[0] % 2 === 0 ? 0 : 1)}%`})</span>
+                    </td>
                     <td className="px-3 py-1.5 text-right font-mono">{totals.cgstTotal.toFixed(2)}</td>
                   </tr>
                   <tr className="border-t border-[var(--gvpl-border)]">
-                    <td className="px-3 py-1.5 font-medium" colSpan={3}>SGST</td>
+                    <td className="px-3 py-1.5 font-medium" colSpan={3}>
+                      SGST <span className="text-[10px] text-[var(--gvpl-text-meta)]">({slabSummary.isMixedSlabs ? 'Mixed Slabs' : `${(slabSummary.distinctRates[0] / 2).toFixed(slabSummary.distinctRates[0] % 2 === 0 ? 0 : 1)}%`})</span>
+                    </td>
                     <td className="px-3 py-1.5 text-right font-mono">{totals.sgstTotal.toFixed(2)}</td>
                   </tr>
                 </>

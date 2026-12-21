@@ -250,10 +250,16 @@ export function computeOrderJobCosting(
   items.forEach((i) => itemPriceMap.set(i.itemName.trim().toLowerCase(), Number(i.price || 0)));
   const soMap = new Map<string, number>();
   salesDocs
-    .filter((s) => s.docType === 'SALES_ORDER')
-    .forEach((s) => soMap.set(s.docNo.trim().toUpperCase(), Number(s.netAmount || 0)));
+    .filter((s) => s.docType === 'SALES_ORDER' && !['CANCELLED', 'SHORT_CLOSED'].includes(String(s.status || '').toUpperCase()))
+    .forEach((s) =>
+      soMap.set(
+        s.docNo.trim().toUpperCase(),
+        Number(s.subTotal || 0) > 0 ? Number(s.subTotal) : Number(s.netAmount || 0)
+      )
+    );
 
   return prcs
+    .filter((prc) => String(prc.status || '').toUpperCase() !== 'CANCELLED')
     .map((prc) => {
       const prcKey = (prc.prcNo || '').trim().toUpperCase();
       const soKey = (prc.soNo || '').trim().toUpperCase();
@@ -264,7 +270,10 @@ export function computeOrderJobCosting(
             v.status !== 'CANCELLED' &&
             ((prc.soNo && v.soOrPoNo.toUpperCase() === soKey) || v.refDocNo.toUpperCase() === prcKey)
         )
-        .reduce((s, v) => s + Number(v.subTotal || 0), 0);
+        .reduce((s, v) => {
+          const fx = (Boolean(v.isExport) || v.voucherType === 'EXPORT_INVOICE') && Number(v.exchangeRate || 0) > 0 ? Number(v.exchangeRate) : 1;
+          return s + Number(v.subTotal || 0) * fx;
+        }, 0);
       const fallbackPrice = itemPriceMap.get((prc.productName || '').trim().toLowerCase()) || 0;
       const quotedValue =
         invTotal > 0
@@ -279,15 +288,21 @@ export function computeOrderJobCosting(
         .filter(
           (t) =>
             ['ISSUE_TO_PROD', 'RM_ISSUE', 'TOOL_ISSUE'].includes(t.txnType) &&
+            String(t.status || '').toUpperCase() !== 'CANCELLED' &&
             (t.prcNo || '').trim().toUpperCase() === prcKey
         )
         .reduce((sum, t) => {
           const p = Number(t.price || 0) > 0 ? Number(t.price) : itemPriceMap.get((t.itemName || '').trim().toLowerCase()) || 0;
-          return sum + Number(t.qty || 0) * p;
+          const netQty = Math.max(0, Number(t.qty || 0) - Number(t.returnQty || 0));
+          return sum + netQty * p;
         }, 0);
 
       const jobWorkCost = challans
-        .filter((c) => (c.prcNo || '').trim().toUpperCase() === prcKey)
+        .filter(
+          (c) =>
+            (c.prcNo || '').trim().toUpperCase() === prcKey &&
+            String(c.status || '').toUpperCase() !== 'CANCELLED'
+        )
         .reduce((sum, c) => {
           const matched = vendorRates.find(
             (r) =>

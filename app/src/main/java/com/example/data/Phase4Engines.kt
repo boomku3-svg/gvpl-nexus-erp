@@ -244,19 +244,22 @@ object Phase4Engines {
         vendorRates: List<VendorRateRecord>
     ): List<OrderJobCostRow> {
         val itemPriceMap = items.associate { it.itemName.trim().lowercase() to it.price }
-        val soValueMap = salesDocs.filter { it.docType == "SALES_ORDER" }
-            .associate { it.docNo.trim().uppercase() to it.netAmount }
+        val soValueMap = salesDocs.filter { it.docType == "SALES_ORDER" && it.status !in listOf("CANCELLED", "SHORT_CLOSED") }
+            .associate { it.docNo.trim().uppercase() to (if (it.subTotal > 0.0) it.subTotal else it.netAmount) }
 
-        return prcs.map { prc ->
+        return prcs.filter { !it.status.equals("CANCELLED", true) }.map { prc ->
             val prcKey = prc.prcNo.trim().uppercase()
             val soKey = prc.soNo.trim().uppercase()
 
-            // Quoted / Billed Revenue
+            // Quoted / Billed Revenue (strictly tax-exclusive subTotal; Exports converted to INR)
             val invTotal = vouchers.filter {
                 (it.voucherType == "SALES_INVOICE" || it.voucherType == "EXPORT_INVOICE") &&
                     it.status != "CANCELLED" &&
-                    (it.soOrPoNo.equals(prc.soNo, true) || it.refDocNo.equals(prc.prcNo, true))
-            }.sumOf { it.subTotal }
+                    ((prc.soNo.isNotBlank() && it.soOrPoNo.equals(prc.soNo, true)) || it.refDocNo.equals(prc.prcNo, true))
+            }.sumOf { v ->
+                val fx = if ((v.isExport || v.voucherType == "EXPORT_INVOICE") && v.exchangeRate > 0.0) v.exchangeRate else 1.0
+                v.subTotal * fx
+            }
             val fallbackItemPrice = itemPriceMap[prc.productName.trim().lowercase()] ?: 0.0
             val quotedValue = when {
                 invTotal > 0.0 -> invTotal
@@ -265,19 +268,23 @@ object Phase4Engines {
                 else -> fallbackItemPrice * prc.qty
             }
 
-            // Raw Material Issued to this PRC
+            // Raw Material Issued to this PRC (net of returnQty, excluding CANCELLED)
             val rmCost = storeTxns.filter {
                 it.txnType in listOf("ISSUE_TO_PROD", "RM_ISSUE", "TOOL_ISSUE") &&
+                    !it.status.equals("CANCELLED", true) &&
                     it.prcNo.trim().uppercase() == prcKey
             }.sumOf { txn ->
                 val unitPrice = txn.price.takeIf { it > 0.0 }
                     ?: itemPriceMap[txn.itemName.trim().lowercase()]
                     ?: 0.0
-                txn.qty * unitPrice
+                val netQty = (txn.qty - txn.returnQty).coerceAtLeast(0.0)
+                netQty * unitPrice
             }
 
-            // Outsource Job-Work Cost for this PRC
-            val jobWorkCost = challans.filter { it.prcNo.trim().uppercase() == prcKey }.sumOf { ch ->
+            // Outsource Job-Work Cost for this PRC (excluding CANCELLED)
+            val jobWorkCost = challans.filter {
+                it.prcNo.trim().uppercase() == prcKey && !it.status.equals("CANCELLED", true)
+            }.sumOf { ch ->
                 val matchedContract = vendorRates.firstOrNull {
                     it.status == "ACTIVE" &&
                         it.vendorName.equals(ch.vendorName, true) &&

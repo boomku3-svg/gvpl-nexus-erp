@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.AccountValidation
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
 import com.example.data.ErpConstants
@@ -88,6 +89,7 @@ fun PartySmartFormDialog(
     employees: List<EmployeeRecord>,
     members: List<WorkspaceMember>,
     configMasters: List<ConfigMasterRecord>,
+    existingParties: List<PartyRecord> = emptyList(),
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PartyRecord) -> Unit
@@ -123,6 +125,8 @@ fun PartySmartFormDialog(
     var city by remember { mutableStateOf(initial.city) }
     var pincode by remember { mutableStateOf(initial.pincode) }
     var address by remember { mutableStateOf(initial.address) }
+    var active by remember { mutableStateOf(initial.active) }
+    var attemptedSave by remember { mutableStateOf(false) }
     var gstLookupResult by remember { mutableStateOf<GstOnlineLookupResult?>(null) }
     var gstFetching by remember { mutableStateOf(false) }
     var lastAutoFetchedGstin by remember { mutableStateOf(initial.gstin.trim().uppercase()) }
@@ -207,46 +211,93 @@ fun PartySmartFormDialog(
     var selectedCurrencyDisplay by remember { mutableStateOf(initialCurrencyDisplay) }
 
     val gstRequired = GvplAccountCatalog.isGstinRequired(registrationType)
-    val canSave = companyName.isNotBlank() &&
-        country.isNotBlank() &&
-        state.isNotBlank() &&
-        city.isNotBlank() &&
-        pincode.isNotBlank() &&
-        address.isNotBlank() &&
-        (!gstRequired || gstin.isNotBlank())
+    val validation = remember(
+        initial, companyName, partyCode, salesExecutive, contactPerson, designation,
+        mobile, whatsapp, email, creditDays, registrationType, gstin, pan, distanceKm,
+        selectedCurrencyDisplay, country, state, city, pincode, address, active, existingParties
+    ) {
+        val draft = initial.copy(
+            companyName = companyName,
+            partyCode = partyCode,
+            salesExecutive = if (salesExecutive == "None") "" else salesExecutive,
+            contactPerson = contactPerson,
+            designation = if (isCustomerOrLead) designation else "",
+            mobile = mobile,
+            whatsapp = whatsapp,
+            email = email,
+            registrationType = registrationType,
+            gstin = gstin,
+            pan = pan,
+            currency = GvplAccountCatalog.extractCurrencyCode(selectedCurrencyDisplay),
+            country = country,
+            state = state,
+            city = city,
+            pincode = pincode,
+            address = address,
+            active = active
+        )
+        AccountValidation.validateAndNormalizeParty(
+            raw = draft,
+            existingParties = existingParties,
+            creditDaysText = creditDays,
+            distanceKmText = distanceKm
+        )
+    }
 
     ErpFormDialog(
         title = dialogTitle,
         confirmLabel = "Save",
         onDismiss = onDismiss,
-        confirmEnabled = canSave,
+        confirmEnabled = true,
         onConfirm = {
-            val cleanCode = GvplAccountCatalog.extractCurrencyCode(selectedCurrencyDisplay)
-            onSave(
-                initial.copy(
-                    companyName = companyName.trim(),
-                    partyCode = partyCode.trim().uppercase(),
-                    salesExecutive = if (salesExecutive == "None") "" else salesExecutive.trim(),
-                    contactPerson = contactPerson.trim(),
-                    designation = if (isCustomerOrLead) designation.trim() else "",
-                    mobile = mobile.trim(),
-                    whatsapp = whatsapp.trim(),
-                    email = email.trim(),
-                    creditDays = creditDays.toIntOrNull() ?: 0,
-                    registrationType = registrationType,
-                    gstin = gstin.trim().uppercase(),
-                    pan = pan.trim().uppercase(),
-                    currency = cleanCode,
-                    distanceKm = if (isCustomerOrLead) (distanceKm.toDoubleOrNull() ?: 0.0) else 0.0,
-                    country = country.trim().ifBlank { "India" },
-                    state = state.trim().ifBlank { "Gujarat" },
-                    city = city.trim(),
-                    pincode = pincode.trim(),
-                    address = address.trim()
-                )
-            )
+            attemptedSave = true
+            if (validation.isValid) {
+                onSave(validation.normalized)
+            }
         }
     ) {
+        if (attemptedSave && validation.hardErrors.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().testTag("party_form_error_banner"),
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerBg,
+                border = BorderStroke(1.dp, t.dangerBorder)
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Fix ${validation.hardErrors.size} issue(s) before saving:",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = t.dangerInk
+                    )
+                    validation.hardErrors.take(4).forEach { err ->
+                        Text("• $err", style = MaterialTheme.typography.bodySmall, color = t.dangerInk)
+                    }
+                }
+            }
+        } else if (validation.softWarnings.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().testTag("party_form_warning_banner"),
+                shape = RoundedCornerShape(6.dp),
+                color = t.warningBg,
+                border = BorderStroke(1.dp, t.warningBorder)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Recommended fields / checks (${validation.softWarnings.size}):",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = t.warningInk
+                    )
+                    Text(
+                        text = validation.softWarnings.joinToString(" • "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.warningInk
+                    )
+                }
+            }
+        }
+
         // Row 1: Company Name * | Party Code
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(
@@ -568,16 +619,41 @@ fun PartySmartFormDialog(
             )
         }
 
-        // Row 6: Address *
+        // Row 6: Address + Active status switch
         ErpTextField(
             value = address,
             onValueChange = { address = it },
-            label = "Address *",
+            label = "Address",
             placeholder = "Address",
             singleLine = false,
             minLines = 3,
             modifier = Modifier.testTag("party_address_input")
         )
+        HorizontalDivider(color = t.border)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (active) "Active Account" else "Inactive Account",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (active) t.successInk else t.warningInk
+                )
+                Text(
+                    text = if (active) "Visible in Purchase, Sales & Dispatch pickers." else "Archived — hidden from new entries while preserving history.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.textSecondary
+                )
+            }
+            Switch(
+                checked = active,
+                onCheckedChange = { active = it },
+                modifier = Modifier.testTag("party_active_switch")
+            )
+        }
     }
 }
 
@@ -588,6 +664,7 @@ fun PartySmartFormDialog(
 @Composable
 fun PartyContactsDialog(
     party: PartyRecord,
+    readOnly: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (PartyRecord) -> Unit
 ) {
@@ -602,14 +679,16 @@ fun PartyContactsDialog(
     var newDesig by remember { mutableStateOf("") }
     var newMobile by remember { mutableStateOf("") }
     var newEmail by remember { mutableStateOf("") }
+    var contactError by remember { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = "Contact Details — ${party.companyName}",
-        confirmLabel = "Save Contacts",
+        confirmLabel = if (readOnly) "Close" else "Save Contacts",
         onDismiss = onDismiss,
         confirmEnabled = true,
         onConfirm = {
-            onSave(party.copy(extraContacts = GvplAccountCatalog.serializeExtraContacts(contacts)))
+            if (readOnly) onDismiss()
+            else onSave(party.copy(extraContacts = GvplAccountCatalog.serializeExtraContacts(contacts)))
         }
     ) {
         // Primary contact summary + quick mobile Call / WhatsApp / Email actions
@@ -644,10 +723,10 @@ fun PartyContactsDialog(
                     if (dialNumber.isNotBlank()) {
                         OutlinedButton(
                             onClick = { launchPhoneDialer(context, dialNumber) },
-                            modifier = Modifier.heightIn(min = 38.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                             shape = RoundedCornerShape(6.dp),
                             border = BorderStroke(1.dp, t.accentPrimary),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text("Call", color = t.accentPrimary, style = MaterialTheme.typography.labelMedium)
                         }
@@ -655,10 +734,10 @@ fun PartyContactsDialog(
                     if (waNumber.isNotBlank()) {
                         OutlinedButton(
                             onClick = { launchWhatsApp(context, waNumber) },
-                            modifier = Modifier.heightIn(min = 38.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                             shape = RoundedCornerShape(6.dp),
                             border = BorderStroke(1.dp, t.successInk),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text("WhatsApp", color = t.successInk, style = MaterialTheme.typography.labelMedium)
                         }
@@ -666,10 +745,10 @@ fun PartyContactsDialog(
                     if (party.email.isNotBlank()) {
                         OutlinedButton(
                             onClick = { launchEmail(context, party.email) },
-                            modifier = Modifier.heightIn(min = 38.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                             shape = RoundedCornerShape(6.dp),
                             border = BorderStroke(1.dp, t.border),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text("Email", color = t.textPrimary, style = MaterialTheme.typography.labelMedium)
                         }
@@ -691,7 +770,7 @@ fun PartyContactsDialog(
                         .clip(RoundedCornerShape(6.dp))
                         .background(t.cardSurface)
                         .border(1.dp, t.border, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -707,44 +786,59 @@ fun PartyContactsDialog(
                             Text(info, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                         }
                     }
-                    IconButton(
-                        onClick = { contacts.removeAt(idx) },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(GvplIcons.TrashDelete, contentDescription = "Remove contact", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                    if (!readOnly) {
+                        IconButton(onClick = { contacts.removeAt(idx) }) {
+                            Icon(GvplIcons.TrashDelete, contentDescription = "Remove contact", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
         }
 
-        HorizontalDivider(color = t.border)
-        Text("Add Contact Person", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.accentPrimary)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(newName, { newName = it }, "Name *", modifier = Modifier.weight(1f))
-            ErpTextField(newDesig, { newDesig = it }, "Role / Desig.", modifier = Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(newMobile, { newMobile = it }, "Mobile No.", keyboardType = KeyboardType.Phone, modifier = Modifier.weight(1f))
-            ErpTextField(newEmail, { newEmail = it }, "Email", keyboardType = KeyboardType.Email, modifier = Modifier.weight(1f))
-        }
-        OutlinedButton(
-            onClick = {
-                if (newName.isNotBlank() || newMobile.isNotBlank()) {
-                    contacts.add(PartyContactItem(newName.trim(), newDesig.trim(), newMobile.trim(), newEmail.trim()))
+        if (!readOnly) {
+            HorizontalDivider(color = t.border)
+            Text("Add Contact Person", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+            contactError?.let { msg ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(6.dp),
+                    color = t.dangerBg,
+                    border = BorderStroke(1.dp, t.dangerBorder)
+                ) {
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = t.dangerInk, modifier = Modifier.padding(8.dp))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(newName, { newName = it; contactError = null }, "Name *", modifier = Modifier.weight(1f))
+                ErpTextField(newDesig, { newDesig = it }, "Role / Desig.", modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(newMobile, { newMobile = it; contactError = null }, "Mobile No.", keyboardType = KeyboardType.Phone, modifier = Modifier.weight(1f))
+                ErpTextField(newEmail, { newEmail = it; contactError = null }, "Email", keyboardType = KeyboardType.Email, modifier = Modifier.weight(1f))
+            }
+            OutlinedButton(
+                onClick = {
+                    val candidate = PartyContactItem(newName.trim(), newDesig.trim(), newMobile.trim(), newEmail.trim())
+                    val check = AccountValidation.validateContactToAdd(candidate, contacts)
+                    if (!check.isValid) {
+                        contactError = check.hardErrors.first()
+                        return@OutlinedButton
+                    }
+                    contactError = null
+                    contacts.add(candidate)
                     newName = ""
                     newDesig = ""
                     newMobile = ""
                     newEmail = ""
-                }
-            },
-            enabled = newName.isNotBlank() || newMobile.isNotBlank(),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
-            shape = RoundedCornerShape(6.dp),
-            border = BorderStroke(1.dp, t.accentPrimary)
-        ) {
-            Icon(GvplIcons.Plus, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Add to Contact List", color = t.accentPrimary)
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, t.accentPrimary)
+            ) {
+                Icon(GvplIcons.Plus, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add to Contact List", color = t.accentPrimary)
+            }
         }
     }
 }
@@ -755,6 +849,7 @@ fun PartyContactsDialog(
 @Composable
 fun PartyGstDetailsDialog(
     party: PartyRecord,
+    readOnly: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (PartyRecord) -> Unit
 ) {
@@ -770,14 +865,16 @@ fun PartyGstDetailsDialog(
     var branchPincode by remember { mutableStateOf("") }
     var branchAddress by remember { mutableStateOf("") }
     var verifyMsg by remember { mutableStateOf<String?>(null) }
+    var branchError by remember { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = "GST & Delivery Details — ${party.companyName}",
-        confirmLabel = "Save GST Details",
+        confirmLabel = if (readOnly) "Close" else "Save GST Details",
         onDismiss = onDismiss,
         confirmEnabled = true,
         onConfirm = {
-            onSave(party.copy(gstDetails = GvplAccountCatalog.serializeGstBranches(branches)))
+            if (readOnly) onDismiss()
+            else onSave(party.copy(gstDetails = GvplAccountCatalog.serializeGstBranches(branches)))
         }
     ) {
         Column(
@@ -809,7 +906,7 @@ fun PartyGstDetailsDialog(
                         .clip(RoundedCornerShape(6.dp))
                         .background(t.cardSurface)
                         .border(1.dp, t.border, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -824,73 +921,91 @@ fun PartyGstDetailsDialog(
                             Text(br.deliveryAddress, style = MaterialTheme.typography.bodySmall, color = t.textPrimary)
                         }
                     }
-                    IconButton(onClick = { branches.removeAt(idx) }, modifier = Modifier.size(36.dp)) {
-                        Icon(GvplIcons.TrashDelete, contentDescription = "Remove branch", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                    if (!readOnly) {
+                        IconButton(onClick = { branches.removeAt(idx) }) {
+                            Icon(GvplIcons.TrashDelete, contentDescription = "Remove branch", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
         }
 
-        HorizontalDivider(color = t.border)
-        Text("Add Branch GSTIN / Delivery Location", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.accentPrimary)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-            ErpTextField(
-                value = branchGstin,
-                onValueChange = { branchGstin = it.uppercase().replace(" ", "").take(15); verifyMsg = null },
-                label = "Branch GSTIN",
-                placeholder = "15-char GSTIN",
-                modifier = Modifier.weight(1f)
-            )
+        if (!readOnly) {
+            HorizontalDivider(color = t.border)
+            Text("Add Branch GSTIN / Delivery Location", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+            branchError?.let { msg ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(6.dp),
+                    color = t.dangerBg,
+                    border = BorderStroke(1.dp, t.dangerBorder)
+                ) {
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = t.dangerInk, modifier = Modifier.padding(8.dp))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                ErpTextField(
+                    value = branchGstin,
+                    onValueChange = { branchGstin = it.uppercase().replace(" ", "").take(15); verifyMsg = null; branchError = null },
+                    label = "Branch GSTIN",
+                    placeholder = "15-char GSTIN",
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = {
+                        val res = GvplAccountCatalog.verifyIndianGstin(branchGstin)
+                        verifyMsg = res.message
+                        if (res.valid && res.stateName in GvplConfigCatalog.INDIAN_STATES) {
+                            branchState = res.stateName
+                        }
+                    },
+                    modifier = Modifier.height(50.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, t.accentPrimary)
+                ) {
+                    Text("Verify", color = t.accentPrimary)
+                }
+            }
+            verifyMsg?.let { msg ->
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpSearchableDropdownField(
+                    label = "State",
+                    selectedValue = branchState,
+                    options = GvplConfigCatalog.INDIAN_STATES.map { SearchableOption(it, it) },
+                    onSelect = { branchState = it },
+                    modifier = Modifier.weight(1f),
+                    testTag = "branch_state_picker"
+                )
+                ErpTextField(branchCity, { branchCity = it }, "City", modifier = Modifier.weight(1f))
+            }
+            ErpTextField(branchPincode, { branchPincode = it.filter { ch -> ch.isDigit() }.take(10); branchError = null }, "Pincode", keyboardType = KeyboardType.Number)
+            ErpTextField(branchAddress, { branchAddress = it; branchError = null }, "Delivery Address", singleLine = false, minLines = 2)
             OutlinedButton(
                 onClick = {
-                    val res = GvplAccountCatalog.verifyIndianGstin(branchGstin)
-                    verifyMsg = res.message
-                    if (res.valid && res.stateName in GvplConfigCatalog.INDIAN_STATES) {
-                        branchState = res.stateName
+                    val candidate = PartyGstBranchItem(branchGstin.trim().uppercase(), branchState, branchCity.trim(), branchPincode.trim(), branchAddress.trim())
+                    val check = AccountValidation.validateGstBranchToAdd(candidate, branches, party.gstin)
+                    if (!check.isValid) {
+                        branchError = check.hardErrors.first()
+                        return@OutlinedButton
                     }
-                },
-                modifier = Modifier.height(50.dp),
-                shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(1.dp, t.accentPrimary)
-            ) {
-                Text("Verify", color = t.accentPrimary)
-            }
-        }
-        verifyMsg?.let { msg ->
-            Text(msg, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpSearchableDropdownField(
-                label = "State",
-                selectedValue = branchState,
-                options = GvplConfigCatalog.INDIAN_STATES.map { SearchableOption(it, it) },
-                onSelect = { branchState = it },
-                modifier = Modifier.weight(1f),
-                testTag = "branch_state_picker"
-            )
-            ErpTextField(branchCity, { branchCity = it }, "City", modifier = Modifier.weight(1f))
-        }
-        ErpTextField(branchPincode, { branchPincode = it.filter { ch -> ch.isDigit() }.take(10) }, "Pincode", keyboardType = KeyboardType.Number)
-        ErpTextField(branchAddress, { branchAddress = it }, "Delivery Address", singleLine = false, minLines = 2)
-        OutlinedButton(
-            onClick = {
-                if (branchGstin.isNotBlank() || branchAddress.isNotBlank()) {
-                    branches.add(PartyGstBranchItem(branchGstin.trim().uppercase(), branchState, branchCity.trim(), branchPincode.trim(), branchAddress.trim()))
+                    branchError = null
+                    verifyMsg = check.softWarnings.firstOrNull()
+                    branches.add(candidate)
                     branchGstin = ""
                     branchCity = ""
                     branchPincode = ""
                     branchAddress = ""
-                    verifyMsg = null
-                }
-            },
-            enabled = branchGstin.isNotBlank() || branchAddress.isNotBlank(),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
-            shape = RoundedCornerShape(6.dp),
-            border = BorderStroke(1.dp, t.accentPrimary)
-        ) {
-            Icon(GvplIcons.Plus, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Add Branch GSTIN", color = t.accentPrimary)
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, t.accentPrimary)
+            ) {
+                Icon(GvplIcons.Plus, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add Branch GSTIN", color = t.accentPrimary)
+            }
         }
     }
 }
@@ -902,6 +1017,7 @@ fun PartyGstDetailsDialog(
 fun VendorProcessesDialog(
     vendor: PartyRecord,
     stageOptions: List<String> = ErpConstants.PROCESS_STAGES,
+    readOnly: Boolean = false,
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PartyRecord) -> Unit
@@ -916,14 +1032,16 @@ fun VendorProcessesDialog(
     var rateStr by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("NOS") }
     var remark by remember { mutableStateOf("") }
+    var processError by remember { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = "Vendor Processes — ${vendor.companyName}",
-        confirmLabel = "Save Processes",
+        confirmLabel = if (readOnly) "Close" else "Save Processes",
         onDismiss = onDismiss,
         confirmEnabled = true,
         onConfirm = {
-            onSave(vendor.copy(vendorProcesses = GvplAccountCatalog.serializeVendorProcesses(processes)))
+            if (readOnly) onDismiss()
+            else onSave(vendor.copy(vendorProcesses = GvplAccountCatalog.serializeVendorProcesses(processes)))
         }
     ) {
         Text(
@@ -942,7 +1060,7 @@ fun VendorProcessesDialog(
                         .clip(RoundedCornerShape(6.dp))
                         .background(t.cardSurface)
                         .border(1.dp, t.border, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -952,50 +1070,71 @@ fun VendorProcessesDialog(
                         val sub = listOf(rateText, pr.remark).filter { it.isNotBlank() }.joinToString(" | ")
                         Text(sub, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                     }
-                    IconButton(onClick = { processes.removeAt(idx) }, modifier = Modifier.size(36.dp)) {
-                        Icon(GvplIcons.TrashDelete, contentDescription = "Remove process", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                    if (!readOnly) {
+                        IconButton(onClick = { processes.removeAt(idx) }) {
+                            Icon(GvplIcons.TrashDelete, contentDescription = "Remove process", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
         }
 
-        HorizontalDivider(color = t.border)
-        Text("Assign Jobwork Process", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.accentPrimary)
-        ErpSearchableDropdownField(
-            label = "Process Stage",
-            selectedValue = selectedProcess,
-            options = remember(stageOptions) { stageOptions.distinct().map { SearchableOption(it, it) } },
-            onSelect = { selectedProcess = it },
-            allowCustom = true,
-            addNewLabel = "+ Add Process Stage in Production",
-            onAddNew = { onNavigateToCreator("Vendor Processes", ErpDestination.PRODUCTION, "PROCESS") },
-            testTag = "vendor_process_picker"
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(
-                value = rateStr,
-                onValueChange = { rateStr = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                label = "Jobwork Rate (INR)",
-                placeholder = "e.g. 42.00",
-                keyboardType = KeyboardType.Decimal,
-                modifier = Modifier.weight(1.2f)
+        if (!readOnly) {
+            HorizontalDivider(color = t.border)
+            Text("Assign Jobwork Process", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+            processError?.let { msg ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(6.dp),
+                    color = t.dangerBg,
+                    border = BorderStroke(1.dp, t.dangerBorder)
+                ) {
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = t.dangerInk, modifier = Modifier.padding(8.dp))
+                }
+            }
+            ErpSearchableDropdownField(
+                label = "Process Stage",
+                selectedValue = selectedProcess,
+                options = remember(stageOptions) { stageOptions.distinct().map { SearchableOption(it, it) } },
+                onSelect = { selectedProcess = it; processError = null },
+                allowCustom = true,
+                addNewLabel = "+ Add Process Stage in Production",
+                onAddNew = { onNavigateToCreator("Vendor Processes", ErpDestination.PRODUCTION, "PROCESS") },
+                testTag = "vendor_process_picker"
             )
-            ErpDropdownField("Unit", unit, listOf("NOS", "KG", "SET", "LOT", "HR"), { unit = it }, Modifier.weight(0.8f))
-        }
-        ErpTextField(remark, { remark = it }, "Specification / Remark", placeholder = "e.g. Hot die forging, lead time 3 days")
-        OutlinedButton(
-            onClick = {
-                processes.add(VendorProcessRateItem(selectedProcess, rateStr.trim(), unit, remark.trim()))
-                rateStr = ""
-                remark = ""
-            },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
-            shape = RoundedCornerShape(6.dp),
-            border = BorderStroke(1.dp, t.successInk)
-        ) {
-            Icon(GvplIcons.Plus, contentDescription = null, tint = t.successInk, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Assign Process", color = t.successInk)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(
+                    value = rateStr,
+                    onValueChange = { rateStr = it.filter { ch -> ch.isDigit() || ch == '.' }; processError = null },
+                    label = "Jobwork Rate (INR)",
+                    placeholder = "e.g. 42.00",
+                    keyboardType = KeyboardType.Decimal,
+                    modifier = Modifier.weight(1.2f)
+                )
+                ErpDropdownField("Unit", unit, listOf("NOS", "KG", "SET", "LOT", "HR"), { unit = it }, Modifier.weight(0.8f))
+            }
+            ErpTextField(remark, { remark = it }, "Specification / Remark", placeholder = "e.g. Hot die forging, lead time 3 days")
+            OutlinedButton(
+                onClick = {
+                    val candidate = VendorProcessRateItem(selectedProcess.trim(), rateStr.trim(), unit, remark.trim())
+                    val check = AccountValidation.validateVendorProcessToAdd(candidate, processes)
+                    if (!check.isValid) {
+                        processError = check.hardErrors.first()
+                        return@OutlinedButton
+                    }
+                    processError = null
+                    processes.add(candidate)
+                    rateStr = ""
+                    remark = ""
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, t.successInk)
+            ) {
+                Icon(GvplIcons.Plus, contentDescription = null, tint = t.successInk, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Assign Process", color = t.successInk)
+            }
         }
     }
 }
@@ -1004,6 +1143,7 @@ fun VendorProcessesDialog(
 fun PartySettingsDialog(
     party: PartyRecord,
     configMasters: List<ConfigMasterRecord>,
+    readOnly: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (PartyRecord) -> Unit
 ) {
@@ -1041,18 +1181,23 @@ fun PartySettingsDialog(
 
     ErpFormDialog(
         title = "Party Settings — ${party.companyName}",
-        confirmLabel = "Save Settings",
+        confirmLabel = if (readOnly) "Close" else "Save Settings",
         onDismiss = onDismiss,
-        confirmEnabled = ledgerGroup.isNotBlank(),
+        confirmEnabled = readOnly || ledgerGroup.isNotBlank(),
         onConfirm = {
-            val tdsVal = if (tdsApplicable) (tdsPercentText.toDoubleOrNull() ?: -1.0) else 0.0
-            val tcsVal = if (tcsApplicable) (tcsPercentText.toDoubleOrNull() ?: -1.0) else 0.0
-            if (tdsApplicable && (tdsVal < 0.0 || tdsVal > 100.0)) {
-                errorText = "Enter valid TDS % between 0 and 100."
+            if (readOnly) {
+                onDismiss()
                 return@ErpFormDialog
             }
-            if (tcsApplicable && (tcsVal < 0.0 || tcsVal > 100.0)) {
-                errorText = "Enter valid TCS % between 0 and 100."
+            val (check, tdsVal, tcsVal) = AccountValidation.validatePartySettings(
+                ledgerGroup = ledgerGroup,
+                tdsApplicable = tdsApplicable,
+                tdsPercentText = tdsPercentText,
+                tcsApplicable = tcsApplicable,
+                tcsPercentText = tcsPercentText
+            )
+            if (!check.isValid) {
+                errorText = check.hardErrors.first()
                 return@ErpFormDialog
             }
             onSave(
@@ -1089,78 +1234,126 @@ fun PartySettingsDialog(
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Accounting & Tax Defaults (${party.partyType})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = t.accentPrimary)
-                Text("Auto-applied when creating Purchase Orders, Bills, and Finance Vouchers.", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                Text(
+                    if (readOnly) "Read-only view — Account Master modify permission required to change settings."
+                    else "Auto-applied when creating Purchase Orders, Bills, and Finance Vouchers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.textSecondary
+                )
             }
         }
-        ErpSearchableDropdownField(
-            label = "Unit Ledger Group *",
-            selectedValue = ledgerGroup,
-            options = groupOptions,
-            onSelect = { ledgerGroup = it },
-            allowCustom = true,
-            testTag = "party_settings_group_picker"
-        )
-        HorizontalDivider(color = t.border)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("TDS Applicable", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
-                Text("Deduct Tax at Source by default on bills/POs", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+        if (readOnly) {
+            KeyValueLine("Unit Ledger Group", ledgerGroup)
+            KeyValueLine("TDS Applicable", if (tdsApplicable) "YES (${formatCleanNum(tdsPercentText.toDoubleOrNull() ?: 0.0)}%)" else "NO")
+            KeyValueLine("TCS Applicable", if (tcsApplicable) "YES (${formatCleanNum(tcsPercentText.toDoubleOrNull() ?: 0.0)}%)" else "NO")
+        } else {
+            ErpSearchableDropdownField(
+                label = "Unit Ledger Group *",
+                selectedValue = ledgerGroup,
+                options = groupOptions,
+                onSelect = { ledgerGroup = it },
+                allowCustom = true,
+                testTag = "party_settings_group_picker"
+            )
+            HorizontalDivider(color = t.border)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("TDS Applicable", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+                    Text("Deduct Tax at Source by default on bills/POs", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+                }
+                Switch(
+                    checked = tdsApplicable,
+                    onCheckedChange = {
+                        tdsApplicable = it
+                        errorText = null
+                        if (it && tdsPercentText.isBlank()) tdsPercentText = "1"
+                    },
+                    modifier = Modifier.testTag("party_settings_tds_switch")
+                )
             }
-            Switch(
-                checked = tdsApplicable,
-                onCheckedChange = {
-                    tdsApplicable = it
-                    errorText = null
-                    if (it && tdsPercentText.isBlank()) tdsPercentText = "1"
-                },
-                modifier = Modifier.testTag("party_settings_tds_switch")
-            )
-        }
-        if (tdsApplicable) {
-            ErpTextField(
-                value = tdsPercentText,
-                onValueChange = { tdsPercentText = it.filter { ch -> ch.isDigit() || ch == '.' }; errorText = null },
-                label = "Default TDS %",
-                placeholder = "e.g. 1.0 or 2.0",
-                keyboardType = KeyboardType.Decimal,
-                modifier = Modifier.testTag("party_settings_tds_pct_input")
-            )
-        }
-        HorizontalDivider(color = t.border)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("TCS Applicable", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
-                Text("Collect Tax at Source by default on invoices/POs", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+            if (tdsApplicable) {
+                ErpTextField(
+                    value = tdsPercentText,
+                    onValueChange = { tdsPercentText = it.filter { ch -> ch.isDigit() || ch == '.' }; errorText = null },
+                    label = "Default TDS %",
+                    placeholder = "e.g. 1.0 or 2.0",
+                    keyboardType = KeyboardType.Decimal,
+                    modifier = Modifier.testTag("party_settings_tds_pct_input")
+                )
             }
-            Switch(
-                checked = tcsApplicable,
-                onCheckedChange = {
-                    tcsApplicable = it
-                    errorText = null
-                    if (it && tcsPercentText.isBlank()) tcsPercentText = "0.1"
-                },
-                modifier = Modifier.testTag("party_settings_tcs_switch")
-            )
-        }
-        if (tcsApplicable) {
-            ErpTextField(
-                value = tcsPercentText,
-                onValueChange = { tcsPercentText = it.filter { ch -> ch.isDigit() || ch == '.' }; errorText = null },
-                label = "Default TCS %",
-                placeholder = "e.g. 0.1 or 1.0",
-                keyboardType = KeyboardType.Decimal,
-                modifier = Modifier.testTag("party_settings_tcs_pct_input")
-            )
+            HorizontalDivider(color = t.border)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("TCS Applicable", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+                    Text("Collect Tax at Source by default on invoices/POs", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+                }
+                Switch(
+                    checked = tcsApplicable,
+                    onCheckedChange = {
+                        tcsApplicable = it
+                        errorText = null
+                        if (it && tcsPercentText.isBlank()) tcsPercentText = "0.1"
+                    },
+                    modifier = Modifier.testTag("party_settings_tcs_switch")
+                )
+            }
+            if (tcsApplicable) {
+                ErpTextField(
+                    value = tcsPercentText,
+                    onValueChange = { tcsPercentText = it.filter { ch -> ch.isDigit() || ch == '.' }; errorText = null },
+                    label = "Default TCS %",
+                    placeholder = "e.g. 0.1 or 1.0",
+                    keyboardType = KeyboardType.Decimal,
+                    modifier = Modifier.testTag("party_settings_tcs_pct_input")
+                )
+            }
         }
     }
+}
+
+@Composable
+fun ConvertLeadConfirmDialog(
+    lead: PartyRecord,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = t.cardSurface,
+        title = {
+            Text("Convert Lead to Customer?", color = t.textPrimary, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Text(
+                text = "Convert \"${lead.companyName}\" into an active Customer under Sundry Debtors? You can still edit tax or contact details afterwards.",
+                color = t.textSecondary
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.testTag("confirm_convert_lead_btn")
+            ) {
+                Text("Convert to Customer", color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = t.textSecondary)
+            }
+        }
+    )
 }
 
 @Composable

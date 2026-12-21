@@ -41,6 +41,7 @@ import com.example.data.PrcRecord
 import com.example.data.QcParameterRow
 import com.example.data.QcRecord
 import com.example.data.QualityDetails
+import com.example.data.QualityValidation
 import com.example.data.StoreTxnRecord
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -55,6 +56,7 @@ import com.example.ui.theme.MonoCodeStyle
 @Composable
 fun InwardQcInspectDialog(
     grn: StoreTxnRecord,
+    existingInwardQc: QcRecord? = null,
     isAdmin: Boolean = false,
     onDismiss: () -> Unit,
     onComplete: (okQty: Double, rejectQty: Double, shortQty: Double, location: String, remark: String, adminOverride: Boolean) -> Unit
@@ -62,12 +64,31 @@ fun InwardQcInspectDialog(
     val t = LocalGvplTheme.current
     val stUpper = grn.status.uppercase()
     val isLocked = stUpper == "VERIFIED" || stUpper == "COMPLETED" || stUpper == "QC_DONE" || stUpper == "INSPECTED"
+    val existingDet = remember(existingInwardQc?.id) { existingInwardQc?.let { GvplQualityCatalog.parseDetails(it.detailsJson) } }
     var pendingOverrideValues by remember(grn.id) { mutableStateOf<List<Double>?>(null) }
-    var okQtyText by remember(grn.id) { mutableStateOf(grn.acceptedQty.takeIf { it > 0.0 }?.toString() ?: grn.qty.toString()) }
-    var rejectQtyText by remember(grn.id) { mutableStateOf(grn.rejectedQty.takeIf { it > 0.0 }?.toString() ?: "0") }
-    var shortQtyText by remember(grn.id) { mutableStateOf("0") }
-    var location by remember(grn.id) { mutableStateOf(grn.rack.ifBlank { grn.location.ifBlank { "RM A-1" } }) }
-    var remark by remember(grn.id) { mutableStateOf(grn.remark) }
+    var okQtyText by remember(grn.id, existingInwardQc?.id) {
+        val initOk = if (isLocked && existingInwardQc != null) existingInwardQc.acceptedQty
+        else grn.acceptedQty.takeIf { it > 0.0 } ?: grn.qty
+        mutableStateOf(initOk.toString())
+    }
+    var rejectQtyText by remember(grn.id, existingInwardQc?.id) {
+        val initRej = if (isLocked && existingInwardQc != null) existingInwardQc.rejectedQty
+        else grn.rejectedQty.takeIf { it > 0.0 } ?: 0.0
+        mutableStateOf(initRej.toString())
+    }
+    var shortQtyText by remember(grn.id, existingInwardQc?.id) {
+        val initSh = if (isLocked && existingDet != null) existingDet.shortQty else grn.missedQty.coerceAtLeast(0.0)
+        mutableStateOf(initSh.toString())
+    }
+    var location by remember(grn.id, existingInwardQc?.id) {
+        mutableStateOf(
+            existingDet?.location?.ifBlank { null }
+                ?: grn.rack.ifBlank { grn.location.ifBlank { "RM A-1" } }
+        )
+    }
+    var remark by remember(grn.id, existingInwardQc?.id) {
+        mutableStateOf(existingInwardQc?.remarks?.ifBlank { grn.remark } ?: grn.remark)
+    }
     var errorText by remember(grn.id) { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
@@ -79,13 +100,13 @@ fun InwardQcInspectDialog(
             val ok = if (okQtyText.isBlank()) 0.0 else okQtyText.toDoubleOrNull() ?: -1.0
             val rej = if (rejectQtyText.isBlank()) 0.0 else rejectQtyText.toDoubleOrNull() ?: -1.0
             val sh = if (shortQtyText.isBlank()) 0.0 else shortQtyText.toDoubleOrNull() ?: -1.0
-            val check = ErpValidation.validateBreakdownWithinLimit(
+            val check = QualityValidation.validateExactQtyBreakdown(
                 parts = listOf("Ok Qty" to ok, "Reject Qty" to rej, "Short Qty" to sh),
-                maxQty = grn.qty,
-                docLabel = "GRN Qty"
+                expectedQty = grn.qty,
+                expectedLabel = "GRN Qty"
             )
             if (!check.valid) {
-                errorText = check.error
+                errorText = check.errors.first()
                 return@ErpFormDialog
             }
             if (isLocked) {
@@ -135,17 +156,20 @@ fun InwardQcInspectDialog(
             ErpTextField(rejectQtyText, { rejectQtyText = it; errorText = null }, "Reject Qty", modifier = Modifier.weight(1f))
             ErpTextField(shortQtyText, { shortQtyText = it; errorText = null }, "Short Qty", modifier = Modifier.weight(1f))
         }
-        val liveCheck = ErpValidation.validateBreakdownWithinLimit(
-            parts = listOf(
-                "Ok Qty" to (if (okQtyText.isBlank()) 0.0 else okQtyText.toDoubleOrNull() ?: -1.0),
-                "Reject Qty" to (if (rejectQtyText.isBlank()) 0.0 else rejectQtyText.toDoubleOrNull() ?: -1.0),
-                "Short Qty" to (if (shortQtyText.isBlank()) 0.0 else shortQtyText.toDoubleOrNull() ?: -1.0)
-            ),
-            maxQty = grn.qty,
-            docLabel = "GRN Qty"
+        val liveOk = if (okQtyText.isBlank()) 0.0 else okQtyText.toDoubleOrNull() ?: -1.0
+        val liveRej = if (rejectQtyText.isBlank()) 0.0 else rejectQtyText.toDoubleOrNull() ?: -1.0
+        val liveSh = if (shortQtyText.isBlank()) 0.0 else shortQtyText.toDoubleOrNull() ?: -1.0
+        val liveCheck = QualityValidation.validateExactQtyBreakdown(
+            parts = listOf("Ok Qty" to liveOk, "Reject Qty" to liveRej, "Short Qty" to liveSh),
+            expectedQty = grn.qty,
+            expectedLabel = "GRN Qty"
         )
+        val liveSum = QualityValidation.roundQty(
+            listOf(liveOk, liveRej, liveSh).sumOf { if (it.isFinite() && it >= 0.0) it else 0.0 }
+        )
+        val liveDiff = QualityValidation.roundQty(grn.qty - liveSum)
         Text(
-            text = "Checked Total: ${ErpFormatters.qty(liveCheck.sum)} / GRN ${ErpFormatters.qty(grn.qty)} | Remaining: ${ErpFormatters.qty(liveCheck.remaining)} ${grn.uom}",
+            text = "Checked Total: ${ErpFormatters.qty(liveSum)} / GRN ${ErpFormatters.qty(grn.qty)} | Diff: ${ErpFormatters.qty(liveDiff)} ${grn.uom}",
             style = MaterialTheme.typography.labelSmall,
             color = if (liveCheck.valid) t.successInk else t.dangerInk
         )
@@ -182,18 +206,26 @@ fun TpQcCreateDialog(
     today: String,
     itemsList: List<ItemRecord>,
     parties: List<PartyRecord>,
+    editing: QcRecord? = null,
+    existingQcRecords: List<QcRecord> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (QcRecord) -> Unit
 ) {
-    var challanNo by remember { mutableStateOf(nextChallanNo) }
-    var agencyName by remember { mutableStateOf("") }
-    var inspectionType by remember { mutableStateOf("Inward Material") }
-    var testType by remember { mutableStateOf(GvplQualityCatalog.TP_TEST_TYPES.first()) }
-    var itemName by remember { mutableStateOf("") }
-    var sampleQtyText by remember { mutableStateOf("1") }
-    var batchNo by remember { mutableStateOf("") }
-    var remark by remember { mutableStateOf("") }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    val initDet = remember(editing?.id) { editing?.let { GvplQualityCatalog.parseDetails(it.detailsJson) } }
+    var challanNo by remember(editing?.id) { mutableStateOf(editing?.reportNo?.ifBlank { nextChallanNo } ?: nextChallanNo) }
+    var inspDate by remember(editing?.id) { mutableStateOf(editing?.inspectionDate?.ifBlank { today } ?: today) }
+    var agencyName by remember(editing?.id) { mutableStateOf(editing?.partyName?.ifBlank { initDet?.agencyName.orEmpty() } ?: "") }
+    var inspectionType by remember(editing?.id) { mutableStateOf(editing?.standardSpec?.ifBlank { "Inward Material" } ?: "Inward Material") }
+    var testType by remember(editing?.id) { mutableStateOf(initDet?.testType?.ifBlank { editing?.testMethod.orEmpty() } ?: GvplQualityCatalog.TP_TEST_TYPES.first()) }
+    var itemName by remember(editing?.id) { mutableStateOf(editing?.productName.orEmpty()) }
+    var sampleQtyText by remember(editing?.id) { mutableStateOf(editing?.samplingQty?.takeIf { it > 0.0 }?.toString() ?: "1") }
+    var acceptedQtyText by remember(editing?.id) { mutableStateOf(editing?.acceptedQty?.takeIf { it > 0.0 }?.toString() ?: "0") }
+    var rejectedQtyText by remember(editing?.id) { mutableStateOf(editing?.rejectedQty?.takeIf { it > 0.0 }?.toString() ?: "0") }
+    var subStatus by remember(editing?.id) { mutableStateOf(editing?.subStatus?.ifBlank { "PENDING" } ?: "PENDING") }
+    var result by remember(editing?.id) { mutableStateOf(editing?.result?.ifBlank { "PENDING" } ?: "PENDING") }
+    var batchNo by remember(editing?.id) { mutableStateOf(editing?.batchNo.orEmpty()) }
+    var remark by remember(editing?.id) { mutableStateOf(editing?.remarks.orEmpty()) }
+    var errorText by remember(editing?.id) { mutableStateOf<String?>(null) }
 
     val agencyOptions = remember(parties) {
         parties.map { SearchableOption(it.companyName, it.companyName, "${it.partyType} • ${it.city}") }
@@ -205,25 +237,39 @@ fun TpQcCreateDialog(
     }
 
     ErpFormDialog(
-        title = "Send to Third-Party QC (T.P. QC)",
-        confirmLabel = "Create T.P. QC",
+        title = if (editing == null) "Send to Third-Party QC (T.P. QC)" else "Edit T.P. QC — ${editing.reportNo}",
+        confirmLabel = if (editing == null) "Create T.P. QC" else "Update T.P. QC",
         onDismiss = onDismiss,
         onConfirm = {
-            if (agencyName.isBlank() || itemName.isBlank()) {
-                errorText = "Agency Name and Item Name are required."
+            val qty = sampleQtyText.toDoubleOrNull() ?: 0.0
+            val acc = if (subStatus == "COMPLETED") (acceptedQtyText.toDoubleOrNull() ?: 0.0) else null
+            val rej = if (subStatus == "COMPLETED") (rejectedQtyText.toDoubleOrNull() ?: 0.0) else null
+            val check = QualityValidation.validateTpQcRecord(
+                reportNo = challanNo,
+                inspectionDate = inspDate,
+                productName = itemName,
+                agencyName = agencyName,
+                challanNo = challanNo,
+                samplingQty = qty,
+                acceptedQty = acc,
+                rejectedQty = rej,
+                existingQcRecords = existingQcRecords,
+                editingId = editing?.id.orEmpty()
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
                 return@ErpFormDialog
             }
-            val qty = sampleQtyText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 1.0
-            val det = QualityDetails(
+            val det = (initDet ?: QualityDetails()).copy(
                 challanNo = challanNo.trim(),
                 agencyName = agencyName.trim(),
                 testType = testType.trim(),
-                valSinceMin = "0 min"
+                valSinceMin = initDet?.valSinceMin?.ifBlank { "0 min" } ?: "0 min"
             )
             onSave(
-                QcRecord(
+                (editing ?: QcRecord()).copy(
                     reportNo = challanNo.trim(),
-                    inspectionDate = today,
+                    inspectionDate = inspDate.trim().ifBlank { today },
                     batchNo = batchNo.trim(),
                     productName = itemName.trim(),
                     testCategory = "TP_QC",
@@ -231,10 +277,12 @@ fun TpQcCreateDialog(
                     standardSpec = inspectionType,
                     inspectedQty = qty,
                     samplingQty = qty,
-                    result = "PENDING",
+                    acceptedQty = acc ?: (editing?.acceptedQty ?: 0.0),
+                    rejectedQty = rej ?: (editing?.rejectedQty ?: 0.0),
+                    result = if (subStatus == "COMPLETED" && result == "PENDING") "PASS" else result,
                     remarks = remark.trim(),
                     qcModule = "TP_QC",
-                    subStatus = "PENDING",
+                    subStatus = subStatus,
                     refDocNo = challanNo.trim(),
                     partyName = agencyName.trim(),
                     detailsJson = GvplQualityCatalog.serializeDetails(det)
@@ -243,14 +291,29 @@ fun TpQcCreateDialog(
         }
     ) {
         QualityDialogErrorBanner(errorText)
-        ErpTextField(challanNo, { challanNo = it }, "Challan No. *")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(challanNo, { challanNo = it; errorText = null }, "Challan / Report No. *", modifier = Modifier.weight(1f))
+            ErpTextField(inspDate, { inspDate = it; errorText = null }, "Date *", modifier = Modifier.weight(0.9f))
+        }
         ErpSearchableDropdownField("Name of Agency *", agencyName, agencyOptions, { agencyName = it; errorText = null }, allowCustom = true)
         ErpDropdownField("Inspection Type", inspectionType, listOf("Inward Material", "In-Process Sample", "Final Valve Witness"), { inspectionType = it })
         ErpDropdownField("Test Type", testType, GvplQualityCatalog.TP_TEST_TYPES, { testType = it })
         ErpSearchableDropdownField("Item Name *", itemName, itemOptions, { itemName = it; errorText = null }, allowCustom = true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(sampleQtyText, { sampleQtyText = it }, "Sample Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(sampleQtyText, { sampleQtyText = it; errorText = null }, "Sample Qty *", modifier = Modifier.weight(1f))
             ErpTextField(batchNo, { batchNo = it }, "Batch / Heat No", modifier = Modifier.weight(1f))
+        }
+        if (editing != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpDropdownField("Status", subStatus, listOf("PENDING", "COMPLETED"), { subStatus = it }, modifier = Modifier.weight(1f))
+                ErpDropdownField("Result", result, listOf("PENDING", "PASS", "FAIL", "HOLD"), { result = it }, modifier = Modifier.weight(1f))
+            }
+            if (subStatus == "COMPLETED") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpTextField(acceptedQtyText, { acceptedQtyText = it; errorText = null }, "Accepted Qty", modifier = Modifier.weight(1f))
+                    ErpTextField(rejectedQtyText, { rejectedQtyText = it; errorText = null }, "Rejected Qty", modifier = Modifier.weight(1f))
+                }
+            }
         }
         ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
     }
@@ -274,6 +337,8 @@ fun RejectionReviewDialog(
     sourceDocId: String = "",
     partyNameInitial: String = "",
     existingQc: QcRecord? = null,
+    existingReviews: List<QcRecord> = emptyList(),
+    maxAvailableQty: Double = if (existingQc == null && sourceType != "MANUAL") pendingQtyInitial else 0.0,
     isAdmin: Boolean = false
 ) {
     val initDet = remember(existingQc) { existingQc?.let { GvplQualityCatalog.parseDetails(it.detailsJson) } }
@@ -307,13 +372,21 @@ fun RejectionReviewDialog(
         onDismiss = onDismiss,
         confirmEnabled = !isOverrideEdit || isAdmin,
         onConfirm = {
-            if (productName.isBlank()) {
-                errorText = "Product / Item Name is required."
-                return@ErpFormDialog
-            }
             val qty = reviewedQtyText.toDoubleOrNull() ?: 0.0
-            if (qty <= 0.0) {
-                errorText = "Reviewed Qty must be greater than 0."
+            val reportNoToUse = existingQc?.reportNo?.ifBlank { nextReportNo } ?: nextReportNo
+            val reviewDateToUse = existingQc?.inspectionDate?.ifBlank { today } ?: today
+            val check = QualityValidation.validateRejectionReview(
+                reportNo = reportNoToUse,
+                reviewDate = reviewDateToUse,
+                productName = productName,
+                decision = decision,
+                reviewQty = qty,
+                maxAvailableQty = if (isOverrideEdit) 0.0 else maxAvailableQty,
+                existingReviews = existingReviews,
+                editingId = existingQc?.id.orEmpty()
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
                 return@ErpFormDialog
             }
             val isPass = decision.startsWith("Accept", ignoreCase = true)
@@ -400,7 +473,7 @@ fun RejectionReviewDialog(
 @Composable
 fun SarIprInspectionDialog(
     inspectionType: String, // "SAR" or "IPR"
-    prc: PrcRecord,
+    prc: PrcRecord?,
     nextReportNo: String,
     today: String,
     employees: List<EmployeeRecord>,
@@ -409,26 +482,41 @@ fun SarIprInspectionDialog(
     itemsList: List<ItemRecord> = emptyList(),
     bomDefinitions: List<BomDefinitionRecord> = emptyList(),
     inspectorName: String,
+    editing: QcRecord? = null,
+    existingQcRecords: List<QcRecord> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (QcRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
-    var inspDate by remember { mutableStateOf(today) }
-    var inspTime by remember { mutableStateOf("10:00") }
-    var processName by remember { mutableStateOf(prc.currentStage.ifBlank { "Cutting" }) }
-    var operatorName by remember { mutableStateOf("") }
-    var machineName by remember { mutableStateOf("") }
-    var samplingQtyText by remember { mutableStateOf(if (inspectionType == "SAR") "1" else "5") }
-    var result by remember { mutableStateOf("PASS") }
-    var remarks by remember { mutableStateOf("") }
-    val workbenchData = remember(prc.productName, itemsList, bomDefinitions) {
-        ItemWorkbenchCatalog.resolveWorkbench(prc.productName, itemsList, bomDefinitions)
+    val effType = editing?.let { GvplQualityCatalog.effectiveModule(it) }?.takeIf { it == "SAR" || it == "IPR" } ?: inspectionType
+    val refPrcNo = prc?.prcNo ?: editing?.prcNo.orEmpty()
+    val refProduct = prc?.productName ?: editing?.productName.orEmpty()
+    val refBatch = prc?.batchNo ?: editing?.batchNo.orEmpty()
+    val refHeat = prc?.heatNo ?: editing?.heatNo.orEmpty()
+    val refCustomer = prc?.customerName ?: editing?.customerName.orEmpty()
+    val initDet = remember(editing?.id) { editing?.let { GvplQualityCatalog.parseDetails(it.detailsJson) } }
+
+    var inspDate by remember(editing?.id) { mutableStateOf(editing?.inspectionDate?.ifBlank { today } ?: today) }
+    var inspTime by remember(editing?.id) { mutableStateOf(editing?.inspectionTime?.ifBlank { "10:00" } ?: "10:00") }
+    var processName by remember(editing?.id) { mutableStateOf(editing?.processName?.ifBlank { prc?.currentStage ?: "Cutting" } ?: prc?.currentStage?.ifBlank { "Cutting" } ?: "Cutting") }
+    var operatorName by remember(editing?.id) { mutableStateOf(editing?.operatorName.orEmpty()) }
+    var machineName by remember(editing?.id) { mutableStateOf(editing?.machineName.orEmpty()) }
+    var samplingQtyText by remember(editing?.id) { mutableStateOf(editing?.samplingQty?.takeIf { it > 0.0 }?.toString() ?: if (effType == "SAR") "1" else "5") }
+    var result by remember(editing?.id) { mutableStateOf(editing?.result?.ifBlank { "PASS" } ?: "PASS") }
+    var remarks by remember(editing?.id) { mutableStateOf(editing?.remarks.orEmpty()) }
+    var errorText by remember(editing?.id) { mutableStateOf<String?>(null) }
+
+    val workbenchData = remember(refProduct, itemsList, bomDefinitions) {
+        ItemWorkbenchCatalog.resolveWorkbench(refProduct, itemsList, bomDefinitions)
     }
-    var paramRows by remember(prc.id, prc.productName, prc.currentStage, itemsList, bomDefinitions) {
-        val wbRows = ItemWorkbenchCatalog.toQcParameterRows(workbenchData?.inspectionParams.orEmpty(), prc.currentStage)
+    var paramRows by remember(editing?.id, refProduct, processName, itemsList, bomDefinitions) {
+        val existingParams = initDet?.parameters.orEmpty()
+        val wbRows = ItemWorkbenchCatalog.toQcParameterRows(workbenchData?.inspectionParams.orEmpty(), processName)
         mutableStateOf(
-            wbRows.ifEmpty {
-                listOf(QcParameterRow(parameter = "OD / Bore", specification = "As per Drg", tolMin = "-0.10", tolMax = "+0.10", result = "OK"))
+            existingParams.ifEmpty {
+                wbRows.ifEmpty {
+                    listOf(QcParameterRow(parameter = "OD / Bore", specification = "As per Drg", tolMin = "-0.10", tolMax = "+0.10", result = "OK"))
+                }
             }
         )
     }
@@ -438,33 +526,50 @@ fun SarIprInspectionDialog(
     val gaugeOptions = remember(gauges) { gauges.map { SearchableOption(it.name, it.name, it.code) } }
 
     ErpFormDialog(
-        title = if (inspectionType == "SAR") "First Piece Inspection (SAR)" else "Line Inspection (IPR)",
-        confirmLabel = "Save $inspectionType Report",
+        title = if (editing != null) "Edit $effType — ${editing.reportNo}" else if (effType == "SAR") "First Piece Inspection (SAR)" else "Line Inspection (IPR)",
+        confirmLabel = if (editing != null) "Update $effType Report" else "Save $effType Report",
         onDismiss = onDismiss,
         onConfirm = {
-            val sQty = samplingQtyText.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 1.0
+            val sQty = samplingQtyText.toDoubleOrNull() ?: 0.0
+            val reportNoToUse = editing?.reportNo?.ifBlank { nextReportNo } ?: nextReportNo
+            val check = QualityValidation.validateSarIprRecord(
+                reportNo = reportNoToUse,
+                inspectionDate = inspDate,
+                productName = refProduct,
+                prcNo = refPrcNo,
+                processName = processName,
+                samplingQty = sQty,
+                acceptedQty = if (result == "PASS") sQty else 0.0,
+                rejectedQty = if (result == "FAIL") sQty else 0.0,
+                existingQcRecords = existingQcRecords,
+                editingId = editing?.id.orEmpty()
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
             val cleanRows = paramRows.filter { it.parameter.isNotBlank() || it.specification.isNotBlank() || it.reading.isNotBlank() }
-            val det = QualityDetails(parameters = cleanRows)
+            val det = (initDet ?: QualityDetails()).copy(parameters = cleanRows)
             onSave(
-                QcRecord(
-                    reportNo = nextReportNo,
+                (editing ?: QcRecord()).copy(
+                    reportNo = reportNoToUse,
                     inspectionDate = inspDate.trim().ifBlank { today },
-                    prcNo = prc.prcNo,
-                    batchNo = prc.batchNo,
-                    heatNo = prc.heatNo,
-                    productName = prc.productName,
-                    customerName = prc.customerName,
-                    testCategory = inspectionType,
-                    testMethod = if (inspectionType == "SAR") "FIRST_PIECE_SAR" else "LINE_INSPECTION_IPR",
+                    prcNo = refPrcNo,
+                    batchNo = refBatch,
+                    heatNo = refHeat,
+                    productName = refProduct,
+                    customerName = refCustomer,
+                    testCategory = effType,
+                    testMethod = if (effType == "SAR") "FIRST_PIECE_SAR" else "LINE_INSPECTION_IPR",
                     inspectedQty = sQty,
                     acceptedQty = if (result == "PASS") sQty else 0.0,
                     rejectedQty = if (result == "FAIL") sQty else 0.0,
-                    inspectorName = inspectorName,
+                    inspectorName = editing?.inspectorName?.ifBlank { inspectorName } ?: inspectorName,
                     result = result,
                     remarks = remarks.trim(),
-                    qcModule = inspectionType,
+                    qcModule = effType,
                     subStatus = "COMPLETED",
-                    refDocNo = prc.prcNo,
+                    refDocNo = refPrcNo,
                     processName = processName.trim(),
                     machineName = machineName.trim(),
                     operatorName = operatorName.trim(),
@@ -475,25 +580,27 @@ fun SarIprInspectionDialog(
             )
         }
     ) {
+        QualityDialogErrorBanner(errorText)
         Surface(shape = RoundedCornerShape(6.dp), color = t.headerSurface, border = BorderStroke(1.dp, t.border), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("${prc.prcNo} • ${prc.productName}", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
-                Text("Process: $processName | Batch: ${prc.batchNo.ifBlank { "-" }} | PRC Date: ${prc.prcDate}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                Text("$refPrcNo • $refProduct", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                Text("Process: $processName | Batch: ${refBatch.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(inspDate, { inspDate = it }, "Date *", modifier = Modifier.weight(1f))
+            ErpTextField(inspDate, { inspDate = it; errorText = null }, "Date *", modifier = Modifier.weight(1f))
             ErpTextField(inspTime, { inspTime = it }, "Time *", modifier = Modifier.weight(0.8f))
-            ErpTextField(samplingQtyText, { samplingQtyText = it }, "Sample Qty", modifier = Modifier.weight(0.8f))
+            ErpTextField(samplingQtyText, { samplingQtyText = it; errorText = null }, "Sample Qty *", modifier = Modifier.weight(0.8f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ErpTextField(processName, { processName = it }, "Process Stage", modifier = Modifier.weight(1f))
+            ErpTextField(processName, { processName = it; errorText = null }, "Process Stage *", modifier = Modifier.weight(1f))
             if (workbenchData?.inspectionParams?.isNotEmpty() == true) {
                 OutlinedButton(
                     onClick = {
                         val refreshed = ItemWorkbenchCatalog.toQcParameterRows(workbenchData.inspectionParams, processName)
                         if (refreshed.isNotEmpty()) paramRows = refreshed
-                    }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Sync Stage Specs")
                 }
@@ -516,74 +623,110 @@ fun SarIprInspectionDialog(
 
 @Composable
 fun VendorInspectionDialog(
-    challan: OutsourceChallanRecord,
+    challan: OutsourceChallanRecord? = null,
     nextReportNo: String,
     today: String,
     gauges: List<ConfigMasterRecord>,
     itemsList: List<ItemRecord> = emptyList(),
     bomDefinitions: List<BomDefinitionRecord> = emptyList(),
     inspectorName: String,
+    editing: QcRecord? = null,
+    existingQcRecords: List<QcRecord> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (QcRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
-    var inspDate by remember { mutableStateOf(today) }
-    var samplingQtyText by remember { mutableStateOf("5") }
-    var result by remember { mutableStateOf("PASS") }
-    var remarks by remember { mutableStateOf("") }
-    var errorText by remember { mutableStateOf<String?>(null) }
-    var paramRows by remember(challan.id, challan.productName, challan.processName, itemsList, bomDefinitions) {
-        val wb = ItemWorkbenchCatalog.resolveWorkbench(challan.productName, itemsList, bomDefinitions)
-        val wbRows = ItemWorkbenchCatalog.toQcParameterRows(wb?.inspectionParams.orEmpty(), challan.processName)
+    val initDet = remember(editing?.id) { editing?.let { GvplQualityCatalog.parseDetails(it.detailsJson) } }
+    val refChallanNo = challan?.challanNo ?: editing?.refDocNo.orEmpty()
+    val refChallanDate = challan?.challanDate ?: initDet?.challanDate.orEmpty()
+    val refProduct = challan?.productName ?: editing?.productName.orEmpty()
+    val refProcess = challan?.processName ?: editing?.processName.orEmpty()
+    val refVendor = challan?.vendorName ?: editing?.partyName.orEmpty()
+    val refPrc = challan?.prcNo ?: editing?.prcNo.orEmpty()
+    val refBatch = challan?.batchNo ?: editing?.batchNo.orEmpty()
+    val qty = challan?.let { if (it.okQty > 0) it.okQty else it.challanQty } ?: editing?.inspectedQty ?: 0.0
+
+    var inspDate by remember(editing?.id) { mutableStateOf(editing?.inspectionDate?.ifBlank { today } ?: today) }
+    var samplingQtyText by remember(editing?.id) {
+        val defaultSamp = editing?.samplingQty?.takeIf { it > 0.0 } ?: if (qty > 0.0) minOf(5.0, qty) else 1.0
+        mutableStateOf(defaultSamp.toString())
+    }
+    var acceptedQtyText by remember(editing?.id) {
+        mutableStateOf(editing?.acceptedQty?.toString() ?: qty.toString())
+    }
+    var rejectedQtyText by remember(editing?.id) {
+        mutableStateOf(editing?.rejectedQty?.toString() ?: "0")
+    }
+    var result by remember(editing?.id) { mutableStateOf(editing?.result?.ifBlank { "PASS" } ?: "PASS") }
+    var remarks by remember(editing?.id) { mutableStateOf(editing?.remarks.orEmpty()) }
+    var errorText by remember(editing?.id) { mutableStateOf<String?>(null) }
+    var paramRows by remember(editing?.id, refProduct, refProcess, itemsList, bomDefinitions) {
+        val existingParams = initDet?.parameters.orEmpty()
+        val wb = ItemWorkbenchCatalog.resolveWorkbench(refProduct, itemsList, bomDefinitions)
+        val wbRows = ItemWorkbenchCatalog.toQcParameterRows(wb?.inspectionParams.orEmpty(), refProcess)
         mutableStateOf(
-            wbRows.ifEmpty {
-                listOf(QcParameterRow(parameter = "Dimension Check", specification = "As per Drg", result = "OK"))
+            existingParams.ifEmpty {
+                wbRows.ifEmpty {
+                    listOf(QcParameterRow(parameter = "Dimension Check", specification = "As per Drg", result = "OK"))
+                }
             }
         )
     }
     val gaugeOptions = remember(gauges) { gauges.map { SearchableOption(it.name, it.name, it.code) } }
 
     ErpFormDialog(
-        title = "Vendor Inspection — ${challan.challanNo}",
-        confirmLabel = "Save Inspection",
+        title = if (editing != null) "Edit Vendor QC — ${editing.reportNo}" else "Vendor Inspection — $refChallanNo",
+        confirmLabel = if (editing != null) "Update Inspection" else "Save Inspection",
         onDismiss = onDismiss,
         onConfirm = {
-            val qty = if (challan.okQty > 0) challan.okQty else challan.challanQty
             val sQty = samplingQtyText.toDoubleOrNull() ?: 0.0
-            val capErr = if (qty > 0.0) {
-                ErpValidation.validateSingleQtyWithinCap(sQty, qty, "Sampling Qty", "Inspected Qty")
-            } else if (sQty <= 0.0) {
-                "Sampling Qty must be greater than 0."
-            } else null
-            if (capErr != null) {
-                errorText = capErr
+            val acc = if (acceptedQtyText.isBlank()) 0.0 else acceptedQtyText.toDoubleOrNull() ?: -1.0
+            val rej = if (rejectedQtyText.isBlank()) 0.0 else rejectedQtyText.toDoubleOrNull() ?: -1.0
+            val reportNoToUse = editing?.reportNo?.ifBlank { nextReportNo } ?: nextReportNo
+            val check = QualityValidation.validateVendorInspectionRecord(
+                reportNo = reportNoToUse,
+                inspectionDate = inspDate,
+                challanQty = qty,
+                samplingQty = sQty,
+                acceptedQty = acc,
+                rejectedQty = rej,
+                existingQcRecords = existingQcRecords,
+                editingId = editing?.id.orEmpty()
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
                 return@ErpFormDialog
             }
-            val det = QualityDetails(
-                challanNo = challan.challanNo,
-                challanDate = challan.challanDate,
+            val det = (initDet ?: QualityDetails()).copy(
+                challanNo = refChallanNo,
+                challanDate = refChallanDate,
                 parameters = paramRows.filter { it.parameter.isNotBlank() || it.specification.isNotBlank() }
             )
+            val resolvedResult = when {
+                rej > 0.0 && acc <= 0.0 -> "FAIL"
+                rej > 0.0 -> "HOLD"
+                else -> result
+            }
             onSave(
-                QcRecord(
-                    reportNo = nextReportNo,
+                (editing ?: QcRecord()).copy(
+                    reportNo = reportNoToUse,
                     inspectionDate = inspDate.trim().ifBlank { today },
-                    prcNo = challan.prcNo,
-                    batchNo = challan.batchNo,
-                    productName = challan.productName,
+                    prcNo = refPrc,
+                    batchNo = refBatch,
+                    productName = refProduct,
                     testCategory = "VENDOR_INSPECTION",
                     testMethod = "VENDOR_JOBWORK_QC",
                     inspectedQty = qty,
-                    acceptedQty = if (result == "PASS") qty else 0.0,
-                    rejectedQty = if (result == "FAIL") qty else 0.0,
-                    inspectorName = inspectorName,
-                    result = result,
+                    acceptedQty = acc,
+                    rejectedQty = rej,
+                    inspectorName = editing?.inspectorName?.ifBlank { inspectorName } ?: inspectorName,
+                    result = resolvedResult,
                     remarks = remarks.trim(),
                     qcModule = "VENDOR_INSPECTION",
                     subStatus = "COMPLETED",
-                    refDocNo = challan.challanNo,
-                    partyName = challan.vendorName,
-                    processName = challan.processName,
+                    refDocNo = refChallanNo,
+                    partyName = refVendor,
+                    processName = refProcess,
                     samplingQty = sQty,
                     detailsJson = GvplQualityCatalog.serializeDetails(det)
                 )
@@ -593,13 +736,17 @@ fun VendorInspectionDialog(
         QualityDialogErrorBanner(errorText)
         Surface(shape = RoundedCornerShape(6.dp), color = t.headerSurface, border = BorderStroke(1.dp, t.border), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("${challan.productName} (${challan.processName})", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
-                Text("Vendor: ${challan.vendorName} | PRC: ${challan.prcNo} | Qty: ${ErpFormatters.qty(if (challan.okQty > 0) challan.okQty else challan.challanQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                Text("$refProduct ($refProcess)", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                Text("Vendor: $refVendor | PRC: $refPrc | Challan Qty: ${ErpFormatters.qty(qty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(inspDate, { inspDate = it }, "Date *", modifier = Modifier.weight(1f))
+            ErpTextField(inspDate, { inspDate = it; errorText = null }, "Date *", modifier = Modifier.weight(1f))
             ErpTextField(samplingQtyText, { samplingQtyText = it; errorText = null }, "Sampling Qty *", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(acceptedQtyText, { acceptedQtyText = it; errorText = null }, "Accepted Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(rejectedQtyText, { rejectedQtyText = it; errorText = null }, "Rejected Qty", modifier = Modifier.weight(1f))
         }
         QualityParameterRowsEditor(rows = paramRows, gaugeOptions = gaugeOptions, multiSample = true, onChange = { paramRows = it })
         ErpDropdownField("Result", result, listOf("PASS", "HOLD", "FAIL"), { result = it })
@@ -623,27 +770,39 @@ fun PdiInspectionDialog(
     itemsList: List<ItemRecord> = emptyList(),
     bomDefinitions: List<BomDefinitionRecord> = emptyList(),
     inspectorName: String,
+    editing: QcRecord? = null,
+    existingQcRecords: List<QcRecord> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (QcRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
-    var inspDate by remember { mutableStateOf(today) }
-    var batchNo by remember { mutableStateOf(batchDefault) }
-    var prcNo by remember { mutableStateOf(prcNoDefault) }
-    var revNo by remember { mutableStateOf("00") }
-    var samplingQtyText by remember { mutableStateOf("5") }
-    var result by remember { mutableStateOf("PASS") }
-    var remarks by remember { mutableStateOf("") }
-    var paramRows by remember(itemName, itemsList, bomDefinitions) {
+    val initDet = remember(editing?.id) { editing?.let { GvplQualityCatalog.parseDetails(it.detailsJson) } }
+    val effInspectedQty = editing?.inspectedQty?.takeIf { it > 0.0 } ?: soQty
+    var inspDate by remember(editing?.id) { mutableStateOf(editing?.inspectionDate?.ifBlank { today } ?: today) }
+    var batchNo by remember(editing?.id) { mutableStateOf(editing?.batchNo?.ifBlank { batchDefault } ?: batchDefault) }
+    var prcNo by remember(editing?.id) { mutableStateOf(editing?.prcNo?.ifBlank { prcNoDefault } ?: prcNoDefault) }
+    var revNo by remember(editing?.id) { mutableStateOf(initDet?.revNo?.ifBlank { "00" } ?: "00") }
+    var samplingQtyText by remember(editing?.id) {
+        val defaultSamp = editing?.samplingQty?.takeIf { it > 0.0 } ?: if (effInspectedQty > 0.0) minOf(5.0, effInspectedQty) else 1.0
+        mutableStateOf(defaultSamp.toString())
+    }
+    var clearedQtyText by remember(editing?.id) { mutableStateOf(editing?.acceptedQty?.toString() ?: effInspectedQty.toString()) }
+    var rejectedQtyText by remember(editing?.id) { mutableStateOf(editing?.rejectedQty?.toString() ?: "0") }
+    var result by remember(editing?.id) { mutableStateOf(editing?.result?.ifBlank { "PASS" } ?: "PASS") }
+    var remarks by remember(editing?.id) { mutableStateOf(editing?.remarks.orEmpty()) }
+    var paramRows by remember(editing?.id, itemName, itemsList, bomDefinitions) {
+        val existingParams = initDet?.parameters.orEmpty()
         val wb = ItemWorkbenchCatalog.resolveWorkbench(itemName, itemsList, bomDefinitions)
         val wbRows = ItemWorkbenchCatalog.toQcParameterRows(wb?.inspectionParams.orEmpty())
         mutableStateOf(
-            wbRows.ifEmpty {
-                listOf(QcParameterRow(parameter = "End-to-End / Visual", specification = "ASME B16.10", result = "OK"))
+            existingParams.ifEmpty {
+                wbRows.ifEmpty {
+                    listOf(QcParameterRow(parameter = "End-to-End / Visual", specification = "ASME B16.10", result = "OK"))
+                }
             }
         )
     }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    var errorText by remember(editing?.id) { mutableStateOf<String?>(null) }
 
     val batchOptions = remember(prcs) {
         prcs.filter { it.batchNo.isNotBlank() || it.prcNo.isNotBlank() }.map {
@@ -654,8 +813,8 @@ fun PdiInspectionDialog(
     val gaugeOptions = remember(gauges) { gauges.map { SearchableOption(it.name, it.name, it.code) } }
 
     ErpFormDialog(
-        title = "PDI Inspection — $soNo",
-        confirmLabel = "Save PDI Inspection",
+        title = if (editing != null) "Edit PDI — ${editing.reportNo}" else "PDI Inspection — $soNo",
+        confirmLabel = if (editing != null) "Update PDI Inspection" else "Save PDI Inspection",
         onDismiss = onDismiss,
         onConfirm = {
             if (revNo.isBlank()) {
@@ -663,24 +822,45 @@ fun PdiInspectionDialog(
                 return@ErpFormDialog
             }
             val sQty = samplingQtyText.toDoubleOrNull() ?: 0.0
-            val capErr = if (soQty > 0.0) {
-                ErpValidation.validateSingleQtyWithinCap(sQty, soQty, "Sampling Qty", "SO Qty")
-            } else if (sQty <= 0.0) {
-                "Sampling Qty must be greater than 0."
-            } else null
-            if (capErr != null) {
-                errorText = capErr
+            val acc = if (clearedQtyText.isBlank()) 0.0 else clearedQtyText.toDoubleOrNull() ?: -1.0
+            val rej = if (rejectedQtyText.isBlank()) 0.0 else rejectedQtyText.toDoubleOrNull() ?: -1.0
+            val reportNoToUse = editing?.reportNo?.ifBlank { nextReportNo } ?: nextReportNo
+            if (sQty <= 0.0) {
+                errorText = "Sampling Qty must be greater than 0."
                 return@ErpFormDialog
             }
-            val det = QualityDetails(
-                soNo = soNo,
-                soDate = soDate,
+            if (effInspectedQty > 0.0 && sQty > effInspectedQty + QualityValidation.EPS) {
+                errorText = "Sampling Qty (${QualityValidation.roundQty(sQty)}) cannot exceed Inspected Qty (${QualityValidation.roundQty(effInspectedQty)})."
+                return@ErpFormDialog
+            }
+            val check = QualityValidation.validatePdiRecord(
+                reportNo = reportNoToUse,
+                inspectionDate = inspDate,
+                lotNo = batchNo.ifBlank { prcNo.ifBlank { soNo } },
+                inspectedQty = effInspectedQty,
+                acceptedQty = acc,
+                rejectedQty = rej,
+                existingQcRecords = existingQcRecords,
+                editingId = editing?.id.orEmpty()
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            val det = (initDet ?: QualityDetails()).copy(
+                soNo = initDet?.soNo?.ifBlank { soNo } ?: soNo,
+                soDate = initDet?.soDate?.ifBlank { soDate } ?: soDate,
                 revNo = revNo.trim(),
                 parameters = paramRows.filter { it.parameter.isNotBlank() || it.specification.isNotBlank() }
             )
+            val resolvedResult = when {
+                rej > 0.0 && acc <= 0.0 -> "FAIL"
+                rej > 0.0 -> "HOLD"
+                else -> result
+            }
             onSave(
-                QcRecord(
-                    reportNo = nextReportNo,
+                (editing ?: QcRecord()).copy(
+                    reportNo = reportNoToUse,
                     inspectionDate = inspDate.trim().ifBlank { today },
                     prcNo = prcNo.trim(),
                     batchNo = batchNo.trim(),
@@ -688,15 +868,15 @@ fun PdiInspectionDialog(
                     customerName = customerName,
                     testCategory = "PDI",
                     testMethod = "PRE_DISPATCH_INSPECTION",
-                    inspectedQty = soQty,
-                    acceptedQty = if (result == "PASS") soQty else 0.0,
-                    rejectedQty = if (result == "FAIL") soQty else 0.0,
-                    inspectorName = inspectorName,
-                    result = result,
+                    inspectedQty = effInspectedQty,
+                    acceptedQty = acc,
+                    rejectedQty = rej,
+                    inspectorName = editing?.inspectorName?.ifBlank { inspectorName } ?: inspectorName,
+                    result = resolvedResult,
                     remarks = remarks.trim(),
                     qcModule = "PDI",
                     subStatus = "DONE",
-                    refDocNo = soNo,
+                    refDocNo = editing?.refDocNo?.ifBlank { soNo } ?: soNo,
                     partyName = customerName,
                     samplingQty = sQty,
                     detailsJson = GvplQualityCatalog.serializeDetails(det)
@@ -708,19 +888,24 @@ fun PdiInspectionDialog(
         Surface(shape = RoundedCornerShape(6.dp), color = t.headerSurface, border = BorderStroke(1.dp, t.border), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(itemName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
-                Text("Customer: $customerName | SO: $soNo | SO Qty: ${ErpFormatters.qty(soQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                Text("Customer: $customerName | SO/PRC: $soNo | Lot Qty: ${ErpFormatters.qty(effInspectedQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(inspDate, { inspDate = it }, "Date *", modifier = Modifier.weight(1f))
-            ErpSearchableDropdownField("Batch No. *", batchNo, batchOptions, { b ->
+            ErpTextField(inspDate, { inspDate = it; errorText = null }, "Date *", modifier = Modifier.weight(1f))
+            ErpSearchableDropdownField("Batch / Lot No. *", batchNo, batchOptions, { b ->
                 batchNo = b
+                errorText = null
                 prcs.firstOrNull { it.batchNo.equals(b, true) || it.prcNo.equals(b, true) }?.let { prcNo = it.prcNo }
             }, allowCustom = true, modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(revNo, { revNo = it; errorText = null }, "Rev No. *", modifier = Modifier.weight(1f))
             ErpTextField(samplingQtyText, { samplingQtyText = it; errorText = null }, "Sampling Qty *", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(clearedQtyText, { clearedQtyText = it; errorText = null }, "Cleared Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(rejectedQtyText, { rejectedQtyText = it; errorText = null }, "Rejected Qty", modifier = Modifier.weight(1f))
         }
         QualityParameterRowsEditor(rows = paramRows, gaugeOptions = gaugeOptions, multiSample = true, onChange = { paramRows = it })
         ErpDropdownField("Result", result, listOf("PASS", "HOLD", "FAIL"), { result = it })
@@ -748,6 +933,10 @@ fun FinalInspectionAddLotDialog(
         confirmLabel = "Create FIR Lot",
         onDismiss = onDismiss,
         onConfirm = {
+            if (firDate.isBlank() || QualityValidation.parseStrictDate(firDate) == null) {
+                errorText = "FIR Date must be a valid date."
+                return@ErpFormDialog
+            }
             val q = lotQtyText.toDoubleOrNull() ?: 0.0
             val capErr = if (pendingQty > 0.0) {
                 ErpValidation.validateSingleQtyWithinCap(q, pendingQty, "Lot Qty", "Pending Qty")
@@ -793,7 +982,7 @@ fun FinalInspectionAddLotDialog(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(firDate, { firDate = it }, "FIR Date *", modifier = Modifier.weight(1f))
+            ErpTextField(firDate, { firDate = it; errorText = null }, "FIR Date *", modifier = Modifier.weight(1f))
             ErpTextField(lotQtyText, { lotQtyText = it; errorText = null }, "Lot Qty *", modifier = Modifier.weight(1f))
         }
     }
@@ -822,13 +1011,13 @@ fun FinalInspectionCompleteDialog(
         onConfirm = {
             val acc = if (accText.isBlank()) 0.0 else accText.toDoubleOrNull() ?: -1.0
             val rej = if (rejText.isBlank()) 0.0 else rejText.toDoubleOrNull() ?: -1.0
-            val check = ErpValidation.validateBreakdownWithinLimit(
+            val check = QualityValidation.validateExactQtyBreakdown(
                 parts = listOf("Accepted Qty" to acc, "Rejected Qty" to rej),
-                maxQty = lot.inspectedQty,
-                docLabel = "Lot Qty"
+                expectedQty = lot.inspectedQty,
+                expectedLabel = "Lot Qty"
             )
             if (!check.valid) {
-                errorText = check.error
+                errorText = check.errors.first()
                 return@ErpFormDialog
             }
             if (isLocked) {
@@ -844,16 +1033,20 @@ fun FinalInspectionCompleteDialog(
             ErpTextField(accText, { accText = it; errorText = null }, "Accepted / Ok Qty *", modifier = Modifier.weight(1f))
             ErpTextField(rejText, { rejText = it; errorText = null }, "Rejected Qty", modifier = Modifier.weight(1f))
         }
-        val liveCheck = ErpValidation.validateBreakdownWithinLimit(
-            parts = listOf(
-                "Accepted Qty" to (if (accText.isBlank()) 0.0 else accText.toDoubleOrNull() ?: -1.0),
-                "Rejected Qty" to (if (rejText.isBlank()) 0.0 else rejText.toDoubleOrNull() ?: -1.0)
-            ),
-            maxQty = lot.inspectedQty,
-            docLabel = "Lot Qty"
+        val liveAcc = if (accText.isBlank()) 0.0 else accText.toDoubleOrNull() ?: -1.0
+        val liveRej = if (rejText.isBlank()) 0.0 else rejText.toDoubleOrNull() ?: -1.0
+        val liveCheck = QualityValidation.validateExactQtyBreakdown(
+            parts = listOf("Accepted Qty" to liveAcc, "Rejected Qty" to liveRej),
+            expectedQty = lot.inspectedQty,
+            expectedLabel = "Lot Qty"
         )
+        val liveSum = QualityValidation.roundQty(
+            (if (liveAcc.isFinite() && liveAcc >= 0.0) liveAcc else 0.0) +
+                (if (liveRej.isFinite() && liveRej >= 0.0) liveRej else 0.0)
+        )
+        val liveDiff = QualityValidation.roundQty(lot.inspectedQty - liveSum)
         Text(
-            text = "Checked: ${ErpFormatters.qty(liveCheck.sum)} / Lot ${ErpFormatters.qty(lot.inspectedQty)} | Remaining: ${ErpFormatters.qty(liveCheck.remaining)}",
+            text = "Checked: ${ErpFormatters.qty(liveSum)} / Lot ${ErpFormatters.qty(lot.inspectedQty)} | Diff: ${ErpFormatters.qty(liveDiff)}",
             style = MaterialTheme.typography.labelSmall,
             color = if (liveCheck.valid) t.successInk else t.dangerInk
         )
@@ -890,6 +1083,7 @@ fun GaugeStockFormDialog(
     today: String,
     gaugeMasters: List<ConfigMasterRecord>,
     inspectorName: String,
+    existingGauges: List<QcRecord> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (QcRecord) -> Unit
 ) {
@@ -920,12 +1114,25 @@ fun GaugeStockFormDialog(
         confirmLabel = "Save Gauge",
         onDismiss = onDismiss,
         onConfirm = {
-            if (code.isBlank() || description.isBlank()) {
-                errorText = "Gauge Code and Description are required."
+            val rawFreq = freqMonthsText.toIntOrNull() ?: 0
+            val finalDue = dueDate.trim().ifBlank {
+                if (rawFreq in 1..120) GvplQualityCatalog.computeNextDueDate(calDate, rawFreq) else ""
+            }
+            val check = QualityValidation.validateGaugeStockRecord(
+                gaugeCode = code,
+                productName = description,
+                subStatus = subStatus,
+                frequencyMonths = rawFreq,
+                calDate = calDate,
+                dueDate = finalDue,
+                existingGauges = existingGauges,
+                editingId = editing?.id.orEmpty()
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
                 return@ErpFormDialog
             }
-            val freq = freqMonthsText.toIntOrNull()?.coerceIn(1, 120) ?: 12
-            val finalDue = dueDate.trim().ifBlank { GvplQualityCatalog.computeNextDueDate(calDate, freq) }
+            val freq = rawFreq.coerceIn(1, 120)
             val det = initDet.copy(
                 gaugeCode = code.trim().uppercase(),
                 category = category.trim(),
@@ -964,7 +1171,7 @@ fun GaugeStockFormDialog(
         QualityDialogErrorBanner(errorText)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(code, { code = it; errorText = null }, "Gauge Code *", modifier = Modifier.weight(0.9f))
-            ErpDropdownField("Status", subStatus, listOf("IN_STOCK", "NEW_INWARD", "ISSUED", "IN_CALIBRATION", "REJECTED", "NON_USE"), { subStatus = it }, modifier = Modifier.weight(1.1f))
+            ErpDropdownField("Status", subStatus, listOf("IN_STOCK", "NEW_INWARD", "ISSUED", "IN_CALIBRATION", "REJECTED", "NON_USE"), { subStatus = it; errorText = null }, modifier = Modifier.weight(1.1f))
         }
         ErpSearchableDropdownField(
             label = "Gauge Description * (from Item Master)",
@@ -989,7 +1196,7 @@ fun GaugeStockFormDialog(
             ErpTextField(permissibleError, { permissibleError = it }, "Permissible Error", modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(freqMonthsText, { freqMonthsText = it }, "Freq (Months)", modifier = Modifier.weight(0.8f))
+            ErpTextField(freqMonthsText, { freqMonthsText = it; errorText = null }, "Freq (Months)", modifier = Modifier.weight(0.8f))
             ErpTextField(location, { location = it }, "Location", modifier = Modifier.weight(1.2f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -997,8 +1204,8 @@ fun GaugeStockFormDialog(
             ErpDropdownField("Required", required, listOf("Yes", "No"), { required = it }, modifier = Modifier.weight(0.7f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(calDate, { calDate = it }, "Cal Date", modifier = Modifier.weight(1f))
-            ErpTextField(dueDate, { dueDate = it }, "Due Date", modifier = Modifier.weight(1f))
+            ErpTextField(calDate, { calDate = it; errorText = null }, "Cal Date", modifier = Modifier.weight(1f))
+            ErpTextField(dueDate, { dueDate = it; errorText = null }, "Due Date *", modifier = Modifier.weight(1f))
         }
         if (subStatus == "REJECTED") {
             ErpTextField(rejectReason, { rejectReason = it }, "Reject Reason", singleLine = false, minLines = 2)
@@ -1054,24 +1261,42 @@ fun GaugeDispatchChallanDialog(
 fun CompleteQcChallanDialog(
     challan: QcRecord,
     today: String,
+    defaultFreqMonths: Int = 12,
     onDismiss: () -> Unit,
-    onComplete: (certNo: String, calDate: String, remark: String) -> Unit
+    onComplete: (certNo: String, calDate: String, dueDate: String, remark: String) -> Unit
 ) {
-    var certNo by remember { mutableStateOf("") }
-    var calDate by remember { mutableStateOf(today) }
-    var remark by remember { mutableStateOf(challan.remarks) }
+    val chDet = remember(challan.id) { GvplQualityCatalog.parseDetails(challan.detailsJson) }
+    var certNo by remember(challan.id) { mutableStateOf(chDet.certNo) }
+    var calDate by remember(challan.id) { mutableStateOf(today) }
+    var dueDate by remember(challan.id) { mutableStateOf(GvplQualityCatalog.computeNextDueDate(today, defaultFreqMonths)) }
+    var remark by remember(challan.id) { mutableStateOf(challan.remarks) }
+    var errorText by remember(challan.id) { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = "Receive & Complete QC Challan — ${challan.reportNo}",
         confirmLabel = "Mark Completed",
         onDismiss = onDismiss,
-        onConfirm = { onComplete(certNo, calDate, remark) }
+        onConfirm = {
+            val check = QualityValidation.validateCompleteQcChallan(
+                challanType = chDet.challanType.ifBlank { challan.testMethod },
+                certNo = certNo.trim(),
+                calDate = calDate.trim(),
+                dueDate = dueDate.trim()
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            onComplete(certNo, calDate, dueDate, remark)
+        }
     ) {
+        QualityDialogErrorBanner(errorText)
         Text("${challan.refDocNo} — ${challan.productName}", style = MaterialTheme.typography.titleSmall)
         Text("Linked gauge (if any) will automatically return to In Stock with refreshed Calibration Due Date.", style = MaterialTheme.typography.bodySmall)
+        ErpTextField(certNo, { certNo = it; errorText = null }, "Calibration Cert No. *")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(certNo, { certNo = it }, "Calibration Cert No.", modifier = Modifier.weight(1f))
-            ErpTextField(calDate, { calDate = it }, "Cal / Return Date", modifier = Modifier.weight(1f))
+            ErpTextField(calDate, { calDate = it; errorText = null }, "Cal / Return Date *", modifier = Modifier.weight(1f))
+            ErpTextField(dueDate, { dueDate = it; errorText = null }, "Next Due Date *", modifier = Modifier.weight(1f))
         }
         ErpTextField(remark, { remark = it }, "Completion Remark", singleLine = false, minLines = 2)
     }
@@ -1157,7 +1382,7 @@ private fun QualityParameterRowsEditor(
 }
 
 @Composable
-private fun QualityDialogErrorBanner(message: String?) {
+fun QualityDialogErrorBanner(message: String?) {
     if (message.isNullOrBlank()) return
     val t = LocalGvplTheme.current
     Surface(

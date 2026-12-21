@@ -52,6 +52,7 @@ import com.example.data.IbrSubTab
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PrcRecord
 import com.example.data.ProductionCatalog
+import com.example.data.ProductionValidation
 import com.example.services.PrintAndExportService
 import com.example.services.ThermalLabelPayload
 import com.example.services.ThermalLabelSize
@@ -139,9 +140,19 @@ fun ProductionScreen(
     val ibrLogs by viewModel.ibrLogs.collectAsStateWithLifecycle()
     val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
     val allDispatches by viewModel.dispatches.collectAsStateWithLifecycle()
+    val vendorRates by viewModel.vendorRates.collectAsStateWithLifecycle()
 
-    val canWrite = remember(session) { viewModel.canCurrentUserWrite("Production") }
-    val isAdmin = remember(session) { viewModel.canCurrentUserDelete("Production") }
+    val prodRbac = remember(session) {
+        ProductionValidation.buildRbacCapabilities(
+            isAdmin = session.isAdmin,
+            canWrite = viewModel.canCurrentUserWrite("Production"),
+            canModify = viewModel.canCurrentUserModify("Production"),
+            canDelete = viewModel.canCurrentUserDelete("Production")
+        )
+    }
+    val canWrite = prodRbac.canWriteProduction
+    val canModify = prodRbac.canModifyProduction
+    val canDelete = prodRbac.canDeleteProduction
     val fy = selectedFy
     val today = remember { viewModel.todayStr() }
 
@@ -336,7 +347,7 @@ fun ProductionScreen(
                 testTagPrefix = "production"
             )
 
-            if (canWrite && showSampleLoaders) {
+            if (prodRbac.canLoadProductionDefaults && showSampleLoaders) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -738,13 +749,15 @@ fun ProductionScreen(
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) { Text("Route", style = MaterialTheme.typography.labelSmall) }
+                                }
+                                if (canModify && prc.status == "IN_PROGRESS") {
                                     OutlinedButton(
                                         onClick = { viewModel.savePrc(prc.copy(status = "ON_HOLD")) },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) { Text("Hold") }
                                 }
-                                if (canWrite && prc.status == "ON_HOLD") {
+                                if (canModify && prc.status == "ON_HOLD") {
                                     Button(
                                         onClick = { viewModel.savePrc(prc.copy(status = "IN_PROGRESS")) },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -779,7 +792,7 @@ fun ProductionScreen(
                                 ) {
                                     Icon(GvplIcons.PrintDoc, contentDescription = "Print PRC Sheet", tint = GvplRoyalBlue)
                                 }
-                                if (canWrite) {
+                                if (canModify) {
                                     IconButton(onClick = {
                                         editingPrc = prc
                                         showPrcDialog = true
@@ -787,7 +800,7 @@ fun ProductionScreen(
                                         Icon(GvplIcons.EditPen, contentDescription = "Edit PRC", tint = WarmAmber)
                                     }
                                 }
-                                if (isAdmin) {
+                                if (canDelete) {
                                     IconButton(onClick = { viewModel.deleteRecord("prcs", prc.id, prc.prcNo) }) {
                                         Icon(GvplIcons.TrashDelete, contentDescription = "Delete PRC", tint = MutedCrimson)
                                     }
@@ -1099,22 +1112,21 @@ fun ProductionScreen(
                                         onClick = {
                                             val ok = if (qrOkQty.isBlank()) 0.0 else qrOkQty.toDoubleOrNull() ?: -1.0
                                             val rej = if (qrRejQty.isBlank()) 0.0 else qrRejQty.toDoubleOrNull() ?: -1.0
-                                            val stageCap = if (selectedPrc.stageStockQty > 0.0) {
-                                                selectedPrc.stageStockQty
-                                            } else {
-                                                (selectedPrc.qty - selectedPrc.completedQty).coerceAtLeast(0.0)
+                                            val check = ProductionValidation.validateQrStageLog(
+                                                prc = selectedPrc,
+                                                actionType = qrActionTab,
+                                                stageName = qrStage,
+                                                nextStage = if (qrActionTab == "MOVEMENT") qrNextStage else "",
+                                                acceptedQty = ok,
+                                                rejectedQty = if (qrActionTab == "CHALLAN_REQUEST") 0.0 else rej,
+                                                logDate = today
+                                            )
+                                            if (!check.valid) {
+                                                qrErrorText = check.error
+                                                return@Button
                                             }
+                                            qrErrorText = null
                                             if (qrActionTab == "CHALLAN_REQUEST") {
-                                                val err = if (stageCap > 0.0) {
-                                                    ErpValidation.validateSingleQtyWithinCap(ok, stageCap, "Challan Qty", "Stage Available Qty")
-                                                } else if (ok <= 0.0) {
-                                                    "Challan Qty must be greater than 0."
-                                                } else null
-                                                if (err != null) {
-                                                    qrErrorText = err
-                                                    return@Button
-                                                }
-                                                qrErrorText = null
                                                 viewModel.recordStageLogAndAdvance(
                                                     prc = selectedPrc,
                                                     actionType = "CHALLAN_REQUEST",
@@ -1131,21 +1143,6 @@ fun ProductionScreen(
                                                 editingChallan = null
                                                 showChallanDialog = true
                                             } else {
-                                                if (stageCap > 0.0) {
-                                                    val check = ErpValidation.validateBreakdownWithinLimit(
-                                                        parts = listOf("OK Qty" to ok, "Rej Qty" to rej),
-                                                        maxQty = stageCap,
-                                                        docLabel = "Stage Available Qty"
-                                                    )
-                                                    if (!check.valid) {
-                                                        qrErrorText = check.error
-                                                        return@Button
-                                                    }
-                                                } else if (ok < 0.0 || rej < 0.0 || (ok + rej) <= 0.0) {
-                                                    qrErrorText = "Enter valid non-negative OK or Rej quantity."
-                                                    return@Button
-                                                }
-                                                qrErrorText = null
                                                 val parts = qrReason.split(" - ")
                                                 val rCode = if (parts.size > 1) parts[0].trim() else ""
                                                 val rText = if (parts.size > 1) parts.drop(1).joinToString(" - ").trim() else qrReason.trim()
@@ -1203,7 +1200,7 @@ fun ProductionScreen(
                                 Text("${log.prcNo} • ${log.logDate}", style = MonoCodeStyle, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     StatusBadge(log.actionType, BadgeTone.INFO)
-                                    if (session.isAdmin) {
+                                    if (canDelete) {
                                         IconButton(onClick = { viewModel.deleteRecord("process_logs", log.id, "${log.prcNo} ${log.stageName}") }) {
                                             Icon(
                                                 GvplIcons.TrashDelete,
@@ -1328,7 +1325,7 @@ fun ProductionScreen(
                                 ) {
                                     Icon(GvplIcons.PrintDoc, contentDescription = "Print 2-Page GST Sec 143 Challan", tint = GvplRoyalBlue)
                                 }
-                                if (canWrite) {
+                                if (canModify) {
                                     IconButton(onClick = {
                                         editingChallan = vc
                                         prefillChallanPrc = null
@@ -1337,7 +1334,7 @@ fun ProductionScreen(
                                         Icon(GvplIcons.EditPen, contentDescription = "Edit Challan", tint = WarmAmber)
                                     }
                                 }
-                                if (isAdmin) {
+                                if (canDelete) {
                                     IconButton(onClick = { viewModel.deleteRecord("outsource_challans", vc.id, vc.challanNo) }) {
                                         Icon(GvplIcons.TrashDelete, contentDescription = "Delete Challan", tint = MutedCrimson)
                                     }
@@ -1382,7 +1379,7 @@ fun ProductionScreen(
                                         Text(proc.subtitle, style = MaterialTheme.typography.bodySmall, color = t.textMeta)
                                     }
                                 }
-                                if (canWrite) {
+                                if (canModify) {
                                     IconButton(onClick = {
                                         editingProcess = proc
                                         showProcessDialog = true
@@ -1390,7 +1387,7 @@ fun ProductionScreen(
                                         Icon(GvplIcons.EditPen, contentDescription = "Edit Process", tint = WarmAmber)
                                     }
                                 }
-                                if (isAdmin) {
+                                if (canDelete) {
                                     IconButton(onClick = { viewModel.deleteRecord("config_masters", proc.id, proc.name) }) {
                                         Icon(GvplIcons.TrashDelete, contentDescription = "Delete Process", tint = MutedCrimson)
                                     }
@@ -1442,7 +1439,7 @@ fun ProductionScreen(
                                     Text(rsn.code, style = MonoCodeStyle, color = GvplRoyalBlue, fontWeight = FontWeight.Bold)
                                     Text(rsn.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                                 }
-                                if (canWrite) {
+                                if (canModify) {
                                     IconButton(onClick = {
                                         editingReason = rsn
                                         showReasonDialog = true
@@ -1450,7 +1447,7 @@ fun ProductionScreen(
                                         Icon(GvplIcons.EditPen, contentDescription = "Edit Reason", tint = WarmAmber)
                                     }
                                 }
-                                if (isAdmin) {
+                                if (canDelete) {
                                     IconButton(onClick = { viewModel.deleteRecord("config_masters", rsn.id, rsn.name) }) {
                                         Icon(GvplIcons.TrashDelete, contentDescription = "Delete Reason", tint = MutedCrimson)
                                     }
@@ -1471,7 +1468,8 @@ fun ProductionScreen(
                     prcs = allPrcs,
                     searchQuery = searchQuery,
                     canWrite = canWrite,
-                    canDelete = isAdmin,
+                    canModify = canModify,
+                    canDelete = canDelete,
                     externalAddRequestCounter = toolingAddTrigger,
                     onSaveAsset = { viewModel.saveToolingAsset(it) },
                     onIncrementShots = { asset, delta -> viewModel.incrementToolingShots(asset, delta) },
@@ -1488,6 +1486,7 @@ fun ProductionScreen(
                     stageOptions = stageOptions,
                     searchQuery = searchQuery,
                     canWrite = canWrite,
+                    canModify = canModify,
                     onUpdatePrc = { viewModel.savePrc(it) }
                 )
             }
@@ -1503,6 +1502,7 @@ fun ProductionScreen(
             itemsList = itemsList,
             parties = parties,
             stageOptions = stageOptions,
+            existingPrcs = allPrcs,
             configMasters = configMasters,
             onQuickAddItem = { viewModel.saveItem(it) },
             onQuickAddParty = { viewModel.saveParty(it) },
@@ -1530,6 +1530,8 @@ fun ProductionScreen(
             itemsList = itemsList,
             configMasters = configMasters,
             stageOptions = stageOptions,
+            existingChallans = allOutsourceChallans,
+            vendorRates = vendorRates,
             onQuickAddItem = { viewModel.saveItem(it) },
             onQuickAddParty = { viewModel.saveParty(it) },
             onQuickAddConfig = { viewModel.saveConfigMaster(it) },
@@ -1548,13 +1550,14 @@ fun ProductionScreen(
     receiveChallan?.let { vc ->
         ReceiveJobworkDialog(
             challan = vc,
+            today = today,
             stageOptions = stageOptions,
             onNavigateToCreator = { label, dest, sub ->
                 receiveChallan = null
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = activeSection)
             },
             onDismiss = { receiveChallan = null },
-            onConfirm = { ok, rej, wp, nextProc, wtBefore, scrap, lost, wtAfter, rem ->
+            onConfirm = { inwDate, ok, rej, wp, nextProc, wtBefore, scrap, lost, wtAfter, rem ->
                 viewModel.receiveOutsourceJobwork(
                     vc = vc,
                     addOkQty = ok,
@@ -1565,7 +1568,8 @@ fun ProductionScreen(
                     scrapWeight = scrap,
                     processLost = lost,
                     netWeightAfter = wtAfter,
-                    remark = rem
+                    remark = rem,
+                    inwardDate = inwDate
                 )
                 receiveChallan = null
             }
@@ -1577,6 +1581,7 @@ fun ProductionScreen(
         ProcessMasterDialog(
             initial = editingProcess,
             nextCode = nextCode,
+            existingMasters = configMasters,
             onDismiss = { showProcessDialog = false },
             onSave = { rec ->
                 viewModel.saveConfigMaster(rec)
@@ -1597,6 +1602,7 @@ fun ProductionScreen(
             initial = editingReason,
             defaultType = reasonTab,
             nextCode = "$prefix - ${String.format(java.util.Locale.US, "%03d", count + 1)}",
+            existingMasters = configMasters,
             onDismiss = { showReasonDialog = false },
             onSave = { rec ->
                 viewModel.saveConfigMaster(rec)

@@ -55,25 +55,10 @@ export function parseVoucherLines(itemsJson?: string): VoucherLineItem[] {
   }
 }
 
+import { nextVoucherDocNo } from './accountsGstValidation';
+
 export function nextVoucherNo(vouchers: FinanceVoucherRecord[], voucherType: FinanceVoucherRecord['voucherType'], fy: string): string {
-  const prefixMap: Record<FinanceVoucherRecord['voucherType'], string> = {
-    SALES_INVOICE: `INV/${fy}/`,
-    EXPORT_INVOICE: `EXP/${fy}/`,
-    PURCHASE_BILL: `PB/${fy}/`,
-    RECEIPT: `RCP/${fy}/`,
-    PAYMENT: `PAY/${fy}/`,
-    CREDIT_NOTE: `CN/${fy}/`,
-    DEBIT_NOTE: `DN/${fy}/`,
-  };
-  const prefix = prefixMap[voucherType] || `VCH/${fy}/`;
-  let maxNum = 0;
-  vouchers.forEach((v) => {
-    if (v.voucherType === voucherType && v.voucherNo.toUpperCase().startsWith(prefix.toUpperCase())) {
-      const n = parseInt(v.voucherNo.split('/').pop() || '0', 10);
-      if (!Number.isNaN(n) && n > maxNum) maxNum = n;
-    }
-  });
-  return `${prefix}${String(maxNum + 1).padStart(3, '0')}`;
+  return nextVoucherDocNo(voucherType, fy, vouchers);
 }
 
 export function parseFlexibleDate(str?: string): Date | null {
@@ -159,10 +144,14 @@ export function computePartyAgeingLedger(vouchers: FinanceVoucherRecord[], parti
     let openCount = 0;
 
     list.forEach((v) => {
-      if (v.voucherType === 'SALES_INVOICE' || v.voucherType === 'PURCHASE_BILL') {
-        invoiced += Number(v.netAmount || 0);
-        settled += Number(v.paidAmount || 0);
-        const bal = Math.max(0, Number(v.netAmount || 0) - Number(v.paidAmount || 0));
+      const isExp = Boolean(v.isExport) || v.voucherType === 'EXPORT_INVOICE';
+      const fx = isExp && Number(v.exchangeRate || 0) > 0 ? Number(v.exchangeRate) : 1;
+      const netInr = Number(v.netAmount || 0) * fx;
+      const paidInr = Number(v.paidAmount || 0) * fx;
+      if (v.voucherType === 'SALES_INVOICE' || v.voucherType === 'EXPORT_INVOICE' || v.voucherType === 'PURCHASE_BILL') {
+        invoiced += netInr;
+        settled += paidInr;
+        const bal = Math.max(0, netInr - paidInr);
         if (bal > 0.5) {
           openCount++;
           const age = daysSince(v.dueDate || v.voucherDate);
@@ -173,13 +162,13 @@ export function computePartyAgeingLedger(vouchers: FinanceVoucherRecord[], parti
           else b90 += bal;
         }
       } else if (v.voucherType === 'RECEIPT' && !isSupplier && !v.refDocNo) {
-        settled += Number(v.netAmount || 0);
+        settled += netInr;
       } else if (v.voucherType === 'PAYMENT' && isSupplier && !v.refDocNo) {
-        settled += Number(v.netAmount || 0);
+        settled += netInr;
       } else if (v.voucherType === 'CREDIT_NOTE') {
-        settled += Number(v.netAmount || 0);
+        settled += netInr;
       } else if (v.voucherType === 'DEBIT_NOTE') {
-        invoiced += Number(v.netAmount || 0);
+        invoiced += netInr;
       }
     });
 
@@ -222,8 +211,10 @@ export function generateTallyPrimeXml(company: CompanyInfo | null, vouchers: Fin
   const blocks = vouchers
     .filter((v) => v.status !== 'CANCELLED')
     .map((v) => {
+      const isExp = Boolean(v.isExport) || v.voucherType === 'EXPORT_INVOICE';
+      const fx = isExp && Number(v.exchangeRate || 0) > 0 ? Number(v.exchangeRate) : 1;
       const vchType =
-        v.voucherType === 'SALES_INVOICE'
+        v.voucherType === 'SALES_INVOICE' || v.voucherType === 'EXPORT_INVOICE'
           ? 'Sales'
           : v.voucherType === 'PURCHASE_BILL'
             ? 'Purchase'
@@ -233,28 +224,50 @@ export function generateTallyPrimeXml(company: CompanyInfo | null, vouchers: Fin
                 ? 'Payment'
                 : v.voucherType === 'CREDIT_NOTE'
                   ? 'Credit Note'
-                  : 'Debit Note';
-      const isDebitParty = v.voucherType === 'SALES_INVOICE' || v.voucherType === 'PAYMENT' || v.voucherType === 'DEBIT_NOTE';
-      const partyAmt = (isDebitParty ? -1 : 1) * Number(v.netAmount || 0);
-      const taxable = Number(v.subTotal || 0) + Number(v.freightAmount || 0) + Number(v.packingAmount || 0);
+                  : v.voucherType === 'DEBIT_NOTE'
+                    ? 'Debit Note'
+                    : 'Journal';
+      const isDebitParty =
+        v.voucherType === 'SALES_INVOICE' ||
+        v.voucherType === 'EXPORT_INVOICE' ||
+        v.voucherType === 'PAYMENT' ||
+        v.voucherType === 'DEBIT_NOTE';
+      const netInr = Number(v.netAmount || 0) * fx;
+      const partyAmt = (isDebitParty ? -1 : 1) * netInr;
+      const taxable = (Number(v.subTotal || 0) + Number(v.freightAmount || 0) + Number(v.packingAmount || 0)) * fx;
+      const fxNote =
+        isExp && v.currency && v.currency.toUpperCase() !== 'INR'
+          ? ` [${v.currency} ${Number(v.netAmount || 0).toFixed(2)} @ ${fx.toFixed(2)}]`
+          : '';
       const ledgerLines: string[] = [
         `<ALLLEDGERENTRIES.LIST><LEDGERNAME>${xmlEsc(v.partyName)}</LEDGERNAME><ISDEEMEDPOSITIVE>${isDebitParty ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${partyAmt.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`,
       ];
-      if (v.voucherType === 'SALES_INVOICE' || v.voucherType === 'CREDIT_NOTE') {
-        const sign = v.voucherType === 'SALES_INVOICE' ? 1 : -1;
-        ledgerLines.push(`<ALLLEDGERENTRIES.LIST><LEDGERNAME>Sales GST Account</LEDGERNAME><ISDEEMEDPOSITIVE>${sign < 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${(taxable * sign).toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`);
-        if (v.cgstAmount > 0) ledgerLines.push(`<ALLLEDGERENTRIES.LIST><LEDGERNAME>Output CGST</LEDGERNAME><ISDEEMEDPOSITIVE>${sign < 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${(v.cgstAmount * sign).toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`);
-        if (v.sgstAmount > 0) ledgerLines.push(`<ALLLEDGERENTRIES.LIST><LEDGERNAME>Output SGST</LEDGERNAME><ISDEEMEDPOSITIVE>${sign < 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${(v.sgstAmount * sign).toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`);
-        if (v.igstAmount > 0) ledgerLines.push(`<ALLLEDGERENTRIES.LIST><LEDGERNAME>Output IGST</LEDGERNAME><ISDEEMEDPOSITIVE>${sign < 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${(v.igstAmount * sign).toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`);
+      const pushEntry = (name: string, amt: number) => {
+        if (Math.abs(amt) < 0.005) return;
+        ledgerLines.push(
+          `<ALLLEDGERENTRIES.LIST><LEDGERNAME>${name}</LEDGERNAME><ISDEEMEDPOSITIVE>${amt < 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${amt.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`
+        );
+      };
+      if (v.voucherType === 'SALES_INVOICE' || v.voucherType === 'EXPORT_INVOICE' || v.voucherType === 'CREDIT_NOTE') {
+        const sign = v.voucherType === 'CREDIT_NOTE' ? -1 : 1;
+        pushEntry(isExp ? 'Export Sales Account' : 'Sales GST Account', taxable * sign);
+        pushEntry('Output CGST', Number(v.cgstAmount || 0) * fx * sign);
+        pushEntry('Output SGST', Number(v.sgstAmount || 0) * fx * sign);
+        pushEntry('Output IGST', Number(v.igstAmount || 0) * fx * sign);
+        pushEntry('TCS Payable', Number(v.tcsAmount || 0) * fx * sign);
+        pushEntry('TDS Receivable', -Number(v.tdsAmount || 0) * fx * sign);
+        pushEntry('Round Off', Number(v.roundOffAmount || 0) * fx * sign);
       } else if (v.voucherType === 'PURCHASE_BILL' || v.voucherType === 'DEBIT_NOTE') {
         const sign = v.voucherType === 'PURCHASE_BILL' ? -1 : 1;
-        ledgerLines.push(`<ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchase GST Account</LEDGERNAME><ISDEEMEDPOSITIVE>${sign < 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${(taxable * sign).toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`);
-        if (v.cgstAmount > 0) ledgerLines.push(`<ALLLEDGERENTRIES.LIST><LEDGERNAME>Input CGST</LEDGERNAME><ISDEEMEDPOSITIVE>${sign < 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${(v.cgstAmount * sign).toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`);
-        if (v.sgstAmount > 0) ledgerLines.push(`<ALLLEDGERENTRIES.LIST><LEDGERNAME>Input SGST</LEDGERNAME><ISDEEMEDPOSITIVE>${sign < 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${(v.sgstAmount * sign).toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`);
-        if (v.igstAmount > 0) ledgerLines.push(`<ALLLEDGERENTRIES.LIST><LEDGERNAME>Input IGST</LEDGERNAME><ISDEEMEDPOSITIVE>${sign < 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${(v.igstAmount * sign).toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`);
+        pushEntry('Purchase GST Account', taxable * sign);
+        pushEntry('Input CGST', Number(v.cgstAmount || 0) * fx * sign);
+        pushEntry('Input SGST', Number(v.sgstAmount || 0) * fx * sign);
+        pushEntry('Input IGST', Number(v.igstAmount || 0) * fx * sign);
+        pushEntry('TCS Receivable', Number(v.tcsAmount || 0) * fx * sign);
+        pushEntry('TDS Payable', -Number(v.tdsAmount || 0) * fx * sign);
+        pushEntry('Round Off', Number(v.roundOffAmount || 0) * fx * sign);
       } else {
-        const contraAmt = -partyAmt;
-        ledgerLines.push(`<ALLLEDGERENTRIES.LIST><LEDGERNAME>${xmlEsc(v.paymentMode || 'Bank Account')}</LEDGERNAME><ISDEEMEDPOSITIVE>${contraAmt < 0 ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${contraAmt.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST>`);
+        pushEntry(xmlEsc(v.paymentMode || 'Bank Account'), -partyAmt);
       }
       return `        <TALLYMESSAGE xmlns:UDF="TallyUDF">
           <VOUCHER VCHTYPE="${vchType}" ACTION="Create">
@@ -263,7 +276,7 @@ export function generateTallyPrimeXml(company: CompanyInfo | null, vouchers: Fin
             <VOUCHERNUMBER>${xmlEsc(v.voucherNo)}</VOUCHERNUMBER>
             <PARTYLEDGERNAME>${xmlEsc(v.partyName)}</PARTYLEDGERNAME>
             ${v.partyGstin ? `<PARTYGSTIN>${xmlEsc(v.partyGstin)}</PARTYGSTIN>` : ''}
-            <NARRATION>${xmlEsc(`${v.refDocNo} ${v.soOrPoNo} ${v.remark}`.trim())}</NARRATION>
+            <NARRATION>${xmlEsc(`${v.refDocNo} ${v.soOrPoNo} ${v.remark}${fxNote}`.trim())}</NARRATION>
             ${ledgerLines.join('\n            ')}
           </VOUCHER>
         </TALLYMESSAGE>`;
@@ -289,53 +302,107 @@ ${blocks}
 
 const csvCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
 
-export function generateGstr1Csv(vouchers: FinanceVoucherRecord[]): string {
+export function generateGstr1Csv(vouchers: FinanceVoucherRecord[], companyGstin = '24'): string {
+  const cleanCo = String(companyGstin || '24').trim();
+  const coStateCode = /^\d{2}/.test(cleanCo) ? cleanCo.slice(0, 2) : '24';
+  const stateNames: Record<string, string> = {
+    '24': 'Gujarat',
+    '27': 'Maharashtra',
+    '07': 'Delhi',
+    '06': 'Haryana',
+    '09': 'Uttar Pradesh',
+    '29': 'Karnataka',
+    '33': 'Tamil Nadu',
+    '36': 'Telangana',
+    '19': 'West Bengal',
+    '08': 'Rajasthan',
+    '23': 'Madhya Pradesh',
+  };
+  const coStateName = stateNames[coStateCode] || 'Gujarat';
   const lines: string[] = [
     'GSTIN/UIN of Recipient,Receiver Name,Invoice Number,Invoice Date,Invoice Value,Place Of Supply,Reverse Charge,Invoice Type,Rate,Taxable Value,CGST Amount,SGST Amount,IGST Amount,Cess Amount',
   ];
   const hsnMap = new Map<string, { qty: number; taxable: number; cgst: number; sgst: number; igst: number }>();
 
   vouchers
-    .filter((v) => v.voucherType === 'SALES_INVOICE' && v.status !== 'CANCELLED')
+    .filter(
+      (v) =>
+        ['SALES_INVOICE', 'EXPORT_INVOICE', 'CREDIT_NOTE', 'DEBIT_NOTE'].includes(v.voucherType) &&
+        v.status !== 'CANCELLED'
+    )
     .forEach((v) => {
-      const pos = v.partyGstin && v.partyGstin.length >= 2 ? `${v.partyGstin.slice(0, 2)}-State` : '24-Gujarat';
+      const isExp = Boolean(v.isExport) || v.voucherType === 'EXPORT_INVOICE';
+      const fx = isExp && Number(v.exchangeRate || 0) > 0 ? Number(v.exchangeRate) : 1;
+      const sign = v.voucherType === 'CREDIT_NOTE' ? -1 : 1;
+      const cleanGstin = String(v.partyGstin || '').trim().toUpperCase();
+      const hasValidGstin = cleanGstin.length === 15 && cleanGstin !== 'URP';
+      const pos = isExp
+        ? '96-Foreign Country'
+        : /^\d{2}/.test(cleanGstin)
+          ? `${cleanGstin.slice(0, 2)}-${stateNames[cleanGstin.slice(0, 2)] || 'State'}`
+          : `${coStateCode}-${coStateName}`;
+      const invoiceType =
+        isExp && (Number(v.igstAmount || 0) > 0 || String(v.lutOrIgstType || '').toUpperCase() === 'IGST')
+          ? 'EXPWP'
+          : isExp
+            ? 'EXPWOP'
+            : v.voucherType === 'CREDIT_NOTE' || v.voucherType === 'DEBIT_NOTE'
+              ? hasValidGstin
+                ? 'CDNR'
+                : 'CDNUR'
+              : hasValidGstin
+                ? 'Regular B2B'
+                : v.gstType === 'IGST' && Number(v.netAmount || 0) * fx > 250000
+                  ? 'B2CL'
+                  : 'B2CS';
       const items = parseVoucherLines(v.itemsJson);
-      const rate = items[0]?.gstPercent ?? 18;
-      const taxable = Number(v.subTotal || 0) + Number(v.freightAmount || 0) + Number(v.packingAmount || 0);
+      const rate =
+        items[0]?.gstPercent ??
+        (isExp && invoiceType === 'EXPWOP'
+          ? 0
+          : Number(v.subTotal || 0) > 0
+            ? Math.round(((Number(v.cgstAmount || 0) + Number(v.sgstAmount || 0) + Number(v.igstAmount || 0)) / Number(v.subTotal)) * 100)
+            : 18);
+      const taxableInr = (Number(v.subTotal || 0) + Number(v.freightAmount || 0) + Number(v.packingAmount || 0)) * fx * sign;
+      const cgstInr = Number(v.cgstAmount || 0) * fx * sign;
+      const sgstInr = Number(v.sgstAmount || 0) * fx * sign;
+      const igstInr = Number(v.igstAmount || 0) * fx * sign;
+      const netInr = Number(v.netAmount || 0) * fx * sign;
       lines.push(
         [
-          csvCell(v.partyGstin),
+          csvCell(isExp ? 'URP' : v.partyGstin),
           csvCell(v.partyName),
           csvCell(v.voucherNo),
           csvCell(v.voucherDate),
-          Number(v.netAmount || 0).toFixed(2),
+          netInr.toFixed(2),
           csvCell(pos),
           'N',
-          'Regular B2B',
+          csvCell(invoiceType),
           rate.toFixed(1),
-          taxable.toFixed(2),
-          Number(v.cgstAmount || 0).toFixed(2),
-          Number(v.sgstAmount || 0).toFixed(2),
-          Number(v.igstAmount || 0).toFixed(2),
+          taxableInr.toFixed(2),
+          cgstInr.toFixed(2),
+          sgstInr.toFixed(2),
+          igstInr.toFixed(2),
           '0.00',
         ].join(',')
       );
-      const isInter = v.gstType === 'IGST' || Number(v.igstAmount || 0) > 0;
+      const isInter = v.gstType === 'IGST' || Number(v.igstAmount || 0) > 0 || (isExp && invoiceType === 'EXPWP');
+      const isZeroTax = invoiceType === 'EXPWOP' || v.gstType === 'EXEMPT';
       if (items.length === 0) {
         const cur = hsnMap.get('84818030') || { qty: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0 };
-        cur.qty += 1;
-        cur.taxable += taxable;
-        cur.cgst += Number(v.cgstAmount || 0);
-        cur.sgst += Number(v.sgstAmount || 0);
-        cur.igst += Number(v.igstAmount || 0);
+        cur.qty += 1 * sign;
+        cur.taxable += taxableInr;
+        cur.cgst += cgstInr;
+        cur.sgst += sgstInr;
+        cur.igst += igstInr;
         hsnMap.set('84818030', cur);
       } else {
         items.forEach((it) => {
           const hsn = it.hsnCode || '84818030';
           const cur = hsnMap.get(hsn) || { qty: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0 };
-          const tv = it.qty * it.rate;
-          const tax = (tv * it.gstPercent) / 100;
-          cur.qty += it.qty;
+          const tv = it.qty * it.rate * fx * sign;
+          const tax = isZeroTax ? 0 : (tv * it.gstPercent) / 100;
+          cur.qty += it.qty * sign;
           cur.taxable += tv;
           if (isInter) cur.igst += tax;
           else {
@@ -358,23 +425,50 @@ export function generateGstr1Csv(vouchers: FinanceVoucherRecord[]): string {
 export function generateGstr3bCsv(vouchers: FinanceVoucherRecord[]): string {
   const active = vouchers.filter((v) => v.status !== 'CANCELLED');
   const sales = active.filter((v) => v.voucherType === 'SALES_INVOICE');
+  const exports = active.filter((v) => v.voucherType === 'EXPORT_INVOICE' || Boolean(v.isExport));
+  const creditNotes = active.filter((v) => v.voucherType === 'CREDIT_NOTE');
+  const debitNotes = active.filter((v) => v.voucherType === 'DEBIT_NOTE');
   const purchases = active.filter((v) => v.voucherType === 'PURCHASE_BILL');
 
-  const outTaxable = sales.reduce((s, v) => s + Number(v.subTotal || 0) + Number(v.freightAmount || 0) + Number(v.packingAmount || 0), 0);
-  const outCgst = sales.reduce((s, v) => s + Number(v.cgstAmount || 0), 0);
-  const outSgst = sales.reduce((s, v) => s + Number(v.sgstAmount || 0), 0);
-  const outIgst = sales.reduce((s, v) => s + Number(v.igstAmount || 0), 0);
+  const fxOf = (v: FinanceVoucherRecord) =>
+    (Boolean(v.isExport) || v.voucherType === 'EXPORT_INVOICE') && Number(v.exchangeRate || 0) > 0
+      ? Number(v.exchangeRate)
+      : 1;
+  const taxableOf = (v: FinanceVoucherRecord) =>
+    Number(v.subTotal || 0) + Number(v.freightAmount || 0) + Number(v.packingAmount || 0);
 
-  const inTaxable = purchases.reduce((s, v) => s + Number(v.subTotal || 0) + Number(v.freightAmount || 0) + Number(v.packingAmount || 0), 0);
+  const outTaxable =
+    sales.reduce((s, v) => s + taxableOf(v), 0) +
+    debitNotes.reduce((s, v) => s + taxableOf(v), 0) -
+    creditNotes.reduce((s, v) => s + taxableOf(v), 0);
+  const outCgst =
+    sales.reduce((s, v) => s + Number(v.cgstAmount || 0), 0) +
+    debitNotes.reduce((s, v) => s + Number(v.cgstAmount || 0), 0) -
+    creditNotes.reduce((s, v) => s + Number(v.cgstAmount || 0), 0);
+  const outSgst =
+    sales.reduce((s, v) => s + Number(v.sgstAmount || 0), 0) +
+    debitNotes.reduce((s, v) => s + Number(v.sgstAmount || 0), 0) -
+    creditNotes.reduce((s, v) => s + Number(v.sgstAmount || 0), 0);
+  const outIgst =
+    sales.reduce((s, v) => s + Number(v.igstAmount || 0), 0) +
+    debitNotes.reduce((s, v) => s + Number(v.igstAmount || 0), 0) -
+    creditNotes.reduce((s, v) => s + Number(v.igstAmount || 0), 0);
+
+  const expTaxable = exports.reduce((s, v) => s + taxableOf(v) * fxOf(v), 0);
+  const expIgst = exports.reduce((s, v) => s + Number(v.igstAmount || 0) * fxOf(v), 0);
+
+  const inTaxable = purchases.reduce((s, v) => s + taxableOf(v), 0);
   const inCgst = purchases.reduce((s, v) => s + Number(v.cgstAmount || 0), 0);
   const inSgst = purchases.reduce((s, v) => s + Number(v.sgstAmount || 0), 0);
   const inIgst = purchases.reduce((s, v) => s + Number(v.igstAmount || 0), 0);
+  const totalOutIgst = outIgst + expIgst;
 
   return [
     'Table,Nature of Supplies,Taxable Value,Integrated Tax (IGST),Central Tax (CGST),State/UT Tax (SGST),Total Tax',
-    `3.1(a),Outward taxable supplies (Sales Invoices),${outTaxable.toFixed(2)},${outIgst.toFixed(2)},${outCgst.toFixed(2)},${outSgst.toFixed(2)},${(outIgst + outCgst + outSgst).toFixed(2)}`,
+    `3.1(a),Outward taxable supplies (Sales net of CN/DN),${outTaxable.toFixed(2)},${outIgst.toFixed(2)},${outCgst.toFixed(2)},${outSgst.toFixed(2)},${(outIgst + outCgst + outSgst).toFixed(2)}`,
+    `3.1(b),Outward taxable supplies (Zero-rated Exports in INR),${expTaxable.toFixed(2)},${expIgst.toFixed(2)},0.00,0.00,${expIgst.toFixed(2)}`,
     `4(A)(5),All other Eligible ITC (Purchase Bills),${inTaxable.toFixed(2)},${inIgst.toFixed(2)},${inCgst.toFixed(2)},${inSgst.toFixed(2)},${(inIgst + inCgst + inSgst).toFixed(2)}`,
-    `6.1,Net GST Payable / (Credit Balance),${(outTaxable - inTaxable).toFixed(2)},${(outIgst - inIgst).toFixed(2)},${(outCgst - inCgst).toFixed(2)},${(outSgst - inSgst).toFixed(2)},${(outIgst + outCgst + outSgst - (inIgst + inCgst + inSgst)).toFixed(2)}`,
+    `6.1,Net GST Payable / (Credit Balance),${(outTaxable + expTaxable - inTaxable).toFixed(2)},${(totalOutIgst - inIgst).toFixed(2)},${(outCgst - inCgst).toFixed(2)},${(outSgst - inSgst).toFixed(2)},${(totalOutIgst + outCgst + outSgst - (inIgst + inCgst + inSgst)).toFixed(2)}`,
   ].join('\n');
 }
 

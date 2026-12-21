@@ -25,10 +25,20 @@ import {
 } from '../types/erp';
 import { EmployeeFormModal, HrConfigMasterModal } from './UserMasterModals';
 import { UserPermissionMatrix } from './UserPermissionMatrix';
-import { effectiveAccessMode } from '../data/userMasterCatalog';
+import {
+  authenticUserMasterDefaults,
+  effectiveAccessMode,
+} from '../data/userMasterCatalog';
+import {
+  deterministicHrDefaultId,
+  evaluateSyncDrift,
+  findLinkedEmployee,
+  findLinkedMember,
+} from '../lib/userValidation';
 
 export const UserMasterView: React.FC = () => {
   const {
+    user,
     employees,
     members,
     configMasters,
@@ -46,10 +56,17 @@ export const UserMasterView: React.FC = () => {
   } = useErp();
 
   const [activeFilter, setActiveFilter] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
+  const [linkFilter, setLinkFilter] = useState<'ALL' | 'LINKED' | 'UNLINKED' | 'DRIFT'>('ALL');
   const [showCloudPanel, setShowCloudPanel] = useState(false);
   const [empModalOpen, setEmpModalOpen] = useState(false);
   const [editingEmp, setEditingEmp] = useState<EmployeeRecord | null>(null);
   const [adminConfirm, setAdminConfirm] = useState<{ member: WorkspaceMember; makeAdmin: boolean } | null>(null);
+  const [memberSyncConfirm, setMemberSyncConfirm] = useState<{
+    member: WorkspaceMember;
+    nextRole: WorkspaceMember['role'];
+    nextActive: boolean;
+    linkedEmp: EmployeeRecord;
+  } | null>(null);
 
   const [cfgModalOpen, setCfgModalOpen] = useState(false);
   const [editingCfg, setEditingCfg] = useState<ConfigMasterRecord | null>(null);
@@ -74,7 +91,49 @@ export const UserMasterView: React.FC = () => {
 
   const activeEmployees = useMemo(() => employees.filter((e) => e.active !== false), [employees]);
   const inactiveEmployees = useMemo(() => employees.filter((e) => e.active === false), [employees]);
-  const displayedEmployees = activeFilter === 'ACTIVE' ? activeEmployees : inactiveEmployees;
+  const baseEmployees = activeFilter === 'ACTIVE' ? activeEmployees : inactiveEmployees;
+
+  const employeeLinkMeta = useMemo(() => {
+    const map = new Map<string, { member: WorkspaceMember | null; drift: ReturnType<typeof evaluateSyncDrift> }>();
+    employees.forEach((emp) => {
+      const m = findLinkedMember(emp, members);
+      map.set(emp.id, { member: m, drift: evaluateSyncDrift({ emp, member: m }) });
+    });
+    return map;
+  }, [employees, members]);
+
+  const linkedCount = useMemo(
+    () => baseEmployees.filter((e) => Boolean(employeeLinkMeta.get(e.id)?.member)).length,
+    [baseEmployees, employeeLinkMeta]
+  );
+  const unlinkedCount = useMemo(
+    () => baseEmployees.filter((e) => !employeeLinkMeta.get(e.id)?.member).length,
+    [baseEmployees, employeeLinkMeta]
+  );
+  const driftCount = useMemo(
+    () => baseEmployees.filter((e) => Boolean(employeeLinkMeta.get(e.id)?.drift.hasDrift)).length,
+    [baseEmployees, employeeLinkMeta]
+  );
+
+  const displayedEmployees = useMemo(() => {
+    if (linkFilter === 'LINKED') return baseEmployees.filter((e) => Boolean(employeeLinkMeta.get(e.id)?.member));
+    if (linkFilter === 'UNLINKED') return baseEmployees.filter((e) => !employeeLinkMeta.get(e.id)?.member);
+    if (linkFilter === 'DRIFT') return baseEmployees.filter((e) => Boolean(employeeLinkMeta.get(e.id)?.drift.hasDrift));
+    return baseEmployees;
+  }, [baseEmployees, employeeLinkMeta, linkFilter]);
+
+  const missingDefaultsCount = useMemo(() => {
+    const defaults = authenticUserMasterDefaults();
+    const existingIds = new Set(configMasters.map((c) => c.id));
+    const existingKeys = new Set(
+      configMasters.map((c) => `${c.masterType.toUpperCase()}::${c.name.trim().toLowerCase()}`)
+    );
+    return defaults.filter((item) => {
+      const docId = deterministicHrDefaultId(item.masterType, item.code);
+      const k = `${item.masterType.toUpperCase()}::${item.name.trim().toLowerCase()}`;
+      return !existingIds.has(docId) && !existingKeys.has(k);
+    }).length;
+  }, [configMasters]);
 
   const pendingMembers = useMemo(
     () => members.filter((m) => !m.active || m.role === 'pending'),
@@ -145,24 +204,55 @@ export const UserMasterView: React.FC = () => {
     }
   };
 
-  // Column definitions matching user screenshots
+  // Column definitions matching user screenshots + Cloud Link / Access / Drift visibility
   const employeeColumns: ColumnDef<EmployeeRecord>[] = [
     {
       key: 'name',
       label: 'Employee Name',
       accessor: (r) => r.name,
-      render: (r) => (
-        <div className="min-w-0">
-          <div className="font-semibold text-[var(--gvpl-text)]">{r.name}</div>
-          {r.email && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{r.email}</div>}
-        </div>
-      ),
+      render: (r) => {
+        const meta = employeeLinkMeta.get(r.id);
+        return (
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-[var(--gvpl-text)]">{r.name}</span>
+              {meta?.drift.hasDrift && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-800 dark:text-amber-300">
+                  DRIFT
+                </span>
+              )}
+            </div>
+            {r.email && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{r.email}</div>}
+          </div>
+        );
+      },
     },
     { key: 'empCode', label: 'Emp Code', mono: true, accessor: (r) => r.empCode || '-' },
     { key: 'department', label: 'Department', accessor: (r) => r.department || '-' },
     { key: 'designation', label: 'Designation', accessor: (r) => r.designation || '-' },
     { key: 'category', label: 'Category', accessor: (r) => r.category || '-' },
+    { key: 'shift', label: 'Shift', accessor: (r) => r.shift || '-' },
     { key: 'phone', label: 'Contact No.', mono: true, accessor: (r) => r.phone || '-' },
+    {
+      key: 'cloud',
+      label: 'Cloud Access',
+      accessor: (r) => {
+        const m = employeeLinkMeta.get(r.id)?.member;
+        return m ? `Linked (${m.role.toUpperCase()})` : 'Unlinked';
+      },
+      render: (r) => {
+        const m = employeeLinkMeta.get(r.id)?.member;
+        if (!m) return <span className="text-[11px] text-[var(--gvpl-text-meta)]">Unlinked</span>;
+        return (
+          <div className="flex flex-wrap items-center gap-1">
+            <StatusBadge label={m.role} />
+            <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+              {effectiveAccessMode(r.permissions, m.role)}
+            </span>
+          </div>
+        );
+      },
+    },
   ];
 
   const categoryColumns: ColumnDef<ConfigMasterRecord>[] = [
@@ -266,7 +356,7 @@ export const UserMasterView: React.FC = () => {
           })}
         </div>
 
-        {isAdmin && showSampleAndDefaultLoaders && isHrConfigSection && (
+        {isAdmin && showSampleAndDefaultLoaders && isHrConfigSection && missingDefaultsCount > 0 && (
           <button
             type="button"
             disabled={seedingDefaults}
@@ -274,7 +364,7 @@ export const UserMasterView: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-accent)]/40 bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] hover:opacity-90 disabled:opacity-60"
           >
             <Database className="w-3.5 h-3.5" />
-            {seedingDefaults ? 'Loading GVPL Defaults...' : 'Load GVPL Defaults'}
+            {seedingDefaults ? 'Loading GVPL Defaults...' : `Load ${missingDefaultsCount} Missing GVPL Defaults`}
           </button>
         )}
       </div>
@@ -329,6 +419,31 @@ export const UserMasterView: React.FC = () => {
                 <XCircle className="w-3.5 h-3.5" />
                 Inactive ({inactiveEmployees.length})
               </button>
+              <div className="flex flex-wrap items-center gap-1 ml-1">
+                {(
+                  [
+                    ['ALL', `All (${baseEmployees.length})`],
+                    ['LINKED', `Cloud Linked (${linkedCount})`],
+                    ['UNLINKED', `Unlinked (${unlinkedCount})`],
+                    ['DRIFT', `Drift (${driftCount})`],
+                  ] as const
+                ).map(([id, lbl]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setLinkFilter(id)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+                      linkFilter === id
+                        ? id === 'DRIFT' && driftCount > 0
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                        : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <button
@@ -413,71 +528,82 @@ export const UserMasterView: React.FC = () => {
 
                     {isAdmin && !isOwner ? (
                       <div className="pt-2 border-t border-[var(--gvpl-border)] flex flex-wrap items-center gap-2">
-                        <select
-                          value={m.role}
-                          onChange={(e) => {
-                            const nextRole = e.target.value as WorkspaceMember['role'];
-                            if (nextRole === 'admin' && m.role !== 'admin') {
-                              setAdminConfirm({ member: m, makeAdmin: true });
-                            } else if (m.role === 'admin' && nextRole !== 'admin') {
-                              setAdminConfirm({ member: m, makeAdmin: false });
+                        {(() => {
+                          const isSelf = Boolean(user?.uid && m.uid === user.uid);
+                          const linkedEmp = findLinkedEmployee(m, employees);
+                          const requestChange = (nextRole: WorkspaceMember['role'], nextActive: boolean) => {
+                            if (linkedEmp && evaluateSyncDrift({ emp: linkedEmp, member: m }).hasDrift) {
+                              setMemberSyncConfirm({ member: m, nextRole, nextActive, linkedEmp });
                             } else {
-                              void approveOrUpdateMember(m, nextRole, nextRole !== 'pending');
+                              void approveOrUpdateMember(m, nextRole, nextActive);
                             }
-                          }}
-                          className="px-2.5 py-1 text-xs rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
-                        >
-                          {['pending', 'viewer', 'operator', 'qc', 'staff', 'manager', 'admin'].map((r) => (
-                            <option key={r} value={r}>
-                              Role: {r.toUpperCase()}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => setAdminConfirm({ member: m, makeAdmin: m.role !== 'admin' })}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold ${
-                            m.role === 'admin'
-                              ? 'border border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10'
-                              : 'bg-[var(--gvpl-accent)] text-white hover:opacity-90'
-                          }`}
-                        >
-                          <Shield className="w-3.5 h-3.5" />
-                          {m.role === 'admin' ? 'Remove Admin' : 'Make Admin'}
-                        </button>
-                        {!m.active ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void approveOrUpdateMember(m, m.role === 'pending' ? 'staff' : m.role, true)
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
-                          >
-                            <UserCheck className="w-3.5 h-3.5" /> Approve
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => void approveOrUpdateMember(m, 'pending', false)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-rose-300 text-rose-600 dark:text-rose-300 text-xs font-semibold"
-                          >
-                            <UserX className="w-3.5 h-3.5" /> Suspend
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const linkedEmp = employees.find(
-                              (e) =>
-                                e.linkedUid === m.uid ||
-                                (e.email && e.email.toLowerCase() === m.email.toLowerCase())
-                            );
-                            jumpToPermission(linkedEmp ? `emp:${linkedEmp.id}` : `mem:${m.id}`);
-                          }}
-                          className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--gvpl-accent)]/40 text-[var(--gvpl-accent)] text-xs font-semibold hover:bg-[var(--gvpl-accent-soft)]"
-                        >
-                          <KeyRound className="w-3.5 h-3.5" /> Permissions
-                        </button>
+                          };
+                          return (
+                            <>
+                              <select
+                                value={m.role}
+                                disabled={isSelf && m.role === 'admin'}
+                                onChange={(e) => {
+                                  const nextRole = e.target.value as WorkspaceMember['role'];
+                                  if (nextRole === 'admin' && m.role !== 'admin') {
+                                    setAdminConfirm({ member: m, makeAdmin: true });
+                                  } else if (m.role === 'admin' && nextRole !== 'admin') {
+                                    setAdminConfirm({ member: m, makeAdmin: false });
+                                  } else {
+                                    requestChange(nextRole, nextRole !== 'pending');
+                                  }
+                                }}
+                                className="px-2.5 py-1 text-xs rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] disabled:opacity-50"
+                              >
+                                {['pending', 'viewer', 'operator', 'qc', 'staff', 'manager', 'admin'].map((r) => (
+                                  <option key={r} value={r}>
+                                    Role: {r.toUpperCase()}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={isSelf && m.role === 'admin'}
+                                onClick={() => setAdminConfirm({ member: m, makeAdmin: m.role !== 'admin' })}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold disabled:opacity-50 ${
+                                  m.role === 'admin'
+                                    ? 'border border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10'
+                                    : 'bg-[var(--gvpl-accent)] text-white hover:opacity-90'
+                                }`}
+                              >
+                                <Shield className="w-3.5 h-3.5" />
+                                {m.role === 'admin' ? 'Remove Admin' : 'Make Admin'}
+                              </button>
+                              {!m.active ? (
+                                <button
+                                  type="button"
+                                  onClick={() => requestChange(m.role === 'pending' ? 'staff' : m.role, true)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+                                >
+                                  <UserCheck className="w-3.5 h-3.5" /> Approve
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isSelf}
+                                  onClick={() => requestChange('pending', false)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-rose-300 text-rose-600 dark:text-rose-300 text-xs font-semibold disabled:opacity-50"
+                                >
+                                  <UserX className="w-3.5 h-3.5" /> Suspend
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  jumpToPermission(linkedEmp ? `emp:${linkedEmp.id}` : `mem:${m.id}`);
+                                }}
+                                className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--gvpl-accent)]/40 text-[var(--gvpl-accent)] text-xs font-semibold hover:bg-[var(--gvpl-accent-soft)]"
+                              >
+                                <KeyRound className="w-3.5 h-3.5" /> Permissions
+                              </button>
+                            </>
+                          );
+                        })()}
                       </div>
                     ) : (
                       isOwner && (
@@ -510,8 +636,43 @@ export const UserMasterView: React.FC = () => {
             onExport={(rows) =>
               exportToCsv(
                 `GVPL_Employees_${activeFilter}.csv`,
-                employeeColumns.map((c) => c.label),
-                rows.map((r) => employeeColumns.map((c) => c.accessor(r)))
+                [
+                  'Emp Code',
+                  'Employee Name',
+                  'Department',
+                  'Designation',
+                  'Category',
+                  'Shift',
+                  'Contact No.',
+                  'Emergency Contact',
+                  'Email',
+                  'Joining Date',
+                  'Gender',
+                  'Status',
+                  'Cloud Linked',
+                  'Role',
+                  'Access Mode',
+                ],
+                rows.map((r) => {
+                  const m = employeeLinkMeta.get(r.id)?.member || null;
+                  return [
+                    r.empCode,
+                    r.name,
+                    r.department,
+                    r.designation,
+                    r.category,
+                    r.shift,
+                    r.phone,
+                    r.emergencyContact || '',
+                    r.email || '',
+                    r.joiningDate || '',
+                    r.gender || '',
+                    r.active === false ? 'INACTIVE' : 'ACTIVE',
+                    m ? m.email : 'Unlinked',
+                    (m?.role || r.role || 'staff').toUpperCase(),
+                    effectiveAccessMode(r.permissions, m?.role || r.role),
+                  ];
+                })
               )
             }
             emptyTitle={`No ${activeFilter.toLowerCase()} employees found`}
@@ -530,47 +691,55 @@ export const UserMasterView: React.FC = () => {
                 >
                   <KeyRound className="w-3.5 h-3.5" />
                 </button>
-                {isAdmin && (
-                  <>
-                    <button
-                      type="button"
-                      title={row.active === false ? 'Activate Employee' : 'Deactivate Employee'}
-                      onClick={() => void toggleEmployeeActive(row)}
-                      className={`p-1.5 rounded-full ${
-                        row.active === false
-                          ? 'bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25'
-                          : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25'
-                      }`}
-                    >
-                      {row.active === false ? (
-                        <UserCheck className="w-3.5 h-3.5" />
-                      ) : (
-                        <UserX className="w-3.5 h-3.5" />
+                {isAdmin && (() => {
+                  const linkedMem = employeeLinkMeta.get(row.id)?.member || null;
+                  const isOwnerEmp = Boolean(linkedMem && isProtectedOwnerMember(linkedMem));
+                  return (
+                    <>
+                      {!isOwnerEmp && (
+                        <button
+                          type="button"
+                          title={row.active === false ? 'Activate Employee' : 'Deactivate Employee'}
+                          onClick={() => void toggleEmployeeActive(row)}
+                          className={`p-1.5 rounded-full ${
+                            row.active === false
+                              ? 'bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25'
+                              : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25'
+                          }`}
+                        >
+                          {row.active === false ? (
+                            <UserCheck className="w-3.5 h-3.5" />
+                          ) : (
+                            <UserX className="w-3.5 h-3.5" />
+                          )}
+                        </button>
                       )}
-                    </button>
-                    <button
-                      type="button"
-                      title="Edit Employee"
-                      onClick={() => {
-                        setEditingEmp(row);
-                        setEmpModalOpen(true);
-                      }}
-                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Delete Employee"
-                      onClick={() => {
-                        void deleteRecord(FIRESTORE_COLLECTIONS.EMPLOYEES, row.id, 'User Master', row.name);
-                      }}
-                      className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </>
-                )}
+                      <button
+                        type="button"
+                        title="Edit Employee"
+                        onClick={() => {
+                          setEditingEmp(row);
+                          setEmpModalOpen(true);
+                        }}
+                        className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      {!isOwnerEmp && (
+                        <button
+                          type="button"
+                          title="Delete Employee"
+                          onClick={() => {
+                            void deleteRecord(FIRESTORE_COLLECTIONS.EMPLOYEES, row.id, 'User Master', row.name);
+                          }}
+                          className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             )}
           />
@@ -676,7 +845,7 @@ export const UserMasterView: React.FC = () => {
               </p>
               <p>
                 {adminConfirm.makeAdmin
-                  ? 'This user will receive full unrestricted Admin powers across all 71 pages, 26 reports, approvals, locked-record overrides, force deletes, backups, and promoting other Admins. Primary Owner remains protected.'
+                  ? 'This user will receive full unrestricted Admin powers across all modules, reports, approvals, locked-record overrides, force deletes, backups, and promoting other Admins. Primary Owner remains protected.'
                   : 'Admin privileges will be removed and this account will be switched to Standard Staff role.'}
               </p>
             </div>
@@ -700,6 +869,59 @@ export const UserMasterView: React.FC = () => {
                 }`}
               >
                 {adminConfirm.makeAdmin ? 'Confirm Make Admin' : 'Confirm Remove Admin'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {memberSyncConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-amber-400 bg-[var(--gvpl-card)] shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--gvpl-border)] bg-amber-50 dark:bg-amber-950/40 flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-amber-600" />
+              <h3 className="text-sm font-bold text-amber-900 dark:text-amber-200">
+                Linked Employee Has Different Rules
+              </h3>
+            </div>
+            <div className="p-5 space-y-2 text-xs text-[var(--gvpl-text-sec)]">
+              <p className="font-semibold text-[var(--gvpl-text)]">
+                Cloud Account: {memberSyncConfirm.member.displayName} ↔ Employee: {memberSyncConfirm.linkedEmp.name}
+              </p>
+              <p>
+                {evaluateSyncDrift({ emp: memberSyncConfirm.linkedEmp, member: memberSyncConfirm.member }).summary}
+              </p>
+              <p>Choose whether to overwrite the linked Employee record or update only the Cloud Account.</p>
+            </div>
+            <div className="px-5 py-3 border-t border-[var(--gvpl-border)] flex flex-wrap justify-end gap-2 bg-[var(--gvpl-header)]/50">
+              <button
+                type="button"
+                onClick={() => setMemberSyncConfirm(null)}
+                className="px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { member, nextRole, nextActive } = memberSyncConfirm;
+                  setMemberSyncConfirm(null);
+                  void approveOrUpdateMember(member, nextRole, nextActive, undefined, { skipEmployeeSync: true });
+                }}
+                className="px-3 py-1.5 rounded-md border border-amber-400 text-amber-700 dark:text-amber-300 text-xs font-semibold"
+              >
+                Cloud Only
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { member, nextRole, nextActive } = memberSyncConfirm;
+                  setMemberSyncConfirm(null);
+                  void approveOrUpdateMember(member, nextRole, nextActive);
+                }}
+                className="px-3 py-1.5 rounded-md bg-amber-600 text-white text-xs font-semibold"
+              >
+                Sync Both
               </button>
             </div>
           </div>

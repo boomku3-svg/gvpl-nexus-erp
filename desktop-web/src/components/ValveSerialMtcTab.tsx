@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { StatusBadge } from './UiPrimitives';
+import { StatusBadge, InlineFormError } from './UiPrimitives';
 import { ThermalLabelModal } from './ThermalLabelModal';
 import {
   buildSequentialSerialsForPrc,
@@ -21,6 +21,7 @@ import {
 } from '../lib/enterpriseEngines';
 import { buildCompleteQualityDossierHtml, openPrintHtmlWindow } from '../lib/phase4Engines';
 import { printEn10204MtcWeb, type ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
+import { buildQualityRbacCapabilities, validateValveSerialRecord } from '../lib/qualityValidation';
 import { FIRESTORE_COLLECTIONS, type ValveSerialRecord } from '../types/erp';
 
 const MTC_GRADES = [
@@ -47,17 +48,31 @@ export const ValveSerialMtcTab: React.FC = () => {
     companyInfo,
     financialYear,
     currentMember,
-    canWrite,
+    canWriteModule,
+    canModifyModule,
+    canDeleteModule,
     isAdmin,
     saveRecord,
     deleteRecord,
     notify,
   } = useErp();
 
+  const rbac = useMemo(
+    () =>
+      buildQualityRbacCapabilities({
+        isAdmin,
+        canWrite: canWriteModule('Quality & NDT'),
+        canModify: canModifyModule('Quality & NDT'),
+        canDelete: canDeleteModule('Quality & NDT'),
+      }),
+    [isAdmin, canWriteModule, canModifyModule, canDeleteModule]
+  );
+
   const [search, setSearch] = useState('');
   const [prcFilter, setPrcFilter] = useState('ALL');
   const [genOpen, setGenOpen] = useState(false);
   const [editing, setEditing] = useState<ValveSerialRecord | null>(null);
+  const [editErr, setEditErr] = useState<string | null>(null);
   const [labelPayloads, setLabelPayloads] = useState<ThermalLabelPayload[]>([]);
 
   // Generator form state
@@ -169,7 +184,7 @@ export const ValveSerialMtcTab: React.FC = () => {
             placeholder="Search Serial, PRC, Heat No, MTC..."
             className="px-3 py-1.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs text-[var(--gvpl-text)] w-64"
           />
-          {canWrite && (
+          {rbac.canWriteQuality && (
             <button
               type="button"
               onClick={openGenerator}
@@ -345,7 +360,7 @@ export const ValveSerialMtcTab: React.FC = () => {
                           <td className="px-3 py-2"><StatusBadge label={s.finalResult} /></td>
                           <td className="px-3 py-2 text-right">
                             <div className="inline-flex items-center gap-1">
-                              {canWrite && s.finalResult !== 'PASS' && (
+                              {rbac.canModifyQuality && s.finalResult !== 'PASS' && (
                                 <button
                                   type="button"
                                   onClick={() => void handleQuickPass(s)}
@@ -371,17 +386,20 @@ export const ValveSerialMtcTab: React.FC = () => {
                               >
                                 <Printer className="w-3.5 h-3.5" />
                               </button>
-                              {canWrite && (
+                              {rbac.canModifyQuality && (
                                 <button
                                   type="button"
-                                  onClick={() => setEditing(s)}
+                                  onClick={() => {
+                                    setEditErr(null);
+                                    setEditing(s);
+                                  }}
                                   className="p-1.5 rounded bg-[var(--gvpl-surface-soft)] text-[var(--gvpl-text)]"
                                   title="Edit Serial"
                                 >
                                   <Edit2 className="w-3.5 h-3.5" />
                                 </button>
                               )}
-                              {isAdmin && (
+                              {rbac.canDeleteQuality && (
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -511,6 +529,7 @@ export const ValveSerialMtcTab: React.FC = () => {
               </button>
             </div>
             <div className="p-5 space-y-3 text-xs">
+              <InlineFormError message={editErr} />
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="block font-semibold mb-1">Body Heat</label>
@@ -582,6 +601,12 @@ export const ValveSerialMtcTab: React.FC = () => {
               <button
                 type="button"
                 onClick={async () => {
+                  const check = validateValveSerialRecord(editing);
+                  if (!check.valid) {
+                    setEditErr(check.errors[0]);
+                    return;
+                  }
+                  setEditErr(null);
                   await saveRecord(FIRESTORE_COLLECTIONS.VALVE_SERIALS, editing.id, editing as unknown as Record<string, unknown>, 'Valve Serial', editing.serialNo);
                   setEditing(null);
                 }}

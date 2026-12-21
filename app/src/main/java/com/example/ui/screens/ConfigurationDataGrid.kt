@@ -273,7 +273,7 @@ fun ConfigSpreadsheetTable(
     onDelete: (ConfigMasterRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
-    val actionWidth = if (canDelete) 92.dp else 56.dp
+    val actionWidth = if (canDelete && canEdit) 104.dp else 56.dp
     val indexWidth = 44.dp
 
     GvplCard(contentPadding = PaddingValues(0.dp)) {
@@ -358,7 +358,7 @@ fun ConfigSpreadsheetTable(
                             if (canEdit) {
                                 IconButton(
                                     onClick = { onEdit(rec) },
-                                    modifier = Modifier.size(38.dp).testTag("grid_edit_${rec.id}")
+                                    modifier = Modifier.size(48.dp).testTag("grid_edit_${rec.id}")
                                 ) {
                                     Icon(GvplIcons.EditPen, contentDescription = "Edit", tint = t.accentPrimary, modifier = Modifier.size(16.dp))
                                 }
@@ -366,7 +366,7 @@ fun ConfigSpreadsheetTable(
                             if (canDelete) {
                                 IconButton(
                                     onClick = { onDelete(rec) },
-                                    modifier = Modifier.size(38.dp).testTag("grid_delete_${rec.id}")
+                                    modifier = Modifier.size(48.dp).testTag("grid_delete_${rec.id}")
                                 ) {
                                     Icon(GvplIcons.TrashDelete, contentDescription = "Delete", tint = t.dangerInk, modifier = Modifier.size(16.dp))
                                 }
@@ -510,7 +510,7 @@ private fun PagePill(
     val t = LocalGvplTheme.current
     Surface(
         modifier = Modifier
-            .heightIn(min = 36.dp)
+            .heightIn(min = 48.dp)
             .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(4.dp),
         color = if (active) t.accentPrimary else t.cardSurface,
@@ -547,6 +547,7 @@ fun CurrencyMasterWorkspace(
     useTableView: Boolean,
     onToggleView: (Boolean) -> Unit,
     isSaving: Boolean,
+    canEdit: Boolean = true,
     onSaveBatch: (List<Triple<String, ConfigMasterRecord, Double>>) -> Unit,
     onExportExcel: (List<Pair<ConfigMasterRecord, Double>>) -> Unit,
     onRefresh: () -> Unit
@@ -660,24 +661,42 @@ fun CurrencyMasterWorkspace(
                 colRateFilter = ""
                 onRefresh()
             },
-            extraTrailingAction = {
-                Button(
-                    onClick = { onSaveBatch(dirtyUpdates) },
-                    enabled = !isSaving && dirtyUpdates.isNotEmpty(),
-                    modifier = Modifier
-                        .heightIn(min = 44.dp)
-                        .testTag("save_currency_batch_btn"),
-                    shape = RoundedCornerShape(6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Icon(GvplIcons.Check, contentDescription = "Save Currency", tint = Color.White, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    val label = if (dirtyUpdates.isEmpty()) "Save Currency" else "Save Currency (${dirtyUpdates.size})"
-                    Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+            extraTrailingAction = if (canEdit) {
+                {
+                    Button(
+                        onClick = { onSaveBatch(dirtyUpdates) },
+                        enabled = !isSaving && dirtyUpdates.isNotEmpty(),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("save_currency_batch_btn"),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Icon(GvplIcons.Check, contentDescription = "Save Currency", tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        val label = if (dirtyUpdates.isEmpty()) "Save Currency" else "Save Currency (${dirtyUpdates.size})"
+                        Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                    }
                 }
-            }
+            } else null
         )
+
+        if (!canEdit) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(6.dp),
+                color = t.headerSurface,
+                border = BorderStroke(1.dp, t.border)
+            ) {
+                Text(
+                    text = "Read-only: Configuration Write/Modify permission required to edit Currency rates.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.textSecondary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
 
         if (useTableView) {
             GvplCard(contentPadding = PaddingValues(0.dp)) {
@@ -737,6 +756,7 @@ fun CurrencyMasterWorkspace(
                             CurrencyRateInputBox(
                                 value = currentText,
                                 isDirty = isDirty,
+                                enabled = canEdit,
                                 onValueChange = { next ->
                                     val clean = next.filter { ch -> ch.isDigit() || ch == '.' }
                                     draftRates[codeKey] = clean
@@ -792,6 +812,7 @@ fun CurrencyMasterWorkspace(
                                 CurrencyRateInputBox(
                                     value = currentText,
                                     isDirty = isDirty,
+                                    enabled = canEdit,
                                     onValueChange = { next ->
                                         draftRates[codeKey] = next.filter { ch -> ch.isDigit() || ch == '.' }
                                     },
@@ -819,15 +840,16 @@ fun CurrencyMasterWorkspace(
 private fun CurrencyRateInputBox(
     value: String,
     isDirty: Boolean,
+    enabled: Boolean = true,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val t = LocalGvplTheme.current
     Box(
         modifier = modifier
-            .height(36.dp)
+            .height(38.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(t.cardSurface)
+            .background(if (enabled) t.cardSurface else t.headerSurface)
             .border(
                 width = if (isDirty) 1.5.dp else 1.dp,
                 color = if (isDirty) t.warningInk else t.border,
@@ -839,10 +861,11 @@ private fun CurrencyRateInputBox(
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
+            enabled = enabled,
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             textStyle = MonoCodeStyle.copy(
-                color = t.textPrimary,
+                color = if (enabled) t.textPrimary else t.textSecondary,
                 fontWeight = if (isDirty) FontWeight.Bold else FontWeight.Normal
             ),
             cursorBrush = SolidColor(t.accentPrimary),

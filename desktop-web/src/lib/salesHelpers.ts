@@ -20,6 +20,9 @@ export interface SalesLineItem {
   drawingReceipt: 'YES' | 'NO';
   deliveryDate: string;
   remark: string;
+  feasibilityStatus?: 'PENDING' | 'FEASIBLE' | 'NOT_FEASIBLE';
+  estLeadTimeDays?: number;
+  feasibilityNote?: string;
 }
 
 export interface PackingBatchRow {
@@ -126,16 +129,22 @@ export function parseSalesLines(json?: unknown): SalesLineItem[] {
       uom: String(x.uom || 'NOS') || 'NOS',
       fgWeightKg: Number(x.fgWeightKg) || 0,
       annualVol: Number(x.annualVol) || 0,
-      moqQty: Number(x.moqQty) || 1,
-      qty: Number(x.qty ?? x.moqQty) || 1,
-      price: Number(x.price) || 0,
-      toolCost: Number(x.toolCost) || 0,
-      discPercent: Number(x.discPercent) || 0,
-      gstPercent: x.gstPercent === undefined ? 18 : Number(x.gstPercent) || 0,
+      moqQty: Number.isFinite(Number(x.moqQty)) ? Number(x.moqQty) : 1,
+      qty: x.qty !== undefined && x.qty !== '' ? (Number.isFinite(Number(x.qty)) ? Number(x.qty) : 0) : (Number.isFinite(Number(x.moqQty)) ? Number(x.moqQty) : 1),
+      price: Number.isFinite(Number(x.price)) ? Number(x.price) : 0,
+      toolCost: Number.isFinite(Number(x.toolCost)) ? Number(x.toolCost) : 0,
+      discPercent: Number.isFinite(Number(x.discPercent)) ? Number(x.discPercent) : 0,
+      gstPercent: x.gstPercent === undefined ? 18 : (Number.isFinite(Number(x.gstPercent)) ? Number(x.gstPercent) : 0),
       revisionNo: String(x.revisionNo ?? ''),
       drawingReceipt: String(x.drawingReceipt || 'NO').toUpperCase() === 'YES' ? 'YES' : 'NO',
       deliveryDate: String(x.deliveryDate ?? ''),
       remark: String(x.remark ?? ''),
+      feasibilityStatus: (() => {
+        const fs = String(x.feasibilityStatus || 'PENDING').trim().toUpperCase();
+        return (fs === 'FEASIBLE' || fs === 'NOT_FEASIBLE' ? fs : 'PENDING') as 'PENDING' | 'FEASIBLE' | 'NOT_FEASIBLE';
+      })(),
+      estLeadTimeDays: Number.isFinite(Number(x.estLeadTimeDays)) && Number(x.estLeadTimeDays) >= 0 ? Number(x.estLeadTimeDays) : 0,
+      feasibilityNote: String(x.feasibilityNote ?? ''),
     }));
 }
 
@@ -272,11 +281,16 @@ export function parseAnyDate(raw?: string): Date | null {
   if (!s) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
     const [y, m, d] = s.split('-').map(Number);
-    return new Date(y, m - 1, d);
+    const dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d ? dt : null;
   }
   const m = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
   if (m) {
-    return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+    const d = Number(m[1]);
+    const mo = Number(m[2]);
+    const y = Number(m[3]);
+    const dt = new Date(y, mo - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d ? dt : null;
   }
   const dt = new Date(s);
   return Number.isNaN(dt.getTime()) ? null : dt;
@@ -286,8 +300,9 @@ export function computeDueDays(deliveryDate?: string): number | null {
   const target = parseAnyDate(deliveryDate);
   if (!target) return null;
   const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  return Math.round((target.getTime() - today.getTime()) / 86_400_000);
+  const utcTarget = Date.UTC(target.getFullYear(), target.getMonth(), target.getDate());
+  const utcToday = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((utcTarget - utcToday) / 86_400_000);
 }
 
 export function buildOrderMonitorLines(
@@ -296,7 +311,9 @@ export function buildOrderMonitorLines(
   prcs: PrcRecord[],
   dispatches: DispatchRecord[]
 ): OrderMonitorLine[] {
-  const challans = dispatches.filter((d) => effectiveDispatchType(d) === 'DELIVERY_CHALLAN');
+  const challans = dispatches.filter(
+    (d) => effectiveDispatchType(d) === 'DELIVERY_CHALLAN' && String(d.status || '').toUpperCase() !== 'CANCELLED'
+  );
   const out: OrderMonitorLine[] = [];
   salesOrders.forEach((order) => {
     const lines = parseSalesLines(order.itemsJson);
@@ -346,10 +363,11 @@ export function buildOrderMonitorLines(
       const stockQty = Number(matchedItem?.stockQty ?? 0) || 0;
       const wipQty = (Array.isArray(prcs) ? prcs : [])
         .filter((p) => {
-          if (p.status === 'COMPLETED' || p.status === 'SHORT_CLOSED') return false;
+          const st = String(p.status || '').toUpperCase();
+          if (st === 'COMPLETED' || st === 'SHORT_CLOSED' || st === 'CANCELLED') return false;
           const pSoLow = String(p.soNo ?? '').trim().toLowerCase();
           const pProdLow = String(p.productName ?? '').trim().toLowerCase();
-          return (pSoLow && pSoLow === orderNoLow && pProdLow === lineItemLow) || (!pSoLow && pProdLow === lineItemLow);
+          return orderNoLow.length > 0 && pSoLow.length > 0 && pSoLow === orderNoLow && pProdLow === lineItemLow;
         })
         .reduce((sum, p) => sum + Math.max(0, (Number(p.qty) || 0) - (Number(p.completedQty) || 0)), 0);
       const dispatchQty = challans
@@ -364,7 +382,7 @@ export function buildOrderMonitorLines(
                 .reduce((s, dl) => s + (Number(dl.qty) || 0), 0)
             );
           }
-          if (String(dc.productName ?? '').trim().toLowerCase() === lineItemLow || lines.length === 1) {
+          if (String(dc.productName ?? '').trim().toLowerCase() === lineItemLow) {
             return sum + (Number(dc.totalQty) || 0);
           }
           return sum;

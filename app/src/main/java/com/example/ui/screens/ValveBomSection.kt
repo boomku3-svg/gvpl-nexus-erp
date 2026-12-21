@@ -52,8 +52,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BomDefinitionRecord
 import com.example.data.ItemRecord
+import com.example.data.ItemValidation
 import com.example.data.Phase3Engines
 import com.example.data.PrcRecord
+import com.example.data.StoreTxnRecord
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
 import java.util.Locale
@@ -63,12 +65,15 @@ fun ValveBomSectionContent(
     viewModel: ErpViewModel,
     searchQuery: String,
     canWrite: Boolean,
-    canDelete: Boolean
+    canDelete: Boolean,
+    canModify: Boolean = canWrite,
+    canWriteStore: Boolean = false
 ) {
     val extras = LocalGvplTheme.current
     val boms by viewModel.bomDefinitions.collectAsStateWithLifecycle()
     val items by viewModel.items.collectAsStateWithLifecycle()
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
+    val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
 
     var editingBom by remember { mutableStateOf<BomDefinitionRecord?>(null) }
     var showCreateBom by remember { mutableStateOf(false) }
@@ -174,7 +179,7 @@ fun ValveBomSectionContent(
                             Spacer(Modifier.width(4.dp))
                             Text("Workbench")
                         }
-                        if (canWrite) {
+                        if (canModify) {
                             IconButton(onClick = { editingBom = bom }) {
                                 Icon(Icons.Default.Edit, contentDescription = "Edit BOM")
                             }
@@ -194,6 +199,7 @@ fun ValveBomSectionContent(
         BomEditorDialog(
             initial = editingBom,
             items = items,
+            existingBoms = boms,
             onDismiss = {
                 showCreateBom = false
                 editingBom = null
@@ -211,6 +217,8 @@ fun ValveBomSectionContent(
             bom = bom,
             prcs = prcs,
             items = items,
+            storeTxns = storeTxns,
+            hasStoreWrite = canWriteStore,
             onDismiss = { explodeBom = null },
             onIssueStoreRm = { prc ->
                 viewModel.issueBomMaterialsForPrc(bom, prc)
@@ -249,12 +257,22 @@ fun ValveBomSectionContent(
 private fun BomEditorDialog(
     initial: BomDefinitionRecord?,
     items: List<ItemRecord>,
+    existingBoms: List<BomDefinitionRecord>,
     onDismiss: () -> Unit,
     onSave: (BomDefinitionRecord) -> Unit
 ) {
-    var productName by remember { mutableStateOf(initial?.parentItemName ?: items.firstOrNull { it.itemType == "FINISH_GOODS" }?.itemName ?: "") }
+    val t = LocalGvplTheme.current
+    var productName by remember { mutableStateOf(initial?.parentItemName ?: "") }
     var productCode by remember { mutableStateOf(initial?.parentItemCode ?: "") }
-    var drawingNo by remember { mutableStateOf(initial?.drawingNo ?: "GVPL-DWG-001") }
+    var drawingNo by remember {
+        mutableStateOf(
+            initial?.drawingNo ?: ItemValidation.nextSequentialCode(
+                "GVPL-DWG",
+                existingBoms.map { it.drawingNo },
+                startAt = 1
+            )
+        )
+    }
     var drawingRev by remember { mutableStateOf(initial?.drawingRev ?: "Rev 00") }
     var status by remember { mutableStateOf(initial?.status ?: "ACTIVE") }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
@@ -263,19 +281,26 @@ private fun BomEditorDialog(
         mutableStateListOf<Phase3Engines.BomLine>().apply {
             val existing = Phase3Engines.parseBomLines(initial?.bomLinesJson.orEmpty())
             if (existing.isNotEmpty()) addAll(existing)
-            else {
-                add(Phase3Engines.BomLine("RM-BODY", "Forged A105 Valve Body", "RAW_MATERIAL", "ASTM A105", 1.0, "NOS", 480.0, "Cutting"))
-                add(Phase3Engines.BomLine("RM-BONNET", "Forged A105 Bonnet", "RAW_MATERIAL", "ASTM A105", 1.0, "NOS", 260.0, "Machining"))
-                add(Phase3Engines.BomLine("TR-STEM", "SS 410 Valve Stem & Trim Kit", "CONSUMABLE", "SS 410", 1.0, "SET", 190.0, "Assembly"))
-            }
         }
     }
 
     var newPartName by remember { mutableStateOf("") }
-    var newGrade by remember { mutableStateOf("SS 316") }
+    var newGrade by remember { mutableStateOf("") }
     var newQty by remember { mutableStateOf("1") }
-    var newCost by remember { mutableStateOf("120") }
+    var newCost by remember { mutableStateOf("") }
     var newStage by remember { mutableStateOf("Assembly") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val candidateRecord = (initial ?: BomDefinitionRecord()).copy(
+        parentItemCode = productCode,
+        parentItemName = productName,
+        drawingNo = drawingNo,
+        drawingRev = drawingRev,
+        bomLinesJson = Phase3Engines.serializeBomLines(lines),
+        status = status,
+        remark = remark
+    )
+    val validation = ItemValidation.validateValveBom(candidateRecord, existingBoms)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -285,49 +310,95 @@ private fun BomEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(value = productName, onValueChange = { productName = it }, label = { Text("Finish Good Valve Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (!errorMsg.isNullOrBlank()) {
+                    Surface(color = t.dangerBg, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(errorMsg.orEmpty(), color = t.dangerInk, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                    }
+                } else if (validation.softWarnings.isNotEmpty()) {
+                    Surface(color = t.warningBg, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(validation.softWarnings.joinToString(" • "), color = t.warningInk, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                    }
+                }
+                OutlinedTextField(value = productName, onValueChange = { productName = it; errorMsg = null }, label = { Text("Finish Good Valve Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = productCode, onValueChange = { productCode = it.uppercase() }, label = { Text("Item Code") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = drawingNo, onValueChange = { drawingNo = it.uppercase() }, label = { Text("Drawing No *") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = drawingRev, onValueChange = { drawingRev = it }, label = { Text("Rev") }, singleLine = true, modifier = Modifier.weight(0.7f))
+                    OutlinedTextField(value = productCode, onValueChange = { productCode = it.uppercase(); errorMsg = null }, label = { Text("Item Code") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = drawingNo, onValueChange = { drawingNo = it.uppercase(); errorMsg = null }, label = { Text("Drawing No *") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = drawingRev, onValueChange = { drawingRev = it; errorMsg = null }, label = { Text("Rev") }, singleLine = true, modifier = Modifier.weight(0.7f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("ACTIVE", "DRAFT", "OBSOLETE").forEach { st ->
-                        FilterChip(selected = status == st, onClick = { status = st }, label = { Text(st) })
+                        FilterChip(selected = status == st, onClick = { status = st; errorMsg = null }, label = { Text(st) })
                     }
                 }
                 HorizontalDivider()
                 Text("BOM Components (${lines.size}) — Total Cost: INR ${String.format(Locale.US, "%,.2f", lines.sumOf { it.lineCost })}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                if (lines.isEmpty()) {
+                    Text("No components added yet. Pick from Item Master chips or type a part below.", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+                }
                 lines.forEachIndexed { idx, ln ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("${idx + 1}. ${ln.partName} (${ln.qtyPerValve} ${ln.uom} @ INR ${ln.unitCost})", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { lines.removeAt(idx) }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = "Remove Line", modifier = Modifier.size(16.dp))
+                        IconButton(onClick = { lines.removeAt(idx); errorMsg = null }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Remove Line ${ln.partName}", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
-                OutlinedTextField(value = newPartName, onValueChange = { newPartName = it }, label = { Text("Add Part Name (e.g., Gland Flange / Gasket)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                val partSuggestions = remember(items) {
+                    items.filter { it.itemType != "PRODUCT_GROUP" && it.itemType != "FINISH_GOODS" }.take(12)
+                }
+                if (partSuggestions.isNotEmpty()) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        partSuggestions.forEach { itm ->
+                            FilterChip(
+                                selected = newPartName.equals(itm.itemName, true),
+                                onClick = {
+                                    newPartName = itm.itemName
+                                    newGrade = itm.materialGrade
+                                    newCost = if (itm.price > 0.0) itm.price.toString() else ""
+                                    errorMsg = null
+                                },
+                                label = { Text(itm.itemName, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(value = newPartName, onValueChange = { newPartName = it; errorMsg = null }, label = { Text("Add Part Name (e.g., Gland Flange / Gasket)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = newGrade, onValueChange = { newGrade = it }, label = { Text("Grade") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = newQty, onValueChange = { newQty = it }, label = { Text("Qty") }, singleLine = true, modifier = Modifier.weight(0.6f))
-                    OutlinedTextField(value = newCost, onValueChange = { newCost = it }, label = { Text("Rate") }, singleLine = true, modifier = Modifier.weight(0.8f))
+                    OutlinedTextField(value = newQty, onValueChange = { newQty = it; errorMsg = null }, label = { Text("Qty") }, singleLine = true, modifier = Modifier.weight(0.6f))
+                    OutlinedTextField(value = newCost, onValueChange = { newCost = it; errorMsg = null }, label = { Text("Rate") }, singleLine = true, modifier = Modifier.weight(0.8f))
                 }
                 OutlinedButton(
-                    enabled = newPartName.isNotBlank(),
                     onClick = {
-                        lines.add(
-                            Phase3Engines.BomLine(
-                                partCode = "PRT-${lines.size + 1}",
-                                partName = newPartName.trim(),
-                                componentType = "RAW_MATERIAL",
-                                materialGrade = newGrade.trim(),
-                                qtyPerValve = newQty.toDoubleOrNull()?.coerceAtLeast(0.01) ?: 1.0,
-                                uom = "NOS",
-                                unitCost = newCost.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
-                                stageUsed = newStage
-                            )
-                        )
-                        newPartName = ""
+                        val part = newPartName.trim()
+                        val qty = newQty.trim().toDoubleOrNull()
+                        val rate = newCost.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull() ?: 0.0
+                        when {
+                            part.isBlank() -> errorMsg = "Enter a Part Name before adding."
+                            lines.any { it.partName.equals(part, true) } -> errorMsg = "\"$part\" is already added to this BOM."
+                            qty == null || !qty.isFinite() || qty <= 0.0 -> errorMsg = "Qty per Valve must be a positive number."
+                            !rate.isFinite() || rate < 0.0 -> errorMsg = "Rate cannot be negative."
+                            else -> {
+                                val matched = items.firstOrNull { it.itemName.equals(part, true) }
+                                lines.add(
+                                    Phase3Engines.BomLine(
+                                        partCode = matched?.itemCode?.ifBlank { "PRT-${lines.size + 1}" } ?: "PRT-${lines.size + 1}",
+                                        partName = part,
+                                        componentType = matched?.itemType ?: "RAW_MATERIAL",
+                                        materialGrade = newGrade.trim().ifBlank { matched?.materialGrade.orEmpty() },
+                                        qtyPerValve = qty,
+                                        uom = matched?.uom?.ifBlank { "NOS" } ?: "NOS",
+                                        unitCost = rate,
+                                        stageUsed = newStage
+                                    )
+                                )
+                                newPartName = ""
+                                newGrade = ""
+                                newQty = "1"
+                                newCost = ""
+                                errorMsg = null
+                            }
+                        }
                     }
                 ) { Text("+ Add Component Line") }
                 OutlinedTextField(value = remark, onValueChange = { remark = it }, label = { Text("Engineering Notes") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -335,21 +406,16 @@ private fun BomEditorDialog(
         },
         confirmButton = {
             Button(
-                enabled = productName.isNotBlank() && lines.isNotEmpty(),
                 onClick = {
-                    val base = initial ?: BomDefinitionRecord()
-                    val matchedParent = items.firstOrNull { it.itemName.equals(productName.trim(), true) }
+                    if (!validation.isValid) {
+                        errorMsg = validation.hardErrors.joinToString("\n")
+                        return@Button
+                    }
+                    val matchedParent = items.firstOrNull { it.itemName.equals(validation.normalized.parentItemName, true) }
                     onSave(
-                        base.copy(
-                            parentItemId = matchedParent?.id ?: base.parentItemId,
-                            parentItemCode = productCode.trim().ifBlank { matchedParent?.itemCode ?: "" },
-                            parentItemName = productName.trim(),
-                            drawingNo = drawingNo.trim(),
-                            drawingRev = drawingRev.trim(),
-                            bomLinesJson = Phase3Engines.serializeBomLines(lines),
-                            totalEstCost = lines.sumOf { it.lineCost },
-                            status = status,
-                            remark = remark.trim()
+                        validation.normalized.copy(
+                            parentItemId = matchedParent?.id ?: (initial?.parentItemId ?: ""),
+                            parentItemCode = validation.normalized.parentItemCode.ifBlank { matchedParent?.itemCode ?: "" }
                         )
                     )
                 }
@@ -364,13 +430,22 @@ private fun BomPrcExplosionDialog(
     bom: BomDefinitionRecord,
     prcs: List<PrcRecord>,
     items: List<ItemRecord>,
+    storeTxns: List<StoreTxnRecord>,
+    hasStoreWrite: Boolean,
     onDismiss: () -> Unit,
     onIssueStoreRm: (PrcRecord) -> Unit
 ) {
+    val t = LocalGvplTheme.current
     val activePrcs = remember(prcs) { prcs.filter { it.status != "COMPLETED" && it.status != "SHORT_CLOSED" } }
     var selectedPrc by remember { mutableStateOf(activePrcs.firstOrNull { it.productName.equals(bom.parentItemName, true) } ?: activePrcs.firstOrNull()) }
-    val exploded = remember(bom, selectedPrc, items) {
-        if (selectedPrc != null) Phase3Engines.explodeBomForPrc(bom, selectedPrc!!.qty, items) else emptyList()
+    val eval = remember(bom, selectedPrc, items, storeTxns, hasStoreWrite) {
+        ItemValidation.evaluateBomPrcIssue(
+            bom = bom,
+            prc = selectedPrc,
+            items = items,
+            storeTxns = storeTxns,
+            hasStoreWrite = hasStoreWrite
+        )
     }
 
     AlertDialog(
@@ -381,7 +456,17 @@ private fun BomPrcExplosionDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("BOM: ${bom.parentItemName} (${bom.drawingNo} ${bom.drawingRev})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text("BOM: ${bom.parentItemName} (${bom.drawingNo} ${bom.drawingRev}) — ${bom.status}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                if (!eval.hardError.isNullOrBlank()) {
+                    Surface(color = t.dangerBg, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(eval.hardError.orEmpty(), color = t.dangerInk, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                    }
+                }
+                if (eval.warnings.isNotEmpty()) {
+                    Surface(color = t.warningBg, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(eval.warnings.joinToString("\n"), color = t.warningInk, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                    }
+                }
                 if (activePrcs.isEmpty()) {
                     Text("No active PRC batches found. Create a PRC in Production first.", color = MaterialTheme.colorScheme.error)
                 } else {
@@ -396,9 +481,9 @@ private fun BomPrcExplosionDialog(
                         }
                     }
                     HorizontalDivider()
-                    exploded.forEach { row ->
+                    eval.exploded.forEach { row ->
                         Surface(
-                            color = if (row.shortageQty > 0.0) LocalGvplTheme.current.dangerBg else LocalGvplTheme.current.successBg,
+                            color = if (row.shortageQty > 0.0) t.dangerBg else t.successBg,
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -416,9 +501,11 @@ private fun BomPrcExplosionDialog(
         },
         confirmButton = {
             Button(
-                enabled = selectedPrc != null && exploded.isNotEmpty(),
+                enabled = eval.canIssue && selectedPrc != null,
                 onClick = { selectedPrc?.let(onIssueStoreRm) }
-            ) { Text("Issue Store RM for PRC") }
+            ) {
+                Text(if (eval.alreadyIssuedCount > 0) "Re-Issue RM Anyway" else "Confirm & Issue RM")
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )

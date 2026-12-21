@@ -98,22 +98,41 @@ object ErpValidation {
     ): String? {
         if (po == null) return null
         val st = po.status.uppercase()
-        if (st == "COMPLETED" || st == "SHORT_CLOSE" || st == "CANCELLED") {
-            return "PO ${po.docNo} is already $st and cannot receive more material."
+        if (st in setOf("PENDING", "REJECTED", "QUOTATION_RECEIVED", "COMPLETED", "SHORT_CLOSE", "CANCELLED", "CLOSED")) {
+            return "PO ${po.docNo} has status $st and cannot receive material."
         }
         if (poLines.isEmpty()) {
-            val poPend = if (po.pendingQty > 0.0) po.pendingQty else (po.orderQty - po.receiveQty).coerceAtLeast(0.0)
+            val poPend = if (po.pendingQty > 0.0 || po.receiveQty > 0.0) {
+                (po.orderQty - po.receiveQty).coerceAtLeast(0.0)
+            } else {
+                po.orderQty.coerceAtLeast(0.0)
+            }
             val totalGrn = roundQty(lines.sumOf { it.second.coerceAtLeast(0.0) })
-            if (poPend > 0.0 && totalGrn > poPend + EPS) {
+            if (totalGrn > poPend + EPS) {
                 return "GRN total ($totalGrn) exceeds PO ${po.docNo} pending qty (${roundQty(poPend)})."
             }
             return null
         }
-        for ((itemName, qty) in lines) {
-            val target = poLines.firstOrNull { it.itemName.trim().equals(itemName.trim(), ignoreCase = true) } ?: continue
-            val linePend = (target.qty - target.receiveQty).coerceAtLeast(0.0)
+        val aggByItem = linkedMapOf<String, Pair<String, Double>>()
+        lines.forEach { (name, qty) ->
+            val key = name.trim().lowercase()
+            if (key.isBlank()) return@forEach
+            val prev = aggByItem[key]?.second ?: 0.0
+            aggByItem[key] = name to roundQty(prev + qty.coerceAtLeast(0.0))
+        }
+        aggByItem.forEach { (key, pair) ->
+            val (displayName, qty) = pair
+            val matching = poLines.filter { it.itemName.trim().lowercase() == key }
+            if (matching.isEmpty()) return@forEach
+            val active = matching.filter { !it.shortClosed }
+            if (active.isEmpty()) {
+                return "Item \"$displayName\" is short-closed on PO ${po.docNo}."
+            }
+            val linePend = active.fold(0.0) { acc, pl ->
+                roundQty(acc + (pl.qty - pl.receiveQty).coerceAtLeast(0.0))
+            }
             if (qty > linePend + EPS) {
-                return "GRN qty (${roundQty(qty)}) for \"$itemName\" exceeds PO pending qty (${roundQty(linePend)})."
+                return "GRN qty ($qty) for \"$displayName\" exceeds PO pending qty ($linePend)."
             }
         }
         return null
@@ -126,23 +145,25 @@ object ErpValidation {
         alreadyDispatchedByItem: Map<String, Double>
     ): String? {
         if (so == null) return null
-        if (soLines.isEmpty()) {
-            val prevTotal = alreadyDispatchedByItem.values.sum()
-            val dcTotal = roundQty(dcLines.sumOf { it.second.coerceAtLeast(0.0) })
-            if (dcTotal <= 0.0) return "Dispatch quantity must be greater than 0."
-            val soQty = soLines.sumOf { it.qty }
-            if (soQty > 0.0 && dcTotal > (soQty - prevTotal).coerceAtLeast(0.0) + EPS) {
-                return "Dispatch qty ($dcTotal) exceeds SO remaining qty (${roundQty((soQty - prevTotal).coerceAtLeast(0.0))})."
-            }
-            return null
-        }
-        for ((itemName, qty) in dcLines) {
+        val dcTotal = roundQty(dcLines.sumOf { it.second.coerceAtLeast(0.0) })
+        if (dcTotal <= 0.0) return "Dispatch quantity must be greater than 0."
+        if (soLines.isEmpty()) return null
+        val requestedByItem = linkedMapOf<String, Pair<String, Double>>()
+        dcLines.forEach { (itemName, qty) ->
             val key = itemName.trim().lowercase()
-            val soLine = soLines.firstOrNull { it.itemName.trim().lowercase() == key } ?: continue
+            if (key.isBlank()) return@forEach
+            val prev = requestedByItem[key]?.second ?: 0.0
+            requestedByItem[key] = itemName to roundQty(prev + qty.coerceAtLeast(0.0))
+        }
+        requestedByItem.forEach { (key, pair) ->
+            val (displayName, reqQty) = pair
+            val matching = soLines.filter { it.itemName.trim().lowercase() == key }
+            if (matching.isEmpty()) return@forEach
+            val orderedQty = roundQty(matching.sumOf { it.qty.coerceAtLeast(0.0) })
             val prev = (alreadyDispatchedByItem[key] ?: 0.0).coerceAtLeast(0.0)
-            val remaining = roundQty((soLine.qty - prev).coerceAtLeast(0.0))
-            if (qty > remaining + EPS) {
-                return "Dispatch qty (${roundQty(qty)}) for \"$itemName\" exceeds remaining SO qty ($remaining)."
+            val remaining = roundQty((orderedQty - prev).coerceAtLeast(0.0))
+            if (reqQty > remaining + EPS) {
+                return "Dispatch qty (${roundQty(reqQty)}) for \"$displayName\" exceeds remaining SO ${so.docNo} qty ($remaining of $orderedQty)."
             }
         }
         return null
@@ -197,12 +218,8 @@ object ErpValidation {
         )
     }
 
-    fun sanitizeRegistrationType(reg: String): String = when (reg.trim()) {
-        "Registerd", "registerd" -> "Registered"
-        "Un-Registerd", "Un-registerd", "un-registerd" -> "Un-Registered"
-        "" -> "Registered"
-        else -> reg.trim()
-    }
+    fun sanitizeRegistrationType(reg: String): String =
+        AccountValidation.normalizeRegistrationType(reg)
 
     private fun isFinalQcPassRecord(qc: QcRecord): Boolean {
         if (!qc.result.trim().equals("PASS", ignoreCase = true)) return false

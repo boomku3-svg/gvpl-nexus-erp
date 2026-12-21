@@ -58,10 +58,11 @@ object GvplAccountCatalog {
         "Composition",
         "SEZ",
         "Export",
+        "Overseas",
         "UIN Holder"
     )
 
-    private val GST_STATE_CODES: Map<String, String> = mapOf(
+    internal val GST_STATE_CODES: Map<String, String> = mapOf(
         "01" to "Jammu & Kashmir",
         "02" to "Himachal Pradesh",
         "03" to "Punjab",
@@ -92,20 +93,11 @@ object GvplAccountCatalog {
 
     private val GSTIN_REGEX = Regex("^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 
-    fun normalizeRegistrationType(raw: String): String = when (raw.trim().lowercase()) {
-        "registerd", "registered", "" -> "Registered"
-        "unregistered" -> "Unregistered"
-        "composition" -> "Composition"
-        "sez" -> "SEZ"
-        "export" -> "Export"
-        "uin holder", "uin" -> "UIN Holder"
-        else -> raw.trim()
-    }
+    fun normalizeRegistrationType(raw: String): String =
+        AccountValidation.normalizeRegistrationType(raw)
 
-    fun isGstinRequired(registrationType: String): Boolean {
-        val norm = normalizeRegistrationType(registrationType)
-        return norm != "Unregistered" && norm != "Export"
-    }
+    fun isGstinRequired(registrationType: String): Boolean =
+        AccountValidation.isGstinRequired(registrationType)
 
     /**
      * Validates a 15-character Indian GSTIN format, checks state code, verifies mod-36 check digit,
@@ -153,7 +145,8 @@ object GvplAccountCatalog {
         )
     }
 
-    private fun verifyGstinChecksum(gstin: String): Boolean {
+    fun verifyGstinChecksum(gstin: String): Boolean {
+        if (gstin.length != 15) return false
         val chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         var sum = 0
         for (i in 0 until 14) {

@@ -63,6 +63,7 @@ import com.example.data.ImageThumbHelper
 import com.example.data.ItemEngineeringMeta
 import com.example.data.ItemMasterSection
 import com.example.data.ItemRecord
+import com.example.data.ItemValidation
 import com.example.data.MachineDowntimeRecord
 import com.example.data.PartyRecord
 import com.example.data.ValveRoutingStep
@@ -291,36 +292,48 @@ fun ItemInventoryFormDialog(
 
     val decodedThumb = remember(imageThumb) { ImageThumbHelper.decodeDataUrlToBitmap(imageThumb) }
 
+    val isEditingExisting = initial.id.isNotBlank()
+    val liveValidation = remember(
+        section, initial, itemCode, itemName, attachedGroups, customerName, enquiryStatus,
+        materialGrade, category, uom, hsnCode, gstPercent, price, weightKg, minStockQty,
+        stockQty, mfgStatus, makeBrand, packingType, bomLines, allItems
+    ) {
+        val candidate = initial.copy(
+            itemType = section.key,
+            itemCode = itemCode,
+            itemName = itemName,
+            groupName = if (section == ItemMasterSection.FINISH_GOODS) BomSerializer.serializeGroups(attachedGroups) else "",
+            customerName = customerName,
+            enquiryStatus = if (section == ItemMasterSection.FINISH_GOODS) enquiryStatus else "EXISTING",
+            materialGrade = materialGrade,
+            category = if (section == ItemMasterSection.PRODUCT_GROUP) "Product Group" else category,
+            uom = uom,
+            hsnCode = hsnCode,
+            mfgStatus = mfgStatus,
+            makeBrand = makeBrand,
+            packingType = packingType,
+            bomSummary = BomSerializer.serialize(bomLines)
+        )
+        ItemValidation.validateAndNormalizeItem(
+            raw = candidate,
+            existingItems = allItems,
+            gstPercentText = gstPercent,
+            priceText = price,
+            weightKgText = weightKg,
+            minStockQtyText = minStockQty,
+            stockQtyText = if (isEditingExisting) null else stockQty,
+            lockStockOnEdit = true
+        )
+    }
+
     ErpFormDialog(
         title = if (initial.id.isBlank()) "Add ${section.label}" else "Update ${section.label}",
         onDismiss = onDismiss,
         confirmEnabled = !isCompressingImg,
         onConfirm = {
-            val cleanName = itemName.trim()
-            val cleanCode = itemCode.trim().uppercase()
-            if (cleanName.isBlank()) {
-                formError = if (section == ItemMasterSection.PRODUCT_GROUP) "Group Name is required." else "Item Name is required."
+            if (!liveValidation.isValid) {
+                formError = liveValidation.hardErrors.joinToString("\n")
                 return@ErpFormDialog
-            }
-            if (section != ItemMasterSection.PRODUCT_GROUP && category.trim().isBlank()) {
-                formError = "Category is required. Select one or tap + next to Category to add directly."
-                return@ErpFormDialog
-            }
-            val dupName = allItems.firstOrNull {
-                it.id != initial.id && it.itemName.trim().equals(cleanName, true)
-            }
-            if (dupName != null) {
-                formError = "An item named \"${dupName.itemName}\" already exists (${dupName.itemType.replace('_', ' ')})."
-                return@ErpFormDialog
-            }
-            if (cleanCode.isNotBlank()) {
-                val dupCode = allItems.firstOrNull {
-                    it.id != initial.id && it.itemCode.trim().equals(cleanCode, true)
-                }
-                if (dupCode != null) {
-                    formError = "Item Code \"$cleanCode\" is already used by \"${dupCode.itemName}\"."
-                    return@ErpFormDialog
-                }
             }
             // Auto-commit any pending picked BOM sub-item so nothing selected is accidentally lost on Save
             val supportsBom = section == ItemMasterSection.PRODUCT_GROUP || section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH
@@ -335,37 +348,29 @@ fun ItemInventoryFormDialog(
             } else bomLines
 
             val builtEngMeta = if (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH) {
+                val rmWt = rmWeightKgPerPc.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+                if (rmWeightKgPerPc.isNotBlank() && (rmWt == null || !rmWt.isFinite() || rmWt < 0.0)) {
+                    formError = "RM Weight / Pc must be a valid non-negative number."
+                    return@ErpFormDialog
+                }
+                val rDays = routingDaysText.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+                if (routingDaysText.isNotBlank() && (rDays == null || !rDays.isFinite() || rDays < 0.0)) {
+                    formError = "Total Routing Days must be a valid non-negative number."
+                    return@ErpFormDialog
+                }
                 ItemEngineeringMeta(
                     valveType = valveType.trim(),
                     size = if (valveType.isNotBlank()) valveSize.trim() else "",
                     pressureClass = if (valveType.isNotBlank()) pressureClass.trim() else "",
                     endConnection = if (valveType.isNotBlank()) endConnection.trim() else "",
-                    rmWeightKgPerPc = rmWeightKgPerPc.toDoubleOrNull() ?: 0.0,
-                    totalRoutingDays = routingDaysText.toDoubleOrNull() ?: routingSteps.sumOf { it.days },
+                    rmWeightKgPerPc = rmWt ?: 0.0,
+                    totalRoutingDays = rDays ?: routingSteps.sumOf { it.days },
                     routingSteps = routingSteps
                 )
             } else null
 
             formError = null
-            val builtRecord = initial.copy(
-                itemType = section.key,
-                itemCode = cleanCode,
-                itemName = cleanName,
-                groupName = if (section == ItemMasterSection.FINISH_GOODS) BomSerializer.serializeGroups(attachedGroups) else "",
-                customerName = customerName.trim(),
-                enquiryStatus = if (section == ItemMasterSection.FINISH_GOODS) enquiryStatus else "EXISTING",
-                materialGrade = materialGrade.trim(),
-                category = if (section == ItemMasterSection.PRODUCT_GROUP) "Product Group" else category.trim(),
-                uom = uom.trim().ifBlank { if (section == ItemMasterSection.RAW_MATERIAL) "KGS" else "NOS" },
-                hsnCode = hsnCode.trim(),
-                gstPercent = gstPercent.toDoubleOrNull() ?: 0.0,
-                price = price.toDoubleOrNull() ?: 0.0,
-                weightKg = if (section == ItemMasterSection.CONSUMABLE) 0.0 else (weightKg.toDoubleOrNull() ?: 0.0),
-                minStockQty = minStockQty.toDoubleOrNull() ?: 0.0,
-                stockQty = stockQty.toDoubleOrNull() ?: 0.0,
-                mfgStatus = mfgStatus.trim(),
-                makeBrand = makeBrand.trim(),
-                packingType = packingType.trim().ifBlank { "No" },
+            val builtRecord = liveValidation.normalized.copy(
                 bomSummary = if (supportsBom) {
                     GvplValveEngineeringCatalog.serializeBomWithMeta(finalBomLines, builtEngMeta)
                 } else {
@@ -386,13 +391,31 @@ fun ItemInventoryFormDialog(
                 shape = RoundedCornerShape(6.dp),
                 color = t.dangerBg,
                 border = BorderStroke(1.dp, t.dangerBorder),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("item_form_error_banner")
             ) {
                 Text(
                     text = formError.orEmpty(),
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                     color = t.dangerInk,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        } else if (liveValidation.softWarnings.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.warningBg,
+                border = BorderStroke(1.dp, t.warningBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("item_form_warning_banner")
+            ) {
+                Text(
+                    text = "Optional blanks: " + liveValidation.softWarnings.joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.warningInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                 )
             }
         }
@@ -767,9 +790,38 @@ fun ItemInventoryFormDialog(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(minStockQty, { minStockQty = it }, "Min. Stock Qty", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
-                ErpTextField(stockQty, { stockQty = it }, "Current Stock", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                ErpTextField(minStockQty, { minStockQty = it; formError = null }, "Min. Stock Qty", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                if (isEditingExisting) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = t.pageBackground,
+                        border = BorderStroke(1.dp, t.border),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("item_stock_locked_box")
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            Text(
+                                text = "Current Stock (Locked)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = t.textMeta
+                            )
+                            Text(
+                                text = "${ErpFormatters.qty(initial.stockQty)} ${uom.ifBlank { "NOS" }}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = t.textPrimary
+                            )
+                            Text(
+                                text = "Update via Store Stock Adjustment",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = t.textSecondary
+                            )
+                        }
+                    }
+                } else {
+                    ErpTextField(stockQty, { stockQty = it; formError = null }, "Opening Stock Qty", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                }
             }
 
             if (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH) {
@@ -1205,43 +1257,52 @@ fun ItemConfigFormDialog(
             .map { SearchableOption(it.uppercase(), GvplItemCatalog.uomDisplayLabel(it)) }
     }
 
+    val liveConfigValidation = remember(section, initial, code, name, parentGroup, category, subtitle, refCode, entryType, symbol, ledgerName, numericA, numericB, flagA, flagB, effectIn, colorCode, selectedProcesses, details, allConfigs) {
+        val candidate = initial.copy(
+            masterType = section.key,
+            code = code,
+            name = name,
+            parentGroup = parentGroup,
+            category = category,
+            subtitle = subtitle,
+            refCode = refCode,
+            entryType = entryType,
+            symbol = symbol,
+            ledgerName = ledgerName,
+            numericB = numericB.toDoubleOrNull() ?: 0.0,
+            flagA = flagA,
+            flagB = flagB,
+            effectIn = effectIn,
+            colorCode = colorCode,
+            expenseNames = selectedProcesses.joinToString(", "),
+            details = details,
+            status = initial.status.ifBlank { "ACTIVE" }
+        )
+        ItemValidation.validateItemConfigMaster(
+            raw = candidate,
+            existingConfigs = allConfigs,
+            gstText = if (section == ItemMasterSection.MACHINE || section == ItemMasterSection.GAUGE) numericA else null
+        )
+    }
+
     ErpFormDialog(
         title = if (initial.id.isBlank()) "Add ${section.label}" else "Update ${section.label}",
         onDismiss = onDismiss,
         confirmEnabled = true,
         onConfirm = {
-            if (name.trim().isBlank()) {
-                configError = "${section.label} Name is required."
+            if (!liveConfigValidation.isValid) {
+                configError = liveConfigValidation.hardErrors.joinToString("\n")
                 return@ErpFormDialog
             }
-            if (section == ItemMasterSection.ITEM_CATEGORY && code.trim().isBlank()) {
-                configError = "Category Code is required."
-                return@ErpFormDialog
+            if ((section == ItemMasterSection.MACHINE || section == ItemMasterSection.GAUGE) && numericB.isNotBlank()) {
+                val parsedPrice = numericB.trim().toDoubleOrNull()
+                if (parsedPrice == null || !parsedPrice.isFinite() || parsedPrice < 0.0) {
+                    configError = "Price must be a valid non-negative number."
+                    return@ErpFormDialog
+                }
             }
             configError = null
-            onSave(
-                initial.copy(
-                    masterType = section.key,
-                    code = code.trim().uppercase(),
-                    name = name.trim(),
-                    parentGroup = parentGroup.trim().ifBlank { if (section == ItemMasterSection.ITEM_CATEGORY) "NA" else "" },
-                    category = category.trim(),
-                    subtitle = subtitle.trim(),
-                    refCode = refCode.trim(),
-                    entryType = entryType.trim(),
-                    symbol = symbol.trim(),
-                    ledgerName = ledgerName.trim(),
-                    numericA = numericA.toDoubleOrNull() ?: 0.0,
-                    numericB = numericB.toDoubleOrNull() ?: 0.0,
-                    flagA = flagA,
-                    flagB = flagB,
-                    effectIn = effectIn.trim(),
-                    colorCode = colorCode.trim(),
-                    expenseNames = selectedProcesses.joinToString(", "),
-                    details = details.trim(),
-                    status = initial.status.ifBlank { "ACTIVE" }
-                )
-            )
+            onSave(liveConfigValidation.normalized)
         }
     ) {
         if (!configError.isNullOrBlank()) {
@@ -1256,6 +1317,20 @@ fun ItemConfigFormDialog(
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                     color = t.dangerInk,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        } else if (liveConfigValidation.softWarnings.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.warningBg,
+                border = BorderStroke(1.dp, t.warningBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Optional blanks: " + liveConfigValidation.softWarnings.joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.warningInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                 )
             }
         }

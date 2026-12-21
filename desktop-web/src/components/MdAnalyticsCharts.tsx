@@ -138,30 +138,34 @@ export const MdAnalyticsCharts: React.FC = () => {
                 const groupW = 560 / Math.max(1, analytics.monthlySeries.length);
                 const cx = 20 + idx * groupW + groupW / 2;
                 const barW = 24;
-                const revH = Math.max(2, (bar.revenueInr / maxBarValue) * 144);
-                const costH = Math.max(2, (bar.expenseAndPurchaseInr / maxBarValue) * 144);
+                const revH = bar.revenueInr > 0 ? Math.max(2, (bar.revenueInr / maxBarValue) * 144) : 0;
+                const costH = bar.expenseAndPurchaseInr > 0 ? Math.max(2, (bar.expenseAndPurchaseInr / maxBarValue) * 144) : 0;
                 return (
                   <g key={bar.monthLabel}>
-                    <rect
-                      x={cx - barW - 3}
-                      y={160 - revH}
-                      width={barW}
-                      height={revH}
-                      rx="4"
-                      fill="#0052CC"
-                    >
-                      <title>{`${bar.monthLabel} Revenue: ${formatInrCompact(bar.revenueInr)}`}</title>
-                    </rect>
-                    <rect
-                      x={cx + 3}
-                      y={160 - costH}
-                      width={barW}
-                      height={costH}
-                      rx="4"
-                      fill="#D97706"
-                    >
-                      <title>{`${bar.monthLabel} Purchase + Expense: ${formatInrCompact(bar.expenseAndPurchaseInr)}`}</title>
-                    </rect>
+                    {revH > 0 && (
+                      <rect
+                        x={cx - barW - 3}
+                        y={160 - revH}
+                        width={barW}
+                        height={revH}
+                        rx="4"
+                        fill="#0052CC"
+                      >
+                        <title>{`${bar.monthLabel} Revenue: ${formatInrCompact(bar.revenueInr)}`}</title>
+                      </rect>
+                    )}
+                    {costH > 0 && (
+                      <rect
+                        x={cx + 3}
+                        y={160 - costH}
+                        width={barW}
+                        height={costH}
+                        rx="4"
+                        fill="#D97706"
+                      >
+                        <title>{`${bar.monthLabel} Purchase + Expense: ${formatInrCompact(bar.expenseAndPurchaseInr)}`}</title>
+                      </rect>
+                    )}
                     <text
                       x={cx}
                       y={178}

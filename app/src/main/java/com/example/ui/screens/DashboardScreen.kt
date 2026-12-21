@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import com.example.data.CloudSyncLevel
 import com.example.data.ErpDestination
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpFormatters
@@ -74,32 +75,59 @@ fun DashboardScreen(
     val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
     val context = LocalContext.current
     val kpis by viewModel.dashboardKpis.collectAsStateWithLifecycle()
+    val cloudSync by viewModel.cloudSyncBadge.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val workspace by viewModel.workspaceMeta.collectAsStateWithLifecycle()
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
     val items by viewModel.items.collectAsStateWithLifecycle()
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
-    val attendance by viewModel.shiftAttendance.collectAsStateWithLifecycle()
-    val downtime by viewModel.machineDowntime.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val diagnosticIssues by viewModel.diagnosticIssues.collectAsStateWithLifecycle()
+    val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
     var stageFilter by remember { mutableStateOf("ACTIVE") }
 
-    val openBreakdowns = remember(downtime) { downtime.count { it.status != "RESOLVED" } }
-    val presentStaff = remember(attendance) { attendance.count { it.status == "PRESENT" || it.status == "OVERTIME" } }
     val onlineUsers = remember(members) { members.count { it.active && it.role != "pending" && it.online } }
     val pendingApprovals = remember(members) { members.filter { !it.active || it.role == "pending" } }
 
-    val visibleStages = remember(kpis.stageWorkloads, stageFilter) {
-        if (stageFilter == "ACTIVE") {
-            kpis.stageWorkloads.filter { it.pendingQc > 0 || it.pendingQty > 0 || it.stockQty > 0 }
-                .ifEmpty { kpis.stageWorkloads.take(8) }
-        } else {
-            kpis.stageWorkloads
-        }
+    val syncBadgeTone = when (cloudSync.level) {
+        CloudSyncLevel.LIVE -> BadgeTone.SUCCESS
+        CloudSyncLevel.ERROR -> BadgeTone.DANGER
+        CloudSyncLevel.CACHE, CloudSyncLevel.PENDING, CloudSyncLevel.SYNCING -> BadgeTone.WARNING
+    }
+    val syncBadgeIcon = when (cloudSync.level) {
+        CloudSyncLevel.LIVE -> GvplIcons.Check
+        CloudSyncLevel.ERROR -> GvplIcons.AlertTriangle
+        CloudSyncLevel.CACHE, CloudSyncLevel.PENDING, CloudSyncLevel.SYNCING -> GvplIcons.ClockPending
+    }
+
+    val activeStageWorkloads = remember(kpis.stageWorkloads) {
+        kpis.stageWorkloads.filter { it.pendingQc > 0 || it.pendingQty > 0 || it.stockQty > 0 }
+    }
+    val visibleStages = remember(kpis.stageWorkloads, activeStageWorkloads, stageFilter) {
+        if (stageFilter == "ACTIVE") activeStageWorkloads else kpis.stageWorkloads
+    }
+
+    val demandDisplayValue = kpis.demandCoveragePct?.let { ErpFormatters.pct(it) } ?: "No Demand"
+    val demandSubtitle = if (kpis.openDemandQty > 0.0) {
+        "${kpis.mrpShortageCount} MRP shortages • ${ErpFormatters.qty(kpis.openDemandQty)} open qty"
+    } else {
+        "${kpis.mrpShortageCount} MRP shortages • No open SOs"
+    }
+
+    val qcDisplayValue = kpis.qcPassRatePct?.let { ErpFormatters.pct(it) } ?: "—"
+    val qcSubtitle = if (kpis.qcDecidedCount > 0) {
+        "${kpis.qcPassedCount}/${kpis.qcDecidedCount} passed • ${ErpFormatters.pct(kpis.defectRatePct)} defect"
+    } else {
+        "0 decided • ${kpis.qcPendingHoldCount} pending/hold"
+    }
+
+    val dispatchSubtitle = buildString {
+        append("${kpis.pendingPackingCount} packed")
+        if (kpis.todayDispatchCount > 0) append(" • ${kpis.todayDispatchCount} today")
+        if (kpis.delayedOnlyDispatchCount > 0) append(" • ${kpis.delayedOnlyDispatchCount} delayed")
     }
 
     LazyColumn(
@@ -178,7 +206,7 @@ fun DashboardScreen(
                         Button(
                             onClick = { viewModel.navigateTo(ErpDestination.USER_MASTER) },
                             modifier = Modifier
-                                .heightIn(min = 44.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("dashboard_review_approvals_btn"),
                             shape = RoundedCornerShape(6.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = t.warningInk)
@@ -221,7 +249,7 @@ fun DashboardScreen(
                         Button(
                             onClick = { viewModel.openAutoFixDialog() },
                             modifier = Modifier
-                                .heightIn(min = 44.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("dashboard_autofix_btn"),
                             shape = RoundedCornerShape(6.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
@@ -286,7 +314,7 @@ fun DashboardScreen(
             }
         }
 
-        // Plant Status, Quick Action Bar & Daily Digest Share
+        // Plant Status, Truthful Cloud Sync, Today's Shift/Breakdowns & Quick Actions
         item {
             GvplCard(contentPadding = PaddingValues(14.dp)) {
                 Row(
@@ -306,8 +334,32 @@ fun DashboardScreen(
                             color = t.textSecondary
                         )
                     }
-                    StatusBadge(label = "CLOUD SYNCED", tone = BadgeTone.SUCCESS, icon = GvplIcons.Check)
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable { viewModel.triggerResumeServerSync(force = true) }
+                            .testTag("dashboard_cloud_sync_badge"),
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Transparent
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        ) {
+                            StatusBadge(
+                                label = cloudSync.label,
+                                tone = syncBadgeTone,
+                                icon = syncBadgeIcon
+                            )
+                        }
+                    }
                 }
+                Text(
+                    text = cloudSync.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (cloudSync.level == CloudSyncLevel.ERROR) t.dangerInk else t.textMeta
+                )
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -319,23 +371,50 @@ fun DashboardScreen(
                         valueColor = if (smartAlerts.isNotEmpty()) t.dangerInk else t.successInk,
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clickable { viewModel.navigateTo(ErpDestination.ALERTS_CENTER) }
                     )
                     MetricPill(
-                        label = "Shift Present",
-                        value = "$presentStaff Staff",
+                        label = "Today's Shift",
+                        value = "${kpis.todayShiftPresent} Present",
                         valueColor = t.accentPrimary,
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clickable { viewModel.navigateTo(ErpDestination.OPERATIONS_LOG) }
                     )
+                    MetricPill(
+                        label = "Breakdowns",
+                        value = "${kpis.openBreakdowns} Open",
+                        valueColor = if (kpis.openBreakdowns > 0) t.dangerInk else t.successInk,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clickable { viewModel.navigateTo(ErpDestination.MAINTENANCE) }
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     MetricPill(
                         label = "Online Chat",
                         value = "$onlineUsers Online",
                         valueColor = if (onlineUsers > 0) t.successInk else t.textSecondary,
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clickable { viewModel.navigateTo(ErpDestination.TEAM_CHAT) }
+                    )
+                    MetricPill(
+                        label = "Approvals",
+                        value = "${pendingApprovals.size} Pending",
+                        valueColor = if (pendingApprovals.isNotEmpty()) t.warningInk else t.successInk,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clickable { viewModel.navigateTo(ErpDestination.USER_MASTER) }
                     )
                 }
                 Spacer(Modifier.height(12.dp))
@@ -348,24 +427,21 @@ fun DashboardScreen(
                     QuickActionChip("Auto-Fix (${diagnosticIssues.size})", GvplIcons.WrenchMaintenance, "qa_autofix") {
                         viewModel.openAutoFixDialog()
                     }
-                    QuickActionChip("Team Chat", GvplIcons.TeamChat, "qa_team_chat") {
-                        viewModel.navigateTo(ErpDestination.TEAM_CHAT)
-                    }
-                    QuickActionChip("Check Update", GvplIcons.DownloadCloud, "qa_check_update") {
-                        onCheckUpdatesNow()
-                    }
                     QuickActionChip("Share Digest", GvplIcons.ExportCsv, "qa_share_digest") {
                         val today = SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.US).format(Date())
                         val digest = buildString {
                             appendLine("*${company.companyName} — Daily Plant Digest*")
                             appendLine("Date: $today | FY $selectedFy")
+                            appendLine("Sync: ${cloudSync.label}")
                             appendLine("--------------------------------")
-                            appendLine("Total Orders / PRCs: ${kpis.totalOrders} (${prcs.count { it.status == "IN_PROGRESS" }} active)")
-                            appendLine("Inventory Value: ${ErpFormatters.inrCompact(kpis.inventoryValue)} (${items.count { it.netShortage > 0 }} MRP shortages)")
-                            appendLine("Plant OEE: ${ErpFormatters.pct(kpis.oeePct)} | QC Defect Rate: ${ErpFormatters.pct(kpis.defectRatePct)}")
-                            appendLine("Delayed / Hold Dispatches: ${kpis.delayDispatchCount}")
-                            appendLine("Pending Outsource Qty: ${ErpFormatters.qty(kpis.totalPendingOutsource)}")
-                            appendLine("Shift Present: $presentStaff | Open Breakdowns: $openBreakdowns | Alerts: ${smartAlerts.size}")
+                            appendLine("Open Sales Orders: ${kpis.openSalesOrderCount} (${ErpFormatters.inrCompact(kpis.openSalesOrderValue)} | ${ErpFormatters.qty(kpis.openDemandQty)} open qty)")
+                            appendLine("Pending Quotations: ${kpis.pendingQuotationCount} | Open POs: ${kpis.openPoCount}")
+                            appendLine("Active PRCs: ${kpis.activePrcs}/${kpis.totalOrders} (${kpis.onHoldPrcs} on hold)")
+                            appendLine("Inventory Value: ${ErpFormatters.inrCompact(kpis.inventoryValue)} (${kpis.mrpShortageCount} live MRP shortages)")
+                            appendLine("QC Pass Rate: $qcDisplayValue (${kpis.qcPassedCount}/${kpis.qcDecidedCount} decided) | Defect: ${ErpFormatters.pct(kpis.defectRatePct)}")
+                            appendLine("Pending Dispatches: ${kpis.pendingChallanCount} open DCs | ${kpis.pendingPackingCount} packed | ${kpis.todayDispatchCount} today")
+                            appendLine("Plant OEE: ${ErpFormatters.pct(kpis.oeePct)} | Outsource Pending: ${ErpFormatters.qty(kpis.totalPendingOutsource)}")
+                            appendLine("Today's Shift Present: ${kpis.todayShiftPresent} | Open Breakdowns: ${kpis.openBreakdowns} | Alerts: ${smartAlerts.size}")
                             appendLine("Generated via GVPL Nexus ERP v${BuildConfig.VERSION_NAME}")
                         }
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -374,6 +450,12 @@ fun DashboardScreen(
                             putExtra(Intent.EXTRA_TEXT, digest)
                         }
                         context.startActivity(Intent.createChooser(shareIntent, "Share GVPL Plant Digest"))
+                    }
+                    QuickActionChip("Team Chat", GvplIcons.TeamChat, "qa_team_chat") {
+                        viewModel.navigateTo(ErpDestination.TEAM_CHAT)
+                    }
+                    QuickActionChip("Check Update", GvplIcons.DownloadCloud, "qa_check_update") {
+                        onCheckUpdatesNow()
                     }
                     QuickActionChip("New PRC", GvplIcons.Production, "qa_prc") {
                         viewModel.navigateTo(ErpDestination.PRODUCTION)
@@ -415,7 +497,7 @@ fun DashboardScreen(
             }
         }
 
-        // 8 Core Executive KPIs (2x4 responsive rows)
+        // 10 Parity Executive Operational KPIs (all clickable)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -423,43 +505,45 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     KpiTile(
-                        title = "Total Orders / PRCs",
-                        value = ErpFormatters.count(kpis.totalOrders),
-                        subtitle = "${prcs.count { it.status == "IN_PROGRESS" }} active on shop floor",
+                        title = "Open Sales Orders",
+                        value = ErpFormatters.count(kpis.openSalesOrderCount),
+                        subtitle = "${ErpFormatters.inrCompact(kpis.openSalesOrderValue)} • ${ErpFormatters.qty(kpis.openDemandQty)} qty",
+                        icon = GvplIcons.SalesOrder,
+                        accentColor = t.accentPrimary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { viewModel.navigateTo(ErpDestination.SALES) }
+                    )
+                    KpiTile(
+                        title = "Pending Quotations",
+                        value = ErpFormatters.count(kpis.pendingQuotationCount),
+                        subtitle = "${kpis.pendingEnquiryCount} pending enquiries",
+                        icon = GvplIcons.ReportChart,
+                        accentColor = if (kpis.pendingQuotationCount > 0) t.warningInk else t.successInk,
+                        modifier = Modifier.weight(1f),
+                        onClick = { viewModel.navigateTo(ErpDestination.SALES) }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    KpiTile(
+                        title = "Active Production PRCs",
+                        value = ErpFormatters.count(kpis.activePrcs),
+                        subtitle = "${kpis.totalOrders} total • ${kpis.onHoldPrcs} on hold",
                         icon = GvplIcons.Production,
                         accentColor = t.accentPrimary,
                         modifier = Modifier.weight(1f),
                         onClick = { viewModel.navigateTo(ErpDestination.PRODUCTION) }
                     )
                     KpiTile(
-                        title = "Order Avg. Value",
-                        value = ErpFormatters.inrCompact(kpis.orderAvgValue),
-                        subtitle = "FY ${company.financialYear} mean order",
+                        title = "Open Purchase Orders",
+                        value = ErpFormatters.count(kpis.openPoCount),
+                        subtitle = "Pending & approved POs only",
                         icon = GvplIcons.Purchase,
-                        accentColor = t.accentPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    KpiTile(
-                        title = "Conversion Rate",
-                        value = ErpFormatters.pct(kpis.conversionRatePct),
-                        subtitle = "Active + Completed PRCs",
-                        icon = GvplIcons.Check,
-                        accentColor = t.successInk,
-                        modifier = Modifier.weight(1f)
-                    )
-                    KpiTile(
-                        title = "Delay Dispatch / Hold",
-                        value = ErpFormatters.count(kpis.delayDispatchCount),
-                        subtitle = "Requires expediting",
-                        icon = GvplIcons.AlertTriangle,
-                        accentColor = if (kpis.delayDispatchCount > 0) t.dangerInk else t.successInk,
+                        accentColor = if (kpis.openPoCount > 0) t.warningInk else t.successInk,
                         modifier = Modifier.weight(1f),
-                        onClick = { viewModel.navigateTo(ErpDestination.PACKING_DISPATCH) }
+                        onClick = { viewModel.navigateTo(ErpDestination.PURCHASE) }
                     )
                 }
                 Row(
@@ -467,20 +551,20 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     KpiTile(
-                        title = "Inventory / Stock Value",
+                        title = "Inventory Value",
                         value = ErpFormatters.inrCompact(kpis.inventoryValue),
-                        subtitle = "${items.size} tracked SKUs & BOMs",
+                        subtitle = "${items.size} SKUs • ${kpis.lowStockCount} below min",
                         icon = GvplIcons.Store,
                         accentColor = t.accentPrimary,
                         modifier = Modifier.weight(1f),
                         onClick = { viewModel.navigateTo(ErpDestination.STORE) }
                     )
                     KpiTile(
-                        title = "Demand vs. Inventory",
-                        value = ErpFormatters.pct(kpis.demandVsInventoryPct),
-                        subtitle = "${items.count { it.netShortage > 0 }} items with MRP shortage",
+                        title = "FG Coverage & MRP",
+                        value = demandDisplayValue,
+                        subtitle = demandSubtitle,
                         icon = GvplIcons.ItemMaster,
-                        accentColor = t.warningInk,
+                        accentColor = if (kpis.mrpShortageCount > 0) t.dangerInk else t.successInk,
                         modifier = Modifier.weight(1f),
                         onClick = { viewModel.navigateTo(ErpDestination.ITEM_MASTER) }
                     )
@@ -490,21 +574,50 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     KpiTile(
-                        title = "Plant OEE",
-                        value = ErpFormatters.pct(kpis.oeePct),
-                        subtitle = "Availability x Perf x Quality",
-                        icon = GvplIcons.ValveProcess,
-                        accentColor = t.successInk,
-                        modifier = Modifier.weight(1f)
-                    )
-                    KpiTile(
-                        title = "Defect / QC Rejection",
-                        value = ErpFormatters.pct(kpis.defectRatePct),
-                        subtitle = "Outsource pending: ${ErpFormatters.qty(kpis.totalPendingOutsource)}",
+                        title = "QC Pass Rate",
+                        value = qcDisplayValue,
+                        subtitle = qcSubtitle,
                         icon = GvplIcons.QualityNdt,
-                        accentColor = if (kpis.defectRatePct > 3.0) t.dangerInk else t.successInk,
+                        accentColor = when {
+                            kpis.qcPassRatePct == null -> t.textSecondary
+                            kpis.qcPassRatePct!! >= 95.0 -> t.successInk
+                            kpis.qcPassRatePct!! >= 85.0 -> t.warningInk
+                            else -> t.dangerInk
+                        },
                         modifier = Modifier.weight(1f),
                         onClick = { viewModel.navigateTo(ErpDestination.QUALITY_NDT) }
+                    )
+                    KpiTile(
+                        title = "Pending Dispatches",
+                        value = ErpFormatters.count(kpis.pendingChallanCount),
+                        subtitle = dispatchSubtitle,
+                        icon = GvplIcons.PackingDispatch,
+                        accentColor = if (kpis.delayedOnlyDispatchCount > 0) t.dangerInk else t.accentPrimary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { viewModel.navigateTo(ErpDestination.PACKING_DISPATCH) }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    KpiTile(
+                        title = "Plant OEE",
+                        value = ErpFormatters.pct(kpis.oeePct),
+                        subtitle = "Outsource pending: ${ErpFormatters.qty(kpis.totalPendingOutsource)}",
+                        icon = GvplIcons.ValveProcess,
+                        accentColor = if (kpis.oeePct >= 75.0) t.successInk else t.warningInk,
+                        modifier = Modifier.weight(1f),
+                        onClick = { viewModel.navigateTo(ErpDestination.OUTSOURCE) }
+                    )
+                    KpiTile(
+                        title = "PRC Avg. Value",
+                        value = ErpFormatters.inrCompact(kpis.orderAvgValue),
+                        subtitle = "Conv. ${ErpFormatters.pct(kpis.conversionRatePct)} • ${kpis.completedPrcs} done",
+                        icon = GvplIcons.Production,
+                        accentColor = t.accentPrimary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { viewModel.navigateTo(ErpDestination.PRODUCTION) }
                     )
                 }
             }
@@ -515,7 +628,7 @@ fun DashboardScreen(
             MdAnalyticsChartsSection(viewModel = viewModel)
         }
 
-        // Monthly Sales Analysis Chart (Apr - Mar)
+        // Real Dated Monthly Sales Orders & Invoices Chart (Apr - Mar)
         item {
             GvplCard(contentPadding = PaddingValues(16.dp)) {
                 Row(
@@ -525,24 +638,27 @@ fun DashboardScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Sales & Order Value Analysis (Apr - Mar)",
+                            text = "Sales Orders & Invoices Trend (Apr - Mar)",
                             style = MaterialTheme.typography.titleMedium,
                             color = t.textPrimary
                         )
                         Text(
-                            text = "Derived from live Firestore PRC & sales order book",
+                            text = "Actual dated Sales Orders and Tax/Export Invoices for FY $selectedFy",
                             style = MaterialTheme.typography.bodySmall,
                             color = t.textSecondary
                         )
                     }
-                    StatusBadge(label = "FY ${company.financialYear}", tone = BadgeTone.INFO)
+                    StatusBadge(label = "FY $selectedFy", tone = BadgeTone.INFO)
                 }
                 Spacer(Modifier.height(12.dp))
-                SalesTrendLineChart(monthlyData = kpis.monthlyOrderValues)
+                SalesTrendLineChart(
+                    monthlyData = kpis.monthlyOrderValues,
+                    invoiceMonthlyData = kpis.monthlyInvoiceValues
+                )
             }
         }
 
-        // Process Workload Analysis Table (Pending QC, Pending, Stock across Valve Stages)
+        // Process Workload Analysis Table (Active PRCs, packed/dispatched deducted)
         item {
             GvplCard(contentPadding = PaddingValues(0.dp)) {
                 Row(
@@ -559,7 +675,7 @@ fun DashboardScreen(
                             color = t.textPrimary
                         )
                         Text(
-                            text = "Live Pending QC, Pending Qty, and Stage Stock across valve processes",
+                            text = "Open active PRCs & pending outsource (packed/dispatched deducted)",
                             style = MaterialTheme.typography.bodySmall,
                             color = t.textSecondary
                         )
@@ -567,14 +683,14 @@ fun DashboardScreen(
                     OutlinedButton(
                         onClick = { stageFilter = if (stageFilter == "ACTIVE") "ALL" else "ACTIVE" },
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("dashboard_stage_filter_btn"),
                         shape = RoundedCornerShape(6.dp),
                         border = BorderStroke(1.dp, t.border),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Text(
-                            text = if (stageFilter == "ACTIVE") "Show All 21" else "Active Only",
+                            text = if (stageFilter == "ACTIVE") "Show All ${kpis.stageWorkloads.size}" else "Active Only",
                             style = MaterialTheme.typography.labelSmall,
                             color = t.textPrimary
                         )
@@ -614,55 +730,208 @@ fun DashboardScreen(
                     )
                 }
                 HorizontalDivider(color = t.border)
-                visibleStages.forEachIndexed { idx, row ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(if (idx % 2 == 0) t.cardSurface else t.rowStripe)
-                            .clickable { viewModel.navigateTo(ErpDestination.PRODUCTION) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                if (visibleStages.isEmpty()) {
+                    Text(
+                        text = "No active stage backlog right now. Tap \"Show All ${kpis.stageWorkloads.size}\" to inspect every stage.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textMeta,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                } else {
+                    visibleStages.forEachIndexed { idx, row ->
                         Row(
-                            modifier = Modifier.weight(1.9f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .background(if (idx % 2 == 0) t.cardSurface else t.rowStripe)
+                                .clickable { viewModel.navigateTo(ErpDestination.PRODUCTION) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = GvplIcons.forProcessStage(row.stageName),
-                                contentDescription = null,
-                                tint = t.accentPrimary,
-                                modifier = Modifier.size(16.dp)
+                            Row(
+                                modifier = Modifier.weight(1.9f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = GvplIcons.forProcessStage(row.stageName),
+                                    contentDescription = null,
+                                    tint = t.accentPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = row.stageName,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = t.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = ErpFormatters.qty(row.pendingQc),
+                                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                                color = if (row.pendingQc > 0) t.warningInk else t.textSecondary,
+                                modifier = Modifier.weight(0.75f)
                             )
                             Text(
-                                text = row.stageName,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                color = t.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = ErpFormatters.qty(row.pendingQty),
+                                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                                color = if (row.pendingQty > 0) t.accentPrimary else t.textSecondary,
+                                modifier = Modifier.weight(0.75f)
+                            )
+                            Text(
+                                text = ErpFormatters.qty(row.stockQty),
+                                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                                color = if (row.stockQty > 0) t.successInk else t.textSecondary,
+                                modifier = Modifier.weight(0.75f)
                             )
                         }
-                        Text(
-                            text = ErpFormatters.qty(row.pendingQc),
-                            style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
-                            color = if (row.pendingQc > 0) t.warningInk else t.textSecondary,
-                            modifier = Modifier.weight(0.75f)
-                        )
-                        Text(
-                            text = ErpFormatters.qty(row.pendingQty),
-                            style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
-                            color = if (row.pendingQty > 0) t.accentPrimary else t.textSecondary,
-                            modifier = Modifier.weight(0.75f)
-                        )
-                        Text(
-                            text = ErpFormatters.qty(row.stockQty),
-                            style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
-                            color = if (row.stockQty > 0) t.successInk else t.textSecondary,
-                            modifier = Modifier.weight(0.75f)
-                        )
+                        if (idx < visibleStages.lastIndex) {
+                            HorizontalDivider(color = t.border.copy(alpha = 0.6f))
+                        }
                     }
-                    if (idx < visibleStages.lastIndex) {
-                        HorizontalDivider(color = t.border.copy(alpha = 0.6f))
+                }
+            }
+        }
+
+        // Smart Alerts, Online Team & Recent Audit Trail (parity with PC)
+        item {
+            GvplCard(contentPadding = PaddingValues(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Smart Alerts (${smartAlerts.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = t.textPrimary
+                    )
+                    OutlinedButton(
+                        onClick = { viewModel.navigateTo(ErpDestination.ALERTS_CENTER) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, t.border)
+                    ) {
+                        Text("View All", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (smartAlerts.isEmpty()) {
+                    Text(
+                        text = "No active operational alerts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textMeta
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        smartAlerts.take(4).forEach { alert ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .background(t.headerSurface, RoundedCornerShape(6.dp))
+                                    .clickable { viewModel.navigateTo(alert.targetDestination) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = alert.title,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = t.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = alert.message,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = t.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                StatusBadge(
+                                    label = alert.severity.name,
+                                    tone = if (alert.severity.name == "CRITICAL") BadgeTone.DANGER else BadgeTone.WARNING
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            GvplCard(contentPadding = PaddingValues(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Live Audit Trail",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = t.textPrimary
+                    )
+                    OutlinedButton(
+                        onClick = { viewModel.navigateTo(ErpDestination.OPERATIONS_LOG) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, t.border)
+                    ) {
+                        Text("Open Logs", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (auditLogs.isEmpty()) {
+                    Text(
+                        text = "Actions taken on Android or Desktop appear here live.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textMeta
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        auditLogs.take(5).forEach { log ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(t.headerSurface, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${log.module} — ${log.docRef}",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = t.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    StatusBadge(label = log.action, tone = BadgeTone.INFO)
+                                }
+                                Text(
+                                    text = log.summary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = t.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${log.actorName} • ${log.logTime}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = t.textMeta
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -680,7 +949,7 @@ private fun QuickActionChip(
     val t = LocalGvplTheme.current
     Surface(
         modifier = Modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
             .testTag(tag),
         shape = RoundedCornerShape(6.dp),
@@ -688,7 +957,7 @@ private fun QuickActionChip(
         border = BorderStroke(1.dp, t.accentBorder)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {

@@ -772,11 +772,8 @@ export function computeMrpRows(
       }
     });
 
-    // Live stock uses Item Master stockQty synced with Store transactions
-    const grnBonus = storeTxns
-      .filter((t) => (t.txnType === 'GRN' || t.txnType === 'OPENING_STOCK') && t.status === 'COMPLETED' && t.itemName.trim().toLowerCase() === key)
-      .reduce((acc, t) => acc + Number(t.qty || 0), 0);
-    const availableStock = Number(it.stockQty || 0) > 0 ? Number(it.stockQty || 0) : grnBonus;
+    // Live stock uses authoritative Item Master stockQty synced across all Store transactions
+    const availableStock = Math.max(0, Number(it.stockQty || 0));
     const itemOpenSoDemand = liveSalesDocs ? liveOpenDemandByItem.get(key) || 0 : Number(it.demandQty || 0);
     const directDemand = Math.max(itemOpenSoDemand, Number(it.minStockQty || 0));
     const bomDemand = bomComponentDemand.get(key) || 0;

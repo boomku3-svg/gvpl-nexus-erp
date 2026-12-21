@@ -1,0 +1,245 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  canExecuteAgentAction,
+  moduleDisplayName,
+  requiredModuleForAction,
+  validateAgentActionPayload,
+} from '../src/lib/aiActionExecutor';
+import {
+  canApplyDiagnosticIssue,
+  collectionToModuleKey,
+  normalizeFeasibleStrict,
+  sanitizePatchFields,
+  scanErpHealth,
+  type DiagnosticsInput,
+} from '../src/lib/erpDiagnostics';
+import type {
+  DiagnosticIssue,
+  DispatchRecord,
+  ItemRecord,
+  OutsourceChallanRecord,
+  PrcRecord,
+  PurchaseDocRecord,
+  QcRecord,
+  SalesDocRecord,
+  StoreTxnRecord,
+} from '../src/types/erp';
+
+function emptyInput(overrides: Partial<DiagnosticsInput> = {}): DiagnosticsInput {
+  return {
+    items: [],
+    parties: [],
+    configMasters: [],
+    purchaseDocs: [],
+    storeTxns: [],
+    prcOrders: [],
+    outsourceChallans: [],
+    qcRecords: [],
+    salesDocs: [],
+    dispatchRecords: [],
+    ...overrides,
+  };
+}
+
+test('AI action RBAC enforces strict per-module write permission and Admin bypass', () => {
+  assert.equal(requiredModuleForAction('CREATE_PO_DRAFT'), 'purchase');
+  assert.equal(requiredModuleForAction('LOG_STORE_GRN'), 'store');
+  assert.equal(requiredModuleForAction('LOG_QC_INSPECTION'), 'quality');
+  assert.equal(moduleDisplayName('quality'), 'Quality & NDT');
+
+  const storeOnlyBridge = {
+    isAdmin: false,
+    canWrite: true,
+    canWriteModule: (mod: string) => mod === 'store',
+  };
+
+  assert.equal(canExecuteAgentAction('LOG_STORE_GRN', storeOnlyBridge).allowed, true);
+  const blocked = canExecuteAgentAction('CREATE_PO_DRAFT', storeOnlyBridge);
+  assert.equal(blocked.allowed, false);
+  assert.match(blocked.reason, /Purchase/i);
+
+  // Read-only actions are always allowed
+  assert.equal(canExecuteAgentAction('NAVIGATE', { isAdmin: false, canWrite: false, canWriteModule: () => false }).allowed, true);
+
+  // Admin bypasses granular checks
+  assert.equal(canExecuteAgentAction('CREATE_PO_DRAFT', { isAdmin: true, canWrite: false, canWriteModule: () => false }).allowed, true);
+});
+
+test('AI action payload validation blocks blank chat, DIRECT channel, and non-positive qty', () => {
+  assert.ok(validateAgentActionPayload('SEND_TEAM_CHAT_MESSAGE', { channel: 'DIRECT', messageText: 'Hi' }));
+  assert.ok(validateAgentActionPayload('SEND_TEAM_CHAT_MESSAGE', { channel: 'GENERAL', messageText: '   ' }));
+  assert.equal(validateAgentActionPayload('SEND_TEAM_CHAT_MESSAGE', { channel: 'PRODUCTION', messageText: 'Batch ready' }), null);
+
+  assert.ok(validateAgentActionPayload('CREATE_PO_DRAFT', { itemName: 'SS Rod', qty: '0' }));
+  assert.ok(validateAgentActionPayload('CREATE_PO_DRAFT', { itemName: 'SS Rod', qty: '-5' }));
+  assert.equal(validateAgentActionPayload('CREATE_PO_DRAFT', { itemName: 'SS Rod', qty: '25' }), null);
+  assert.ok(validateAgentActionPayload('UPDATE_ITEM_MIN_STOCK', { itemName: '', minStockQty: '5' }));
+  assert.ok(validateAgentActionPayload('UPDATE_ITEM_MIN_STOCK', { itemName: 'Body', minStockQty: '-1' }));
+});
+
+test('collectionToModuleKey, sanitizePatchFields, and canApplyDiagnosticIssue enforce safe scoped patches', () => {
+  assert.equal(collectionToModuleKey('purchase_orders'), 'purchase');
+  assert.equal(collectionToModuleKey('store_transactions'), 'store');
+  assert.equal(collectionToModuleKey('items'), 'item_master');
+  assert.equal(collectionToModuleKey('unknown_col'), null);
+
+  const clean = sanitizePatchFields({
+    id: 'bad',
+    createdAt: 'bad',
+    createdBy: 'bad',
+    undef: undefined,
+    stockQty: 12,
+    pendingQty: 0,
+  });
+  assert.deepEqual(clean, { stockQty: 12, pendingQty: 0 });
+
+  const multiPatchIssue: DiagnosticIssue = {
+    id: 'i1',
+    severity: 'CRITICAL',
+    category: 'PURCHASE_SYNC',
+    title: 'Cross module issue',
+    description: '',
+    beforeSummary: '',
+    afterSummary: '',
+    autoFixable: true,
+    patches: [
+      { collectionName: 'purchase_orders', docId: 'p1', docRef: 'PO-1', fields: { pendingQty: 0 }, previousFields: { pendingQty: 5 } },
+      { collectionName: 'store_transactions', docId: 's1', docRef: 'GRN-1', fields: { qty: 5 }, previousFields: { qty: 4 } },
+    ],
+  };
+
+  assert.equal(canApplyDiagnosticIssue(multiPatchIssue, false, true, (m) => m === 'purchase'), false);
+  assert.equal(canApplyDiagnosticIssue(multiPatchIssue, false, true, (m) => m === 'purchase' || m === 'store'), true);
+  assert.equal(canApplyDiagnosticIssue(multiPatchIssue, true, false, () => false), true);
+});
+
+test('normalizeFeasibleStrict normalizes false-like inputs to NO and others to YES', () => {
+  assert.equal(normalizeFeasibleStrict('false'), 'NO');
+  assert.equal(normalizeFeasibleStrict('0'), 'NO');
+  assert.equal(normalizeFeasibleStrict('no'), 'NO');
+  assert.equal(normalizeFeasibleStrict('N'), 'NO');
+  assert.equal(normalizeFeasibleStrict('not_feasible'), 'NO');
+  assert.equal(normalizeFeasibleStrict('YES'), 'YES');
+  assert.equal(normalizeFeasibleStrict('true'), 'YES');
+  assert.equal(normalizeFeasibleStrict(''), 'YES');
+});
+
+test('multi-item PO partial GRN deletion resets deleted line receiveQty to 0', () => {
+  const po = {
+    id: 'po1',
+    docType: 'PO',
+    docNo: 'PO-26-001',
+    itemName: 'Body',
+    orderQty: 20,
+    receiveQty: 15,
+    pendingQty: 5,
+    status: 'PENDING',
+    lineItemsText: JSON.stringify([
+      { id: '1', itemName: 'Body', qty: 10, receiveQty: 10 },
+      { id: '2', itemName: 'Flange', qty: 10, receiveQty: 5 },
+    ]),
+  } as PurchaseDocRecord;
+
+  // Only Body GRN remains (Flange GRN was deleted)
+  const grn = {
+    id: 'g1',
+    txnType: 'GRN',
+    docNo: 'GRN-26-001',
+    poNo: 'PO-26-001',
+    itemName: 'Body',
+    qty: 10,
+    lineItemsText: JSON.stringify([{ itemName: 'Body', qty: 10 }]),
+  } as StoreTxnRecord;
+
+  const issues = scanErpHealth(emptyInput({ purchaseDocs: [po], storeTxns: [grn] }));
+  const sync = issues.find((i) => i.id === 'po-grn-sync-po1');
+  assert.ok(sync, 'expected PO-GRN sync issue');
+  assert.equal(sync.autoFixable, true);
+  assert.equal(sync.patches[0].fields.receiveQty, 10);
+  assert.equal(sync.patches[0].fields.pendingQty, 10);
+  const patchedLines = JSON.parse(String(sync.patches[0].fields.lineItemsText)) as Array<{ itemName: string; receiveQty: number }>;
+  const flange = patchedLines.find((l) => l.itemName === 'Flange');
+  assert.equal(flange?.receiveQty, 0);
+});
+
+test('blank Store docNo does not trigger false duplicate; duplicate PO/SO/PRC/Dispatch do', () => {
+  const storeTxns = [
+    { id: 's1', txnType: 'GRN', docNo: '', itemName: 'A', qty: 1 },
+    { id: 's2', txnType: 'GRN', docNo: '   ', itemName: 'B', qty: 2 },
+  ] as StoreTxnRecord[];
+
+  const purchaseDocs = [
+    { id: 'p1', docType: 'PO', docNo: 'PO-10', orderQty: 10, receiveQty: 0, pendingQty: 10, status: 'PENDING' },
+    { id: 'p2', docType: 'PO', docNo: 'po-10', orderQty: 5, receiveQty: 0, pendingQty: 5, status: 'PENDING' },
+  ] as PurchaseDocRecord[];
+
+  const salesDocs = [
+    { id: 'so1', docType: 'SO', docNo: 'SO-22' },
+    { id: 'so2', docType: 'SO', docNo: 'SO-22' },
+  ] as SalesDocRecord[];
+
+  const prcOrders = [
+    { id: 'pr1', prcNo: 'PRC-99', qty: 5, okQty: 5, rejQty: 0, pendingQty: 0 },
+    { id: 'pr2', prcNo: 'prc-99', qty: 3, okQty: 3, rejQty: 0, pendingQty: 0 },
+  ] as PrcRecord[];
+
+  const dispatchRecords = [
+    { id: 'd1', dispatchNo: 'DSP-7', prcNo: 'PRC-99' },
+    { id: 'd2', dispatchNo: 'DSP-7', prcNo: 'PRC-99' },
+  ] as DispatchRecord[];
+
+  const issues = scanErpHealth(emptyInput({ storeTxns, purchaseDocs, salesDocs, prcOrders, dispatchRecords }));
+  assert.equal(issues.some((i) => i.id.startsWith('dup-store-')), false);
+  assert.equal(issues.some((i) => i.id === 'dup-po-PO::po-10'), true);
+  assert.equal(issues.some((i) => i.id === 'dup-sales-SO::so-22'), true);
+  assert.equal(issues.some((i) => i.id === 'dup-prc-prc-99'), true);
+  assert.equal(issues.some((i) => i.id === 'dup-dsp-dsp-7'), true);
+});
+
+test('negative item stock emits auto-fix clamp; over-returned outsource & orphan PRC links emit warnings', () => {
+  const items = [
+    { id: 'it1', itemCode: 'RM-1', itemName: 'SS Rod', stockQty: -4, minStockQty: -2 },
+  ] as ItemRecord[];
+
+  const outsourceChallans = [
+    {
+      id: 'oc1',
+      challanNo: 'JW-01',
+      challanQty: 10,
+      okQty: 7,
+      rejQty: 3,
+      wpReturnQty: 2,
+      pendingQty: 0,
+      status: 'COMPLETED',
+    },
+  ] as OutsourceChallanRecord[];
+
+  const prcOrders = [
+    { id: 'pr1', prcNo: 'PRC-100', qty: 10, okQty: 10, rejQty: 0, pendingQty: 0 },
+  ] as PrcRecord[];
+
+  const qcRecords = [
+    { id: 'q1', reportNo: 'QC-1', prcNo: 'PRC-MISSING' },
+  ] as QcRecord[];
+
+  const dispatchRecords = [
+    { id: 'd1', dispatchNo: 'DSP-1', prcNo: 'PRC-GONE' },
+  ] as DispatchRecord[];
+
+  const issues = scanErpHealth(emptyInput({ items, outsourceChallans, prcOrders, qcRecords, dispatchRecords }));
+
+  const negIssue = issues.find((i) => i.id === 'item-neg-it1');
+  assert.ok(negIssue);
+  assert.equal(negIssue.autoFixable, true);
+  assert.equal(negIssue.patches[0].fields.stockQty, 0);
+  assert.equal(negIssue.patches[0].fields.minStockQty, 0);
+
+  const overReturn = issues.find((i) => i.id === 'oc-overreturn-oc1');
+  assert.ok(overReturn);
+  assert.equal(overReturn.severity, 'CRITICAL');
+  assert.equal(overReturn.autoFixable, false);
+
+  assert.ok(issues.find((i) => i.id === 'orphan-qc-prc-q1'));
+  assert.ok(issues.find((i) => i.id === 'orphan-dsp-prc-d1'));
+});

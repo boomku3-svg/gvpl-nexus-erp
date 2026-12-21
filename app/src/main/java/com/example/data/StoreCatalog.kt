@@ -273,7 +273,11 @@ object StoreCatalog {
                         addDelta(ln.location, ln.rack, ln.heatBatchNo, -netOut)
                     }
                     "MANUAL_REJECTION" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, -ln.qty)
-                    "STOCK_VERIFICATION" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, ln.qty - t.stockBefore)
+                    "STOCK_VERIFICATION" -> {
+                        if (StoreValidation.isStockVerificationPosted(t)) {
+                            addDelta(ln.location, ln.rack, ln.heatBatchNo, ln.qty - t.stockBefore)
+                        }
+                    }
                     "STOCK_ADJUSTMENT" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, ln.qty)
                 }
             }
@@ -368,6 +372,7 @@ object StoreCatalog {
                         "Out Challan"
                     }
                     "STOCK_VERIFICATION" -> {
+                        if (!StoreValidation.isStockVerificationPosted(t)) return@forEachIndexed
                         val diff = round3(ln.qty - t.stockBefore)
                         if (diff >= 0) inward = diff else outward = abs(diff)
                         "Stock Verification"

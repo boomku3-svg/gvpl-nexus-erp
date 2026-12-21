@@ -25,8 +25,15 @@ import { nextFyScopedDocNo } from '../lib/financialYear';
 import {
   roundQty,
   validateBreakdownWithinLimit,
-  validateGrnAgainstPo,
 } from '../lib/erpValidation';
+import {
+  findDuplicateStoreDocNo,
+  isPoEligibleForGrn,
+  parseStrictStoreDateMillis,
+  validateStoreGrnInput,
+  validateStoreReturnInput,
+  validateStoreStockIssue,
+} from '../lib/storeValidation';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   clearLocalDraft,
@@ -43,9 +50,9 @@ export const StoreGrnFormModal: React.FC<{
   onClose: () => void;
 }> = ({ open, editing, fromPo, onClose }) => {
   const {
-    storeTxns,
     allStoreTxns,
     purchaseDocs,
+    allPurchaseDocs,
     parties,
     items,
     financialYear,
@@ -101,7 +108,7 @@ export const StoreGrnFormModal: React.FC<{
   }, [allStoreTxns]);
 
   const approvedPos = useMemo(
-    () => purchaseDocs.filter((p) => p.docType === 'PO' && (p.status === 'APPROVED' || p.status === 'PENDING')),
+    () => purchaseDocs.filter((p) => isPoEligibleForGrn(p, parsePurchaseLineItems(p))),
     [purchaseDocs]
   );
 
@@ -124,6 +131,7 @@ export const StoreGrnFormModal: React.FC<{
     if (fromPo) {
       const poLines = parsePurchaseLineItems(fromPo);
       const draft: StoreLineItem[] = poLines
+        .filter((pl) => !pl.shortClosed)
         .map((pl, idx) => {
           const pend = Math.max(0, Number(((pl.qty || 0) - (pl.receiveQty || 0)).toFixed(3)));
           const matched = items.find((i) => i.itemName.toLowerCase() === pl.itemName.trim().toLowerCase());
@@ -136,7 +144,7 @@ export const StoreGrnFormModal: React.FC<{
             poQty: pl.qty || 0,
             receiveQty: pl.receiveQty || 0,
             pendingQty: pend,
-            qty: pend > 0 ? pend : pl.qty || 0,
+            qty: pend,
             price: pl.rate || matched?.price || 0,
             heatBatchNo: '',
             location: 'Raw Material Area',
@@ -287,39 +295,35 @@ export const StoreGrnFormModal: React.FC<{
 
   const handleSave = async () => {
     if (saving) return;
-    if (!docNo.trim()) {
-      setError('GRN No. is required.');
-      return;
-    }
-    if (!challanInvNo.trim()) {
-      setError('CH / Inv. No. is required.');
-      return;
-    }
     const activeLines = lines.filter((l) => Number(l.qty) > 0);
-    if (activeLines.length === 0) {
-      setError('Add at least one item line with GRN Qty > 0.');
-      return;
-    }
     if (lines.some((l) => Number(l.qty) < 0 || Number(l.price) < 0)) {
       setError('GRN line quantities and prices cannot be negative.');
       return;
     }
     const poTargetNo = (selectedPoNo.trim() || activeLines[0]?.poNo || '').trim();
-    if (!editing && poTargetNo) {
-      const matchedPo = approvedPos.find(
-        (po) => po.docNo.trim().toLowerCase() === poTargetNo.toLowerCase()
-      );
-      if (matchedPo) {
-        const poErr = validateGrnAgainstPo(
-          activeLines.map((l) => ({ itemName: l.itemName, qty: Number(l.qty) || 0 })),
-          matchedPo,
-          parsePurchaseLineItems(matchedPo)
-        );
-        if (poErr) {
-          setError(poErr);
-          return;
-        }
-      }
+    const matchedPo = poTargetNo
+      ? (allPurchaseDocs.find((po) => po.docType === 'PO' && po.docNo.trim().toLowerCase() === poTargetNo.toLowerCase()) || null)
+      : null;
+    const grnErr = validateStoreGrnInput({
+      docNo: docNo.trim(),
+      txnDate: txnDate || '',
+      challanInvNo: challanInvNo.trim(),
+      challanInvDate: challanInvDate || txnDate || '',
+      partyName: partyName.trim(),
+      lines: activeLines.map((l) => ({
+        itemName: l.itemName,
+        qty: Number(l.qty) || 0,
+        price: Number(l.price) || 0,
+      })),
+      po: matchedPo,
+      poLines: matchedPo ? parsePurchaseLineItems(matchedPo) : [],
+      existingTxns: allStoreTxns,
+      excludeGrnId: editing?.id || '',
+      poNoInput: poTargetNo,
+    });
+    if (grnErr) {
+      setError(grnErr);
+      return;
     }
     setSaving(true);
     setError(null);
@@ -864,6 +868,14 @@ export const StoreIssueFormModal: React.FC<{
 
   const handleSave = async () => {
     if (saving) return;
+    if (!docNo.trim()) {
+      setError('Issue Doc No. is required.');
+      return;
+    }
+    if (parseStrictStoreDateMillis(txnDate) === null) {
+      setError('Valid Issue Date is required.');
+      return;
+    }
     if (!itemName.trim() || !issuedTo.trim()) {
       setError('Item Name and Issued To (Employee) are required.');
       return;
@@ -878,10 +890,6 @@ export const StoreIssueFormModal: React.FC<{
           return;
         }
         if (q > 0) {
-          if (b.stockQty > 0 && q > b.stockQty + 0.001) {
-            setError(`Issue Qty (${q}) for batch ${b.heatBatchNo || b.rack} exceeds available batch stock (${b.stockQty}).`);
-            return;
-          }
           entries.push({ location: b.location, rack: b.rack, heatBatchNo: b.heatBatchNo, qty: q });
         }
       }
@@ -901,16 +909,30 @@ export const StoreIssueFormModal: React.FC<{
         });
       }
     }
-    if (entries.length === 0) {
-      setError('Enter Issue Qty > 0 for at least one batch row.');
+    const stockErr = validateStoreStockIssue({
+      txnType: mode,
+      entries: entries.map((e) => ({
+        itemName: itemName.trim(),
+        qty: e.qty,
+        location: e.location,
+        rack: e.rack,
+        heatBatchNo: e.heatBatchNo,
+      })),
+      items,
+      storeTxns: allStoreTxns,
+    });
+    if (stockErr) {
+      setError(stockErr);
       return;
+    }
+    for (let i = 0; i < entries.length; i++) {
+      const entryDocNo = entries.length === 1 ? docNo.trim() : `${docNo.trim()}-${i + 1}`;
+      if (findDuplicateStoreDocNo(entryDocNo, mode, allStoreTxns)) {
+        setError(`Issue Doc No. "${entryDocNo}" already exists.`);
+        return;
+      }
     }
     const matchItemCheck = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
-    const plannedIssueTotal = roundQty(entries.reduce((s, e) => s + e.qty, 0));
-    if (matchItemCheck && Number(matchItemCheck.stockQty || 0) > 0 && plannedIssueTotal > Number(matchItemCheck.stockQty || 0) + 0.001) {
-      setError(`Total Issue Qty (${plannedIssueTotal}) exceeds available Store stock (${matchItemCheck.stockQty}) for ${matchItemCheck.itemName}.`);
-      return;
-    }
 
     setSaving(true);
     setError(null);
@@ -1323,7 +1345,7 @@ export const StoreReturnModal: React.FC<{
   target: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ target, onClose }) => {
-  const { saveRecord, notify } = useErp();
+  const { allStoreTxns, saveRecord, syncItemOperationalCounters, notify } = useErp();
   const [returnNow, setReturnNow] = useState('');
   const [returnedDate, setReturnedDate] = useState(todayIsoDate());
   const [remark, setRemark] = useState('');
@@ -1351,27 +1373,48 @@ export const StoreReturnModal: React.FC<{
   const handleReturn = async () => {
     if (saving) return;
     const q = Number(returnNow);
-    if (!Number.isFinite(q) || q <= 0 || q > pendingQty + 0.001) {
-      setError(`Enter a valid Return Qty between 0 and ${pendingQty}.`);
+    const retErr = validateStoreReturnInput({
+      returnedQty: q,
+      previouslyReturned: Number(target.returnQty || 0),
+      originalQty: Number(target.qty || 0),
+      txnDate: target.txnDate || '',
+      returnedDate: returnedDate || '',
+    });
+    if (retErr) {
+      setError(retErr);
       return;
     }
     setSaving(true);
+    setError(null);
     try {
       const nextReturn = Number(((target.returnQty || 0) + q).toFixed(3));
       const fullyReturned = nextReturn >= (target.qty || 0) - 0.001;
+      const updatedTxn: StoreTxnRecord = {
+        ...target,
+        returnQty: nextReturn,
+        returnedDate: formatDateDmy(returnedDate || todayIsoDate()),
+        status: fullyReturned ? 'COMPLETED' : 'PENDING_RETURN',
+        remark: remark.trim(),
+      };
       await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         target.id,
-        {
-          ...target,
-          returnQty: nextReturn,
-          returnedDate: formatDateDmy(returnedDate || todayIsoDate()),
-          status: fullyReturned ? 'COMPLETED' : 'PENDING_RETURN',
-          remark: remark.trim(),
-        },
+        updatedTxn as unknown as Record<string, unknown>,
         target.txnType === 'OUT_CHALLAN' ? 'Out Challan Return' : 'Store Return',
         target.docNo
       );
+      const nextStoreTxns = allStoreTxns.map((t) => (t.id === target.id ? updatedTxn : t));
+      const affectedItems = Array.from(
+        new Set(
+          [target.itemName, ...parseStoreLineItems(target).map((ln) => ln.itemName)]
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      );
+      await syncItemOperationalCounters({
+        storeTxns: nextStoreTxns,
+        reconcileStockItemNames: affectedItems,
+      });
       notify(`Returned ${q} of ${target.itemName} to store stock.`, 'success');
       onClose();
     } catch (err) {
@@ -1490,6 +1533,10 @@ export const StoreInspectionModal: React.FC<{
     const rawMissed = Number(missedQty || 0);
     const rawRej = Number(rejQty || 0);
     const rawScrap = Number(scrapQty || 0);
+    if (parseStrictStoreDateMillis(txnDate) === null) {
+      setError('Valid Inspection Date is required.');
+      return;
+    }
     if (rawOk < 0 || rawMissed < 0 || rawRej < 0 || rawScrap < 0) {
       setError('Inspection quantities (Accepted / Missed / Return / Scrap) cannot be negative.');
       return;
@@ -1513,9 +1560,6 @@ export const StoreInspectionModal: React.FC<{
     const rej = roundQty(rawRej);
     const scrap = roundQty(rawScrap);
     const prevOk = Number(target.acceptedQty || 0);
-    const prevNonStore = Number(
-      ((target.rejectedQty || 0) + (target.missedQty || 0) + (target.scrapQty || 0)).toFixed(3)
-    );
     if (isCompleted) {
       const okOverride = await confirmAction({
         title: 'Admin Override — Inspection?',

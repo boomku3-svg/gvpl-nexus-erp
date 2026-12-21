@@ -24,6 +24,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -122,6 +124,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
     val effectivePartyType = if (primarySection == "CUSTOMER") customerSubTab else primarySection
 
     var searchQuery by remember { mutableStateOf("") }
+    var statusFilter by remember { mutableStateOf("ACTIVE") }
     val columnFilters = remember { mutableStateMapOf<String, String>() }
     var pageSize by remember { mutableIntStateOf(25) }
     var currentPage by remember { mutableIntStateOf(1) }
@@ -133,6 +136,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
     var gstParty by remember { mutableStateOf<PartyRecord?>(null) }
     var vendorProcessParty by remember { mutableStateOf<PartyRecord?>(null) }
     var settingsParty by remember { mutableStateOf<PartyRecord?>(null) }
+    var confirmConvertLead by remember { mutableStateOf<PartyRecord?>(null) }
 
     LaunchedEffect(effectivePartyType) {
         searchQuery = ""
@@ -172,9 +176,19 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
             parties.filter { it.partyType == effectivePartyType }
                 .sortedBy { it.companyName.lowercase() }
         }
+        val activeCount = remember(rawRecords) { rawRecords.count { it.active } }
+        val inactiveCount = remember(rawRecords) { rawRecords.count { !it.active } }
 
-        val filteredRecords = remember(rawRecords, searchQuery, columnFilters.toMap(), columns) {
-            rawRecords.filter { rec ->
+        val statusFilteredRecords = remember(rawRecords, statusFilter) {
+            when (statusFilter) {
+                "ACTIVE" -> rawRecords.filter { it.active }
+                "INACTIVE" -> rawRecords.filter { !it.active }
+                else -> rawRecords
+            }
+        }
+
+        val filteredRecords = remember(statusFilteredRecords, searchQuery, columnFilters.toMap(), columns) {
+            statusFilteredRecords.filter { rec ->
                 val globalMatch = searchQuery.isBlank() ||
                     columns.any { col -> col.extractor(rec).contains(searchQuery, ignoreCase = true) } ||
                     rec.gstin.contains(searchQuery, ignoreCase = true) ||
@@ -189,7 +203,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
             }
         }
 
-        LaunchedEffect(searchQuery, columnFilters.toMap(), pageSize) {
+        LaunchedEffect(searchQuery, statusFilter, columnFilters.toMap(), pageSize) {
             currentPage = 1
         }
 
@@ -231,6 +245,22 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                         customerCount = customerCount,
                         leadCount = leadCount,
                         onSelect = { customerSubTab = it }
+                    )
+                }
+            }
+
+            // 2b. Active / Inactive / All Status Filter Strip
+            if (rawRecords.isNotEmpty()) {
+                item {
+                    FilterChipStrip(
+                        options = listOf(
+                            "ALL" to "All (${rawRecords.size})",
+                            "ACTIVE" to "Active ($activeCount)",
+                            "INACTIVE" to "Inactive ($inactiveCount)"
+                        ),
+                        selectedKey = statusFilter,
+                        onSelect = { statusFilter = it },
+                        testTagPrefix = "acct_status"
                     )
                 }
             }
@@ -294,10 +324,10 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                     addButtonLabel = if (canWriteAccount) addLabel else null,
                     onAddClick = if (canWriteAccount) ({ showAddParty = true }) else null,
                     onExportExcel = {
-                        val exportHeaders = listOf("#") + columns.map { it.title } +
-                            listOf("Sales Executive", "WhatsApp", "Email", "GSTIN", "PAN", "Registration", "Credit Days", "City", "State", "Pincode", "Address")
+                        val exportHeaders = listOf("#", "Status") + columns.map { it.title } +
+                            listOf("Sales Executive", "WhatsApp", "Email", "GSTIN", "PAN", "Registration", "Credit Days", "Ledger Group", "TDS %", "TCS %", "City", "State", "Pincode", "Address")
                         val exportRows = filteredRecords.mapIndexed { idx, rec ->
-                            listOf("${idx + 1}") +
+                            listOf("${idx + 1}", if (rec.active) "Active" else "Inactive") +
                                 columns.map { it.extractor(rec) } +
                                 listOf(
                                     rec.salesExecutive,
@@ -307,6 +337,9 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                                     rec.pan,
                                     GvplAccountCatalog.normalizeRegistrationType(rec.registrationType),
                                     "${rec.creditDays}",
+                                    rec.ledgerGroup,
+                                    if (rec.tdsApplicable) "${rec.tdsPercent}" else "0",
+                                    if (rec.tcsApplicable) "${rec.tcsPercent}" else "0",
                                     rec.city,
                                     rec.state,
                                     rec.pincode,
@@ -380,7 +413,8 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                         onGstDetails = { gstParty = it },
                         onPartySettings = { settingsParty = it },
                         onVendorProcesses = { vendorProcessParty = it },
-                        onConvertLead = { viewModel.convertLeadToCustomer(it) },
+                        onConvertLead = { confirmConvertLead = it },
+                        onToggleActive = { viewModel.togglePartyActive(it) },
                         onEdit = { editingParty = it },
                         onDelete = { viewModel.deleteRecord("parties", it.id, it.companyName) }
                     )
@@ -406,7 +440,8 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                         onGstDetails = { gstParty = party },
                         onPartySettings = { settingsParty = party },
                         onVendorProcesses = { vendorProcessParty = party },
-                        onConvertLead = { viewModel.convertLeadToCustomer(party) },
+                        onConvertLead = { confirmConvertLead = party },
+                        onToggleActive = { viewModel.togglePartyActive(party) },
                         onEdit = { editingParty = party },
                         onDelete = { viewModel.deleteRecord("parties", party.id, party.companyName) }
                     )
@@ -440,6 +475,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
             employees = employees,
             members = members,
             configMasters = configMasters,
+            existingParties = parties,
             onNavigateToCreator = { label, dest, sub ->
                 showAddParty = false
                 editingParty = null
@@ -450,16 +486,19 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                 editingParty = null
             },
             onSave = { updated ->
-                viewModel.saveParty(updated)
+                viewModel.saveParty(updated, enforceRequiredGstin = true)
                 showAddParty = false
                 editingParty = null
             }
         )
     }
 
+    val canModifyDialog = remember(session) { viewModel.canCurrentUserModify("Account Master") }
+
     contactsParty?.let { target ->
         PartyContactsDialog(
             party = target,
+            readOnly = !canModifyDialog,
             onDismiss = { contactsParty = null },
             onSave = { updated ->
                 viewModel.saveParty(updated)
@@ -471,6 +510,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
     gstParty?.let { target ->
         PartyGstDetailsDialog(
             party = target,
+            readOnly = !canModifyDialog,
             onDismiss = { gstParty = null },
             onSave = { updated ->
                 viewModel.saveParty(updated)
@@ -489,6 +529,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
         VendorProcessesDialog(
             vendor = target,
             stageOptions = liveStageOptions,
+            readOnly = !canModifyDialog,
             onNavigateToCreator = { label, dest, sub ->
                 vendorProcessParty = null
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = effectivePartyType)
@@ -505,10 +546,23 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
         PartySettingsDialog(
             party = target,
             configMasters = configMasters,
+            readOnly = !canModifyDialog,
             onDismiss = { settingsParty = null },
             onSave = { updated ->
                 viewModel.saveParty(updated)
                 settingsParty = null
+            }
+        )
+    }
+
+    confirmConvertLead?.let { target ->
+        ConvertLeadConfirmDialog(
+            lead = target,
+            onDismiss = { confirmConvertLead = null },
+            onConfirm = {
+                viewModel.convertLeadToCustomer(target)
+                confirmConvertLead = null
+                customerSubTab = "CUSTOMER"
             }
         )
     }
@@ -540,7 +594,8 @@ private fun CustomerLeadSubTabBar(
             }
             Surface(
                 modifier = Modifier
-                    .heightIn(min = 42.dp)
+                    .minimumInteractiveComponentSize()
+                    .heightIn(min = 48.dp)
                     .clickable { onSelect(key) }
                     .testTag("customer_subtab_${key.lowercase()}"),
                 shape = shape,
@@ -587,13 +642,14 @@ private fun AccountSpreadsheetTable(
     onPartySettings: (PartyRecord) -> Unit,
     onVendorProcesses: (PartyRecord) -> Unit,
     onConvertLead: (PartyRecord) -> Unit,
+    onToggleActive: (PartyRecord) -> Unit,
     onEdit: (PartyRecord) -> Unit,
     onDelete: (PartyRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
     val hasExpanded = expandedRowId != null && records.any { it.id == expandedRowId }
     val actionWidth = if (hasExpanded) {
-        if (partyType == "VENDOR" || partyType == "LEAD") 252.dp else 216.dp
+        if (partyType == "VENDOR" || partyType == "LEAD") 300.dp else 264.dp
     } else {
         64.dp
     }
@@ -693,11 +749,11 @@ private fun AccountSpreadsheetTable(
                                 modifier = Modifier.testTag("party_gear_${rec.id}")
                             )
                             if (isExpanded) {
-                                // Cyan: Contact Details
+                                // Info: Contact Details
                                 CircularRowActionIcon(
                                     icon = GvplIcons.UserMaster,
                                     contentDescription = "Contact details",
-                                    bgColor = Color(0xFF0EA5E9),
+                                    bgColor = t.accentPrimary,
                                     iconTint = Color.White,
                                     onClick = { onContacts(rec) },
                                     modifier = Modifier.testTag("party_contacts_${rec.id}")
@@ -706,37 +762,48 @@ private fun AccountSpreadsheetTable(
                                 CircularRowActionIcon(
                                     icon = GvplIcons.ShieldLock,
                                     contentDescription = "GST details",
-                                    bgColor = Color(0xFF334155),
-                                    iconTint = Color.White,
+                                    bgColor = t.textPrimary,
+                                    iconTint = t.cardSurface,
                                     onClick = { onGstDetails(rec) },
                                     modifier = Modifier.testTag("party_gst_${rec.id}")
                                 )
-                                // Indigo: Party Settings (Group / TDS / TCS)
+                                // Primary / Indigo: Party Settings (Group / TDS / TCS)
                                 CircularRowActionIcon(
                                     icon = Icons.Default.Tune,
                                     contentDescription = "Party settings",
-                                    bgColor = Color(0xFF4F46E5),
+                                    bgColor = t.accentPrimary,
                                     iconTint = Color.White,
                                     onClick = { onPartySettings(rec) },
                                     modifier = Modifier.testTag("party_settings_${rec.id}")
                                 )
-                                // Orange: Edit
+                                // Active / Inactive Toggle
+                                if (canEdit) {
+                                    CircularRowActionIcon(
+                                        icon = if (rec.active) Icons.Default.Block else Icons.Default.CheckCircle,
+                                        contentDescription = if (rec.active) "Mark inactive" else "Reactivate account",
+                                        bgColor = if (rec.active) t.textSecondary else t.successInk,
+                                        iconTint = Color.White,
+                                        onClick = { onToggleActive(rec) },
+                                        modifier = Modifier.testTag("party_toggle_active_${rec.id}")
+                                    )
+                                }
+                                // Amber: Edit
                                 if (canEdit) {
                                     CircularRowActionIcon(
                                         icon = GvplIcons.EditPen,
                                         contentDescription = "Edit account",
-                                        bgColor = Color(0xFFF59E0B),
+                                        bgColor = t.warningInk,
                                         iconTint = Color.White,
                                         onClick = { onEdit(rec) },
                                         modifier = Modifier.testTag("party_edit_${rec.id}")
                                     )
                                 }
-                                // Red: Delete (Admin)
+                                // Red: Delete
                                 if (canDelete) {
                                     CircularRowActionIcon(
                                         icon = GvplIcons.TrashDelete,
                                         contentDescription = "Delete account",
-                                        bgColor = Color(0xFFEF4444),
+                                        bgColor = t.dangerInk,
                                         iconTint = Color.White,
                                         onClick = { onDelete(rec) },
                                         modifier = Modifier.testTag("party_delete_${rec.id}")
@@ -747,16 +814,16 @@ private fun AccountSpreadsheetTable(
                                     CircularRowActionIcon(
                                         icon = GvplIcons.ValveProcess,
                                         contentDescription = "Vendor processes",
-                                        bgColor = Color(0xFF10B981),
+                                        bgColor = t.successInk,
                                         iconTint = Color.White,
                                         onClick = { onVendorProcesses(rec) },
                                         modifier = Modifier.testTag("party_processes_${rec.id}")
                                     )
-                                } else if (partyType == "LEAD") {
+                                } else if (partyType == "LEAD" && canEdit) {
                                     CircularRowActionIcon(
                                         icon = GvplIcons.Check,
                                         contentDescription = "Convert lead to customer",
-                                        bgColor = Color(0xFF10B981),
+                                        bgColor = t.successInk,
                                         iconTint = Color.White,
                                         onClick = { onConvertLead(rec) },
                                         modifier = Modifier.testTag("party_convert_${rec.id}")
@@ -774,10 +841,15 @@ private fun AccountSpreadsheetTable(
 
                         columns.forEach { col ->
                             val rawVal = col.extractor(rec)
+                            val displayText = if (col.key == "companyName" && !rec.active) "${rawVal.ifBlank { "-" }} [INACTIVE]" else rawVal.ifBlank { "-" }
                             Text(
-                                text = rawVal.ifBlank { "-" },
+                                text = displayText,
                                 style = if (col.isMono) MonoCodeStyle else MaterialTheme.typography.bodySmall,
-                                color = if (col.isMono && rawVal.isNotBlank()) t.accentPrimary else t.textPrimary,
+                                color = when {
+                                    !rec.active -> t.textMeta
+                                    col.isMono && rawVal.isNotBlank() -> t.accentPrimary
+                                    else -> t.textPrimary
+                                },
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.width(col.width).padding(horizontal = 6.dp)
@@ -834,6 +906,7 @@ private fun AccountMobileCard(
     onPartySettings: () -> Unit,
     onVendorProcesses: () -> Unit,
     onConvertLead: () -> Unit,
+    onToggleActive: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -852,11 +925,15 @@ private fun AccountMobileCard(
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
                 ) {
                     Text("#$rowNo", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
                     if (party.partyCode.isNotBlank()) {
                         Text(party.partyCode, style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold), color = t.accentPrimary)
+                    }
+                    if (!party.active) {
+                        StatusBadge(label = "INACTIVE", tone = BadgeTone.DANGER)
                     }
                     if (party.partyType == "CUSTOMER" || party.partyType == "LEAD") {
                         StatusBadge(label = party.currency.ifBlank { "INR" }, tone = BadgeTone.INFO)
@@ -867,12 +944,18 @@ private fun AccountMobileCard(
                     if (party.creditDays > 0) {
                         StatusBadge(label = "${party.creditDays}d", tone = BadgeTone.NEUTRAL)
                     }
+                    if (party.tdsApplicable) {
+                        StatusBadge(label = "TDS", tone = BadgeTone.WARNING)
+                    }
+                    if (party.tcsApplicable) {
+                        StatusBadge(label = "TCS", tone = BadgeTone.INFO)
+                    }
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = party.companyName,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = t.textPrimary
+                    color = if (party.active) t.textPrimary else t.textSecondary
                 )
                 val subtitleLine = listOf(
                     party.contactPerson.takeIf { it.isNotBlank() },
@@ -888,7 +971,7 @@ private fun AccountMobileCard(
                     CircularRowActionIcon(
                         icon = GvplIcons.EditPen,
                         contentDescription = "Edit ${party.companyName}",
-                        bgColor = Color(0xFFF59E0B),
+                        bgColor = t.warningInk,
                         iconTint = Color.White,
                         onClick = onEdit,
                         visualSize = 34.dp,
@@ -899,7 +982,7 @@ private fun AccountMobileCard(
                     CircularRowActionIcon(
                         icon = GvplIcons.TrashDelete,
                         contentDescription = "Delete ${party.companyName}",
-                        bgColor = Color(0xFFEF4444),
+                        bgColor = t.dangerInk,
                         iconTint = Color.White,
                         onClick = onDelete,
                         visualSize = 34.dp,
@@ -944,7 +1027,7 @@ private fun AccountMobileCard(
 
         Spacer(Modifier.height(8.dp))
 
-        // Mobile Quick Action Strip matching ERP Row Action Popups + Call / WhatsApp
+        // Mobile Quick Action Strip matching ERP Row Action Popups + Call / WhatsApp + Active toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -952,7 +1035,7 @@ private fun AccountMobileCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (party.partyType == "LEAD") {
+            if (party.partyType == "LEAD" && canEdit) {
                 MobileQuickChip(
                     label = "Convert to Customer",
                     accent = t.successInk,
@@ -967,7 +1050,7 @@ private fun AccountMobileCard(
             }
             MobileQuickChip(
                 label = if (extraContactsCount > 0) "Contacts (+$extraContactsCount)" else "Contacts",
-                accent = Color(0xFF0EA5E9),
+                accent = t.accentPrimary,
                 onClick = onContacts,
                 modifier = Modifier.testTag("card_contacts_${party.id}")
             )
@@ -979,7 +1062,7 @@ private fun AccountMobileCard(
             )
             MobileQuickChip(
                 label = if (party.tdsApplicable || party.tcsApplicable) "Party Settings (Tax)" else "Party Settings",
-                accent = Color(0xFF4F46E5),
+                accent = t.accentPrimary,
                 onClick = onPartySettings,
                 modifier = Modifier.testTag("card_party_settings_${party.id}")
             )
@@ -989,6 +1072,14 @@ private fun AccountMobileCard(
                     accent = t.successInk,
                     onClick = onVendorProcesses,
                     modifier = Modifier.testTag("card_processes_${party.id}")
+                )
+            }
+            if (canEdit) {
+                MobileQuickChip(
+                    label = if (party.active) "Set Inactive" else "Reactivate",
+                    accent = if (party.active) t.textSecondary else t.successInk,
+                    onClick = onToggleActive,
+                    modifier = Modifier.testTag("card_toggle_active_${party.id}")
                 )
             }
         }

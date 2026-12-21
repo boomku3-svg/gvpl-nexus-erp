@@ -12,8 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -39,6 +43,7 @@ import com.example.data.ItemRecord
 import com.example.data.PartyRecord
 import com.example.data.Phase4Engines
 import com.example.data.SalesDocRecord
+import com.example.data.SalesValidation
 import com.example.data.ValveSerialRecord
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
@@ -68,7 +73,9 @@ fun SalesCrmAndWarrantySection(
     items: List<ItemRecord>,
     searchQuery: String,
     canWrite: Boolean,
+    canModify: Boolean = canWrite,
     canDelete: Boolean,
+    isAdmin: Boolean = false,
     externalAddRequestCounter: Int,
     onSaveRecord: (CrmServiceRecord) -> Unit,
     onDeleteRecord: (CrmServiceRecord) -> Unit
@@ -78,6 +85,7 @@ fun SalesCrmAndWarrantySection(
     var stageFilter by remember(mode) { mutableStateOf("ALL") }
     var editing by remember(mode) { mutableStateOf<CrmServiceRecord?>(null) }
     var showDialog by remember(mode) { mutableStateOf(false) }
+    var lostTarget by remember(mode) { mutableStateOf<CrmServiceRecord?>(null) }
 
     LaunchedEffect(externalAddRequestCounter) {
         if (externalAddRequestCounter > 0) {
@@ -187,6 +195,9 @@ fun SalesCrmAndWarrantySection(
                     else -> BadgeTone.WARNING
                 }
                 val followUpDue = mode == "CRM_FOLLOWUP" && rec.status == "OPEN" && (Phase4Engines.daysUntil(rec.followUpDate) ?: 1) < 0
+                val isLocked = SalesValidation.isClosedCrmStatus(rec.status) && !isAdmin
+                val canEditRec = canModify && !isLocked
+                val canDelRec = canDelete && !isLocked
                 GvplCard(
                     contentPadding = PaddingValues(13.dp),
                     modifier = Modifier.testTag("sales_p4_card_${rec.id}")
@@ -197,14 +208,17 @@ fun SalesCrmAndWarrantySection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(rec.docNo, style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = t.accentPrimary)
                                 StatusBadge(rec.stage.replace('_', ' '), tone)
                                 if (followUpDue) {
                                     StatusBadge("FOLLOW-UP DUE", BadgeTone.DANGER)
+                                }
+                                if (SalesValidation.isClosedCrmStatus(rec.status)) {
+                                    StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
                                 }
                             }
                             Text(rec.customerName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
@@ -213,12 +227,12 @@ fun SalesCrmAndWarrantySection(
                             }
                         }
                         Row {
-                            if (canWrite) {
+                            if (canEditRec) {
                                 IconButton(onClick = { editing = rec; showDialog = true }) {
                                     Icon(GvplIcons.EditPen, contentDescription = "Edit Record", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
                                 }
                             }
-                            if (canDelete) {
+                            if (canDelRec) {
                                 IconButton(onClick = { onDeleteRecord(rec) }) {
                                     Icon(GvplIcons.TrashDelete, contentDescription = "Delete Record", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                                 }
@@ -233,19 +247,19 @@ fun SalesCrmAndWarrantySection(
                         if (rec.lostReason.isNotBlank()) {
                             KeyValueLine("Lost Reason", rec.lostReason)
                         }
-                        if (canWrite && rec.status == "OPEN") {
+                        if (canModify && rec.status == "OPEN") {
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = { onSaveRecord(rec.copy(stage = "WON", status = "WON")) },
                                     colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("crm_won_${rec.id}")
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("crm_won_${rec.id}")
                                 ) {
                                     Text("Mark Won")
                                 }
                                 OutlinedButton(
-                                    onClick = { onSaveRecord(rec.copy(stage = "LOST", status = "LOST", lostReason = rec.lostReason.ifBlank { "Price / Lead Time" })) },
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("crm_lost_${rec.id}")
+                                    onClick = { lostTarget = rec },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("crm_lost_${rec.id}")
                                 ) {
                                     Text("Mark Lost", color = t.dangerInk)
                                 }
@@ -255,12 +269,12 @@ fun SalesCrmAndWarrantySection(
                         KeyValueLine("Valve Serial / SO", "${rec.valveSerialNo.ifBlank { "-" }} • SO: ${rec.soNo.ifBlank { "-" }}", isMono = true)
                         KeyValueLine("Warranty Window", "${rec.warrantyStartDate.ifBlank { "-" }} -> ${rec.warrantyEndDate.ifBlank { "-" }}", isMono = true)
                         KeyValueLine("Service Type / Engineer", "${rec.serviceType.ifBlank { "-" }} • ${rec.assignedTo.ifBlank { "-" }} (INR ${Phase4Engines.fmtInr(rec.serviceCost)})")
-                        if (canWrite && rec.status != "CLOSED") {
+                        if (canModify && rec.status != "CLOSED") {
                             Spacer(Modifier.height(6.dp))
                             Button(
                                 onClick = { onSaveRecord(rec.copy(stage = "RESOLVED", status = "CLOSED")) },
                                 colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("wrn_resolve_${rec.id}")
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("wrn_resolve_${rec.id}")
                             ) {
                                 Text("Close & Mark Resolved")
                             }
@@ -275,10 +289,41 @@ fun SalesCrmAndWarrantySection(
         }
     }
 
+    lostTarget?.let { target ->
+        var reason by remember(target.id) { mutableStateOf(target.lostReason) }
+        var reasonErr by remember(target.id) { mutableStateOf<String?>(null) }
+        ErpFormDialog(
+            title = "Mark ${target.docNo} as LOST",
+            confirmLabel = "Confirm Lost",
+            onDismiss = { lostTarget = null },
+            onConfirm = {
+                if (reason.trim().isBlank()) {
+                    reasonErr = "Please enter the Lost Reason (e.g. Price, Lead Time, Spec mismatch)."
+                    return@ErpFormDialog
+                }
+                onSaveRecord(target.copy(stage = "LOST", status = "LOST", lostReason = reason.trim()))
+                lostTarget = null
+            }
+        ) {
+            if (reasonErr != null) {
+                Surface(
+                    color = t.dangerInk.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, t.dangerInk.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(reasonErr!!, color = t.dangerInk, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+                }
+            }
+            ErpTextField(reason, { reason = it; reasonErr = null }, "Lost Reason *")
+        }
+    }
+
     if (showDialog) {
         CrmAndWarrantyDialog(
             mode = mode,
             initial = editing,
+            existingRecords = records,
             customers = customers,
             salesDocs = salesDocs,
             serials = serials,
@@ -298,6 +343,7 @@ fun SalesCrmAndWarrantySection(
 private fun CrmAndWarrantyDialog(
     mode: String,
     initial: CrmServiceRecord?,
+    existingRecords: List<CrmServiceRecord>,
     customers: List<PartyRecord>,
     salesDocs: List<SalesDocRecord>,
     serials: List<ValveSerialRecord>,
@@ -306,6 +352,8 @@ private fun CrmAndWarrantyDialog(
     onDismiss: () -> Unit,
     onSave: (CrmServiceRecord) -> Unit
 ) {
+    val t = LocalGvplTheme.current
+    var formError by remember(initial?.id) { mutableStateOf<String?>(null) }
     var customerName by remember(initial?.id) { mutableStateOf(initial?.customerName ?: "") }
     var contactPerson by remember(initial?.id) { mutableStateOf(initial?.contactPerson ?: "") }
     var phone by remember(initial?.id) { mutableStateOf(initial?.phone ?: "") }
@@ -364,32 +412,50 @@ private fun CrmAndWarrantyDialog(
         confirmLabel = "Save",
         onDismiss = onDismiss,
         onConfirm = {
-            if (customerName.isBlank()) return@ErpFormDialog
-            onSave(
-                (initial ?: CrmServiceRecord()).copy(
-                    recordType = mode,
-                    customerName = customerName.trim(),
-                    contactPerson = contactPerson.trim(),
-                    phone = phone.trim(),
-                    quotationNo = quotationNo.trim(),
-                    soNo = soNo.trim(),
-                    valveSerialNo = valveSerialNo.trim(),
-                    productName = productName.trim(),
-                    stage = stage,
-                    expectedValue = expectedValue.toDoubleOrNull() ?: 0.0,
-                    followUpDate = followUpDate.trim(),
-                    lostReason = lostReason.trim(),
-                    warrantyStartDate = warrantyStartDate.trim(),
-                    warrantyEndDate = warrantyEndDate.trim(),
-                    serviceType = serviceType.trim(),
-                    assignedTo = assignedTo.trim(),
-                    serviceCost = serviceCost.toDoubleOrNull() ?: 0.0,
-                    status = status,
-                    remark = remark.trim()
-                )
+            val candidate = (initial ?: CrmServiceRecord()).copy(
+                recordType = mode,
+                customerName = customerName.trim(),
+                contactPerson = contactPerson.trim(),
+                phone = phone.trim(),
+                quotationNo = quotationNo.trim(),
+                soNo = soNo.trim(),
+                valveSerialNo = valveSerialNo.trim(),
+                productName = productName.trim(),
+                stage = stage,
+                expectedValue = expectedValue.toDoubleOrNull() ?: if (expectedValue.isBlank()) 0.0 else Double.NaN,
+                followUpDate = followUpDate.trim(),
+                lostReason = lostReason.trim(),
+                warrantyStartDate = warrantyStartDate.trim(),
+                warrantyEndDate = warrantyEndDate.trim(),
+                serviceType = serviceType.trim(),
+                assignedTo = assignedTo.trim(),
+                serviceCost = serviceCost.toDoubleOrNull() ?: if (serviceCost.isBlank()) 0.0 else Double.NaN,
+                status = status,
+                remark = remark.trim()
             )
+            val valRes = SalesValidation.validateCrmServiceSave(
+                rec = candidate,
+                existingRecords = existingRecords,
+                previousRecord = initial
+            )
+            if (!valRes.valid) {
+                formError = valRes.errors.joinToString("\n")
+                return@ErpFormDialog
+            }
+            formError = null
+            onSave(candidate)
         }
     ) {
+        formError?.let { err ->
+            Surface(
+                color = t.dangerInk.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, t.dangerInk.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth().testTag("crm_form_error")
+            ) {
+                Text(err, color = t.dangerInk, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+            }
+        }
         ErpSearchableDropdownField(
             label = "Customer *",
             selectedValue = customerName,

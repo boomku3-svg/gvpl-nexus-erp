@@ -29,10 +29,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.PartyRecord
 import com.example.data.Phase4Engines
 import com.example.data.PrcRecord
 import com.example.data.QaComplianceRecord
+import com.example.data.QualityValidation
 import com.example.data.SalesDocRecord
 import com.example.data.ValveSerialRecord
 import com.example.ui.components.BadgeTone
@@ -68,14 +70,17 @@ fun QualityCompliancePhase4Section(
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     canWrite: Boolean,
+    canModify: Boolean = canWrite,
     canDelete: Boolean,
     onSaveRecord: (QaComplianceRecord) -> Unit,
     onDeleteRecord: (QaComplianceRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
+    val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val q = searchQuery.trim()
     var statusFilter by remember(mode) { mutableStateOf("ALL") }
     var editing by remember(mode) { mutableStateOf<QaComplianceRecord?>(null) }
+    var prefillStatus by remember(mode) { mutableStateOf<String?>(null) }
     var showDialog by remember(mode) { mutableStateOf(false) }
 
     val modeRecords = remember(records, mode) { records.filter { it.recordType == mode } }
@@ -208,7 +213,7 @@ fun QualityCompliancePhase4Section(
                 searchQuery = searchQuery,
                 onSearchChange = onSearchChange,
                 addButtonLabel = if (canWrite) headerMeta.third else null,
-                onAddClick = if (canWrite) ({ editing = null; showDialog = true }) else null,
+                onAddClick = if (canWrite) ({ editing = null; prefillStatus = null; showDialog = true }) else null,
                 testTagPrefix = "qa_p4_${mode.lowercase()}"
             )
         }
@@ -219,7 +224,7 @@ fun QualityCompliancePhase4Section(
                     title = "No ${headerMeta.first} records",
                     subtitle = headerMeta.second,
                     actionLabel = if (canWrite) headerMeta.third else null,
-                    onAction = if (canWrite) ({ editing = null; showDialog = true }) else null
+                    onAction = if (canWrite) ({ editing = null; prefillStatus = null; showDialog = true }) else null
                 )
             }
         } else {
@@ -260,8 +265,8 @@ fun QualityCompliancePhase4Section(
                             Text(rec.title.ifBlank { rec.gaugeCode }, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                         }
                         Row {
-                            if (canWrite) {
-                                IconButton(onClick = { editing = rec; showDialog = true }) {
+                            if (canModify) {
+                                IconButton(onClick = { editing = rec; prefillStatus = null; showDialog = true }) {
                                     Icon(GvplIcons.EditPen, contentDescription = "Edit QA Record", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
                                 }
                             }
@@ -303,14 +308,22 @@ fun QualityCompliancePhase4Section(
                         Text(rec.remark, style = MaterialTheme.typography.bodySmall, color = t.textMeta)
                     }
 
-                    if (canWrite && mode == "TPI_INSPECTION" && rec.status != "RELEASED") {
+                    if (canModify && mode == "TPI_INSPECTION" && rec.status != "RELEASED") {
                         Spacer(Modifier.height(6.dp))
                         Button(
-                            onClick = { onSaveRecord(rec.copy(status = "RELEASED")) },
+                            onClick = {
+                                if (rec.releaseNoteNo.isBlank()) {
+                                    editing = rec
+                                    prefillStatus = "RELEASED"
+                                    showDialog = true
+                                } else {
+                                    onSaveRecord(rec.copy(status = "RELEASED"))
+                                }
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 44.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("tpi_release_${rec.id}")
                         ) {
                             Text("Mark TPI Witnessed & Released")
@@ -326,15 +339,19 @@ fun QualityCompliancePhase4Section(
             viewModel = viewModel,
             mode = mode,
             initial = editing,
+            prefillStatus = prefillStatus,
+            selectedFy = selectedFy,
+            existingRecords = records,
             prcs = prcs,
             salesDocs = salesDocs,
             parties = parties,
             valveSerials = valveSerials,
-            onDismiss = { showDialog = false; editing = null },
+            onDismiss = { showDialog = false; editing = null; prefillStatus = null },
             onSave = {
                 onSaveRecord(it)
                 showDialog = false
                 editing = null
+                prefillStatus = null
             }
         )
     }
@@ -354,6 +371,9 @@ private fun QaComplianceDialog(
     viewModel: ErpViewModel,
     mode: String,
     initial: QaComplianceRecord?,
+    prefillStatus: String? = null,
+    selectedFy: String,
+    existingRecords: List<QaComplianceRecord>,
     prcs: List<PrcRecord>,
     salesDocs: List<SalesDocRecord>,
     parties: List<PartyRecord>,
@@ -380,9 +400,9 @@ private fun QaComplianceDialog(
     var effectiveDate by remember(initial?.id) { mutableStateOf(initial?.effectiveDate?.ifBlank { Phase4Engines.todayStr() } ?: Phase4Engines.todayStr()) }
     var ownerName by remember(initial?.id) { mutableStateOf(initial?.ownerName ?: "QA Head") }
     var photoDataUrl by remember(initial?.id) { mutableStateOf(initial?.photoProofDataUrl ?: "") }
-    var status by remember(initial?.id, mode) {
+    var status by remember(initial?.id, mode, prefillStatus) {
         mutableStateOf(
-            initial?.status ?: when (mode) {
+            prefillStatus ?: initial?.status ?: when (mode) {
                 "CALIBRATION" -> "VALID"
                 "TPI_INSPECTION" -> "SCHEDULED"
                 else -> "ACTIVE"
@@ -390,6 +410,15 @@ private fun QaComplianceDialog(
         )
     }
     var remark by remember(initial?.id) { mutableStateOf(initial?.remark ?: "") }
+    var errorText by remember(initial?.id, prefillStatus) {
+        mutableStateOf(
+            if (prefillStatus == "RELEASED" && initial?.releaseNoteNo.isNullOrBlank()) {
+                "Enter IRN / Release Note No. before marking TPI Witnessed as RELEASED."
+            } else {
+                null
+            }
+        )
+    }
 
     val prcOpts = remember(prcs) { prcs.map { SearchableOption(it.prcNo, it.prcNo, it.productName) } }
     val soOpts = remember(salesDocs) {
@@ -411,35 +440,48 @@ private fun QaComplianceDialog(
         confirmLabel = "Save",
         onDismiss = onDismiss,
         onConfirm = {
-            if (title.isBlank() && gaugeCode.isBlank()) return@ErpFormDialog
-            onSave(
-                (initial ?: QaComplianceRecord()).copy(
-                    recordType = mode,
-                    docNo = docNo.trim(),
-                    title = title.trim().ifBlank { gaugeCode.trim() },
-                    category = category.trim(),
-                    gaugeCode = gaugeCode.trim(),
-                    nablCertNo = nablCertNo.trim(),
-                    agencyName = agencyName.trim(),
-                    lastDate = lastDate.trim(),
-                    dueDate = dueDate.trim(),
-                    prcNo = prcNo.trim(),
-                    soNo = soNo.trim(),
-                    customerName = customerName.trim(),
-                    valveSerialNo = valveSerialNo.trim(),
-                    qapStage = qapStage.trim(),
-                    releaseNoteNo = releaseNoteNo.trim(),
-                    drawingRev = drawingRev.trim().ifBlank { "R0" },
-                    docCategory = docCategory.trim(),
-                    effectiveDate = effectiveDate.trim(),
-                    ownerName = ownerName.trim(),
-                    photoProofDataUrl = photoDataUrl,
-                    status = status,
-                    remark = remark.trim()
-                )
+            val pref = when (mode) {
+                "CALIBRATION" -> "CAL"
+                "TPI_INSPECTION" -> "TPI"
+                else -> "DOC"
+            }
+            val effectiveDocNo = docNo.trim().ifBlank {
+                "$pref/$selectedFy/${(existingRecords.size + 1).toString().padStart(3, '0')}"
+            }
+            val candidate = (initial ?: QaComplianceRecord()).copy(
+                recordType = mode,
+                docNo = effectiveDocNo,
+                title = title.trim().ifBlank { gaugeCode.trim() },
+                category = category.trim(),
+                gaugeCode = gaugeCode.trim(),
+                nablCertNo = nablCertNo.trim(),
+                agencyName = agencyName.trim(),
+                lastDate = lastDate.trim(),
+                dueDate = dueDate.trim(),
+                prcNo = prcNo.trim(),
+                soNo = soNo.trim(),
+                customerName = customerName.trim(),
+                valveSerialNo = valveSerialNo.trim(),
+                qapStage = qapStage.trim(),
+                releaseNoteNo = releaseNoteNo.trim(),
+                drawingRev = drawingRev.trim().ifBlank { "R0" },
+                docCategory = docCategory.trim(),
+                effectiveDate = effectiveDate.trim(),
+                ownerName = ownerName.trim(),
+                photoProofDataUrl = photoDataUrl,
+                status = status,
+                remark = remark.trim()
             )
+            val check = QualityValidation.validateQaComplianceRecord(candidate, existingRecords)
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            errorText = null
+            onSave(candidate)
         }
     ) {
+        QualityDialogErrorBanner(errorText)
         ErpTextField(docNo, { docNo = it }, "Ref / Doc No (Auto if blank)")
         ErpTextField(
             title,
@@ -457,14 +499,14 @@ private fun QaComplianceDialog(
                     ErpTextField(category, { category = it }, "Category", modifier = Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ErpTextField(nablCertNo, { nablCertNo = it }, "NABL Cert No", modifier = Modifier.weight(1f))
+                    ErpTextField(nablCertNo, { nablCertNo = it }, "NABL Cert No *", modifier = Modifier.weight(1f))
                     ErpTextField(agencyName, { agencyName = it }, "Calibration Lab", modifier = Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ErpTextField(lastDate, { lastDate = it }, "Cal Date (dd-MM-yyyy)", modifier = Modifier.weight(1f))
+                    ErpTextField(lastDate, { lastDate = it }, "Cal Date (dd-MM-yyyy) *", modifier = Modifier.weight(1f))
                     ErpTextField(dueDate, { dueDate = it }, "Due Date (dd-MM-yyyy) *", modifier = Modifier.weight(1f))
                 }
-                ErpDropdownField("Status", status, listOf("VALID", "DUE_SOON", "OVERDUE"), { status = it })
+                ErpDropdownField("Status", status, listOf("VALID", "DUE_SOON", "OVERDUE", "OUT_FOR_CAL"), { status = it })
             }
             "TPI_INSPECTION" -> {
                 ErpTextField(agencyName, { agencyName = it }, "TPI Agency (IBR/EIL/TUV/BV/Lloyds)")

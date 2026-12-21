@@ -5,6 +5,7 @@ import {
   isInterstateTransaction,
   parsePurchaseLineItems,
 } from '../data/purchaseCatalog';
+import { summarizePurchaseTaxSlabs } from './purchaseValidation';
 import type { CompanyInfo, PartyRecord, PurchaseDocRecord } from '../types/erp';
 import { buildSignatureAndSealHtml } from './phase3Engines';
 import { GVPL_BRAND_PRINT_CSS, gvplLetterheadHtml, gvplWatermarkHtml } from './gvplPrintBrand';
@@ -104,12 +105,24 @@ export function buildOfficialGvplPoHtml(
     })
     .join('');
 
+  const slabSummary = summarizePurchaseTaxSlabs(lines, isInterstate);
+  const halfSingle = slabSummary.distinctRates.length === 1 ? fmt2(slabSummary.distinctRates[0] / 2) : '';
+  const fullSingle = slabSummary.distinctRates.length === 1 ? fmt2(slabSummary.distinctRates[0]) : '';
   const taxRows: Array<{ label: string; value: number }> = [];
   if (isInterstate) {
-    taxRows.push({ label: 'IGST', value: totals.igstTotal });
+    taxRows.push({
+      label: slabSummary.isMixedSlabs ? 'IGST (Mixed)' : `IGST (${fullSingle}%)`,
+      value: totals.igstTotal,
+    });
   } else {
-    taxRows.push({ label: 'CGST', value: totals.cgstTotal });
-    taxRows.push({ label: 'SGST', value: totals.sgstTotal });
+    taxRows.push({
+      label: slabSummary.isMixedSlabs ? 'CGST (Mixed)' : `CGST (${halfSingle}%)`,
+      value: totals.cgstTotal,
+    });
+    taxRows.push({
+      label: slabSummary.isMixedSlabs ? 'SGST (Mixed)' : `SGST (${halfSingle}%)`,
+      value: totals.sgstTotal,
+    });
   }
   if (totals.tcsAmount > 0) {
     taxRows.push({ label: `TCS (${fmt2(totals.tcsPercent)}%)`, value: totals.tcsAmount });
@@ -146,6 +159,13 @@ export function buildOfficialGvplPoHtml(
 
   const preparedBy = po.createdByName?.trim() || 'GVPL';
   const docLabel = po.docType === 'PO' ? 'PURCHASE ORDER' : po.docType === 'RFQ' ? 'REQUEST FOR QUOTATION' : 'PURCHASE INDENT';
+  const docShortLabel = po.docType === 'PO' ? 'PO' : po.docType === 'RFQ' ? 'RFQ' : 'Indent';
+  const greetingText =
+    po.docType === 'PO'
+      ? 'We are pleased to place an order for the following materials on the below terms and conditions of supply.'
+      : po.docType === 'RFQ'
+        ? 'Please submit your best competitive quotation, lead time, and MOQ for the following required materials.'
+        : 'Internal material purchase requisition schedule as detailed below.';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -403,11 +423,11 @@ export function buildOfficialGvplPoHtml(
         <div><b>Email :</b> ${esc(partyEmail)}</div>
         <div style="margin-top:5px;"><b>GSTIN :</b> <span class="mono">${esc(effectiveGstin)}</span></div>
       </td>
-      <td class="meta-label">PO. No.</td>
+      <td class="meta-label">${esc(docShortLabel)}. No.</td>
       <td class="meta-val bold">${esc(po.docNo)}</td>
     </tr>
     <tr>
-      <td class="meta-label">PO Date</td>
+      <td class="meta-label">${esc(docShortLabel)} Date</td>
       <td class="meta-val">${esc(poDateStr)}</td>
     </tr>
     <tr>
@@ -423,7 +443,7 @@ export function buildOfficialGvplPoHtml(
   <div class="deliv-bar"><b>Delivery Address:</b> ${esc(fullDeliveryAddr)}</div>
   <div class="greeting-bar">
     Dear sir,<br/>
-    We are pleased to place an order for the following materials on the below terms and conditions of supply.
+    ${esc(greetingText)}
   </div>
 
   <div class="items-wrap">
@@ -488,7 +508,7 @@ export function buildOfficialGvplPoHtml(
   </div>
 
   <div class="doc-footer">
-    <span>PO No. &amp; Date : ${esc(po.docNo)} [${esc(poDateStr)}]</span>
+    <span>${esc(docShortLabel)} No. &amp; Date : ${esc(po.docNo)} [${esc(poDateStr)}]</span>
     <span>Page No. 1/1</span>
   </div>
 </div>

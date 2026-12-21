@@ -6,6 +6,37 @@ object ErpDiagnostics {
 
     private fun norm(v: String?): String = v.orEmpty().trim().lowercase()
 
+    fun collectionToModuleKey(collectionName: String): String? = when (collectionName.trim().lowercase()) {
+        "purchase_orders" -> "purchase"
+        "items" -> "item_master"
+        "parties" -> "account_master"
+        "store_transactions" -> "store"
+        "prcs", "outsource_challans", "process_logs" -> "production"
+        "qc_records", "qa_compliance" -> "quality"
+        "machine_downtime" -> "maintenance"
+        "sales_docs", "dispatches" -> "sales"
+        "finance_vouchers", "shift_attendance" -> "finance_payroll"
+        else -> null
+    }
+
+    fun sanitizePatchFields(fields: Map<String, Any>): Map<String, Any> =
+        fields.filterKeys { it != "id" && it != "createdAt" && it != "createdBy" }
+
+    fun canApplyIssue(issue: DiagnosticIssue, session: WorkspaceSession): Boolean {
+        if (session.isAdmin) return true
+        if (!GvplUserCatalog.hasAnyWriteAccess(session.member, session.isAdmin)) return false
+        if (issue.patches.isEmpty()) return false
+        return issue.patches.all { patch ->
+            val mod = collectionToModuleKey(patch.collectionName) ?: return@all false
+            GvplUserCatalog.canPerformModuleAction(session.member, session.isAdmin, mod, 'W')
+        }
+    }
+
+    fun normalizeFeasibleStrict(raw: String): String {
+        val cleaned = raw.trim().lowercase()
+        return if (cleaned == "false" || cleaned == "0" || cleaned == "no" || cleaned == "n" || cleaned == "not_feasible") "NO" else "YES"
+    }
+
     fun scanErpHealth(snapshot: WorkspaceIntegritySnapshot): List<DiagnosticIssue> {
         val issues = mutableListOf<DiagnosticIssue>()
 
@@ -59,8 +90,11 @@ object ErpDiagnostics {
                 }
             }
 
+            val hasNamedGrnItems = recvByItem.keys.any { it.isNotBlank() }
             val updatedLines = lines.map { ln ->
-                val r = StoreCatalog.round3(recvByItem[norm(ln.itemName)] ?: ln.receiveQty)
+                val r = StoreCatalog.round3(
+                    if (hasNamedGrnItems) (recvByItem[norm(ln.itemName)] ?: 0.0) else ln.receiveQty
+                )
                 ln.copy(receiveQty = r)
             }
             val expectedOrder = if (updatedLines.isNotEmpty()) updatedLines.sumOf { it.qty } else po.orderQty
@@ -178,9 +212,24 @@ object ErpDiagnostics {
             }
         }
 
-        // 4. Outsource Challan pendingQty & status sync
+        // 4. Outsource Challan pendingQty, status sync & over-return warning
         snapshot.outsourceChallans.forEach { oc ->
             val done = oc.okQty + oc.rejQty + oc.wpReturnQty
+            if (oc.challanQty > 0.0 && done > oc.challanQty + 0.01) {
+                issues.add(
+                    DiagnosticIssue(
+                        id = "oc-overreturn-${oc.id}",
+                        severity = DiagnosticSeverity.CRITICAL,
+                        category = DiagnosticCategory.PRC_MATH,
+                        title = "Over-returned Outsource Challan ${oc.challanNo}",
+                        description = "Returned qty ($done) exceeds sent challan qty (${oc.challanQty}). Verify return entries manually.",
+                        beforeSummary = "Sent: ${oc.challanQty}, Returned: $done",
+                        afterSummary = "Correct OK/Rej/WP return qty in Outsource desk",
+                        autoFixable = false,
+                        patches = emptyList()
+                    )
+                )
+            }
             val expectedPending = StoreCatalog.round3((oc.challanQty - done).coerceAtLeast(0.0))
             val expectedStatus = if (expectedPending <= 0.001 && oc.challanQty > 0.0) "COMPLETED" else "PENDING"
             if (abs(oc.pendingQty - expectedPending) > 0.01 || oc.status != expectedStatus) {
@@ -415,7 +464,7 @@ object ErpDiagnostics {
         snapshot.purchaseDocs.forEach { doc ->
             val raw = doc.feasible.trim().uppercase()
             if (raw != "YES" && raw != "NO") {
-                val normalized = PurchaseDocRecord.normalizeFeasible(doc.feasible)
+                val normalized = normalizeFeasibleStrict(doc.feasible)
                 issues.add(
                     DiagnosticIssue(
                         id = "purchase-feasible-norm-${doc.id}",
@@ -458,6 +507,164 @@ object ErpDiagnostics {
                     patches = emptyList()
                 )
             )
+        }
+
+        // 13. Negative stock / minStockQty checks on Item Master
+        snapshot.items.forEach { item ->
+            val fields = mutableMapOf<String, Any>()
+            val prev = mutableMapOf<String, Any>()
+            if (item.stockQty < -0.001) {
+                fields["stockQty"] = 0.0
+                prev["stockQty"] = item.stockQty
+            }
+            if (item.minStockQty < -0.001) {
+                fields["minStockQty"] = 0.0
+                prev["minStockQty"] = item.minStockQty
+            }
+            if (fields.isNotEmpty()) {
+                issues.add(
+                    DiagnosticIssue(
+                        id = "item-neg-${item.id}",
+                        severity = DiagnosticSeverity.CRITICAL,
+                        category = DiagnosticCategory.STOCK_LEDGER,
+                        title = "Negative quantity on ${item.itemName}",
+                        description = "Item Master contains negative stock (${item.stockQty}) or minimum stock (${item.minStockQty}).",
+                        beforeSummary = "Stock: ${item.stockQty}, Min: ${item.minStockQty}",
+                        afterSummary = "Clamp negative values to 0",
+                        autoFixable = true,
+                        patches = listOf(
+                            DiagnosticPatch(
+                                collectionName = "items",
+                                docId = item.id,
+                                docRef = item.itemCode.ifBlank { item.itemName },
+                                fields = fields,
+                                previousFields = prev
+                            )
+                        )
+                    )
+                )
+            }
+        }
+
+        // 14. Duplicate PO, SO, PRC & Dispatch document numbers
+        snapshot.purchaseDocs.filter { it.docNo.isNotBlank() }
+            .groupBy { "${it.docType.uppercase()}::${norm(it.docNo)}" }
+            .forEach { (key, list) ->
+                if (list.size > 1) {
+                    val docType = key.substringBefore("::")
+                    val docNo = key.substringAfter("::").uppercase()
+                    issues.add(
+                        DiagnosticIssue(
+                            id = "dup-po-$key",
+                            severity = DiagnosticSeverity.WARNING,
+                            category = DiagnosticCategory.DOC_NUMBERING,
+                            title = "Duplicate $docType Doc No: $docNo",
+                            description = "${list.size} $docType records share document number \"$docNo\".",
+                            beforeSummary = "${list.size} records with $docNo",
+                            afterSummary = "Re-number duplicate document in Purchase",
+                            autoFixable = false,
+                            patches = emptyList()
+                        )
+                    )
+                }
+            }
+        snapshot.salesDocs.filter { it.docNo.isNotBlank() }
+            .groupBy { "${it.docType.uppercase()}::${norm(it.docNo)}" }
+            .forEach { (key, list) ->
+                if (list.size > 1) {
+                    val docType = key.substringBefore("::")
+                    val docNo = key.substringAfter("::").uppercase()
+                    issues.add(
+                        DiagnosticIssue(
+                            id = "dup-sales-$key",
+                            severity = DiagnosticSeverity.WARNING,
+                            category = DiagnosticCategory.DOC_NUMBERING,
+                            title = "Duplicate $docType Doc No: $docNo",
+                            description = "${list.size} $docType records share document number \"$docNo\".",
+                            beforeSummary = "${list.size} records with $docNo",
+                            afterSummary = "Re-number duplicate document in Sales",
+                            autoFixable = false,
+                            patches = emptyList()
+                        )
+                    )
+                }
+            }
+        snapshot.prcOrders.filter { it.prcNo.isNotBlank() }
+            .groupBy { norm(it.prcNo) }
+            .forEach { (prcNo, list) ->
+                if (list.size > 1) {
+                    issues.add(
+                        DiagnosticIssue(
+                            id = "dup-prc-$prcNo",
+                            severity = DiagnosticSeverity.WARNING,
+                            category = DiagnosticCategory.DOC_NUMBERING,
+                            title = "Duplicate PRC No: ${prcNo.uppercase()}",
+                            description = "${list.size} production cards share PRC number \"${prcNo.uppercase()}\".",
+                            beforeSummary = "${list.size} PRCs with ${prcNo.uppercase()}",
+                            afterSummary = "Re-number duplicate PRC in Production",
+                            autoFixable = false,
+                            patches = emptyList()
+                        )
+                    )
+                }
+            }
+        snapshot.dispatchRecords.filter { it.dispatchNo.isNotBlank() }
+            .groupBy { norm(it.dispatchNo) }
+            .forEach { (dspNo, list) ->
+                if (list.size > 1) {
+                    issues.add(
+                        DiagnosticIssue(
+                            id = "dup-dsp-$dspNo",
+                            severity = DiagnosticSeverity.WARNING,
+                            category = DiagnosticCategory.DOC_NUMBERING,
+                            title = "Duplicate Dispatch No: ${dspNo.uppercase()}",
+                            description = "${list.size} dispatch records share number \"${dspNo.uppercase()}\".",
+                            beforeSummary = "${list.size} dispatches with ${dspNo.uppercase()}",
+                            afterSummary = "Re-number duplicate challan in Dispatch",
+                            autoFixable = false,
+                            patches = emptyList()
+                        )
+                    )
+                }
+            }
+
+        // 15. Orphan QC & Dispatch references pointing to missing PRC numbers
+        val prcNos = snapshot.prcOrders.map { norm(it.prcNo) }.filter { it.isNotBlank() }.toSet()
+        if (prcNos.isNotEmpty()) {
+            snapshot.qcRecords.forEach { qc ->
+                if (qc.prcNo.isNotBlank() && norm(qc.prcNo) !in prcNos) {
+                    issues.add(
+                        DiagnosticIssue(
+                            id = "orphan-qc-prc-${qc.id}",
+                            severity = DiagnosticSeverity.WARNING,
+                            category = DiagnosticCategory.BROKEN_LINK,
+                            title = "QC ${qc.reportNo} links missing PRC ${qc.prcNo}",
+                            description = "No active PRC matches \"${qc.prcNo}\". Verify PRC traceability link.",
+                            beforeSummary = "prcNo: \"${qc.prcNo}\" (not found)",
+                            afterSummary = "Update PRC No in Quality & NDT",
+                            autoFixable = false,
+                            patches = emptyList()
+                        )
+                    )
+                }
+            }
+            snapshot.dispatchRecords.forEach { dsp ->
+                if (dsp.prcNo.isNotBlank() && norm(dsp.prcNo) !in prcNos) {
+                    issues.add(
+                        DiagnosticIssue(
+                            id = "orphan-dsp-prc-${dsp.id}",
+                            severity = DiagnosticSeverity.WARNING,
+                            category = DiagnosticCategory.BROKEN_LINK,
+                            title = "Dispatch ${dsp.dispatchNo} links missing PRC ${dsp.prcNo}",
+                            description = "No active PRC matches \"${dsp.prcNo}\". Verify dispatch traceability link.",
+                            beforeSummary = "prcNo: \"${dsp.prcNo}\" (not found)",
+                            afterSummary = "Update PRC No in Packing & Dispatch",
+                            autoFixable = false,
+                            patches = emptyList()
+                        )
+                    )
+                }
+            }
         }
 
         return issues

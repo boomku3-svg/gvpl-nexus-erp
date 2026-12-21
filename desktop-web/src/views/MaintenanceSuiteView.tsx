@@ -17,23 +17,35 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
+import { InlineFormError, KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
 import { computeMachineOee } from '../lib/phase3Engines';
 import {
   MAINTENANCE_FREQUENCIES,
   buildMachineReportSummaries,
   computeAutoDuePmRows,
   computeNextDueDate,
+  computeSparesTotalCost,
   effectiveRecordType,
   effectiveWorkflowStage,
   nextMaintenanceDocNo,
   nowDisplayDateTime,
   parseActivityFrequencies,
   parseMaintenanceSpares,
+  serializeMaintenanceSpares,
   todayDmy,
   type ComputedDuePmRow,
   type MaintenanceSpareItem,
 } from '../lib/maintenanceHelpers';
+import {
+  MAINT_EPS,
+  buildMaintenanceRbacCapabilities,
+  validateBreakdownSave,
+  validateMaintenanceSparesBatch,
+  validateManualPmPlan,
+  validatePmStageTransition,
+  validateQuickIssueSpare,
+  validateSchedulePmRows,
+} from '../lib/maintenanceValidation';
 import { nextStoreDocNo } from '../data/storeCatalog';
 import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
 import { openOfficialBreakdownSlipPrint, openOfficialMaintenancePrint } from '../lib/gvplPrintBrand';
@@ -73,6 +85,7 @@ export const MaintenanceSuiteView: React.FC = () => {
     companyInfo,
     financialYear,
     currentMember,
+    isAdmin,
     machineDowntime,
     processLogs,
     configMasters,
@@ -89,9 +102,21 @@ export const MaintenanceSuiteView: React.FC = () => {
     notify,
   } = useErp();
 
-  const canWrite = canWriteModule('Maintenance');
-  const canModify = canModifyModule('Maintenance');
-  const canDelete = canDeleteModule('Maintenance');
+  const rbac = useMemo(
+    () =>
+      buildMaintenanceRbacCapabilities({
+        isAdmin,
+        canWrite: canWriteModule('Maintenance'),
+        canModify: canModifyModule('Maintenance'),
+        canDelete: canDeleteModule('Maintenance'),
+      }),
+    [isAdmin, canWriteModule, canModifyModule, canDeleteModule]
+  );
+  const canWrite = rbac.canWriteMaintenance;
+  const canModify = rbac.canModifyMaintenance;
+  const canDelete = rbac.canDeleteMaintenance;
+  const canWriteStore = isAdmin || canWriteModule('Store');
+  const canWritePurchase = isAdmin || canWriteModule('Purchase');
 
   const [activeTab, setActiveTab] = useState<MaintTab>('BREAKDOWN');
   const [search, setSearch] = useState('');
@@ -111,6 +136,7 @@ export const MaintenanceSuiteView: React.FC = () => {
   const [issuingSpareFor, setIssuingSpareFor] = useState<MachineDowntimeRecord | null>(null);
   const [spareItemName, setSpareItemName] = useState('');
   const [spareQty, setSpareQty] = useState('1');
+  const [quickSpareError, setQuickSpareError] = useState<string | null>(null);
   const [showActModal, setShowActModal] = useState(false);
   const [editingAct, setEditingAct] = useState<ConfigMasterRecord | null>(null);
   const [schedulingRows, setSchedulingRows] = useState<ComputedDuePmRow[] | null>(null);
@@ -124,36 +150,97 @@ export const MaintenanceSuiteView: React.FC = () => {
 
   const handleQuickIssueSpare = async () => {
     if (!issuingSpareFor) return;
+    setQuickSpareError(null);
     const qty = Number(spareQty);
-    const matched = items.find((i) => i.itemName === spareItemName);
-    if (!matched || !Number.isFinite(qty) || qty <= 0) {
-      notify('Select a Store item and enter a valid positive quantity.', 'error');
+    const matched = items.find((i) => i.itemName === spareItemName) || null;
+    const check = validateQuickIssueSpare({
+      record: issuingSpareFor,
+      item: matched,
+      qty,
+      canModifyMaintenance: canModify,
+      canWriteStore,
+    });
+    if (!check.valid || !matched) {
+      const msg = check.errors[0] || 'Select a valid Store item and positive quantity.';
+      setQuickSpareError(msg);
+      notify(msg, 'error');
       return;
     }
+
+    const docNo = nextStoreDocNo(allStoreTxns, 'TOOL_ISSUE', financialYear);
     const existingSpares = parseMaintenanceSpares(issuingSpareFor.sparesJson);
+    const unitRate = Number(matched.price || 0);
     const newSpare: MaintenanceSpareItem = {
       itemName: matched.itemName,
+      itemCode: matched.itemCode || '',
       qty,
       uom: matched.uom || 'NOS',
       source: 'STORE_ISSUE',
+      unitCost: unitRate,
+      synced: true,
+      syncedDocNo: docNo,
     };
-    const cost = qty * Number(matched.price || 0);
-    const updatedPayload: Omit<MachineDowntimeRecord, 'id'> = {
-      ...issuingSpareFor,
-      sparesJson: JSON.stringify([...existingSpares, newSpare]).slice(0, 8000),
-      spareCostTotal: Number(issuingSpareFor.spareCostTotal || 0) + cost,
+    const mergedSpares = [...existingSpares, newSpare];
+    const totalCost = computeSparesTotalCost(mergedSpares, items);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const refDocNo = issuingSpareFor.logNo || 'MNT';
+    const txnPayload = {
+      txnType: 'TOOL_ISSUE',
+      docNo,
+      txnDate: todayIso,
+      partyName: issuingSpareFor.machineName,
+      prcNo: refDocNo,
+      itemName: matched.itemName,
+      itemCategory: matched.category || 'Maintenance Spares',
+      uom: matched.uom || 'NOS',
+      location: 'Main Store',
+      rack: 'SPARES',
+      heatBatchNo: '',
+      qty,
+      returnQty: 0,
+      acceptedQty: qty,
+      rejectedQty: 0,
+      stockBefore: Number(matched.stockQty || 0),
+      price: unitRate,
+      returnable: false,
+      finalStore: false,
+      issuedTo: issuingSpareFor.assignedTo || currentMember?.displayName || 'Maintenance',
+      status: 'ISSUED',
+      remark: `Maintenance spare issued for ${issuingSpareFor.machineName} (${refDocNo})`,
     };
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+      null,
+      txnPayload,
+      'Maintenance Store Issue',
+      docNo
+    );
+    const updatedStoreTxns = [
+      ...allStoreTxns,
+      { id: `tmp_${docNo}`, ...txnPayload } as unknown as (typeof allStoreTxns)[number],
+    ];
     await saveRecord(
       FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
       issuingSpareFor.id,
-      updatedPayload,
+      {
+        ...issuingSpareFor,
+        sparesJson: serializeMaintenanceSpares(mergedSpares),
+        spareCostTotal: totalCost,
+      },
       'Machine Breakdown Spare',
       issuingSpareFor.logNo
     );
-    await syncSparesToStoreAndPurchase(issuingSpareFor, [newSpare]);
-    notify(`Issued ${qty} ${matched.uom || 'NOS'} of ${matched.itemName} to ${issuingSpareFor.machineName} & deducted Store stock.`, 'success');
+    await syncItemOperationalCounters({
+      storeTxns: updatedStoreTxns,
+      reconcileStockItemNames: [matched.itemName],
+    });
+    notify(
+      `Issued ${qty} ${matched.uom || 'NOS'} of ${matched.itemName} (${docNo}) to ${issuingSpareFor.machineName} & deducted Store stock.`,
+      'success'
+    );
     setIssuingSpareFor(null);
     setSpareQty('1');
+    setQuickSpareError(null);
   };
 
   const machines = useMemo(
@@ -185,6 +272,7 @@ export const MaintenanceSuiteView: React.FC = () => {
     [machines, activities, machineDowntime, frequencyFilter]
   );
   const overduePmCount = useMemo(() => duePmRows.filter((r) => r.isOverdue).length, [duePmRows]);
+  const dueTodayPmCount = useMemo(() => duePmRows.filter((r) => r.isDueToday).length, [duePmRows]);
 
   const plannedPmRecords = useMemo(
     () =>
@@ -229,24 +317,93 @@ export const MaintenanceSuiteView: React.FC = () => {
 
   const saveMaintenanceDoc = async (payload: Omit<MachineDowntimeRecord, 'id'>, existingId: string | null) => {
     const isPm = payload.recordType === 'PM_PLAN';
+    if (!isPm) {
+      const check = validateBreakdownSave({
+        record: { id: existingId || '', ...payload },
+        existingRecords: machineDowntime,
+        editingId: existingId,
+      });
+      if (!check.valid) {
+        notify(check.errors[0], 'error');
+        throw new Error(check.errors[0]);
+      }
+    } else {
+      const existingRec = existingId ? machineDowntime.find((m) => m.id === existingId) || null : null;
+      const nextStage = effectiveWorkflowStage({ id: existingId || '', ...payload });
+      if (!existingRec && nextStage === 'DUE') {
+        const pmCheck = validateManualPmPlan({
+          machineName: payload.machineName,
+          activityName: payload.activityName || '',
+          frequency: payload.frequency || 'Monthly',
+          lastMaintenanceDate: payload.lastMaintenanceDate || '',
+          dueDate: payload.dueDate || '',
+          existingRecords: machineDowntime,
+          editingId: existingId,
+        });
+        if (!pmCheck.valid) {
+          notify(pmCheck.errors[0], 'error');
+          throw new Error(pmCheck.errors[0]);
+        }
+      } else if (existingRec) {
+        const prevStage = effectiveWorkflowStage(existingRec);
+        if (nextStage !== prevStage && (nextStage === 'HANDOVER' || nextStage === 'ACCEPTANCE' || nextStage === 'COMPLETED')) {
+          const stageCheck = validatePmStageTransition(
+            {
+              ...existingRec,
+              actionTaken: payload.actionTaken || existingRec.actionTaken,
+              downtimeMinutes: payload.downtimeMinutes > 0 ? payload.downtimeMinutes : existingRec.downtimeMinutes,
+            },
+            nextStage
+          );
+          if (!stageCheck.valid) {
+            notify(stageCheck.errors[0], 'error');
+            throw new Error(stageCheck.errors[0]);
+          }
+        }
+      }
+    }
+
+    const parsedSpares = parseMaintenanceSpares(payload.sparesJson);
+    const spareCostTotal = parsedSpares.length > 0 ? computeSparesTotalCost(parsedSpares, items) : Number(payload.spareCostTotal || 0);
     const docNo = payload.logNo || nextMaintenanceDocNo(isPm ? 'PM' : 'BD', fyShort, machineDowntime);
     await saveRecord(
       FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
       existingId,
-      { ...payload, logNo: docNo },
+      { ...payload, logNo: docNo, spareCostTotal },
       isPm ? 'Maintenance Plan' : 'Machine Breakdown',
       docNo
     );
   };
 
   const syncSparesToStoreAndPurchase = async (rec: MachineDowntimeRecord, spares: MaintenanceSpareItem[]) => {
+    const validSpares = spares.filter((s) => s.itemName.trim().length > 0 && Number(s.qty || 0) > 0);
+    if (!validSpares.length) return;
+    const spCheck = validateMaintenanceSparesBatch({
+      spares: validSpares,
+      items,
+      canWriteStore,
+      canWritePurchase,
+      existingStoreTxns: allStoreTxns,
+      existingPurchaseDocs: allPurchaseDocs,
+      refDocNo: rec.logNo,
+    });
+    if (!spCheck.valid) {
+      notify(spCheck.errors[0], 'error');
+      throw new Error(spCheck.errors[0]);
+    }
+
     const todayIso = new Date().toISOString().slice(0, 10);
     const workingStoreTxns = [...allStoreTxns];
     const workingPurchaseDocs = [...allPurchaseDocs];
     const stockDeltas: Record<string, number> = {};
+    const updatedSpares: MaintenanceSpareItem[] = validSpares.map((s) => ({ ...s }));
+    let syncedChanges = 0;
 
-    for (const sp of spares) {
+    for (let idx = 0; idx < validSpares.length; idx++) {
+      const sp = validSpares[idx];
+      if (sp.synced || (sp.syncedDocNo && sp.syncedDocNo.trim().length > 0)) continue;
       const matched = items.find((i) => i.itemName.toLowerCase() === sp.itemName.trim().toLowerCase());
+      const unitRate = Number(sp.unitCost || 0) > 0 ? Number(sp.unitCost || 0) : Number(matched?.price || 0);
       if (sp.source === 'STORE_ISSUE') {
         const docNo = nextStoreDocNo(workingStoreTxns, 'TOOL_ISSUE', financialYear);
         const txnPayload = {
@@ -259,14 +416,14 @@ export const MaintenanceSuiteView: React.FC = () => {
           itemCategory: matched?.category || 'Maintenance Spares',
           uom: sp.uom || matched?.uom || 'NOS',
           location: 'Main Store',
-          rack: '',
+          rack: 'SPARES',
           heatBatchNo: '',
           qty: sp.qty,
           returnQty: 0,
           acceptedQty: sp.qty,
           rejectedQty: 0,
           stockBefore: matched?.stockQty || 0,
-          price: matched?.price || 0,
+          price: unitRate,
           returnable: false,
           finalStore: false,
           issuedTo: rec.assignedTo || currentMember?.displayName || 'Maintenance',
@@ -284,6 +441,8 @@ export const MaintenanceSuiteView: React.FC = () => {
         if (matched && sp.qty > 0) {
           stockDeltas[matched.itemName] = (stockDeltas[matched.itemName] || 0) - sp.qty;
         }
+        updatedSpares[idx] = { ...sp, unitCost: unitRate, synced: true, syncedDocNo: docNo };
+        syncedChanges++;
       } else if (sp.source === 'PURCHASE_INDENT') {
         const indNo = nextPurchaseDocNo(workingPurchaseDocs, 'INDENT', financialYear);
         const gst = Number(matched?.gstPercent ?? 18);
@@ -340,6 +499,28 @@ export const MaintenanceSuiteView: React.FC = () => {
           indNo
         );
         workingPurchaseDocs.push({ id: `tmp_${indNo}`, ...indPayload } as unknown as (typeof workingPurchaseDocs)[number]);
+        updatedSpares[idx] = { ...sp, unitCost: unitRate, synced: true, syncedDocNo: indNo };
+        syncedChanges++;
+      } else {
+        updatedSpares[idx] = { ...sp, unitCost: unitRate };
+      }
+    }
+
+    if (syncedChanges > 0) {
+      const totalCost = computeSparesTotalCost(updatedSpares, items);
+      if (rec.id) {
+        const { id: _ignoreId, ...restRec } = rec;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+          rec.id,
+          {
+            ...restRec,
+            sparesJson: serializeMaintenanceSpares(updatedSpares),
+            spareCostTotal: totalCost,
+          },
+          effectiveRecordType(rec) === 'PM_PLAN' ? 'Maintenance Plan' : 'Machine Breakdown',
+          rec.logNo
+        );
       }
     }
 
@@ -360,6 +541,15 @@ export const MaintenanceSuiteView: React.FC = () => {
     remark: string
   ) => {
     if (!schedulingRows?.length) return;
+    const schedCheck = validateSchedulePmRows({
+      rows: schedulingRows,
+      scheduleDate,
+      existingRecords: machineDowntime,
+    });
+    if (!schedCheck.valid) {
+      notify(schedCheck.errors[0], 'error');
+      throw new Error(schedCheck.errors[0]);
+    }
     const working = [...machineDowntime];
     let savedCount = 0;
     for (const row of schedulingRows) {
@@ -411,6 +601,10 @@ export const MaintenanceSuiteView: React.FC = () => {
   };
 
   const seedStandardActivities = async () => {
+    if (!rbac.canLoadMaintenanceDefaults) {
+      notify('Access Denied: Only Workspace Administrators can load default Preventive Activities.', 'error');
+      return;
+    }
     const existingNames = new Set(activities.map((a) => a.name.trim().toLowerCase()));
     const presets = [
       { name: 'Lubrication Oil', freq: 'Daily', details: 'Check & top up spindle and guideway lubrication oil level' },
@@ -609,7 +803,7 @@ export const MaintenanceSuiteView: React.FC = () => {
         <KpiCard
           title="Due Preventive PM"
           value={duePmRows.length}
-          subtitle={`${overduePmCount} overdue / pending`}
+          subtitle={`${overduePmCount} overdue • ${dueTodayPmCount} due today`}
           icon={<CalendarClock className="w-4 h-4" />}
           onClick={() => {
             setActiveTab('PLAN');
@@ -841,7 +1035,11 @@ export const MaintenanceSuiteView: React.FC = () => {
                           {rec.actionTaken || rec.remark || '-'}
                           {sparesCount > 0 && (
                             <span className="ml-1.5 text-[10px] font-semibold text-[var(--gvpl-accent)]">
-                              [{sparesCount} spare{sparesCount > 1 ? 's' : ''}]
+                              [{sparesCount} spare{sparesCount > 1 ? 's' : ''}
+                              {Number(rec.spareCostTotal || 0) > 0
+                                ? ` • INR ${Number(rec.spareCostTotal).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`
+                                : ''}
+                              ]
                             </span>
                           )}
                         </td>
@@ -866,7 +1064,7 @@ export const MaintenanceSuiteView: React.FC = () => {
               </p>
             </div>
             <div className="flex items-center gap-2">
-              {canWrite && showSampleAndDefaultLoaders && activities.length === 0 && (
+              {rbac.canLoadMaintenanceDefaults && showSampleAndDefaultLoaders && activities.length === 0 && (
                 <button
                   type="button"
                   onClick={seedStandardActivities}
@@ -1093,11 +1291,20 @@ export const MaintenanceSuiteView: React.FC = () => {
                         <td className="px-3 py-2">{row.activityName}</td>
                         <td className="px-3 py-2">{row.frequency}</td>
                         <td className="px-3 py-2 font-mono">{row.lastMaintenanceDate}</td>
-                        <td className={`px-3 py-2 font-mono font-bold ${row.isOverdue ? 'text-rose-600' : ''}`}>
+                        <td className={`px-3 py-2 font-mono font-bold ${row.isOverdue ? 'text-rose-600' : row.isDueToday ? 'text-amber-600' : ''}`}>
                           {row.dueDate}
                         </td>
                         <td className="px-3 py-2">
-                          <StatusBadge label={row.isOverdue ? 'PENDING' : 'UPCOMING'} />
+                          <StatusBadge
+                            label={row.isOverdue ? 'OVERDUE' : row.isDueToday ? 'DUE TODAY' : 'UPCOMING'}
+                            className={
+                              row.isOverdue
+                                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                : row.isDueToday
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : undefined
+                            }
+                          />
                         </td>
                       </tr>
                     ))
@@ -1242,7 +1449,7 @@ export const MaintenanceSuiteView: React.FC = () => {
                             <button
                               type="button"
                               onClick={() =>
-                                saveMaintenanceDoc(
+                                void saveMaintenanceDoc(
                                   {
                                     ...rec,
                                     workflowStage: 'HANDOVER',
@@ -1250,7 +1457,7 @@ export const MaintenanceSuiteView: React.FC = () => {
                                     startTime: rec.startTime || nowDisplayDateTime(),
                                   },
                                   rec.id
-                                )
+                                ).catch(() => {})
                               }
                               className="px-2.5 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white hover:bg-blue-700"
                             >
@@ -1272,7 +1479,7 @@ export const MaintenanceSuiteView: React.FC = () => {
                               onClick={() => {
                                 const doneDmy = todayDmy();
                                 const nextDue = computeNextDueDate(doneDmy, rec.frequency || 'Monthly');
-                                saveMaintenanceDoc(
+                                void saveMaintenanceDoc(
                                   {
                                     ...rec,
                                     workflowStage: 'COMPLETED',
@@ -1281,7 +1488,7 @@ export const MaintenanceSuiteView: React.FC = () => {
                                     dueDate: nextDue,
                                   },
                                   rec.id
-                                );
+                                ).catch(() => {});
                               }}
                               className="px-2.5 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
                             >
@@ -1557,57 +1764,86 @@ export const MaintenanceSuiteView: React.FC = () => {
       {/* ==================== MODALS ==================== */}
       <Modal
         open={Boolean(issuingSpareFor)}
-        onClose={() => setIssuingSpareFor(null)}
+        onClose={() => {
+          setIssuingSpareFor(null);
+          setQuickSpareError(null);
+        }}
         title={`Issue Store Spare — ${issuingSpareFor?.machineName || ''}`}
       >
-        <div className="space-y-3 text-xs">
-          <p className="text-[var(--gvpl-text-sec)]">
-            Automatically deducts Store inventory, records a TOOL_ISSUE ledger entry, and adds spare cost to breakdown{' '}
-            <strong className="font-mono">{issuingSpareFor?.logNo}</strong>.
-          </p>
-          <div className="space-y-1">
-            <label className="font-semibold text-[var(--gvpl-text)]">Store Spare Item</label>
-            <select
-              value={spareItemName}
-              onChange={(e) => setSpareItemName(e.target.value)}
-              className="w-full px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
-            >
-              <option value="">-- Select Store Item --</option>
-              {items.map((it) => (
-                <option key={it.id} value={it.itemName}>
-                  {it.itemName} (Stock: {it.stockQty} {it.uom} | INR {it.price})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label className="font-semibold text-[var(--gvpl-text)]">Issue Quantity</label>
-            <input
-              type="number"
-              min="0.01"
-              step="any"
-              value={spareQty}
-              onChange={(e) => setSpareQty(e.target.value)}
-              className="w-full px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] font-mono"
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setIssuingSpareFor(null)}
-              className="px-3 py-1.5 rounded-md border border-[var(--gvpl-border)]"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleQuickIssueSpare()}
-              className="px-4 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white font-semibold"
-            >
-              Issue &amp; Deduct Store Stock
-            </button>
-          </div>
-        </div>
+        {(() => {
+          const selectedMatched = items.find((it) => it.itemName === spareItemName) || null;
+          const availQty = Number(selectedMatched?.stockQty || 0);
+          const reqQty = Number(spareQty) || 0;
+          const insufficient = Boolean(selectedMatched && reqQty > availQty + MAINT_EPS);
+          return (
+            <div className="space-y-3 text-xs">
+              <InlineFormError message={quickSpareError} />
+              <p className="text-[var(--gvpl-text-sec)]">
+                Automatically deducts Store inventory, records a TOOL_ISSUE ledger entry, and adds spare cost to{' '}
+                <strong className="font-mono">{issuingSpareFor?.logNo}</strong>.
+              </p>
+              <div className="space-y-1">
+                <label className="font-semibold text-[var(--gvpl-text)]">Store Spare Item</label>
+                <select
+                  value={spareItemName}
+                  onChange={(e) => {
+                    setQuickSpareError(null);
+                    setSpareItemName(e.target.value);
+                  }}
+                  className="w-full px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
+                >
+                  <option value="">-- Select Store Item --</option>
+                  {items.map((it) => (
+                    <option key={it.id} value={it.itemName}>
+                      {it.itemName} (Stock: {it.stockQty} {it.uom} | INR {it.price})
+                    </option>
+                  ))}
+                </select>
+                {selectedMatched && (
+                  <p className={`text-[11px] font-medium ${insufficient ? 'text-rose-600' : 'text-emerald-600'}`}>
+                    Available Store Stock: {availQty} {selectedMatched.uom || 'NOS'} • Std Rate: INR{' '}
+                    {Number(selectedMatched.price || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                    {insufficient ? ' (Insufficient stock)' : ''}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1">
+                <label className="font-semibold text-[var(--gvpl-text)]">Issue Quantity</label>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="any"
+                  value={spareQty}
+                  onChange={(e) => {
+                    setQuickSpareError(null);
+                    setSpareQty(e.target.value);
+                  }}
+                  className="w-full px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] font-mono"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIssuingSpareFor(null);
+                    setQuickSpareError(null);
+                  }}
+                  className="px-3 py-1.5 rounded-md border border-[var(--gvpl-border)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleQuickIssueSpare()}
+                  disabled={!selectedMatched || reqQty <= 0 || insufficient || !canWriteStore}
+                  className="px-4 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white font-semibold disabled:opacity-40"
+                >
+                  Issue &amp; Deduct Store Stock
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </Modal>
 
       <BreakdownFormModal

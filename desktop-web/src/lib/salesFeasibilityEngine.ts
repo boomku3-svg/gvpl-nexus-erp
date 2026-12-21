@@ -1,7 +1,9 @@
 import { explodeItemBomRecursive, parseEngMeta } from '../data/valveEngineeringCatalog';
 import { parsePurchaseLineItems } from '../data/purchaseCatalog';
 import { parseSalesLines, type SalesLineItem } from './salesHelpers';
+import { computeAlreadyDispatchedForSo } from './salesValidation';
 import type {
+  DispatchRecord,
   ItemRecord,
   MachineDowntimeRecord,
   PurchaseDocRecord,
@@ -191,8 +193,9 @@ export function evaluateSalesFeasibility(params: {
   downtimeRecords: MachineDowntimeRecord[];
   currentOrderId: string;
   meta: SalesOrderEngineeringMeta;
+  allDispatches?: DispatchRecord[];
 }): SalesFeasibilityReport {
-  const { lines, allItems, allSalesDocs, allPurchaseDocs, downtimeRecords, currentOrderId, meta } = params;
+  const { lines, allItems, allSalesDocs, allPurchaseDocs, downtimeRecords, currentOrderId, meta, allDispatches = [] } = params;
   const itemByName = new Map<string, ItemRecord>();
   allItems.forEach((it) => itemByName.set(it.itemName.trim().toLowerCase(), it));
 
@@ -205,9 +208,14 @@ export function evaluateSalesFeasibility(params: {
         !['COMPLETED', 'SHORT_CLOSED', 'CANCELLED'].includes(String(s.status || '').toUpperCase())
     )
     .forEach((so) => {
+      const dispatchedForSo =
+        allDispatches.length > 0 && so.docNo ? computeAlreadyDispatchedForSo(so.docNo, allDispatches) : {};
       parseSalesLines(so.itemsJson).forEach((sl) => {
         const k = sl.itemName.trim().toLowerCase();
-        if (k && sl.qty > 0) reservedByName.set(k, (reservedByName.get(k) || 0) + sl.qty);
+        if (k && sl.qty > 0) {
+          const rem = Math.max(0, sl.qty - (dispatchedForSo[k] || 0));
+          if (rem > 0) reservedByName.set(k, (reservedByName.get(k) || 0) + rem);
+        }
       });
     });
 

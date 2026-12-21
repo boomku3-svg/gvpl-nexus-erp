@@ -820,7 +820,7 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                                             adminOverride = adminOverrideUnlocked && session.isAdmin
                                         )
                                     },
-                                    enabled = canWrite && !editLocked,
+                                    enabled = (if (isEditing) canModify else canWrite) && !editLocked,
                                     modifier = Modifier.weight(1.4f).heightIn(min = 48.dp).testTag("ibr_intake_save_btn")
                                 ) {
                                     Text(if (isEditing) "Update MTC" else "Save MTC to Vault")

@@ -55,6 +55,7 @@ import com.example.data.GvplItemCatalog
 import com.example.data.ImageThumbHelper
 import com.example.data.ItemMasterSection
 import com.example.data.ItemRecord
+import com.example.data.ItemValidation
 import com.example.data.PrcRecord
 import com.example.data.PurchaseDocRecord
 import com.example.data.SalesDocRecord
@@ -95,6 +96,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
 
     var activeSection by remember { mutableStateOf(ItemMasterSection.FINISH_GOODS) }
     var enquiryFilter by remember { mutableStateOf("EXISTING") }
+    var statusFilter by remember { mutableStateOf("ALL") }
     var searchQuery by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<ItemRecord?>(null) }
@@ -107,12 +109,15 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
         val sub = pendingSubSection ?: return@LaunchedEffect
         viewModel.consumePendingSubSection()
         activeSection = ItemMasterSection.fromKey(sub)
+        statusFilter = "ALL"
         searchQuery = ""
     }
 
     val canWriteItem = remember(session) { viewModel.canCurrentUserWrite("Item Master") }
     val canModifyItem = remember(session) { viewModel.canCurrentUserModify("Item Master") }
     val canDeleteItem = remember(session) { viewModel.canCurrentUserDelete("Item Master") }
+    val canWriteStore = remember(session) { viewModel.canCurrentUserWrite("Store") }
+    val canWritePurchase = remember(session) { viewModel.canCurrentUserWrite("Purchase") }
     val canWriteMaintenance = remember(session) { viewModel.canCurrentUserWrite("Maintenance") }
 
     val sectionOptions = remember(itemsList, configMasters, bomDefinitions) {
@@ -133,13 +138,45 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
         itemsList.count { it.itemType == "FINISH_GOODS" && it.enquiryStatus == "NEW_ENQUIRY" }
     }
 
-    val filteredItems = remember(itemsList, activeSection, enquiryFilter, searchQuery) {
-        if (activeSection.isConfigMaster) emptyList()
+    val sectionItemsBase = remember(itemsList, activeSection, enquiryFilter) {
+        if (activeSection.isConfigMaster || activeSection == ItemMasterSection.VALVE_BOM) emptyList()
         else itemsList.filter { item ->
             item.itemType == activeSection.key &&
                 (activeSection != ItemMasterSection.FINISH_GOODS ||
                     if (enquiryFilter == "NEW_ENQUIRY") item.enquiryStatus == "NEW_ENQUIRY"
-                    else item.enquiryStatus != "NEW_ENQUIRY") &&
+                    else item.enquiryStatus != "NEW_ENQUIRY")
+        }
+    }
+
+    val statusFilterOptions = remember(sectionItemsBase, activeSection) {
+        if (activeSection == ItemMasterSection.PRODUCT_GROUP) emptyList()
+        else {
+            val activeCnt = sectionItemsBase.count { !ItemValidation.isDiscontinuedItem(it.mfgStatus) }
+            val lowCnt = sectionItemsBase.count { ItemValidation.isLowOrShortageItem(it) }
+            val discCnt = sectionItemsBase.count { ItemValidation.isDiscontinuedItem(it.mfgStatus) }
+            val noHsnCnt = sectionItemsBase.count { ItemValidation.isMissingHsn(it) }
+            listOf(
+                "ALL" to "All (${sectionItemsBase.size})",
+                "ACTIVE" to "Active ($activeCnt)",
+                "LOW_SHORTAGE" to "Low/Short ($lowCnt)",
+                "MISSING_HSN" to "No HSN ($noHsnCnt)",
+                "DISCONTINUED" to "Discontinued ($discCnt)"
+            )
+        }
+    }
+
+    val filteredItems = remember(sectionItemsBase, activeSection, statusFilter, searchQuery) {
+        if (activeSection.isConfigMaster) emptyList()
+        else sectionItemsBase.filter { item ->
+            val matchesStatus = when {
+                activeSection == ItemMasterSection.PRODUCT_GROUP -> true
+                statusFilter == "ACTIVE" -> !ItemValidation.isDiscontinuedItem(item.mfgStatus)
+                statusFilter == "LOW_SHORTAGE" -> ItemValidation.isLowOrShortageItem(item)
+                statusFilter == "DISCONTINUED" -> ItemValidation.isDiscontinuedItem(item.mfgStatus)
+                statusFilter == "MISSING_HSN" -> ItemValidation.isMissingHsn(item)
+                else -> true
+            }
+            matchesStatus &&
                 (searchQuery.isBlank() ||
                     item.itemName.contains(searchQuery, true) ||
                     item.itemCode.contains(searchQuery, true) ||
@@ -175,6 +212,13 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
         ItemMasterSection.MATERIAL_GRADE,
         ItemMasterSection.SCRAP_GROUP
     )
+    val missingDefaultsCount = remember(configMasters) {
+        val existingIds = configMasters.map { it.id }.toSet()
+        val existingKeys = configMasters.map { "${it.masterType.uppercase()}::${it.name.trim().lowercase()}" }.toSet()
+        GvplItemCatalog.authenticItemMasterDefaults().count { (docId, rec) ->
+            docId !in existingIds && "${rec.masterType.uppercase()}::${rec.name.trim().lowercase()}" !in existingKeys
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -189,6 +233,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                 selectedKey = activeSection.key,
                 onSelect = { key ->
                     activeSection = ItemMasterSection.fromKey(key)
+                    statusFilter = "ALL"
                     searchQuery = ""
                 },
                 testTagPrefix = "item_section"
@@ -219,8 +264,20 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
             }
         }
 
+        if (!activeSection.isConfigMaster && activeSection != ItemMasterSection.VALVE_BOM && statusFilterOptions.isNotEmpty()) {
+            item {
+                FilterChipStrip(
+                    options = statusFilterOptions,
+                    selectedKey = statusFilter,
+                    onSelect = { statusFilter = it },
+                    testTagPrefix = "item_status"
+                )
+            }
+        }
+
         if (activeSection != ItemMasterSection.VALVE_BOM) {
             item {
+                val showLoadDefaults = showSampleLoaders && supportsDefaults && session.isAdmin && missingDefaultsCount > 0
                 SectionToolbar(
                     title = activeSection.label,
                     subtitle = activeSection.subtitle,
@@ -228,11 +285,11 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                     onSearchChange = { searchQuery = it },
                     addButtonLabel = if (canWriteItem) activeSection.addLabel else null,
                     onAddClick = if (canWriteItem) ({ showAddDialog = true }) else null,
-                    extraActionLabel = if (showSampleLoaders && supportsDefaults && canWriteItem) {
-                        if (isSeeding) "Loading..." else "Load GVPL Defaults"
+                    extraActionLabel = if (showLoadDefaults) {
+                        if (isSeeding) "Loading..." else "Load $missingDefaultsCount Defaults"
                     } else null,
-                    extraActionIcon = if (showSampleLoaders && supportsDefaults && canWriteItem) GvplIcons.DownloadCloud else null,
-                    onExtraAction = if (showSampleLoaders && supportsDefaults && canWriteItem && !isSeeding) {
+                    extraActionIcon = if (showLoadDefaults) GvplIcons.DownloadCloud else null,
+                    onExtraAction = if (showLoadDefaults && !isSeeding) {
                         { viewModel.seedItemMasterDefaults() }
                     } else null,
                     onExportCsv = {
@@ -255,7 +312,9 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                     viewModel = viewModel,
                     searchQuery = searchQuery,
                     canWrite = canWriteItem,
-                    canDelete = canDeleteItem
+                    canModify = canModifyItem,
+                    canDelete = canDeleteItem,
+                    canWriteStore = canWriteStore
                 )
             }
         } else if (activeSection.isConfigMaster) {
@@ -316,8 +375,11 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                         onOpenWorkbench = if (activeSection == ItemMasterSection.FINISH_GOODS || activeSection == ItemMasterSection.SEMI_FINISH) {
                             { workbenchItem = item }
                         } else null,
-                        onBuyIndent = if (activeSection != ItemMasterSection.PRODUCT_GROUP) {
+                        onBuyIndent = if (canWritePurchase && activeSection != ItemMasterSection.PRODUCT_GROUP) {
                             { viewModel.requestPurchaseIndentForItem(item, sourceLabel = "Item Master") }
+                        } else null,
+                        onToggleDiscontinued = if (canModifyItem && activeSection != ItemMasterSection.PRODUCT_GROUP) {
+                            { viewModel.toggleItemDiscontinued(item) }
                         } else null,
                         onConvertToExisting = if (canModifyItem && activeSection == ItemMasterSection.FINISH_GOODS && item.enquiryStatus == "NEW_ENQUIRY") {
                             { viewModel.saveItem(item.copy(enquiryStatus = "EXISTING")) }
@@ -333,7 +395,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
             val sec = editingConfig?.let { ItemMasterSection.fromKey(it.masterType) } ?: activeSection
             val base = editingConfig ?: ConfigMasterRecord(
                 masterType = sec.key,
-                code = nextConfigCode(sec, configMasters.count { it.masterType == sec.key }),
+                code = nextConfigCode(sec, configMasters.filter { it.masterType == sec.key }.map { it.code }),
                 status = "ACTIVE",
                 symbol = if (sec == ItemMasterSection.SCRAP_GROUP) "KGS" else "NOS",
                 effectIn = if (sec == ItemMasterSection.ITEM_CATEGORY) "No" else "",
@@ -362,7 +424,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
             val sec = editingItem?.let { ItemMasterSection.fromKey(it.itemType) } ?: activeSection
             val base = editingItem ?: ItemRecord(
                 itemType = sec.key,
-                itemCode = nextItemCode(sec, itemsList.count { it.itemType == sec.key }),
+                itemCode = nextItemCode(sec, itemsList.filter { it.itemType == sec.key }.map { it.itemCode }),
                 enquiryStatus = if (sec == ItemMasterSection.FINISH_GOODS) enquiryFilter else "EXISTING",
                 uom = if (sec == ItemMasterSection.RAW_MATERIAL) "KGS" else "NOS"
             )
@@ -380,7 +442,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                     editingItem = null
                 },
                 onSave = {
-                    viewModel.saveItem(it)
+                    viewModel.saveItem(it, enforceStrictRules = true)
                     showAddDialog = false
                     editingItem = null
                 },
@@ -486,6 +548,7 @@ private fun ItemInventoryCard(
     onInspectConnections: () -> Unit,
     onOpenWorkbench: (() -> Unit)?,
     onBuyIndent: (() -> Unit)?,
+    onToggleDiscontinued: (() -> Unit)?,
     onConvertToExisting: (() -> Unit)?
 ) {
     val t = LocalGvplTheme.current
@@ -530,8 +593,15 @@ private fun ItemInventoryCard(
                     if (section == ItemMasterSection.FINISH_GOODS && bomLines.isNotEmpty()) {
                         StatusBadge(label = "+${bomLines.size} DIRECT BOM PARTS", tone = BadgeTone.SUCCESS)
                     }
-                    if (item.netShortage > 0.0) {
+                    if (section != ItemMasterSection.PRODUCT_GROUP && ItemValidation.isDiscontinuedItem(item.mfgStatus)) {
+                        StatusBadge(label = "DISCONTINUED", tone = BadgeTone.NEUTRAL)
+                    } else if (item.netShortage > 0.0) {
                         StatusBadge(label = "SHORTAGE", tone = BadgeTone.DANGER)
+                    } else if (ItemValidation.isLowOrShortageItem(item)) {
+                        StatusBadge(label = "LOW STOCK", tone = BadgeTone.WARNING)
+                    }
+                    if (ItemValidation.isMissingHsn(item)) {
+                        StatusBadge(label = "NO HSN", tone = BadgeTone.WARNING)
                     }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -682,7 +752,7 @@ private fun ItemInventoryCard(
                 OutlinedButton(
                     onClick = onBuyIndent,
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("buy_item_${item.id}"),
                     shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(1.dp, t.accentBorder),
@@ -693,11 +763,29 @@ private fun ItemInventoryCard(
                     Text("Buy / Indent", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = t.accentPrimary)
                 }
             }
+            if (onToggleDiscontinued != null) {
+                val isDisc = ItemValidation.isDiscontinuedItem(item.mfgStatus)
+                OutlinedButton(
+                    onClick = onToggleDiscontinued,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("toggle_disc_${item.id}"),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, if (isDisc) t.successInk else t.border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (isDisc) "Reactivate" else "Discontinue",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isDisc) t.successInk else t.textSecondary
+                    )
+                }
+            }
             if (onConvertToExisting != null) {
                 OutlinedButton(
                     onClick = onConvertToExisting,
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("convert_enquiry_${item.id}"),
                     shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(1.dp, t.successInk),
@@ -976,7 +1064,7 @@ private fun ItemConfigMasterCard(
     }
 }
 
-private fun nextItemCode(section: ItemMasterSection, count: Int): String {
+private fun nextItemCode(section: ItemMasterSection, existingCodes: List<String>): String {
     val prefix = when (section) {
         ItemMasterSection.FINISH_GOODS -> "FG"
         ItemMasterSection.PRODUCT_GROUP -> "PG"
@@ -986,10 +1074,10 @@ private fun nextItemCode(section: ItemMasterSection, count: Int): String {
         ItemMasterSection.PACKING_MATERIAL -> "PKG"
         else -> "SKU"
     }
-    return "$prefix-${101 + count}"
+    return ItemValidation.nextSequentialCode(prefix, existingCodes)
 }
 
-private fun nextConfigCode(section: ItemMasterSection, count: Int): String {
+private fun nextConfigCode(section: ItemMasterSection, existingCodes: List<String>): String {
     val prefix = when (section) {
         ItemMasterSection.ITEM_CATEGORY -> "CAT"
         ItemMasterSection.MACHINE -> "MCH"
@@ -998,7 +1086,7 @@ private fun nextConfigCode(section: ItemMasterSection, count: Int): String {
         ItemMasterSection.SCRAP_GROUP -> "SCR"
         else -> "CFG"
     }
-    return "$prefix-${101 + count}"
+    return ItemValidation.nextSequentialCode(prefix, existingCodes)
 }
 
 private fun exportActiveItemSectionCsv(
@@ -1041,9 +1129,9 @@ private fun exportActiveItemSectionCsv(
         )
         else -> PrintAndExportService.exportCsvAndShare(
             context, prefix,
-            listOf("Code", "Name", "Status", "Group", "Customer", "Category", "Grade", "UOM", "HSN", "GST%", "Price", "Weight(Kg)", "Min Stock", "Stock", "MFG Status", "Make/Brand", "Packing", "Remark"),
+            listOf("Code", "Name", "Status", "Group", "Customer", "Category", "Grade", "UOM", "HSN", "GST%", "Price", "Weight(Kg)", "Min Stock", "Stock", "WIP", "Demand", "Shortage", "MFG Status", "Make/Brand", "Packing", "Remark"),
             items.map {
-                listOf(it.itemCode, it.itemName, it.enquiryStatus, it.groupName, it.customerName, it.category, it.materialGrade, it.uom, it.hsnCode, "${it.gstPercent}", "${it.price}", "${it.weightKg}", "${it.minStockQty}", "${it.stockQty}", it.mfgStatus, it.makeBrand, it.packingType, it.remark)
+                listOf(it.itemCode, it.itemName, it.enquiryStatus, it.groupName, it.customerName, it.category, it.materialGrade, it.uom, it.hsnCode, "${it.gstPercent}", "${it.price}", "${it.weightKg}", "${it.minStockQty}", "${it.stockQty}", "${it.wipQty}", "${it.demandQty}", "${it.netShortage}", it.mfgStatus, it.makeBrand, it.packingType, it.remark)
             }
         )
     }

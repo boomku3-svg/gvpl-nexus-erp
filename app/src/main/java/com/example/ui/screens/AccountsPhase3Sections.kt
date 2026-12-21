@@ -23,14 +23,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -60,18 +64,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AccountsGstCapabilities
+import com.example.data.AccountsGstValidation
 import com.example.data.CompanyInfo
 import com.example.data.EnterpriseEngines
 import com.example.data.FactoryExpenseRecord
 import com.example.data.FinanceVoucherRecord
+import com.example.data.GvplSalesCatalog
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
 import com.example.data.Phase3Engines
 import com.example.services.ShareAndLabelService
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 private val EXPENSE_CATEGORIES = listOf(
@@ -96,12 +101,15 @@ fun ExportInvoicesTabSection(
     parties: List<PartyRecord>,
     company: CompanyInfo,
     fy: String,
-    canDelete: Boolean,
-    onSettle: (FinanceVoucherRecord) -> Unit
+    caps: AccountsGstCapabilities,
+    onSettle: (FinanceVoucherRecord) -> Unit,
+    onCancel: (FinanceVoucherRecord) -> Unit,
+    onReopen: (FinanceVoucherRecord) -> Unit
 ) {
     val context = LocalContext.current
     val extras = LocalGvplTheme.current
     var showCreateExport by remember { mutableStateOf(false) }
+    var editingExport by remember { mutableStateOf<FinanceVoucherRecord?>(null) }
 
     val exportInvoices = remember(vouchers, search) {
         vouchers.filter {
@@ -138,13 +146,15 @@ fun ExportInvoicesTabSection(
                             color = extras.textMeta
                         )
                     }
-                    Button(
-                        onClick = { showCreateExport = true },
-                        modifier = Modifier.testTag("new_export_invoice_btn")
-                    ) {
-                        Icon(Icons.Default.Public, contentDescription = "New Export Invoice", modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("New Export")
+                    if (caps.canWrite || caps.isAdmin) {
+                        Button(
+                            onClick = { showCreateExport = true },
+                            modifier = Modifier.testTag("new_export_invoice_btn")
+                        ) {
+                            Icon(Icons.Default.Public, contentDescription = "New Export Invoice", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("New Export")
+                        }
                     }
                 }
             }
@@ -166,23 +176,41 @@ fun ExportInvoicesTabSection(
             val curr = inv.currency.ifBlank { "USD" }
             val fx = inv.exchangeRate.takeIf { it > 0.0 } ?: 84.0
             val crates = Phase3Engines.parseExportCrates(inv.packingCratesJson)
+            val isCancelled = AccountsGstValidation.isVoucherCancelled(inv)
+            val hasIrn = AccountsGstValidation.hasIrn(inv)
+            val canEdit = AccountsGstValidation.canEditVoucher(inv, caps)
+            val canDelete = AccountsGstValidation.canDeleteVoucher(inv, caps)
+            val canCancel = AccountsGstValidation.canCancelVoucher(inv, caps)
+            val canReopen = AccountsGstValidation.canReopenVoucher(inv, caps)
             Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.Public, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(inv.voucherNo, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         }
-                        Surface(
-                            color = when (inv.status) {
-                                "PAID" -> extras.successBg
-                                "PARTIAL" -> extras.warningBg
-                                else -> extras.dangerBg
-                            },
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(inv.status, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (hasIrn) {
+                                Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(6.dp)) {
+                                    Row(Modifier.padding(horizontal = 6.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Lock, contentDescription = "IRN Locked", modifier = Modifier.size(11.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("IRN", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            Surface(
+                                color = when (inv.status) {
+                                    "PAID" -> extras.successBg
+                                    "PARTIAL" -> extras.warningBg
+                                    "CANCELLED" -> MaterialTheme.colorScheme.surfaceVariant
+                                    else -> extras.dangerBg
+                                },
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(inv.status, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -193,7 +221,7 @@ fun ExportInvoicesTabSection(
                         color = extras.textMeta
                     )
                     Text(
-                        "${inv.lutOrIgstType.ifBlank { "LUT (Zero Rated)" }} | SB: ${inv.shippingBillNo.ifBlank { "Pending" }} | Crates: ${crates.size}",
+                        "${inv.lutOrIgstType.ifBlank { "LUT" }} | SB: ${inv.shippingBillNo.ifBlank { "Pending" }} | Crates: ${crates.size}",
                         style = MaterialTheme.typography.bodySmall,
                         color = extras.textMeta
                     )
@@ -205,7 +233,7 @@ fun ExportInvoicesTabSection(
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(onClick = { ShareAndLabelService.printExportCommercialInvoicePdf(context, company, inv, party) }) {
@@ -218,11 +246,26 @@ fun ExportInvoicesTabSection(
                             Spacer(Modifier.width(4.dp))
                             Text("Packing List")
                         }
-                        if (inv.balanceAmount > 0.5) {
+                        if (!isCancelled && inv.balanceAmount > 0.5 && (caps.canModify || caps.isAdmin)) {
                             OutlinedButton(onClick = { onSettle(inv) }) {
                                 Icon(Icons.Default.Payments, contentDescription = "Settle", modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Receipt")
+                            }
+                        }
+                        if (canEdit) {
+                            IconButton(onClick = { editingExport = inv }) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit Export Invoice")
+                            }
+                        }
+                        if (canCancel) {
+                            IconButton(onClick = { onCancel(inv) }) {
+                                Icon(Icons.Default.Block, contentDescription = "Cancel Export Invoice", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        if (canReopen) {
+                            IconButton(onClick = { onReopen(inv) }) {
+                                Icon(Icons.Default.Restore, contentDescription = "Reopen Export Invoice", tint = MaterialTheme.colorScheme.primary)
                             }
                         }
                         IconButton(onClick = {
@@ -244,16 +287,22 @@ fun ExportInvoicesTabSection(
         }
     }
 
-    if (showCreateExport) {
+    if (showCreateExport || editingExport != null) {
         CreateExportInvoiceDialog(
             fy = fy,
+            existingVoucher = editingExport,
             existingVouchers = allVouchers,
             company = company,
             parties = parties,
-            onDismiss = { showCreateExport = false },
-            onSave = { rec ->
-                viewModel.saveFinanceVoucher(rec)
+            isAdmin = caps.isAdmin,
+            onDismiss = {
                 showCreateExport = false
+                editingExport = null
+            },
+            onSave = { rec, overrideReason ->
+                viewModel.saveFinanceVoucher(rec, overrideReason)
+                showCreateExport = false
+                editingExport = null
             }
         )
     }
@@ -262,42 +311,71 @@ fun ExportInvoicesTabSection(
 @Composable
 private fun CreateExportInvoiceDialog(
     fy: String,
+    existingVoucher: FinanceVoucherRecord?,
     existingVouchers: List<FinanceVoucherRecord>,
     company: CompanyInfo,
     parties: List<PartyRecord>,
+    isAdmin: Boolean,
     onDismiss: () -> Unit,
-    onSave: (FinanceVoucherRecord) -> Unit
+    onSave: (FinanceVoucherRecord, String) -> Unit
 ) {
-    val today = remember { SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date()) }
-    var partyName by remember { mutableStateOf(parties.firstOrNull { it.currency != "INR" }?.companyName ?: parties.firstOrNull()?.companyName ?: "") }
-    var currency by remember { mutableStateOf("USD") }
-    var exchangeRate by remember { mutableStateOf("84.00") }
-    var incoterms by remember { mutableStateOf("FOB") }
-    var lutType by remember { mutableStateOf("LUT_ZERO_RATED") }
-    var portOfLoading by remember { mutableStateOf(company.defaultPortOfLoading.ifBlank { "Mundra Sea Port, Gujarat" }) }
-    var portOfDischarge by remember { mutableStateOf("Jebel Ali, UAE") }
-    var shippingBillNo by remember { mutableStateOf("") }
-    var soNo by remember { mutableStateOf("") }
-    var itemDesc by remember { mutableStateOf("Forged Steel Gate Valve 2\" 800# A105") }
-    var hsnCode by remember { mutableStateOf("84818030") }
-    var qtyStr by remember { mutableStateOf("25") }
-    var rateStr by remember { mutableStateOf("85.00") }
-    var freightStr by remember { mutableStateOf("350.00") }
-    var crateNo by remember { mutableStateOf("CRATE-01") }
-    var crateDims by remember { mutableStateOf("120 x 100 x 90 cm") }
-    var crateNetWt by remember { mutableStateOf("420") }
-    var crateGrossWt by remember { mutableStateOf("475") }
-    var crateCbm by remember { mutableStateOf("1.08") }
-    var remark by remember { mutableStateOf("Export under LUT ${company.exportLutNo}") }
+    val isEdit = existingVoucher != null
+    val today = remember { GvplSalesCatalog.todayIso() }
+    val initLines = remember(existingVoucher) {
+        existingVoucher?.let { EnterpriseEngines.parseVoucherLines(it.itemsJson) } ?: emptyList()
+    }
+    val initCrates = remember(existingVoucher) {
+        existingVoucher?.let { Phase3Engines.parseExportCrates(it.packingCratesJson) } ?: emptyList()
+    }
+    var partyName by remember { mutableStateOf(existingVoucher?.partyName ?: parties.firstOrNull { it.currency != "INR" }?.companyName ?: parties.firstOrNull()?.companyName ?: "") }
+    var currency by remember { mutableStateOf(existingVoucher?.currency?.ifBlank { "USD" } ?: "USD") }
+    var exchangeRate by remember { mutableStateOf(existingVoucher?.exchangeRate?.takeIf { it > 0.0 }?.toString() ?: "84.00") }
+    var incoterms by remember { mutableStateOf(existingVoucher?.incoterms?.ifBlank { "FOB" } ?: "FOB") }
+    var lutType by remember {
+        mutableStateOf(
+            when {
+                existingVoucher?.lutOrIgstType?.equals("IGST", true) == true -> "IGST"
+                existingVoucher?.lutOrIgstType?.contains("WITH_IGST", true) == true -> "IGST"
+                else -> "LUT"
+            }
+        )
+    }
+    var portOfLoading by remember { mutableStateOf(existingVoucher?.portOfLoading?.ifBlank { company.defaultPortOfLoading.ifBlank { "Mundra Sea Port, Gujarat" } } ?: company.defaultPortOfLoading.ifBlank { "Mundra Sea Port, Gujarat" }) }
+    var portOfDischarge by remember { mutableStateOf(existingVoucher?.portOfDischarge ?: "") }
+    var shippingBillNo by remember { mutableStateOf(existingVoucher?.shippingBillNo ?: "") }
+    var soNo by remember { mutableStateOf(existingVoucher?.soOrPoNo ?: "") }
+    var itemDesc by remember { mutableStateOf(initLines.firstOrNull()?.itemName ?: "Forged Steel Gate Valve 2\" 800# A105") }
+    var hsnCode by remember { mutableStateOf(initLines.firstOrNull()?.hsnCode ?: "84818030") }
+    var qtyStr by remember { mutableStateOf(initLines.firstOrNull()?.qty?.toString() ?: "10") }
+    var rateStr by remember { mutableStateOf(initLines.firstOrNull()?.rate?.toString() ?: "") }
+    var freightStr by remember { mutableStateOf(existingVoucher?.freightAmount?.toString() ?: "0") }
+    var crateNo by remember { mutableStateOf(initCrates.firstOrNull()?.crateNo ?: "CRATE-01") }
+    var crateDims by remember { mutableStateOf(initCrates.firstOrNull()?.dimensionsCm ?: "120 x 100 x 90 cm") }
+    var crateNetWt by remember { mutableStateOf(initCrates.firstOrNull()?.netWeightKg?.toString() ?: "0") }
+    var crateGrossWt by remember { mutableStateOf(initCrates.firstOrNull()?.grossWeightKg?.toString() ?: "0") }
+    var crateCbm by remember { mutableStateOf(initCrates.firstOrNull()?.cbm?.toString() ?: "0") }
+    var remark by remember { mutableStateOf(existingVoucher?.remark ?: "Export under LUT ${company.exportLutNo}") }
+    var overrideReason by remember { mutableStateOf("") }
+    var errorList by remember { mutableStateOf<List<String>>(emptyList()) }
+    val isLockedExisting = existingVoucher != null && AccountsGstValidation.isVoucherLocked(existingVoucher)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Create Export Commercial Invoice") },
+        title = { Text("${if (isEdit) "Edit" else "Create"} Export Commercial Invoice") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (errorList.isNotEmpty()) {
+                    Surface(color = LocalGvplTheme.current.dangerBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            errorList.forEach { msg ->
+                                Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(value = partyName, onValueChange = { partyName = it }, label = { Text("Overseas Buyer / Consignee *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("USD" to "84.00", "EUR" to "91.50", "GBP" to "106.00", "AED" to "22.90").forEach { (c, defFx) ->
@@ -312,7 +390,7 @@ private fun CreateExportInvoiceDialog(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = exchangeRate, onValueChange = { exchangeRate = it }, label = { Text("FX Rate (INR/$currency)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = exchangeRate, onValueChange = { exchangeRate = it }, label = { Text("FX Rate (INR/$currency) *") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = soNo, onValueChange = { soNo = it }, label = { Text("Buyer PO / SO Ref") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -321,21 +399,21 @@ private fun CreateExportInvoiceDialog(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = lutType == "LUT_ZERO_RATED", onClick = { lutType = "LUT_ZERO_RATED" }, label = { Text("LUT (0% GST)") })
-                    FilterChip(selected = lutType == "WITH_IGST", onClick = { lutType = "WITH_IGST" }, label = { Text("Export With IGST (18%)") })
+                    FilterChip(selected = lutType == "LUT", onClick = { lutType = "LUT" }, label = { Text("LUT (0% GST)") })
+                    FilterChip(selected = lutType == "IGST", onClick = { lutType = "IGST" }, label = { Text("Export With IGST (18%)") })
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = portOfLoading, onValueChange = { portOfLoading = it }, label = { Text("Port of Loading") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = portOfDischarge, onValueChange = { portOfDischarge = it }, label = { Text("Port of Discharge") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = portOfLoading, onValueChange = { portOfLoading = it }, label = { Text("Port of Loading *") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = portOfDischarge, onValueChange = { portOfDischarge = it }, label = { Text("Port of Discharge *") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 OutlinedTextField(value = shippingBillNo, onValueChange = { shippingBillNo = it }, label = { Text("Shipping Bill / B/L No") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = itemDesc, onValueChange = { itemDesc = it }, label = { Text("Valve Description *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = hsnCode, onValueChange = { hsnCode = it }, label = { Text("HS Code") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = qtyStr, onValueChange = { qtyStr = it }, label = { Text("Qty") }, singleLine = true, modifier = Modifier.weight(0.8f))
-                    OutlinedTextField(value = rateStr, onValueChange = { rateStr = it }, label = { Text("Rate ($currency)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = qtyStr, onValueChange = { qtyStr = it }, label = { Text("Qty *") }, singleLine = true, modifier = Modifier.weight(0.8f))
+                    OutlinedTextField(value = rateStr, onValueChange = { rateStr = it }, label = { Text("Rate ($currency) *") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(value = freightStr, onValueChange = { freightStr = it }, label = { Text("Sea/Air Freight & Packing ($currency)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = freightStr, onValueChange = { freightStr = it }, label = { Text("Sea/Air Freight ($currency)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 HorizontalDivider()
                 Text("Seaworthy Wooden Crate Packing Entry", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -348,22 +426,36 @@ private fun CreateExportInvoiceDialog(
                     OutlinedTextField(value = crateCbm, onValueChange = { crateCbm = it }, label = { Text("CBM") }, singleLine = true, modifier = Modifier.weight(0.8f))
                 }
                 OutlinedTextField(value = remark, onValueChange = { remark = it }, label = { Text("Export Declaration / Remarks") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (isAdmin && isLockedExisting) {
+                    OutlinedTextField(
+                        value = overrideReason,
+                        onValueChange = { overrideReason = it },
+                        label = { Text("Admin Override Reason *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                enabled = partyName.isNotBlank() && itemDesc.isNotBlank(),
                 onClick = {
-                    val vNo = "EXP/$fy/${(existingVouchers.count { it.voucherType == "EXPORT_INVOICE" || it.isExport } + 1).toString().padStart(3, '0')}"
-                    val qty = qtyStr.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 1.0
-                    val rate = rateStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                    val freight = freightStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                    val fx = exchangeRate.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 84.0
-                    val igstPct = if (lutType == "WITH_IGST") 18.0 else 0.0
+                    val vNo = existingVoucher?.voucherNo?.ifBlank { AccountsGstValidation.nextVoucherDocNo("EXPORT_INVOICE", fy, existingVouchers) }
+                        ?: AccountsGstValidation.nextVoucherDocNo("EXPORT_INVOICE", fy, existingVouchers)
+                    val qty = qtyStr.toDoubleOrNull() ?: 0.0
+                    val rate = rateStr.toDoubleOrNull() ?: 0.0
+                    val freight = freightStr.toDoubleOrNull() ?: 0.0
+                    val fx = exchangeRate.toDoubleOrNull() ?: 0.0
+                    val igstPct = if (lutType == "IGST") 18.0 else 0.0
                     val line = EnterpriseEngines.VoucherLineItem(itemDesc.trim(), hsnCode.trim(), "NOS", qty, rate, igstPct)
-                    val sub = line.taxableValue
-                    val igstAmt = if (lutType == "WITH_IGST") sub * 0.18 else 0.0
-                    val net = sub + freight + igstAmt
+                    val sub = AccountsGstValidation.round2(line.taxableValue)
+                    val totals = AccountsGstValidation.computeVoucherTotals(
+                        subTotal = sub,
+                        freightAmount = freight,
+                        gstType = if (lutType == "IGST") "IGST" else "EXEMPT",
+                        gstPercent = igstPct,
+                        applyRoundOff = false
+                    )
                     val crate = Phase3Engines.ExportCrateLine(
                         crateNo = crateNo.ifBlank { "CRATE-01" },
                         dimensionsCm = crateDims.ifBlank { "120 x 100 x 90 cm" },
@@ -371,41 +463,62 @@ private fun CreateExportInvoiceDialog(
                         qty = qty,
                         netWeightKg = crateNetWt.toDoubleOrNull() ?: 0.0,
                         grossWeightKg = crateGrossWt.toDoubleOrNull() ?: 0.0,
-                        cbm = crateCbm.toDoubleOrNull() ?: 1.0
+                        cbm = crateCbm.toDoubleOrNull() ?: 0.0
                     )
-                    onSave(
-                        FinanceVoucherRecord(
-                            voucherType = "EXPORT_INVOICE",
-                            voucherNo = vNo,
-                            voucherDate = today,
-                            dueDate = EnterpriseEngines.addDaysToDate(today, 45),
-                            partyName = partyName.trim(),
-                            partyGstin = "OVERSEAS",
-                            partyType = "CUSTOMER",
-                            gstType = if (lutType == "WITH_IGST") "IGST" else "EXEMPT",
-                            soOrPoNo = soNo.trim(),
-                            itemsJson = EnterpriseEngines.serializeVoucherLines(listOf(line)),
-                            subTotal = sub,
-                            freightAmount = freight,
-                            igstAmount = igstAmt,
-                            netAmount = net,
-                            paidAmount = 0.0,
-                            balanceAmount = net,
-                            isExport = true,
-                            currency = currency,
-                            exchangeRate = fx,
-                            incoterms = incoterms,
-                            portOfLoading = portOfLoading.trim(),
-                            portOfDischarge = portOfDischarge.trim(),
-                            shippingBillNo = shippingBillNo.trim(),
-                            lutOrIgstType = lutType,
-                            packingCratesJson = Phase3Engines.serializeExportCrates(listOf(crate)),
-                            status = "UNPAID",
-                            remark = remark.trim()
-                        )
+                    val paidAmt = existingVoucher?.paidAmount ?: 0.0
+                    val vDate = existingVoucher?.voucherDate?.takeIf { it.isNotBlank() }?.let { AccountsGstValidation.normalizeIsoDate(it) } ?: today
+                    val dueDate = existingVoucher?.dueDate?.takeIf { it.isNotBlank() }?.let { AccountsGstValidation.normalizeIsoDate(it) }
+                        ?: AccountsGstValidation.normalizeIsoDate(EnterpriseEngines.addDaysToDate(today, 45))
+                    val candidate = FinanceVoucherRecord(
+                        id = existingVoucher?.id ?: "",
+                        voucherType = "EXPORT_INVOICE",
+                        voucherNo = vNo,
+                        voucherDate = vDate,
+                        dueDate = dueDate,
+                        partyName = partyName.trim(),
+                        partyGstin = "OVERSEAS",
+                        partyType = "CUSTOMER",
+                        gstType = if (lutType == "IGST") "IGST" else "EXEMPT",
+                        soOrPoNo = soNo.trim(),
+                        itemsJson = EnterpriseEngines.serializeVoucherLines(listOf(line)),
+                        subTotal = totals.subTotal,
+                        freightAmount = totals.freightAmount,
+                        igstAmount = totals.igstAmount,
+                        netAmount = totals.netAmount,
+                        paidAmount = paidAmt,
+                        balanceAmount = AccountsGstValidation.round2((totals.netAmount - paidAmt).coerceAtLeast(0.0)),
+                        isExport = true,
+                        currency = currency,
+                        exchangeRate = fx,
+                        incoterms = incoterms,
+                        portOfLoading = portOfLoading.trim(),
+                        portOfDischarge = portOfDischarge.trim(),
+                        shippingBillNo = shippingBillNo.trim(),
+                        lutOrIgstType = lutType,
+                        packingCratesJson = Phase3Engines.serializeExportCrates(listOf(crate)),
+                        irnNo = existingVoucher?.irnNo ?: "",
+                        ackNo = existingVoucher?.ackNo ?: "",
+                        ackDate = existingVoucher?.ackDate ?: "",
+                        signedQrText = existingVoucher?.signedQrText ?: "",
+                        status = existingVoucher?.status ?: "UNPAID",
+                        remark = remark.trim()
                     )
+                    val check = AccountsGstValidation.validateExportInvoice(
+                        voucher = candidate,
+                        existingVouchers = existingVouchers,
+                        isEdit = isEdit,
+                        previousVoucher = existingVoucher,
+                        isAdmin = isAdmin,
+                        overrideReason = overrideReason
+                    )
+                    if (!check.isValid) {
+                        errorList = check.hardErrors
+                    } else {
+                        errorList = emptyList()
+                        onSave(candidate, overrideReason.trim())
+                    }
                 }
-            ) { Text("Save Export Invoice") }
+            ) { Text(if (isEdit) "Update Export" else "Save Export Invoice") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
@@ -416,12 +529,13 @@ fun FactoryExpensesTabSection(
     viewModel: ErpViewModel,
     search: String,
     fy: String,
-    canDelete: Boolean
+    caps: AccountsGstCapabilities
 ) {
     val context = LocalContext.current
     val extras = LocalGvplTheme.current
     val expenses by viewModel.factoryExpenses.collectAsStateWithLifecycle()
     var showAddDialog by remember { mutableStateOf(false) }
+    var editingExpense by remember { mutableStateOf<FactoryExpenseRecord?>(null) }
 
     val filtered = remember(expenses, search) {
         expenses.filter {
@@ -450,10 +564,12 @@ fun FactoryExpensesTabSection(
                             Text("Factory Expenses & Petty Cash", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text("Total: INR ${fmtPhase3(totalSpend)} | Eligible ITC: INR ${fmtPhase3(itcPool)}", style = MaterialTheme.typography.bodySmall, color = extras.textMeta)
                         }
-                        Button(onClick = { showAddDialog = true }, modifier = Modifier.testTag("add_factory_expense_btn")) {
-                            Icon(Icons.Default.Add, contentDescription = "Add Expense", modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add Expense")
+                        if (caps.canWrite || caps.isAdmin) {
+                            Button(onClick = { showAddDialog = true }, modifier = Modifier.testTag("add_factory_expense_btn")) {
+                                Icon(Icons.Default.Add, contentDescription = "Add Expense", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add Expense")
+                            }
                         }
                     }
                     OutlinedButton(
@@ -518,7 +634,12 @@ fun FactoryExpensesTabSection(
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("INR ${fmtPhase3(exp.totalAmount)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold)
-                            if (canDelete) {
+                            if (caps.canModify || caps.isAdmin) {
+                                IconButton(onClick = { editingExpense = exp }) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit Expense")
+                                }
+                            }
+                            if (caps.canDelete || caps.isAdmin) {
                                 IconButton(onClick = { viewModel.deleteFactoryExpense(exp) }) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete Expense", tint = MaterialTheme.colorScheme.error)
                                 }
@@ -530,12 +651,18 @@ fun FactoryExpensesTabSection(
         }
     }
 
-    if (showAddDialog) {
+    if (showAddDialog || editingExpense != null) {
         AddFactoryExpenseDialog(
-            onDismiss = { showAddDialog = false },
+            existing = editingExpense,
+            existingExpenses = expenses,
+            onDismiss = {
+                showAddDialog = false
+                editingExpense = null
+            },
             onSave = { rec ->
                 viewModel.saveFactoryExpense(rec)
                 showAddDialog = false
+                editingExpense = null
             }
         )
     }
@@ -543,34 +670,50 @@ fun FactoryExpensesTabSection(
 
 @Composable
 private fun AddFactoryExpenseDialog(
+    existing: FactoryExpenseRecord?,
+    existingExpenses: List<FactoryExpenseRecord>,
     onDismiss: () -> Unit,
     onSave: (FactoryExpenseRecord) -> Unit
 ) {
-    val today = remember { SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date()) }
-    var category by remember { mutableStateOf("ELECTRICITY") }
-    var ledgerName by remember { mutableStateOf("Electricity Power Expense A/c") }
-    var vendorName by remember { mutableStateOf("") }
-    var gstin by remember { mutableStateOf("") }
-    var taxableStr by remember { mutableStateOf("") }
-    var gstPctStr by remember { mutableStateOf("18") }
-    var paymentMode by remember { mutableStateOf("UPI / Bank") }
-    var refNo by remember { mutableStateOf("") }
-    var itcEligible by remember { mutableStateOf(true) }
-    var remark by remember { mutableStateOf("") }
+    val isEdit = existing != null
+    val today = remember { GvplSalesCatalog.todayIso() }
+    var category by remember { mutableStateOf(existing?.category ?: "ELECTRICITY") }
+    var expenseDate by remember {
+        mutableStateOf(existing?.expenseDate?.takeIf { it.isNotBlank() }?.let { AccountsGstValidation.normalizeIsoDate(it) } ?: today)
+    }
+    var ledgerName by remember { mutableStateOf(existing?.ledgerName ?: "Electricity Power Expense A/c") }
+    var vendorName by remember { mutableStateOf(existing?.vendorName ?: "") }
+    var gstin by remember { mutableStateOf(existing?.gstin ?: "") }
+    var taxableStr by remember { mutableStateOf(existing?.taxableAmount?.takeIf { it > 0 }?.toString() ?: "") }
+    var gstPctStr by remember { mutableStateOf(existing?.gstPercent?.toString() ?: "18") }
+    var paymentMode by remember { mutableStateOf(existing?.paymentMode ?: "UPI / Bank") }
+    var refNo by remember { mutableStateOf(existing?.refNo ?: "") }
+    var itcEligible by remember { mutableStateOf(existing?.itcEligible ?: true) }
+    var remark by remember { mutableStateOf(existing?.remark ?: "") }
+    var errorList by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val taxable = taxableStr.toDoubleOrNull() ?: 0.0
-    val gstPct = gstPctStr.toDoubleOrNull() ?: 0.0
-    val gstAmt = taxable * gstPct / 100.0
-    val total = taxable + gstAmt
+    val gstPct = gstPctStr.toDoubleOrNull() ?: -1.0
+    val gstAmt = if (gstPct >= 0.0) AccountsGstValidation.round2(taxable * gstPct / 100.0) else 0.0
+    val total = AccountsGstValidation.round2(taxable + gstAmt)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Log Factory Expense / Petty Cash") },
+        title = { Text("${if (isEdit) "Edit" else "Log"} Factory Expense / Petty Cash") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (errorList.isNotEmpty()) {
+                    Surface(color = LocalGvplTheme.current.dangerBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            errorList.forEach { msg ->
+                                Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     EXPENSE_CATEGORIES.forEach { cat ->
                         FilterChip(
@@ -583,9 +726,10 @@ private fun AddFactoryExpenseDialog(
                         )
                     }
                 }
+                OutlinedTextField(value = expenseDate, onValueChange = { expenseDate = it }, label = { Text("Date (YYYY-MM-DD) *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = ledgerName, onValueChange = { ledgerName = it }, label = { Text("Miracle Expense Ledger *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = vendorName, onValueChange = { vendorName = it }, label = { Text("Vendor / Payee Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = gstin, onValueChange = { gstin = it.uppercase().take(15) }, label = { Text("Supplier GSTIN (for ITC)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = gstin, onValueChange = { gstin = it.uppercase().take(15) }, label = { Text(if (itcEligible) "Supplier GSTIN *" else "Supplier GSTIN (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = taxableStr, onValueChange = { taxableStr = it }, label = { Text("Taxable INR *") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = gstPctStr, onValueChange = { gstPctStr = it }, label = { Text("GST %") }, singleLine = true, modifier = Modifier.weight(0.7f))
@@ -604,28 +748,34 @@ private fun AddFactoryExpenseDialog(
         },
         confirmButton = {
             Button(
-                enabled = vendorName.isNotBlank() && taxable > 0.0,
                 onClick = {
-                    onSave(
-                        FactoryExpenseRecord(
-                            expenseDate = today,
-                            category = category,
-                            ledgerName = ledgerName.trim(),
-                            vendorName = vendorName.trim(),
-                            gstin = gstin.trim(),
-                            taxableAmount = taxable,
-                            gstPercent = gstPct,
-                            gstAmount = gstAmt,
-                            totalAmount = total,
-                            paymentMode = paymentMode.trim(),
-                            refNo = refNo.trim(),
-                            itcEligible = itcEligible,
-                            status = "PAID",
-                            remark = remark.trim()
-                        )
+                    val candidate = FactoryExpenseRecord(
+                        id = existing?.id ?: "",
+                        expenseNo = existing?.expenseNo ?: "",
+                        expenseDate = expenseDate.trim(),
+                        category = category,
+                        ledgerName = ledgerName.trim(),
+                        vendorName = vendorName.trim(),
+                        gstin = gstin.trim().uppercase(),
+                        taxableAmount = taxable,
+                        gstPercent = gstPct,
+                        gstAmount = gstAmt,
+                        totalAmount = total,
+                        paymentMode = paymentMode.trim(),
+                        refNo = refNo.trim(),
+                        itcEligible = itcEligible,
+                        status = existing?.status ?: "PAID",
+                        remark = remark.trim()
                     )
+                    val check = AccountsGstValidation.validateFactoryExpense(candidate, existingExpenses)
+                    if (!check.isValid) {
+                        errorList = check.hardErrors
+                    } else {
+                        errorList = emptyList()
+                        onSave(candidate)
+                    }
                 }
-            ) { Text("Save Expense") }
+            ) { Text(if (isEdit) "Update Expense" else "Save Expense") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
@@ -661,13 +811,15 @@ fun MiracleSyncHubSection(
                         color = extras.textMeta
                     )
                 }
-                Button(
-                    onClick = { showImporter = true },
-                    modifier = Modifier.testTag("open_miracle_importer_btn")
-                ) {
-                    Icon(Icons.Default.UploadFile, contentDescription = "Import Miracle CSV", modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Import CSV")
+                if (viewModel.canCurrentUserWrite("Account Master") || viewModel.canCurrentUserWrite("Item Master")) {
+                    Button(
+                        onClick = { showImporter = true },
+                        modifier = Modifier.testTag("open_miracle_importer_btn")
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = "Import Miracle CSV", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import CSV")
+                    }
                 }
             }
 
@@ -693,7 +845,7 @@ fun MiracleSyncHubSection(
                     ShareAndLabelService.shareTextFile(context, "Miracle_Item_Master.csv", "text/csv", Phase3Engines.buildMiracleItemMasterCsv(items), "Miracle Item Master CSV")
                 },
                 Triple("Miracle GSTR-2B ITC Reconciliation CSV", "Purchase + Expense Eligible ITC") {
-                    ShareAndLabelService.shareTextFile(context, "Miracle_GSTR2B_ITC_FY$fy.csv", "text/csv", Phase3Engines.buildMiracleGstr2bItcCsv(vouchers, expenses), "Miracle GSTR-2B ITC CSV")
+                    ShareAndLabelService.shareTextFile(context, "Miracle_GSTR2B_ITC_FY$fy.csv", "text/csv", Phase3Engines.buildMiracleGstr2bItcCsv(vouchers, expenses, company.gstin), "Miracle GSTR-2B ITC CSV")
                 }
             )
 
@@ -789,20 +941,29 @@ private fun MiracleCsvImportDialog(
         } else null
     }
 
+    var isImporting by remember { mutableStateOf(false) }
+    val validVouchers = remember(voucherPreview, vouchers) {
+        voucherPreview?.records?.filter { AccountsGstValidation.validateMiracleImportVoucherRow(it, vouchers).isValid }.orEmpty()
+    }
+    val invalidVoucherCount = (voucherPreview?.records?.size ?: 0) - validVouchers.size
+
     val readyCount = when (target) {
         "PARTIES" -> partyPreview?.records?.size ?: 0
         "ITEMS" -> itemPreview?.records?.size ?: 0
-        else -> voucherPreview?.records?.size ?: 0
+        else -> validVouchers.size
     }
     val skippedCount = when (target) {
         "PARTIES" -> partyPreview?.skippedDuplicates ?: 0
         "ITEMS" -> itemPreview?.skippedDuplicates ?: 0
-        else -> voucherPreview?.skippedDuplicates ?: 0
+        else -> (voucherPreview?.skippedDuplicates ?: 0) + invalidVoucherCount
     }
     val warnings = when (target) {
         "PARTIES" -> partyPreview?.warnings.orEmpty()
         "ITEMS" -> itemPreview?.warnings.orEmpty()
-        else -> voucherPreview?.warnings.orEmpty()
+        else -> buildList {
+            addAll(voucherPreview?.warnings.orEmpty())
+            if (invalidVoucherCount > 0) add("$invalidVoucherCount voucher row(s) blocked due to invalid amount/date/GSTIN or duplicate voucher no.")
+        }
     }
 
     AlertDialog(
@@ -848,7 +1009,7 @@ private fun MiracleCsvImportDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("Preview: $readyCount new records ready | $skippedCount duplicates auto-skipped", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Text("Preview: $readyCount new records ready | $skippedCount invalid/duplicates skipped", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                             warnings.forEach { w ->
                                 Text(w, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             }
@@ -859,15 +1020,16 @@ private fun MiracleCsvImportDialog(
         },
         confirmButton = {
             Button(
-                enabled = readyCount > 0,
+                enabled = readyCount > 0 && !isImporting,
                 onClick = {
+                    isImporting = true
                     when (target) {
                         "PARTIES" -> partyPreview?.records?.let(onImportParties)
                         "ITEMS" -> itemPreview?.records?.let(onImportItems)
-                        else -> voucherPreview?.records?.let(onImportVouchers)
+                        else -> if (validVouchers.isNotEmpty()) onImportVouchers(validVouchers)
                     }
                 }
-            ) { Text("Import $readyCount Records") }
+            ) { Text(if (isImporting) "Importing..." else "Import $readyCount Records") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )

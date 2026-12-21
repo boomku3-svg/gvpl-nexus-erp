@@ -1,7 +1,8 @@
-import type { ConfigMasterRecord, MachineDowntimeRecord } from '../types/erp';
+import type { ConfigMasterRecord, ItemRecord, MachineDowntimeRecord } from '../types/erp';
 
 export const MAINTENANCE_FREQUENCIES = [
   'Daily',
+  'Weekly',
   'Monthly',
   'Quarterly',
   'Half Yearly',
@@ -26,12 +27,17 @@ export const DEFAULT_IDLE_REASONS = [
   'Lubrication System Fault',
 ];
 
+export type PmDueStatus = 'OVERDUE' | 'DUE_TODAY' | 'UPCOMING';
+
 export interface MaintenanceSpareItem {
   itemName: string;
   itemCode?: string;
   qty: number;
   uom: string;
   source: 'STORE_ISSUE' | 'PURCHASE_INDENT' | 'EXISTING';
+  unitCost?: number;
+  synced?: boolean;
+  syncedDocNo?: string;
 }
 
 export interface ComputedDuePmRow {
@@ -49,6 +55,8 @@ export interface ComputedDuePmRow {
   assignedTo: string;
   remark: string;
   isOverdue: boolean;
+  isDueToday: boolean;
+  dueStatus: PmDueStatus;
 }
 
 export interface MachineReportSummary {
@@ -105,15 +113,23 @@ export function parseMaintenanceSpares(raw?: string): MaintenanceSpareItem[] {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed
-      .map((x) => ({
-        itemName: String(x?.itemName || '').trim(),
-        itemCode: String(x?.itemCode || '').trim(),
-        qty: Number(x?.qty) > 0 ? Number(x.qty) : 1,
-        uom: String(x?.uom || 'NOS').trim() || 'NOS',
-        source: (['STORE_ISSUE', 'PURCHASE_INDENT', 'EXISTING'].includes(String(x?.source))
-          ? x.source
-          : 'STORE_ISSUE') as MaintenanceSpareItem['source'],
-      }))
+      .map((x) => {
+        const unitCostRaw = Number(x?.unitCost ?? x?.rate ?? 0);
+        const qtyRaw = Number(x?.qty);
+        const syncedDocNo = String(x?.syncedDocNo || '').trim();
+        return {
+          itemName: String(x?.itemName || '').trim(),
+          itemCode: String(x?.itemCode || '').trim(),
+          qty: Number.isFinite(qtyRaw) && qtyRaw > 0 ? qtyRaw : 1,
+          uom: String(x?.uom || 'NOS').trim() || 'NOS',
+          source: (['STORE_ISSUE', 'PURCHASE_INDENT', 'EXISTING'].includes(String(x?.source))
+            ? x.source
+            : 'STORE_ISSUE') as MaintenanceSpareItem['source'],
+          unitCost: Number.isFinite(unitCostRaw) && unitCostRaw >= 0 ? unitCostRaw : 0,
+          synced: Boolean(x?.synced) || syncedDocNo.length > 0,
+          syncedDocNo,
+        };
+      })
       .filter((x) => Boolean(x.itemName));
   } catch {
     return [];
@@ -121,9 +137,42 @@ export function parseMaintenanceSpares(raw?: string): MaintenanceSpareItem[] {
 }
 
 export function serializeMaintenanceSpares(spares: MaintenanceSpareItem[]): string {
-  const clean = spares.filter((s) => s.itemName.trim().length > 0);
+  const clean = spares
+    .filter((s) => s.itemName.trim().length > 0)
+    .map((s) => ({
+      itemName: s.itemName.trim(),
+      itemCode: (s.itemCode || '').trim(),
+      qty: s.qty,
+      uom: (s.uom || 'NOS').trim() || 'NOS',
+      source: s.source,
+      ...(Number(s.unitCost || 0) > 0 ? { unitCost: Number(s.unitCost) } : {}),
+      ...(s.synced || s.syncedDocNo ? { synced: true } : {}),
+      ...(s.syncedDocNo ? { syncedDocNo: s.syncedDocNo.trim() } : {}),
+    }));
   if (!clean.length) return '';
   return JSON.stringify(clean).slice(0, 7900);
+}
+
+export function computeSparesTotalCost(
+  spares: MaintenanceSpareItem[],
+  items: Pick<ItemRecord, 'itemName' | 'price'>[]
+): number {
+  let total = 0;
+  for (const sp of spares) {
+    const qty = Number(sp.qty || 0);
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    const explicitCost = Number(sp.unitCost || 0);
+    const rate =
+      Number.isFinite(explicitCost) && explicitCost > 0
+        ? explicitCost
+        : Number(
+            items.find((i) => i.itemName.trim().toLowerCase() === sp.itemName.trim().toLowerCase())?.price || 0
+          );
+    if (Number.isFinite(rate) && rate > 0) {
+      total += qty * rate;
+    }
+  }
+  return Math.round(total * 100) / 100;
 }
 
 export function todayDmy(): string {
@@ -147,18 +196,23 @@ export function nowDisplayDateTime(): string {
   return `${dd}-${mm}-${yyyy} ${hh}:${min}:${sec} ${ampm}`;
 }
 
+function buildStrictLocalDate(year: number, month: number, day: number): Date | null {
+  if (year < 1970 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dt = new Date(year, month - 1, day);
+  if (dt.getFullYear() !== year || dt.getMonth() !== month - 1 || dt.getDate() !== day) return null;
+  return dt;
+}
+
 export function parseFlexibleDate(raw?: string): Date | null {
   if (!raw || !raw.trim()) return null;
   const token = raw.trim().split(' ')[0];
   const dmy = token.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
   if (dmy) {
-    const dt = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
-    return Number.isNaN(dt.getTime()) ? null : dt;
+    return buildStrictLocalDate(Number(dmy[3]), Number(dmy[2]), Number(dmy[1]));
   }
   const iso = token.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (iso) {
-    const dt = new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
-    return Number.isNaN(dt.getTime()) ? null : dt;
+    return buildStrictLocalDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
   }
   return null;
 }
@@ -196,36 +250,125 @@ export function computeNextDueDate(lastDateStr: string, frequency: string): stri
   return formatDateToDmy(next);
 }
 
-export function isDateOverdue(dueDateStr: string): boolean {
+export function getPmDueStatus(dueDateStr: string, referenceDate?: Date): PmDueStatus {
   const due = parseFlexibleDate(dueDateStr);
-  if (!due) return false;
-  const today = new Date();
+  if (!due) return 'UPCOMING';
+  const today = referenceDate ? new Date(referenceDate.getTime()) : new Date();
   today.setHours(0, 0, 0, 0);
-  return due.getTime() <= today.getTime();
+  if (due.getTime() < today.getTime()) return 'OVERDUE';
+  if (due.getTime() === today.getTime()) return 'DUE_TODAY';
+  return 'UPCOMING';
+}
+
+export function isDateOverdue(dueDateStr: string, referenceDate?: Date): boolean {
+  return getPmDueStatus(dueDateStr, referenceDate) === 'OVERDUE';
+}
+
+export function isDateDueToday(dueDateStr: string, referenceDate?: Date): boolean {
+  return getPmDueStatus(dueDateStr, referenceDate) === 'DUE_TODAY';
+}
+
+export interface ParsedMaintenanceTimestamp {
+  epochMs: number;
+  hasDate: boolean;
+}
+
+export function parseMaintenanceDateTime(raw?: string): ParsedMaintenanceTimestamp | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+
+  // dd-MM-yyyy hh:mm(:ss)? AM/PM or dd/MM/yyyy HH:mm(:ss)?
+  const dmyFull = trimmed.match(
+    /^(\d{2})[-/](\d{2})[-/](\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?$/i
+  );
+  if (dmyFull) {
+    const day = Number(dmyFull[1]);
+    const month = Number(dmyFull[2]);
+    const year = Number(dmyFull[3]);
+    const dt = buildStrictLocalDate(year, month, day);
+    if (!dt) return null;
+    let hr = Number(dmyFull[4]);
+    const min = Number(dmyFull[5]);
+    const sec = Number(dmyFull[6] || 0);
+    const ap = (dmyFull[7] || '').toUpperCase();
+    if (min < 0 || min > 59 || sec < 0 || sec > 59) return null;
+    if (ap) {
+      if (hr < 1 || hr > 12) return null;
+      if (ap === 'PM' && hr < 12) hr += 12;
+      if (ap === 'AM' && hr === 12) hr = 0;
+    } else if (hr < 0 || hr > 23) {
+      return null;
+    }
+    return {
+      epochMs: new Date(year, month - 1, day, hr, min, sec).getTime(),
+      hasDate: true,
+    };
+  }
+
+  // yyyy-MM-dd HH:mm(:ss)? or yyyy-MM-ddTHH:mm(:ss)?
+  const isoFull = trimmed.match(
+    /^(\d{4})-(\d{2})-(\d{2})[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?$/i
+  );
+  if (isoFull) {
+    const year = Number(isoFull[1]);
+    const month = Number(isoFull[2]);
+    const day = Number(isoFull[3]);
+    const dt = buildStrictLocalDate(year, month, day);
+    if (!dt) return null;
+    let hr = Number(isoFull[4]);
+    const min = Number(isoFull[5]);
+    const sec = Number(isoFull[6] || 0);
+    const ap = (isoFull[7] || '').toUpperCase();
+    if (min < 0 || min > 59 || sec < 0 || sec > 59) return null;
+    if (ap) {
+      if (hr < 1 || hr > 12) return null;
+      if (ap === 'PM' && hr < 12) hr += 12;
+      if (ap === 'AM' && hr === 12) hr = 0;
+    } else if (hr < 0 || hr > 23) {
+      return null;
+    }
+    return {
+      epochMs: new Date(year, month - 1, day, hr, min, sec).getTime(),
+      hasDate: true,
+    };
+  }
+
+  // Time-only HH:mm(:ss)? or hh:mm(:ss)? AM/PM
+  const hm = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?$/i);
+  if (hm) {
+    let hr = Number(hm[1]);
+    const min = Number(hm[2]);
+    const sec = Number(hm[3] || 0);
+    const ap = (hm[4] || '').toUpperCase();
+    if (min < 0 || min > 59 || sec < 0 || sec > 59) return null;
+    if (ap) {
+      if (hr < 1 || hr > 12) return null;
+      if (ap === 'PM' && hr < 12) hr += 12;
+      if (ap === 'AM' && hr === 12) hr = 0;
+    } else if (hr < 0 || hr > 23) {
+      return null;
+    }
+    return {
+      epochMs: hr * 3600000 + min * 60000 + sec * 1000,
+      hasDate: false,
+    };
+  }
+
+  return null;
+}
+
+export function computeSignedDowntimeMinutes(startStr: string, endStr: string): number | null {
+  const s = parseMaintenanceDateTime(startStr);
+  const e = parseMaintenanceDateTime(endStr);
+  if (!s || !e) return null;
+  if (s.hasDate !== e.hasDate) return null;
+  return Math.round((e.epochMs - s.epochMs) / 60000);
 }
 
 export function computeDowntimeMinutes(startStr: string, endStr: string): number {
-  const parseDt = (raw: string): number | null => {
-    const trimmed = (raw || '').trim();
-    const full = trimmed.match(/^(\d{2})-(\d{2})-(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
-    if (full) {
-      let hr = Number(full[4]);
-      const ap = (full[7] || '').toUpperCase();
-      if (ap === 'PM' && hr < 12) hr += 12;
-      if (ap === 'AM' && hr === 12) hr = 0;
-      return new Date(Number(full[3]), Number(full[2]) - 1, Number(full[1]), hr, Number(full[5]), Number(full[6] || 0)).getTime();
-    }
-    const hm = trimmed.match(/^(\d{1,2}):(\d{2})$/);
-    if (hm) {
-      return Number(hm[1]) * 3600000 + Number(hm[2]) * 60000;
-    }
-    const iso = Date.parse(trimmed);
-    return Number.isNaN(iso) ? null : iso;
-  };
-  const s = parseDt(startStr);
-  const e = parseDt(endStr);
-  if (s === null || e === null) return 0;
-  return Math.max(0, Math.round((e - s) / 60000));
+  const signed = computeSignedDowntimeMinutes(startStr, endStr);
+  if (signed === null || signed <= 0) return 0;
+  return signed;
 }
 
 export function extractMachineInstallDate(mc: ConfigMasterRecord): string {
@@ -257,7 +400,8 @@ export function computeAutoDuePmRows(
   machines: ConfigMasterRecord[],
   activities: ConfigMasterRecord[],
   allRecords: MachineDowntimeRecord[],
-  frequencyFilter = 'All Frequency'
+  frequencyFilter = 'All Frequency',
+  referenceDate?: Date
 ): ComputedDuePmRow[] {
   const pmRecords = allRecords.filter((r) => effectiveRecordType(r) === 'PM_PLAN');
   const out: ComputedDuePmRow[] = [];
@@ -272,6 +416,7 @@ export function computeAutoDuePmRows(
     if (stage === 'DUE') {
       const due = rec.dueDate || computeNextDueDate(rec.lastMaintenanceDate || rec.logDate, rec.frequency || 'Monthly');
       const mc = machines.find((m) => m.name.toLowerCase() === (rec.machineName || '').toLowerCase());
+      const dueStatus = getPmDueStatus(due, referenceDate);
       out.push({
         id: `rec_${rec.id}`,
         existingRecordId: rec.id,
@@ -286,7 +431,9 @@ export function computeAutoDuePmRows(
         workflowStage: 'DUE',
         assignedTo: rec.assignedTo || '',
         remark: rec.remark || '',
-        isOverdue: isDateOverdue(due),
+        isOverdue: dueStatus === 'OVERDUE',
+        isDueToday: dueStatus === 'DUE_TODAY',
+        dueStatus,
       });
     }
   });
@@ -316,6 +463,7 @@ export function computeAutoDuePmRows(
         const lastDate =
           completedMatches[0]?.lastMaintenanceDate || completedMatches[0]?.logDate || installDate;
         const dueDate = computeNextDueDate(lastDate, freq);
+        const dueStatus = getPmDueStatus(dueDate, referenceDate);
         out.push({
           id: `auto_${key}`,
           existingRecordId: '',
@@ -330,15 +478,18 @@ export function computeAutoDuePmRows(
           workflowStage: 'DUE',
           assignedTo: '',
           remark: '',
-          isOverdue: isDateOverdue(dueDate),
+          isOverdue: dueStatus === 'OVERDUE',
+          isDueToday: dueStatus === 'DUE_TODAY',
+          dueStatus,
         });
       });
     });
   });
 
+  const rank = (s: PmDueStatus) => (s === 'OVERDUE' ? 2 : s === 'DUE_TODAY' ? 1 : 0);
   return out
     .filter((r) => frequencyFilter === 'All Frequency' || r.frequency.toLowerCase() === frequencyFilter.toLowerCase())
-    .sort((a, b) => Number(b.isOverdue) - Number(a.isOverdue) || a.machineName.localeCompare(b.machineName));
+    .sort((a, b) => rank(b.dueStatus) - rank(a.dueStatus) || a.machineName.localeCompare(b.machineName));
 }
 
 export function buildMachineReportSummaries(

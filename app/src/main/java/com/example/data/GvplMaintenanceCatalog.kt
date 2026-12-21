@@ -3,16 +3,33 @@ package com.example.data
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+enum class PmDueStatus {
+    OVERDUE,
+    DUE_TODAY,
+    UPCOMING
+}
 
 data class MaintenanceSpareItem(
     val itemName: String = "",
     val itemCode: String = "",
     val qty: Double = 1.0,
     val uom: String = "NOS",
-    val source: String = "STORE_ISSUE" // STORE_ISSUE | PURCHASE_INDENT | EXISTING
+    val source: String = "STORE_ISSUE", // STORE_ISSUE | PURCHASE_INDENT | EXISTING
+    val unitCost: Double = 0.0,
+    val synced: Boolean = false,
+    val syncedDocNo: String = ""
 )
 
 data class ComputedDuePmRow(
@@ -29,7 +46,9 @@ data class ComputedDuePmRow(
     val workflowStage: String,
     val assignedTo: String,
     val remark: String,
-    val isOverdue: Boolean
+    val isOverdue: Boolean,
+    val isDueToday: Boolean = false,
+    val dueStatus: PmDueStatus = if (isOverdue) PmDueStatus.OVERDUE else PmDueStatus.UPCOMING
 )
 
 data class MachineReportSummary(
@@ -45,9 +64,14 @@ data class MachineReportSummary(
     val nextDueDate: String
 )
 
+data class ParsedMaintenanceTimestamp(
+    val epochMs: Long,
+    val hasDate: Boolean
+)
+
 object GvplMaintenanceCatalog {
 
-    val FREQUENCIES = listOf("Daily", "Monthly", "Quarterly", "Half Yearly", "Yearly")
+    val FREQUENCIES = listOf("Daily", "Weekly", "Monthly", "Quarterly", "Half Yearly", "Yearly")
     val BREAKDOWN_CATEGORIES = listOf("MECHANICAL", "ELECTRICAL", "TOOLING", "POWER", "PREVENTIVE")
     val DEFAULT_IDLE_REASONS = listOf(
         "Spindle Bearing / Noise",
@@ -57,6 +81,36 @@ object GvplMaintenanceCatalog {
         "Coolant Pump Failure",
         "CNC Controller Alarm",
         "Lubrication System Fault"
+    )
+
+    private val STRICT_DATE_FORMATS = listOf(
+        DateTimeFormatter.ofPattern("dd-MM-uuuu", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("uuuu-MM-dd", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("dd/MM/uuuu", Locale.US).withResolverStyle(ResolverStyle.STRICT)
+    )
+
+    private val STRICT_DATETIME_FORMATS = listOf(
+        DateTimeFormatter.ofPattern("dd-MM-uuuu hh:mm:ss a", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("dd-MM-uuuu hh:mm a", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("dd-MM-uuuu h:mm:ss a", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("dd-MM-uuuu h:mm a", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("dd-MM-uuuu HH:mm:ss", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("dd-MM-uuuu HH:mm", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("dd/MM/uuuu HH:mm:ss", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("dd/MM/uuuu HH:mm", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm", Locale.US).withResolverStyle(ResolverStyle.STRICT)
+    )
+
+    private val STRICT_TIME_FORMATS = listOf(
+        DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("HH:mm", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("hh:mm:ss a", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("hh:mm a", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("h:mm:ss a", Locale.US).withResolverStyle(ResolverStyle.STRICT),
+        DateTimeFormatter.ofPattern("h:mm a", Locale.US).withResolverStyle(ResolverStyle.STRICT)
     )
 
     fun todayIso(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -96,13 +150,23 @@ object GvplMaintenanceCatalog {
                     val o = arr.optJSONObject(i) ?: continue
                     val name = o.optString("itemName", "").trim()
                     if (name.isBlank()) continue
+                    val unitCost = when {
+                        o.has("unitCost") -> o.optDouble("unitCost", 0.0)
+                        o.has("rate") -> o.optDouble("rate", 0.0)
+                        else -> 0.0
+                    }.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                    val syncedDocNo = o.optString("syncedDocNo", "").trim()
+                    val synced = o.optBoolean("synced", false) || syncedDocNo.isNotBlank()
                     add(
                         MaintenanceSpareItem(
                             itemName = name,
                             itemCode = o.optString("itemCode", ""),
-                            qty = o.optDouble("qty", 1.0).takeIf { it > 0.0 } ?: 1.0,
+                            qty = o.optDouble("qty", 1.0).takeIf { it.isFinite() && it > 0.0 } ?: 1.0,
                             uom = o.optString("uom", "NOS").ifBlank { "NOS" },
-                            source = o.optString("source", "STORE_ISSUE").ifBlank { "STORE_ISSUE" }
+                            source = o.optString("source", "STORE_ISSUE").ifBlank { "STORE_ISSUE" },
+                            unitCost = unitCost,
+                            synced = synced,
+                            syncedDocNo = syncedDocNo
                         )
                     )
                 }
@@ -111,9 +175,10 @@ object GvplMaintenanceCatalog {
     }
 
     fun serializeSpares(items: List<MaintenanceSpareItem>): String {
-        if (items.isEmpty()) return ""
+        val clean = items.filter { it.itemName.isNotBlank() }
+        if (clean.isEmpty()) return ""
         val arr = JSONArray()
-        items.filter { it.itemName.isNotBlank() }.forEach { sp ->
+        clean.forEach { sp ->
             arr.put(
                 JSONObject().apply {
                     put("itemName", sp.itemName.trim())
@@ -121,10 +186,31 @@ object GvplMaintenanceCatalog {
                     put("qty", sp.qty)
                     put("uom", sp.uom.trim().ifBlank { "NOS" })
                     put("source", sp.source.trim().ifBlank { "STORE_ISSUE" })
+                    if (sp.unitCost > 0.0) put("unitCost", sp.unitCost)
+                    if (sp.synced || sp.syncedDocNo.isNotBlank()) put("synced", true)
+                    if (sp.syncedDocNo.isNotBlank()) put("syncedDocNo", sp.syncedDocNo.trim())
                 }
             )
         }
         return arr.toString().take(7900)
+    }
+
+    fun computeSparesTotalCost(
+        spares: List<MaintenanceSpareItem>,
+        items: List<ItemRecord>
+    ): Double {
+        var total = 0.0
+        spares.forEach { sp ->
+            if (sp.qty.isFinite() && sp.qty > 0.0) {
+                val rate = if (sp.unitCost > 0.0) sp.unitCost else {
+                    items.firstOrNull { it.itemName.equals(sp.itemName.trim(), ignoreCase = true) }?.price ?: 0.0
+                }
+                if (rate.isFinite() && rate > 0.0) {
+                    total += sp.qty * rate
+                }
+            }
+        }
+        return (total * 100.0).roundToLong() / 100.0
     }
 
     fun todayDmy(): String = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
@@ -132,81 +218,96 @@ object GvplMaintenanceCatalog {
     fun nowTimestampDisplay(): String =
         SimpleDateFormat("dd-MM-yyyy hh:mm:ss a", Locale.US).format(Date())
 
+    fun parseStrictLocalDate(raw: String?): LocalDate? {
+        val cleaned = raw.orEmpty().trim().substringBefore(" ")
+        if (cleaned.isBlank()) return null
+        for (fmt in STRICT_DATE_FORMATS) {
+            val parsed = runCatching { LocalDate.parse(cleaned, fmt) }.getOrNull()
+            if (parsed != null && parsed.year in 1970..2100) return parsed
+        }
+        return null
+    }
+
     fun parseFlexibleDate(raw: String?): Date? {
-        if (raw.isNullOrBlank()) return null
-        val cleaned = raw.trim().substringBefore(" ")
-        val patterns = listOf("dd-MM-yyyy", "yyyy-MM-dd", "dd/MM/yyyy")
-        for (p in patterns) {
-            try {
-                val sdf = SimpleDateFormat(p, Locale.US).apply { isLenient = false }
-                val d = sdf.parse(cleaned)
-                if (d != null) return d
-            } catch (_: Exception) {
+        val ld = parseStrictLocalDate(raw) ?: return null
+        return Date.from(ld.atStartOfDay(ZoneId.systemDefault()).toInstant())
+    }
+
+    fun parseMaintenanceDateTime(raw: String?): ParsedMaintenanceTimestamp? {
+        val trimmed = raw.orEmpty().trim()
+        if (trimmed.isBlank()) return null
+        val normAp = trimmed.replace(Regex("""\b(am|pm)\b""", RegexOption.IGNORE_CASE)) {
+            it.value.uppercase(Locale.US)
+        }
+        for (fmt in STRICT_DATETIME_FORMATS) {
+            val dt = runCatching { LocalDateTime.parse(normAp, fmt) }.getOrNull()
+            if (dt != null && dt.year in 1970..2100) {
+                val ms = dt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                return ParsedMaintenanceTimestamp(ms, hasDate = true)
+            }
+        }
+        for (fmt in STRICT_TIME_FORMATS) {
+            val tm = runCatching { LocalTime.parse(normAp, fmt) }.getOrNull()
+            if (tm != null) {
+                val ms = (tm.toSecondOfDay() * 1000L)
+                return ParsedMaintenanceTimestamp(ms, hasDate = false)
             }
         }
         return null
     }
 
     fun parseFlexibleDateTime(raw: String?): Date? {
-        if (raw.isNullOrBlank()) return null
-        val trimmed = raw.trim()
-        val patterns = listOf(
-            "dd-MM-yyyy hh:mm:ss a",
-            "dd-MM-yyyy HH:mm:ss",
-            "dd-MM-yyyy HH:mm",
-            "yyyy-MM-dd HH:mm",
-            "HH:mm"
-        )
-        for (p in patterns) {
-            try {
-                val sdf = SimpleDateFormat(p, Locale.US).apply { isLenient = false }
-                val d = sdf.parse(trimmed)
-                if (d != null) return d
-            } catch (_: Exception) {
-            }
-        }
-        return null
+        val parsed = parseMaintenanceDateTime(raw) ?: return null
+        return Date(parsed.epochMs)
+    }
+
+    fun computeSignedDowntimeMinutes(startTime: String, endTime: String): Int? {
+        val s = parseMaintenanceDateTime(startTime) ?: return null
+        val e = parseMaintenanceDateTime(endTime) ?: return null
+        if (s.hasDate != e.hasDate) return null
+        return ((e.epochMs - s.epochMs) / 60000.0).roundToInt()
     }
 
     fun computeDowntimeMinutes(startTime: String, endTime: String): Int {
-        val s = parseFlexibleDateTime(startTime) ?: return 0
-        val e = parseFlexibleDateTime(endTime) ?: return 0
-        val diff = ((e.time - s.time) / 60000L).toInt()
-        return diff.coerceAtLeast(0)
+        val signed = computeSignedDowntimeMinutes(startTime, endTime) ?: return 0
+        return signed.coerceAtLeast(0)
     }
 
     fun computeNextDueDate(lastDateStr: String, frequency: String): String {
-        val base = parseFlexibleDate(lastDateStr) ?: Date()
-        val cal = Calendar.getInstance().apply { time = base }
-        when (frequency.trim().lowercase()) {
-            "daily" -> cal.add(Calendar.DAY_OF_YEAR, 1)
-            "weekly" -> cal.add(Calendar.DAY_OF_YEAR, 7)
-            "monthly" -> cal.add(Calendar.MONTH, 1)
-            "quarterly" -> cal.add(Calendar.MONTH, 3)
-            "half yearly", "half-yearly" -> cal.add(Calendar.MONTH, 6)
-            "yearly", "annual" -> cal.add(Calendar.YEAR, 1)
-            else -> cal.add(Calendar.MONTH, 1)
+        val base = parseStrictLocalDate(lastDateStr) ?: LocalDate.now()
+        val next = when (frequency.trim().lowercase()) {
+            "daily" -> base.plusDays(1)
+            "weekly" -> base.plusDays(7)
+            "monthly" -> base.plusMonths(1)
+            "quarterly" -> base.plusMonths(3)
+            "half yearly", "half-yearly" -> base.plusMonths(6)
+            "yearly", "annual" -> base.plusYears(1)
+            else -> base.plusMonths(1)
         }
-        return SimpleDateFormat("dd-MM-yyyy", Locale.US).format(cal.time)
+        return next.format(DateTimeFormatter.ofPattern("dd-MM-yyyy", Locale.US))
     }
 
-    fun isDateOverdue(dueDateStr: String): Boolean {
-        val due = parseFlexibleDate(dueDateStr) ?: return false
-        val todayStart = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.time
-        return due.before(todayStart) || due == todayStart
+    fun getPmDueStatus(dueDateStr: String, today: LocalDate = LocalDate.now()): PmDueStatus {
+        val due = parseStrictLocalDate(dueDateStr) ?: return PmDueStatus.UPCOMING
+        return when {
+            due.isBefore(today) -> PmDueStatus.OVERDUE
+            due.isEqual(today) -> PmDueStatus.DUE_TODAY
+            else -> PmDueStatus.UPCOMING
+        }
     }
+
+    fun isDateOverdue(dueDateStr: String, today: LocalDate = LocalDate.now()): Boolean =
+        getPmDueStatus(dueDateStr, today) == PmDueStatus.OVERDUE
+
+    fun isDateDueToday(dueDateStr: String, today: LocalDate = LocalDate.now()): Boolean =
+        getPmDueStatus(dueDateStr, today) == PmDueStatus.DUE_TODAY
 
     fun extractInstallDateFromMachine(machine: ConfigMasterRecord): String {
         val regex = Regex("""\b(\d{2}-\d{2}-\d{4}|\d{4}-\d{2}-\d{2})\b""")
         val found = regex.find(machine.details)?.value
         if (!found.isNullOrBlank()) {
-            val d = parseFlexibleDate(found)
-            if (d != null) return SimpleDateFormat("dd-MM-yyyy", Locale.US).format(d)
+            val d = parseStrictLocalDate(found)
+            if (d != null) return d.format(DateTimeFormatter.ofPattern("dd-MM-yyyy", Locale.US))
         }
         return todayDmy()
     }
@@ -231,13 +332,13 @@ object GvplMaintenanceCatalog {
         machines: List<ConfigMasterRecord>,
         activities: List<ConfigMasterRecord>,
         allRecords: List<MachineDowntimeRecord>,
-        frequencyFilter: String = "All Frequency"
+        frequencyFilter: String = "All Frequency",
+        today: LocalDate = LocalDate.now()
     ): List<ComputedDuePmRow> {
         val pmRecords = allRecords.filter { effectiveRecordType(it) == "PM_PLAN" }
         val result = mutableListOf<ComputedDuePmRow>()
         val coveredKeys = mutableSetOf<String>()
 
-        // 1. Existing DUE PM records stored in Firestore
         pmRecords.forEach { rec ->
             val stage = effectiveWorkflowStage(rec)
             val key = "${rec.machineName.trim().lowercase()}|${rec.activityName.trim().lowercase()}|${rec.frequency.trim().lowercase()}"
@@ -247,6 +348,7 @@ object GvplMaintenanceCatalog {
             if (stage == "DUE") {
                 val due = rec.dueDate.ifBlank { computeNextDueDate(rec.lastMaintenanceDate.ifBlank { rec.logDate }, rec.frequency) }
                 val mc = machines.firstOrNull { it.name.equals(rec.machineName, ignoreCase = true) }
+                val dueStatus = getPmDueStatus(due, today)
                 result.add(
                     ComputedDuePmRow(
                         key = "rec_${rec.id}",
@@ -262,13 +364,14 @@ object GvplMaintenanceCatalog {
                         workflowStage = "DUE",
                         assignedTo = rec.assignedTo,
                         remark = rec.remark,
-                        isOverdue = isDateOverdue(due)
+                        isOverdue = dueStatus == PmDueStatus.OVERDUE,
+                        isDueToday = dueStatus == PmDueStatus.DUE_TODAY,
+                        dueStatus = dueStatus
                     )
                 )
             }
         }
 
-        // 2. Auto-generated Due rows from PM-enabled Machineries x Active Preventive Activities
         val pmMachines = machines.filter { it.status != "INACTIVE" && it.flagA }
         val activeActs = activities.filter { it.status != "INACTIVE" }
         pmMachines.forEach { mc ->
@@ -287,6 +390,7 @@ object GvplMaintenanceCatalog {
                             .maxByOrNull { parseFlexibleDate(it.lastMaintenanceDate.ifBlank { it.logDate })?.time ?: 0L }
                         val lastDate = lastCompleted?.lastMaintenanceDate?.ifBlank { lastCompleted.logDate } ?: installDate
                         val dueDate = computeNextDueDate(lastDate, freq)
+                        val dueStatus = getPmDueStatus(dueDate, today)
                         result.add(
                             ComputedDuePmRow(
                                 key = "auto_$key",
@@ -302,7 +406,9 @@ object GvplMaintenanceCatalog {
                                 workflowStage = "DUE",
                                 assignedTo = "",
                                 remark = "",
-                                isOverdue = isDateOverdue(dueDate)
+                                isOverdue = dueStatus == PmDueStatus.OVERDUE,
+                                isDueToday = dueStatus == PmDueStatus.DUE_TODAY,
+                                dueStatus = dueStatus
                             )
                         )
                     }
@@ -310,9 +416,19 @@ object GvplMaintenanceCatalog {
             }
         }
 
+        fun statusRank(s: PmDueStatus) = when (s) {
+            PmDueStatus.OVERDUE -> 2
+            PmDueStatus.DUE_TODAY -> 1
+            PmDueStatus.UPCOMING -> 0
+        }
+
         return result
             .filter { frequencyFilter == "All Frequency" || it.frequency.equals(frequencyFilter, ignoreCase = true) }
-            .sortedWith(compareByDescending<ComputedDuePmRow> { it.isOverdue }.thenBy { it.machineName }.thenBy { it.activityName })
+            .sortedWith(
+                compareByDescending<ComputedDuePmRow> { statusRank(it.dueStatus) }
+                    .thenBy { it.machineName }
+                    .thenBy { it.activityName }
+            )
     }
 
     fun buildMachineReportSummaries(

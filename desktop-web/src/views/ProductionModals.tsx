@@ -11,7 +11,16 @@ import {
 } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 import { todayIsoDate } from '../lib/csv';
-import { roundQty, validateBreakdownWithinLimit } from '../lib/erpValidation';
+import { roundQty } from '../lib/erpValidation';
+import {
+  computeOpenChallanCapacityForPrcProcess,
+  resolveVendorContractRate,
+  validateOutsourceChallan,
+  validatePrcRecord,
+  validateProcessMaster,
+  validateReasonMaster,
+  validateReceiveJobworkInput,
+} from '../lib/productionValidation';
 import {
   clearLocalDraft,
   DraftRestoredBanner,
@@ -57,6 +66,8 @@ interface PrcEditorModalProps {
 export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, prefill, onClose }) => {
   const {
     allPrcOrders,
+    allOutsourceChallans,
+    allQcRecords,
     items,
     bomDefinitions,
     parties,
@@ -64,6 +75,7 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
     financialYear,
     saveRecord,
     navigateToMasterCreator,
+    confirmAction,
     notify,
   } = useErp();
 
@@ -285,21 +297,39 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
 
   const handleSave = async () => {
     if (saving) return;
-    if (!prcNo.trim() || !productName.trim()) {
-      const msg = 'PRC No. and Product Name are required.';
-      setFormError(msg);
+    const parsedQty = Number(qty);
+    const parsedDone = Number(completedQty);
+    const parsedOrderVal = Number(orderValue);
+    const check = validatePrcRecord({
+      prcNo,
+      prcDate,
+      targetDate,
+      soDate,
+      productName,
+      qty: Number.isFinite(parsedQty) ? parsedQty : 0,
+      completedQty: Number.isFinite(parsedDone) ? parsedDone : -1,
+      orderValue: orderValue.trim() ? (Number.isFinite(parsedOrderVal) ? parsedOrderVal : -1) : 0,
+      status,
+      existingPrcs: allPrcOrders,
+      editingId: editing?.id,
+      qcRecords: allQcRecords,
+      outsourceChallans: allOutsourceChallans,
+    });
+    if (!check.valid) {
+      const msg = check.errors[0] || 'Invalid PRC entry.';
+      setFormError(check.errors.join(' '));
       notify(msg, 'error');
       return;
     }
-    const parsedQty = Number(qty) || 0;
-    const parsedDone = Number(completedQty) || 0;
-    if (parsedQty <= 0) {
-      setFormError('Order Qty must be greater than 0.');
-      return;
-    }
-    if (parsedDone < 0 || parsedDone > parsedQty + 0.001) {
-      setFormError(`Completed Qty (${parsedDone}) cannot be negative or exceed Order Qty (${parsedQty}).`);
-      return;
+    if (check.warnings.length > 0) {
+      const proceed = await confirmAction({
+        title: `Complete ${prcNo.trim()} with Open Tickets?`,
+        message: `${check.warnings.join(' ')} Mark PRC COMPLETED anyway?`,
+        confirmLabel: 'Yes, Save Completed',
+        cancelLabel: 'Review',
+        tone: 'danger',
+      });
+      if (!proceed) return;
     }
     setFormError(null);
     setSaving(true);
@@ -539,6 +569,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
     prcOrders,
     parties,
     items,
+    vendorRates,
     configMasters,
     financialYear,
     saveRecord,
@@ -741,7 +772,30 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
   });
 
   const updateLine = (idx: number, patch: Partial<ChallanDraftLine>) => {
-    setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
+    setLines((prev) =>
+      prev.map((l, i) => {
+        if (i !== idx) return l;
+        const merged = { ...l, ...patch };
+        if (patch.processName !== undefined && (!merged.rate || Number(merged.rate) <= 0)) {
+          const contract = resolveVendorContractRate(vendorName, merged.processName, merged.productName, vendorRates);
+          if (contract && contract.contractRate > 0) {
+            merged.rate = String(contract.contractRate);
+          }
+        }
+        return merged;
+      })
+    );
+  };
+
+  const handleVendorChange = (nextVendor: string) => {
+    setVendorName(nextVendor);
+    setLines((prev) =>
+      prev.map((l) => {
+        if (Number(l.rate || 0) > 0) return l;
+        const contract = resolveVendorContractRate(nextVendor, l.processName, l.productName, vendorRates);
+        return contract && contract.contractRate > 0 ? { ...l, rate: String(contract.contractRate) } : l;
+      })
+    );
   };
 
   const handleSelectPrc = (idx: number, selectedPrcNo: string) => {
@@ -751,12 +805,21 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
       return;
     }
     const matchedItem = items.find((i) => i.itemName.trim().toLowerCase() === prc.productName.trim().toLowerCase());
+    const suggestedProcess = prc.currentStage && prc.currentStage !== 'Final Inspection' ? prc.currentStage : 'Forging';
+    const openCap = computeOpenChallanCapacityForPrcProcess({
+      prc,
+      processName: suggestedProcess,
+      existingChallans: allOutsourceChallans,
+      excludeChallanId: editing?.id,
+    });
+    const contract = resolveVendorContractRate(vendorName, suggestedProcess, prc.productName, vendorRates);
     updateLine(idx, {
       prcNo: prc.prcNo,
       productName: prc.productName,
       batchNo: prc.batchNo || '',
-      processName: prc.currentStage && prc.currentStage !== 'Final Inspection' ? prc.currentStage : 'Forging',
-      challanQty: String(Math.max(1, (prc.qty || 0) - (prc.completedQty || 0))),
+      processName: suggestedProcess,
+      challanQty: String(openCap > 0 ? openCap : Math.max(1, (prc.qty || 0) - (prc.completedQty || 0))),
+      rate: contract && contract.contractRate > 0 ? String(contract.contractRate) : lines[idx]?.rate || '0',
       materialWeight: String(matchedItem?.weightKg || 0.996),
       materialPrice: String(matchedItem?.price || 77),
       hsnCode: matchedItem?.hsnCode || '73261990',
@@ -777,20 +840,36 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
 
   const handleSave = async () => {
     if (saving) return;
-    if (!challanNo.trim() || !vendorName.trim()) {
-      const msg = 'Challan No. and Vendor Name are required.';
-      setFormError(msg);
+    const activeLines = lines.filter((l) => l.prcNo.trim() || Number(l.challanQty || 0) > 0);
+    const check = validateOutsourceChallan({
+      challanNo,
+      challanDate,
+      deliveryDate,
+      vendorName,
+      lines: activeLines.map((l) => ({
+        prcNo: l.prcNo,
+        processName: l.processName,
+        challanQty: Number(l.challanQty),
+        rate: Number(l.rate || 0),
+        materialWeight: Number(l.materialWeight || 0),
+        materialPrice: Number(l.materialPrice || 0),
+        preProcessCost: Number(l.preProcessCost || 0),
+      })),
+      existingChallans: allOutsourceChallans,
+      prcs: prcOrders,
+      editingId: editing?.id,
+    });
+    if (!check.valid) {
+      const msg = check.errors[0] || 'Invalid Outsource Challan.';
+      setFormError(check.errors.join(' '));
       notify(msg, 'error');
       return;
     }
-    const validLines = lines.filter((l) => l.prcNo.trim() && (Number(l.challanQty) || 0) > 0);
-    if (validLines.length === 0) {
-      const msg = 'Select at least one PRC with a positive Challan Qty.';
-      setFormError(msg);
-      notify(msg, 'error');
-      return;
+    if (check.warnings.length > 0) {
+      notify(check.warnings[0], 'info');
     }
 
+    const validLines = activeLines;
     setFormError(null);
     setSaving(true);
     try {
@@ -901,7 +980,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
           label="Jobwork Vendor *"
           value={vendorName}
           options={vendorOptions}
-          onChange={setVendorName}
+          onChange={handleVendorChange}
           placeholder="Select Vendor from Account Master..."
           searchPlaceholder="Search vendor name, GSTIN, process..."
           allowCustom
@@ -1144,18 +1223,27 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
     const addOk = Number(okQty) || 0;
     const addRej = Number(rejQty) || 0;
     const addWp = Number(wpReturnQty) || 0;
-    const maxPending = Math.max(0, roundQty(Number(challan.pendingQty ?? (challan.challanQty - (challan.okQty || 0) - (challan.rejQty || 0) - (challan.wpReturnQty || 0)))));
-    const check = validateBreakdownWithinLimit(
-      [
-        { label: 'OK Qty', value: addOk },
-        { label: 'Rejection Qty', value: addRej },
-        { label: 'W.P. Return Qty', value: addWp },
-      ],
-      maxPending,
-      'Challan Pending Qty'
+    const maxPending = Math.max(
+      0,
+      roundQty(
+        Number(
+          challan.pendingQty ??
+            challan.challanQty - (challan.okQty || 0) - (challan.rejQty || 0) - (challan.wpReturnQty || 0)
+        )
+      )
     );
+    const check = validateReceiveJobworkInput({
+      inwardDate,
+      okQty: addOk,
+      rejQty: addRej,
+      wpReturnQty: addWp,
+      pendingCap: maxPending,
+      netWeightBefore: Number(netWeightBefore),
+      netWeightAfter: Number(netWeightAfter),
+      scrapWeight: Number(scrapWeight),
+    });
     if (!check.valid) {
-      setFormError(check.error);
+      setFormError(check.error || 'Invalid inward quantities.');
       return;
     }
 
@@ -1220,14 +1308,17 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
           `${linkedPrc.prcNo} (${challan.challanNo})`
         );
 
+        const maxRejCap = Math.max(0, roundQty(Number(linkedPrc.qty || 0) - Number(linkedPrc.completedQty || 0)));
+        const nextRej = Math.min(maxRejCap, roundQty((linkedPrc.rejectedQty || 0) + addRej));
+        const openAfter = Math.max(0, roundQty(Number(linkedPrc.qty || 0) - Number(linkedPrc.completedQty || 0) - nextRej));
         await saveRecord(
           FIRESTORE_COLLECTIONS.PRCS,
           linkedPrc.id,
           {
             ...linkedPrc,
             currentStage: nextProcess || linkedPrc.currentStage,
-            rejectedQty: Number(((linkedPrc.rejectedQty || 0) + addRej).toFixed(3)),
-            stageStockQty: Math.max(0, addOk),
+            rejectedQty: nextRej,
+            stageStockQty: Math.min(openAfter, Math.max(0, addOk)),
             status: linkedPrc.status === 'PLANNING' ? 'IN_PROGRESS' : linkedPrc.status,
           },
           'Production',
@@ -1490,9 +1581,16 @@ export const ProcessMasterModal: React.FC<ProcessModalProps> = ({ open, editing,
 
   const handleSave = async () => {
     if (saving) return;
-    if (!name.trim()) {
-      setFormError('Process Name is required.');
-      notify('Process Name is required.', 'error');
+    const effectiveCode = code.trim() || 'PRC';
+    const validationErr = validateProcessMaster({
+      name,
+      code: effectiveCode,
+      existingMasters: configMasters,
+      editingId: editing?.id,
+    });
+    if (validationErr) {
+      setFormError(validationErr);
+      notify(validationErr, 'error');
       return;
     }
     setSaving(true);
@@ -1617,9 +1715,17 @@ export const ReasonMasterModal: React.FC<ReasonModalProps> = ({ open, editing, d
 
   const handleSave = async () => {
     if (saving) return;
-    if (!name.trim()) {
-      setFormError('Reason description is required.');
-      notify('Reason description is required.', 'error');
+    const effectiveCode = code.trim() || `${prefixFor(masterType)} - 001`;
+    const validationErr = validateReasonMaster({
+      masterType,
+      code: effectiveCode,
+      name,
+      existingMasters: configMasters,
+      editingId: editing?.id,
+    });
+    if (validationErr) {
+      setFormError(validationErr);
+      notify(validationErr, 'error');
       return;
     }
     setSaving(true);

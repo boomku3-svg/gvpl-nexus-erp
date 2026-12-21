@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, ClipboardCheck, Plus, Printer, Recycle, ShieldCheck, Trash2, XCircle } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, Edit3, Plus, Printer, Recycle, ShieldCheck, Trash2, XCircle } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { buildGatePassHtml, fmtInr, openPrintHtmlWindow, todayDisplayDate } from '../lib/phase4Engines';
+import { validateGateAuditScrapInput } from '../lib/storeValidation';
 import { FIRESTORE_COLLECTIONS, type GateAndAuditRecord } from '../types/erp';
 
 export const StorePhase4Tab: React.FC<{
@@ -16,17 +17,21 @@ export const StorePhase4Tab: React.FC<{
     companyInfo,
     financialYear,
     isAdmin,
-    canWrite,
+    canWriteModule,
+    canModifyModule,
     canDeleteModule,
     saveRecord,
     approveStockAudit,
     deleteRecord,
   } = useErp();
 
-  const canDelete = canDeleteModule('Store');
+  const canWriteGate = isAdmin || canWriteModule('Store');
+  const canModifyGate = isAdmin || canModifyModule('Store');
+  const canDelete = isAdmin || canDeleteModule('Store');
   const [search, setSearch] = useState('');
   const [gateFilter, setGateFilter] = useState('ALL');
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingRecord, setEditingRecord] = useState<GateAndAuditRecord | null>(null);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -52,6 +57,7 @@ export const StorePhase4Tab: React.FC<{
 
   const openCreate = () => {
     setErr(null);
+    setEditingRecord(null);
     setRecordType(mode === 'PHYSICAL_AUDIT' ? 'STOCK_AUDIT' : mode === 'SCRAP_REGISTER' ? 'SCRAP_REGISTER' : 'RGP');
     setPartyName('');
     setVehicleNo('');
@@ -69,6 +75,29 @@ export const StorePhase4Tab: React.FC<{
     setTareWt('0');
     setRatePerUnit('0');
     setRemark('');
+    setModalOpen(true);
+  };
+
+  const openEdit = (rec: GateAndAuditRecord) => {
+    setErr(null);
+    setEditingRecord(rec);
+    setRecordType(rec.recordType);
+    setPartyName(rec.partyName || '');
+    setVehicleNo(rec.vehicleNo || '');
+    setDriverName(rec.driverName || '');
+    setDriverPhone(rec.driverPhone || '');
+    setRefDocNo(rec.refDocNo || '');
+    setItemName(rec.itemName || '');
+    setAlloyGrade(rec.alloyGrade || 'SS 304');
+    setQty(String(rec.qty ?? 1));
+    setUom(rec.uom || 'NOS');
+    setExpectedReturnDate(rec.expectedReturnDate || '');
+    setSystemQty(String(rec.systemQty ?? 0));
+    setPhysicalQty(String(rec.physicalQty ?? 0));
+    setGrossWt(String(rec.grossWeightKg ?? 0));
+    setTareWt(String(rec.tareWeightKg ?? 0));
+    setRatePerUnit(String(rec.ratePerUnit ?? 0));
+    setRemark(rec.remark || '');
     setModalOpen(true);
   };
 
@@ -91,84 +120,91 @@ export const StorePhase4Tab: React.FC<{
 
   const handleSave = async () => {
     if (saving) return;
-    if ((mode === 'PHYSICAL_AUDIT' || mode === 'SCRAP_REGISTER') && !itemName.trim()) {
-      setErr('Item / Scrap description is required.');
+    const pref =
+      recordType === 'GATE_INWARD'
+        ? 'GIN'
+        : recordType === 'GATE_OUTWARD'
+          ? 'GOUT'
+          : recordType === 'VISITOR'
+            ? 'VIS'
+            : recordType === 'NRGP'
+              ? 'NRGP'
+              : recordType === 'STOCK_AUDIT'
+                ? 'AUD'
+                : recordType === 'SCRAP_REGISTER'
+                  ? 'SCR'
+                  : 'RGP';
+    const prefixTag = `${pref}/${financialYear}/`;
+    const maxSeq = gateAndAuditRecords.reduce((max, r) => {
+      if (!r.docNo?.startsWith(prefixTag)) return max;
+      const m = r.docNo.match(/(\d+)$/);
+      return Math.max(max, m ? Number(m[1]) : 0);
+    }, 0);
+    const docNo = editingRecord?.docNo || `${prefixTag}${String(maxSeq + 1).padStart(3, '0')}`;
+    const g = Number(grossWt);
+    const tr = Number(tareWt);
+    const net = Math.max(0, (Number.isFinite(g) ? g : 0) - (Number.isFinite(tr) ? tr : 0));
+    const rate = Number(ratePerUnit);
+    const matchedLiveItem =
+      mode === 'PHYSICAL_AUDIT'
+        ? items.find((i) => i.itemName.trim().toLowerCase() === itemName.trim().toLowerCase())
+        : undefined;
+    const sysQ = matchedLiveItem ? Number(matchedLiveItem.stockQty || 0) : Number(systemQty) || 0;
+    const phyQ = Number(physicalQty);
+    const now = new Date();
+    const timeNow = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const payload = {
+      recordType,
+      docNo,
+      entryDate: editingRecord?.entryDate || todayDisplayDate(),
+      entryTime: editingRecord?.entryTime || timeNow,
+      partyName: partyName.trim(),
+      vehicleNo: vehicleNo.trim().toUpperCase(),
+      driverName: driverName.trim(),
+      driverPhone: driverPhone.trim(),
+      lrNo: editingRecord?.lrNo || '',
+      refDocNo: refDocNo.trim(),
+      itemName: itemName.trim(),
+      alloyGrade: alloyGrade.trim(),
+      qty: Number(qty),
+      uom: uom.trim() || 'NOS',
+      grossWeightKg: g,
+      tareWeightKg: tr,
+      netWeightKg: net,
+      ratePerUnit: rate,
+      totalValue: recordType === 'SCRAP_REGISTER' ? Number((net * (Number.isFinite(rate) ? rate : 0)).toFixed(2)) : 0,
+      expectedReturnDate: expectedReturnDate.trim(),
+      actualReturnDate: editingRecord?.actualReturnDate || '',
+      systemQty: sysQ,
+      physicalQty: phyQ,
+      varianceQty: Number(((Number.isFinite(phyQ) ? phyQ : 0) - sysQ).toFixed(3)),
+      approvalStatus: editingRecord?.approvalStatus || (recordType === 'STOCK_AUDIT' ? 'PENDING' : 'NA'),
+      approvedBy: editingRecord?.approvedBy || '',
+      status: editingRecord?.status || 'OPEN',
+      remark: remark.trim(),
+    };
+
+    const validationErr = validateGateAuditScrapInput({
+      record: { ...payload, id: editingRecord?.id },
+      existingRecords: gateAndAuditRecords,
+    });
+    if (validationErr) {
+      setErr(validationErr);
       return;
     }
-    if (mode === 'GATE_CONTROL' && !partyName.trim() && !driverName.trim()) {
-      setErr('Party / Visitor / Driver name is required.');
-      return;
-    }
+
     setErr(null);
     setSaving(true);
     try {
-      const pref =
-        recordType === 'GATE_INWARD'
-          ? 'GIN'
-          : recordType === 'GATE_OUTWARD'
-            ? 'GOUT'
-            : recordType === 'VISITOR'
-              ? 'VIS'
-              : recordType === 'NRGP'
-                ? 'NRGP'
-                : recordType === 'STOCK_AUDIT'
-                  ? 'AUD'
-                  : recordType === 'SCRAP_REGISTER'
-                    ? 'SCR'
-                    : 'RGP';
-      const prefixTag = `${pref}/${financialYear}/`;
-      const maxSeq = gateAndAuditRecords.reduce((max, r) => {
-        if (!r.docNo?.startsWith(prefixTag)) return max;
-        const m = r.docNo.match(/(\d+)$/);
-        return Math.max(max, m ? Number(m[1]) : 0);
-      }, 0);
-      const docNo = `${prefixTag}${String(maxSeq + 1).padStart(3, '0')}`;
-      const g = Number(grossWt) || 0;
-      const tr = Number(tareWt) || 0;
-      const net = Math.max(0, g - tr);
-      const rate = Number(ratePerUnit) || 0;
-      const sysQ = Number(systemQty) || 0;
-      const phyQ = Number(physicalQty) || 0;
-      const now = new Date();
-      const timeNow = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-
       await saveRecord(
         FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS,
-        null,
-        {
-          recordType,
-          docNo,
-          entryDate: todayDisplayDate(),
-          entryTime: timeNow,
-          partyName: partyName.trim(),
-          vehicleNo: vehicleNo.trim().toUpperCase(),
-          driverName: driverName.trim(),
-          driverPhone: driverPhone.trim(),
-          lrNo: '',
-          refDocNo: refDocNo.trim(),
-          itemName: itemName.trim(),
-          alloyGrade: alloyGrade.trim(),
-          qty: Number(qty) || 0,
-          uom: uom.trim() || 'NOS',
-          grossWeightKg: g,
-          tareWeightKg: tr,
-          netWeightKg: net,
-          ratePerUnit: rate,
-          totalValue: recordType === 'SCRAP_REGISTER' ? net * rate : 0,
-          expectedReturnDate: expectedReturnDate.trim(),
-          actualReturnDate: '',
-          systemQty: sysQ,
-          physicalQty: phyQ,
-          varianceQty: phyQ - sysQ,
-          approvalStatus: recordType === 'STOCK_AUDIT' ? 'PENDING' : 'NA',
-          approvedBy: '',
-          status: 'OPEN',
-          remark: remark.trim(),
-        },
+        editingRecord?.id || null,
+        payload,
         'Store & Gate',
         docNo
       );
       setModalOpen(false);
+      setEditingRecord(null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Save failed.');
     } finally {
@@ -213,7 +249,7 @@ export const StorePhase4Tab: React.FC<{
             </div>
           )}
         </div>
-        {canWrite && (
+        {canWriteGate && (
           <button
             type="button"
             onClick={openCreate}
@@ -327,11 +363,23 @@ export const StorePhase4Tab: React.FC<{
                     <td className="px-3 py-2 text-right font-mono font-bold">{r.netWeightKg} Kg</td>
                     <td className="px-3 py-2 text-right font-mono font-bold text-emerald-600">INR {fmtInr(r.totalValue)}</td>
                     <td className="px-3 py-2 text-right">
-                      {canDelete && (
-                        <button type="button" onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS, r.id, 'Scrap Register', r.docNo)} className="p-1 text-rose-600">
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      <div className="inline-flex items-center gap-1">
+                        {canModifyGate && (
+                          <button
+                            type="button"
+                            onClick={() => openEdit(r)}
+                            className="p-1 text-[var(--gvpl-accent)]"
+                            title="Edit Scrap Record"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button type="button" onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS, r.id, 'Scrap Register', r.docNo)} className="p-1 text-rose-600">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -358,7 +406,7 @@ export const StorePhase4Tab: React.FC<{
                         >
                           <Printer className="w-3 h-3" /> PDF
                         </button>
-                        {canWrite && r.recordType === 'RGP' && !['RETURNED', 'CLOSED'].includes(r.status) && (
+                        {canModifyGate && r.recordType === 'RGP' && !['RETURNED', 'CLOSED'].includes(r.status) && (
                           <button
                             type="button"
                             onClick={() =>
@@ -373,6 +421,16 @@ export const StorePhase4Tab: React.FC<{
                             className="px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold"
                           >
                             Returned
+                          </button>
+                        )}
+                        {canModifyGate && (
+                          <button
+                            type="button"
+                            onClick={() => openEdit(r)}
+                            className="p-1 text-[var(--gvpl-accent)]"
+                            title="Edit Gate Entry"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
                           </button>
                         )}
                         {canDelete && (
@@ -393,11 +451,19 @@ export const StorePhase4Tab: React.FC<{
       <Modal
         open={modalOpen}
         onClose={() => !saving && setModalOpen(false)}
-        title={mode === 'PHYSICAL_AUDIT' ? 'Submit Physical Stock Audit' : mode === 'SCRAP_REGISTER' ? 'Log Metal Scrap Entry' : 'Security Gate / RGP / NRGP Entry'}
+        title={
+          editingRecord
+            ? `Edit Entry — ${editingRecord.docNo}`
+            : mode === 'PHYSICAL_AUDIT'
+              ? 'Submit Physical Stock Audit'
+              : mode === 'SCRAP_REGISTER'
+                ? 'Log Metal Scrap Entry'
+                : 'Security Gate / RGP / NRGP Entry'
+        }
         footer={
           <>
             <button type="button" disabled={saving} onClick={() => setModalOpen(false)} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
-            <SaveActionButton saving={saving} label="Save Entry" onClick={handleSave} />
+            <SaveActionButton saving={saving} label={editingRecord ? 'Update Entry' : 'Save Entry'} onClick={handleSave} />
           </>
         }
       >
@@ -444,7 +510,7 @@ export const StorePhase4Tab: React.FC<{
                 allowCustom
               />
               <div className="grid grid-cols-3 gap-3">
-                <Field label="System Qty" value={systemQty} onChange={setSystemQty} type="number" />
+                <Field label="System Qty (Locked)" value={systemQty} onChange={() => undefined} type="number" disabled />
                 <Field label="Physical Count *" value={physicalQty} onChange={setPhysicalQty} type="number" />
                 <Field label="UOM" value={uom} onChange={setUom} />
               </div>

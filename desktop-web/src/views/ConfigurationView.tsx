@@ -1,9 +1,23 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Edit2, Save, Sparkles, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Edit2, Lock, Save, Sparkles, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
+import {
+  DataGrid,
+  Field,
+  InlineFormError,
+  StatusBadge,
+  TextAreaField,
+  type ColumnDef,
+} from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { ConfigMasterFormModal } from '../components/ConfigMasterFormModal';
+import { CurrencyMasterPanel } from '../components/CurrencyMasterPanel';
 import { COUNTRIES, DEFAULT_COMPANY_INFO, INDIAN_STATES } from '../data/gvplCatalogs';
+import {
+  canonicalHsnRates,
+  canonicalTransportId,
+  validateCompanyInfo,
+} from '../lib/configurationValidation';
 import { exportToCsv } from '../lib/csv';
 import { buildGvplDigitalSealSvg, compressImageFileToDataUrl } from '../lib/phase3Engines';
 import { FIRESTORE_COLLECTIONS, type ConfigMasterRecord } from '../types/erp';
@@ -63,10 +77,11 @@ export const ConfigurationView: React.FC = () => {
     companyInfo,
     configMasters,
     isAdmin,
-    canWrite,
+    canWriteModule,
     canModifyModule,
     canDeleteModule,
     saveCompanyInfo,
+    saveCurrencyRatesBatch,
     saveRecord,
     deleteRecord,
     seedConfigDefaults,
@@ -74,19 +89,90 @@ export const ConfigurationView: React.FC = () => {
     notify,
   } = useErp();
 
+  const canAddConfig = isAdmin || canWriteModule('Configuration');
+  const canEditConfig = isAdmin || canModifyModule('Configuration');
+  const canDeleteConfig = isAdmin || canDeleteModule('Configuration');
+  const canEditCurrency = isAdmin || canWriteModule('Configuration') || canModifyModule('Configuration');
+
   const [section, setSection] = useState<'CONFIG' | 'PLANT'>('CONFIG');
   const [tab, setTab] = useState<ConfigTab>('COMPANY_INFO');
   const [editing, setEditing] = useState<ConfigMasterRecord | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [savingCompany, setSavingCompany] = useState(false);
   const [companyError, setCompanyError] = useState<string | null>(null);
+  const [companyDirty, setCompanyDirty] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
-  const [configError, setConfigError] = useState<string | null>(null);
 
-  // Company Info form state
+  // Company Info form state — avoid clobbering unsaved edits on background cloud refreshes
   const [ci, setCi] = useState(DEFAULT_COMPANY_INFO);
+  const lastLoadedCompanyIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (companyInfo) {
+    if (!companyInfo) return;
+    const incomingId = (companyInfo as unknown as { id?: string }).id || 'primary';
+    if (companyDirty && lastLoadedCompanyIdRef.current === incomingId) return;
+    const cleaned: Record<string, unknown> = { ...(companyInfo as unknown as Record<string, unknown>) };
+    delete cleaned.id;
+    delete cleaned.memberUids;
+    delete cleaned.createdBy;
+    delete cleaned.createdAt;
+    delete cleaned.updatedAt;
+    setCi({ ...DEFAULT_COMPANY_INFO, ...(cleaned as unknown as typeof DEFAULT_COMPANY_INFO) });
+    lastLoadedCompanyIdRef.current = incomingId;
+    setCompanyDirty(false);
+  }, [companyInfo, companyDirty]);
+
+  const updateCi = (patch: Partial<typeof DEFAULT_COMPANY_INFO>) => {
+    setCi((prev) => ({ ...prev, ...patch }));
+    setCompanyDirty(true);
+    setCompanyError(null);
+  };
+
+  const companyValidation = useMemo(() => validateCompanyInfo(ci), [ci]);
+
+  const handleSaveCompany = async () => {
+    if (!isAdmin || savingCompany) return;
+    const cleaned = {
+      ...ci,
+      companyName: ci.companyName.trim(),
+      contactPerson: ci.contactPerson.trim(),
+      email: ci.email.trim(),
+      city: ci.city.trim(),
+      pincode: ci.pincode.trim(),
+      address: ci.address.trim(),
+      gstin: ci.gstin.trim().toUpperCase(),
+      panNo: ci.panNo.trim().toUpperCase(),
+      ifscCode: ci.ifscCode.trim().toUpperCase(),
+      swiftCode: ci.swiftCode.trim().toUpperCase(),
+      udyamRegNo: ci.udyamRegNo.trim().toUpperCase(),
+      cinNo: ci.cinNo.trim().toUpperCase(),
+      msmeRegNo: ci.msmeRegNo.trim().toUpperCase(),
+      iecNo: ci.iecNo.trim().toUpperCase(),
+      exportLutNo: (ci.exportLutNo || '').trim().toUpperCase(),
+    };
+    const result = validateCompanyInfo(cleaned);
+    if (!result.isValid) {
+      const msg = result.hardErrors[0] || 'Please fix Company Info validation errors.';
+      setCompanyError(msg);
+      notify(msg, 'error');
+      return;
+    }
+    setCompanyError(null);
+    setSavingCompany(true);
+    try {
+      await saveCompanyInfo(cleaned);
+      setCi(cleaned);
+      setCompanyDirty(false);
+    } catch (err) {
+      setCompanyError(err instanceof Error ? err.message : 'Failed to save Company Info.');
+    } finally {
+      setSavingCompany(false);
+    }
+  };
+
+  const handleResetCompany = () => {
+    if (!companyInfo) {
+      setCi(DEFAULT_COMPANY_INFO);
+    } else {
       const cleaned: Record<string, unknown> = { ...(companyInfo as unknown as Record<string, unknown>) };
       delete cleaned.id;
       delete cleaned.memberUids;
@@ -95,176 +181,122 @@ export const ConfigurationView: React.FC = () => {
       delete cleaned.updatedAt;
       setCi({ ...DEFAULT_COMPANY_INFO, ...(cleaned as unknown as typeof DEFAULT_COMPANY_INFO) });
     }
-  }, [companyInfo]);
-
-  // Config record modal state
-  const [code, setCode] = useState('');
-  const [name, setName] = useState('');
-  const [subtitle, setSubtitle] = useState('');
-  const [category, setCategory] = useState('');
-  const [status, setStatus] = useState('ACTIVE');
-  const [numericA, setNumericA] = useState('0');
-  const [numericB, setNumericB] = useState('0');
-  const [numericC, setNumericC] = useState('0');
-  const [refCode, setRefCode] = useState('');
-  const [details, setDetails] = useState('');
-  const [entryType, setEntryType] = useState('Both');
-  const [calcType, setCalcType] = useState('Percentage');
-  const [calcOn, setCalcOn] = useState('Net Amount');
-  const [amountEffect, setAmountEffect] = useState('Add');
-  const [position, setPosition] = useState('Before Tax');
-  const [ledgerName, setLedgerName] = useState('');
-  const [parentGroup, setParentGroup] = useState('');
-  const [nature, setNature] = useState('Assets');
-  const [effectIn, setEffectIn] = useState('Balance Sheet');
-  const [taxNames, setTaxNames] = useState('');
-  const [expenseNames, setExpenseNames] = useState('');
-  const [symbol, setSymbol] = useState('');
+    setCompanyDirty(false);
+    setCompanyError(null);
+  };
 
   const openModal = (rec: ConfigMasterRecord | null) => {
     setEditing(rec);
-    setCode(rec?.code || '');
-    setName(rec?.name || '');
-    setSubtitle(rec?.subtitle || '');
-    setCategory(rec?.category || (tab === 'HSN' ? 'Products' : tab === 'TAX' ? 'CGST' : ''));
-    setStatus(rec?.status || 'ACTIVE');
-    const isLegacyHsnInv =
-      tab === 'HSN' && rec != null && rec.numericC > rec.numericA && Math.abs(rec.numericA + rec.numericB - rec.numericC) < 0.01;
-    setNumericA(String(rec ? (isLegacyHsnInv ? rec.numericC : rec.numericA) : tab === 'HSN' ? 18 : 0));
-    setNumericB(String(rec ? (isLegacyHsnInv ? rec.numericA : rec.numericB) : tab === 'HSN' ? 9 : 0));
-    setNumericC(String(rec ? (isLegacyHsnInv ? rec.numericB : rec.numericC) : tab === 'HSN' ? 9 : 0));
-    setRefCode(rec?.refCode || '');
-    setDetails(rec?.details || '');
-    setEntryType(rec?.entryType || 'Both');
-    setCalcType(rec?.calcType || 'Percentage');
-    setCalcOn(rec?.calcOn || 'Net Amount');
-    setAmountEffect(rec?.amountEffect || 'Add');
-    setPosition(rec?.position || 'Before Tax');
-    setLedgerName(rec?.ledgerName || '');
-    setParentGroup(rec?.parentGroup || '');
-    setNature(rec?.nature || 'Assets');
-    setEffectIn(rec?.effectIn || 'Balance Sheet');
-    setTaxNames(rec?.taxNames || '');
-    setExpenseNames(rec?.expenseNames || '');
-    setSymbol(rec?.symbol || '');
-    setConfigError(null);
     setModalOpen(true);
   };
 
-  const handleSaveConfig = async () => {
+  const handleSaveMaster = async (
+    normalized: Omit<ConfigMasterRecord, 'id' | 'memberUids' | 'createdBy'>,
+    defaultIdsToClear: string[]
+  ) => {
     if (savingConfig) return;
-    const trimmedCode = code.trim();
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      const msg = 'Name / Title is required.';
-      setConfigError(msg);
-      notify(msg, 'error');
-      return;
-    }
-    const existingInTab = configMasters.filter((c) => c.masterType === tab && c.id !== editing?.id);
-    if (trimmedCode && existingInTab.some((c) => c.code.trim().toLowerCase() === trimmedCode.toLowerCase())) {
-      const msg = `Duplicate code "${trimmedCode}" already exists in ${activeTabLabel}.`;
-      setConfigError(msg);
-      notify(msg, 'error');
-      return;
-    }
-    if (existingInTab.some((c) => c.name.trim().toLowerCase() === trimmedName.toLowerCase())) {
-      const msg = `Duplicate entry "${trimmedName}" already exists in ${activeTabLabel}.`;
-      setConfigError(msg);
-      notify(msg, 'error');
-      return;
-    }
-    setConfigError(null);
     setSavingConfig(true);
     try {
-      const payload = {
-        masterType: tab,
-        code: trimmedCode,
-        name: trimmedName,
-        subtitle: subtitle.trim(),
-        category: category.trim(),
-        status,
-        numericA: Number(numericA) || 0,
-        numericB: Number(numericB) || 0,
-        numericC: Number(numericC) || 0,
-        flagA: editing?.flagA ?? false,
-        flagB: editing?.flagB ?? false,
-        colorCode: editing?.colorCode || '',
-        refCode: refCode.trim(),
-        details: details.trim(),
-        entryType,
-        calcType,
-        calcOn,
-        amountEffect,
-        position,
-        ledgerName: ledgerName.trim(),
-        parentGroup: parentGroup.trim(),
-        nature,
-        effectIn,
-        taxNames: taxNames.trim(),
-        expenseNames: expenseNames.trim(),
-        symbol: symbol.trim(),
-      };
-      await saveRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, editing?.id || null, payload, 'Configuration', `${tab}: ${payload.name}`);
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+        editing?.id || null,
+        normalized as unknown as Record<string, unknown>,
+        'Configuration',
+        `${tab}: ${normalized.name}`
+      );
+      for (const oldId of defaultIdsToClear) {
+        const oldRec = configMasters.find((c) => c.id === oldId);
+        if (!oldRec || !oldRec.flagA) continue;
+        const { id: _id, memberUids: _m, createdBy: _cb, ...rest } = oldRec;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+          oldId,
+          { ...rest, flagA: false } as unknown as Record<string, unknown>,
+          'Configuration',
+          `${tab}: Unset default ${oldRec.name}`
+        );
+      }
       setModalOpen(false);
-    } catch (err) {
-      setConfigError(err instanceof Error ? err.message : 'Failed to save configuration entry.');
     } finally {
       setSavingConfig(false);
     }
   };
 
   const tabRows = useMemo(() => configMasters.filter((c) => c.masterType === tab), [configMasters, tab]);
+  const currencyCloudRows = useMemo(() => configMasters.filter((c) => c.masterType === 'CURRENCY'), [configMasters]);
 
   const columns = useMemo<ColumnDef<ConfigMasterRecord>[]>(() => {
     switch (tab) {
       case 'TERMS':
         return [
-          { key: 'name', label: 'Title', accessor: (r) => r.name },
-          { key: 'category', label: 'Type', accessor: (r) => r.category || '-' },
+          {
+            key: 'name',
+            label: 'Title',
+            accessor: (r) => r.name,
+            render: (r) => (
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-[var(--gvpl-text)]">{r.name}</span>
+                {r.flagA && <StatusBadge label="DEFAULT" />}
+              </div>
+            ),
+          },
+          { key: 'category', label: 'Doc Type', accessor: (r) => r.category || '-' },
           { key: 'details', label: 'Conditions', accessor: (r) => r.details || '-' },
+          { key: 'status', label: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge label={r.status} /> },
         ];
       case 'TRANSPORT':
         return [
           { key: 'name', label: 'Transport Name', accessor: (r) => r.name },
-          { key: 'refCode', label: 'Transport ID / GSTIN', mono: true, accessor: (r) => r.refCode || '-' },
+          { key: 'refCode', label: 'Transport ID / GSTIN', mono: true, accessor: (r) => canonicalTransportId(r) || '-' },
           { key: 'details', label: 'Address / Route', accessor: (r) => r.details || '-' },
+          { key: 'status', label: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge label={r.status} /> },
         ];
-      case 'HSN': {
-        const isInv = (r: ConfigMasterRecord) =>
-          r.numericC > r.numericA && Math.abs(r.numericA + r.numericB - r.numericC) < 0.01;
+      case 'HSN':
         return [
           { key: 'code', label: 'HSN Code', mono: true, accessor: (r) => r.code || '-' },
           { key: 'category', label: 'Type', accessor: (r) => r.category || 'Products' },
-          { key: 'numericA', label: 'IGST %', align: 'right', accessor: (r) => `${isInv(r) ? r.numericC : r.numericA}%` },
-          { key: 'numericB', label: 'CGST %', align: 'right', accessor: (r) => `${isInv(r) ? r.numericA : r.numericB}%` },
-          { key: 'numericC', label: 'SGST %', align: 'right', accessor: (r) => `${isInv(r) ? r.numericB : r.numericC}%` },
+          { key: 'numericA', label: 'IGST %', align: 'right', accessor: (r) => `${canonicalHsnRates(r).igst}%` },
+          { key: 'numericB', label: 'CGST %', align: 'right', accessor: (r) => `${canonicalHsnRates(r).cgst}%` },
+          { key: 'numericC', label: 'SGST %', align: 'right', accessor: (r) => `${canonicalHsnRates(r).sgst}%` },
           { key: 'name', label: 'Description', accessor: (r) => r.name },
         ];
-      }
       case 'TAX':
         return [
           { key: 'name', label: 'Tax Name', accessor: (r) => r.name },
-          { key: 'category', label: 'Tax Type', accessor: (r) => r.category || '-' },
+          { key: 'entryType', label: 'Entry Type', accessor: (r) => r.entryType || '-' },
           { key: 'calcType', label: 'Calcu. Type', accessor: (r) => r.calcType || '-' },
-          { key: 'ledgerName', label: 'Ledger Name', accessor: (r) => r.ledgerName || '-' },
+          { key: 'amountEffect', label: 'Effect', accessor: (r) => r.amountEffect || (r.flagB ? 'Add' : 'Deduct') },
+          { key: 'ledgerName', label: 'Ledger Name', accessor: (r) => r.ledgerName || r.refCode || '-' },
           { key: 'status', label: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge label={r.status} /> },
         ];
       case 'TAX_CLASS':
         return [
-          { key: 'name', label: 'Tax Class Name', accessor: (r) => r.name },
+          { key: 'code', label: 'Code', mono: true, accessor: (r) => r.code || '-' },
+          {
+            key: 'name',
+            label: 'Tax Class Name',
+            accessor: (r) => r.name,
+            render: (r) => (
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-[var(--gvpl-text)]">{r.name}</span>
+                {r.flagA && <StatusBadge label="DEFAULT" />}
+              </div>
+            ),
+          },
           { key: 'entryType', label: 'Entry Type', accessor: (r) => r.entryType || '-' },
-          { key: 'category', label: 'SP Type', accessor: (r) => r.category || '-' },
-          { key: 'ledgerName', label: 'Ledger Name', accessor: (r) => r.ledgerName || '-' },
-          { key: 'taxNames', label: 'Tax Names', accessor: (r) => r.taxNames || '-' },
+          { key: 'ledgerName', label: 'Ledger', accessor: (r) => r.ledgerName || '-' },
+          { key: 'taxNames', label: 'Taxes', accessor: (r) => r.taxNames || '-' },
+          { key: 'expenseNames', label: 'Expenses', accessor: (r) => r.expenseNames || '-' },
         ];
       case 'EXPENSE':
         return [
+          { key: 'numericA', label: 'Seq', align: 'right', accessor: (r) => Number(r.numericA) || 0 },
           { key: 'name', label: 'Expense Name', accessor: (r) => r.name },
           { key: 'entryType', label: 'Entry Type', accessor: (r) => r.entryType || '-' },
           { key: 'calcType', label: 'Calcu. Type', accessor: (r) => r.calcType || '-' },
+          { key: 'numericB', label: 'Default %', align: 'right', accessor: (r) => `${Number(r.numericB) || 0}%` },
           { key: 'calcOn', label: 'Calcu. On', accessor: (r) => r.calcOn || '-' },
-          { key: 'ledgerName', label: 'Ledger', accessor: (r) => r.ledgerName || '-' },
+          { key: 'position', label: 'Position', accessor: (r) => r.position || '-' },
         ];
       case 'GROUP':
         return [
@@ -279,16 +311,16 @@ export const ConfigurationView: React.FC = () => {
           { key: 'code', label: 'Test Code', mono: true, accessor: (r) => r.code || '-' },
           { key: 'name', label: 'Test Name', accessor: (r) => r.name },
           { key: 'category', label: 'Category', accessor: (r) => r.category || '-' },
+          {
+            key: 'numericA',
+            label: 'Rates (<=10 / <=25 / >25T)',
+            align: 'right',
+            accessor: (r) => `${r.numericA || 0} / ${r.numericB || 0} / ${r.numericC || 0}`,
+          },
           { key: 'subtitle', label: 'Standard Spec', accessor: (r) => r.subtitle || '-' },
         ];
-      case 'CURRENCY':
-        return [
-          { key: 'code', label: 'Currency', mono: true, accessor: (r) => r.code || '-' },
-          { key: 'name', label: 'Currency Name', accessor: (r) => r.name },
-          { key: 'symbol', label: 'Symbol', accessor: (r) => r.symbol || '-' },
-          { key: 'numericA', label: 'INR Rate', align: 'right', accessor: (r) => r.numericA.toFixed(2) },
-        ];
       case 'COMPANY_INFO':
+      case 'CURRENCY':
         return [];
       default:
         return [
@@ -354,7 +386,12 @@ export const ConfigurationView: React.FC = () => {
       {/* Sub-navigation bar */}
       <div className="flex flex-wrap gap-1.5">
         {activeTabs.map((t) => {
-          const count = t.id === 'COMPANY_INFO' ? null : configMasters.filter((c) => c.masterType === t.id).length;
+          const count =
+            t.id === 'COMPANY_INFO'
+              ? null
+              : t.id === 'CURRENCY'
+                ? Math.max(currencyCloudRows.length, 109)
+                : configMasters.filter((c) => c.masterType === t.id).length;
           const active = tab === t.id;
           return (
             <button
@@ -376,7 +413,7 @@ export const ConfigurationView: React.FC = () => {
 
       {tab === 'COMPANY_INFO' ? (
         <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5 space-y-5">
-          <div className="flex items-center justify-between border-b border-[var(--gvpl-border)] pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--gvpl-border)] pb-3">
             <div>
               <h2 className="text-base font-bold text-[var(--gvpl-text)]">Company Information — GVPL Master Profile</h2>
               <p className="text-xs text-[var(--gvpl-text-sec)]">
@@ -384,70 +421,64 @@ export const ConfigurationView: React.FC = () => {
               </p>
             </div>
             {isAdmin && (
-              <button
-                type="button"
-                disabled={savingCompany}
-                onClick={async () => {
-                  const trimmed = {
-                    ...ci,
-                    companyName: ci.companyName.trim(),
-                    contactPerson: ci.contactPerson.trim(),
-                    email: ci.email.trim(),
-                    city: ci.city.trim(),
-                    pincode: ci.pincode.trim(),
-                    address: ci.address.trim(),
-                  };
-                  if (trimmed.companyName.length < 2) {
-                    setCompanyError('Company Name must be at least 2 characters.');
-                    return;
-                  }
-                  if (!trimmed.contactPerson) {
-                    setCompanyError('Contact Person is required.');
-                    return;
-                  }
-                  if (trimmed.email.length < 3) {
-                    setCompanyError('Company Email is required.');
-                    return;
-                  }
-                  if (!trimmed.city) {
-                    setCompanyError('City is required.');
-                    return;
-                  }
-                  if (trimmed.pincode.length < 4) {
-                    setCompanyError('Pincode must be at least 4 characters.');
-                    return;
-                  }
-                  if (trimmed.address.length < 4) {
-                    setCompanyError('Company Address must be at least 4 characters.');
-                    return;
-                  }
-                  setCompanyError(null);
-                  setSavingCompany(true);
-                  try {
-                    await saveCompanyInfo(trimmed);
-                  } catch (err) {
-                    setCompanyError(err instanceof Error ? err.message : 'Failed to save Company Info.');
-                  } finally {
-                    setSavingCompany(false);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {savingCompany ? 'Saving...' : 'Save Company Info'}
-              </button>
+              <div className="flex items-center gap-2">
+                {companyDirty && (
+                  <button
+                    type="button"
+                    disabled={savingCompany}
+                    onClick={handleResetCompany}
+                    className="px-3 py-2 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)] disabled:opacity-60"
+                  >
+                    Discard
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={savingCompany || !companyValidation.isValid}
+                  onClick={() => void handleSaveCompany()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingCompany ? 'Saving...' : 'Save Company Info'}
+                </button>
+              </div>
             )}
           </div>
 
-          <InlineFormError message={companyError} />
+          {!isAdmin && (
+            <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-xs text-[var(--gvpl-text-sec)]">
+              <Lock className="w-4 h-4 shrink-0 text-[var(--gvpl-accent)]" />
+              <span>Read-only: Only Admins can edit Company Information.</span>
+            </div>
+          )}
+
+          <InlineFormError message={companyError || (isAdmin && !companyValidation.isValid ? companyValidation.hardErrors[0] : null)} />
+
+          {isAdmin && companyValidation.hardErrors.length > 1 && (
+            <div className="px-3 py-2 rounded-md border border-rose-500/30 bg-rose-500/10 text-xs text-rose-700 dark:text-rose-300 space-y-0.5">
+              {companyValidation.hardErrors.map((err, i) => (
+                <div key={i}>• {err}</div>
+              ))}
+            </div>
+          )}
+
+          {isAdmin && companyValidation.softWarnings.length > 0 && (
+            <div className="flex items-start gap-2 px-3 py-2.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div className="space-y-0.5">
+                <div className="font-semibold">Optional field reminders (won&apos;t block saving):</div>
+                <div>{companyValidation.softWarnings.join(' • ')}</div>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-            <Field label="Company Name *" value={ci.companyName} onChange={(v) => setCi({ ...ci, companyName: v })} />
-            <Field label="Company Slogan / Short Name" value={ci.slogan} onChange={(v) => setCi({ ...ci, slogan: v })} />
-            <Field label="Contact Person" value={ci.contactPerson} onChange={(v) => setCi({ ...ci, contactPerson: v })} />
-            <Field label="Company Email" value={ci.email} onChange={(v) => setCi({ ...ci, email: v })} />
-            <Field label="Company Phone" value={ci.phone} onChange={(v) => setCi({ ...ci, phone: v })} />
-            <Field label="Financial Year" value={ci.financialYear} onChange={(v) => setCi({ ...ci, financialYear: v })} mono />
+            <Field label="Company Name *" value={ci.companyName} disabled={!isAdmin} onChange={(v) => updateCi({ companyName: v })} />
+            <Field label="Company Slogan / Short Name" value={ci.slogan} disabled={!isAdmin} onChange={(v) => updateCi({ slogan: v })} />
+            <Field label="Contact Person *" value={ci.contactPerson} disabled={!isAdmin} onChange={(v) => updateCi({ contactPerson: v })} />
+            <Field label="Company Email *" value={ci.email} disabled={!isAdmin} onChange={(v) => updateCi({ email: v })} />
+            <Field label="Company Phone" value={ci.phone} disabled={!isAdmin} onChange={(v) => updateCi({ phone: v })} />
+            <Field label="Financial Year" value={ci.financialYear} disabled={!isAdmin} onChange={(v) => updateCi({ financialYear: v })} mono />
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-[var(--gvpl-border)]">
@@ -457,108 +488,117 @@ export const ConfigurationView: React.FC = () => {
                 <SearchableSelect
                   label="Country"
                   value={ci.country}
+                  disabled={!isAdmin}
                   options={COUNTRIES.map((c) => ({ value: c, label: c }))}
-                  onChange={(v) => setCi({ ...ci, country: v })}
+                  onChange={(v) => updateCi({ country: v })}
                   allowCustom
                 />
                 <SearchableSelect
                   label="State"
                   value={ci.state}
+                  disabled={!isAdmin}
                   options={INDIAN_STATES.map((s) => ({ value: s, label: s }))}
-                  onChange={(v) => setCi({ ...ci, state: v })}
+                  onChange={(v) => updateCi({ state: v })}
                   allowCustom
                 />
-                <Field label="City" value={ci.city} onChange={(v) => setCi({ ...ci, city: v })} />
-                <Field label="Pincode" value={ci.pincode} onChange={(v) => setCi({ ...ci, pincode: v })} mono />
+                <Field label="City *" value={ci.city} disabled={!isAdmin} onChange={(v) => updateCi({ city: v })} />
+                <Field label="Pincode *" value={ci.pincode} disabled={!isAdmin} onChange={(v) => updateCi({ pincode: v })} mono />
               </div>
-              <TextAreaField label="Company Address" value={ci.address} onChange={(v) => setCi({ ...ci, address: v })} rows={2} />
+              <TextAreaField label="Company Address *" value={ci.address} disabled={!isAdmin} onChange={(v) => updateCi({ address: v })} rows={2} />
             </div>
 
             <div className="space-y-3 p-4 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-accent)]">Plant / Delivery Address</h3>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCi({
-                      ...ci,
-                      deliveryCountry: ci.country,
-                      deliveryState: ci.state,
-                      deliveryCity: ci.city,
-                      deliveryPincode: ci.pincode,
-                      deliveryAddress: ci.address,
-                    })
-                  }
-                  className="text-[11px] font-medium text-[var(--gvpl-accent)] hover:underline"
-                >
-                  Copy from Billing
-                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateCi({
+                        deliveryCountry: ci.country,
+                        deliveryState: ci.state,
+                        deliveryCity: ci.city,
+                        deliveryPincode: ci.pincode,
+                        deliveryAddress: ci.address,
+                      })
+                    }
+                    className="text-[11px] font-medium text-[var(--gvpl-accent)] hover:underline"
+                  >
+                    Copy from Billing
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <SearchableSelect
                   label="Delivery Country"
                   value={ci.deliveryCountry}
+                  disabled={!isAdmin}
                   options={COUNTRIES.map((c) => ({ value: c, label: c }))}
-                  onChange={(v) => setCi({ ...ci, deliveryCountry: v })}
+                  onChange={(v) => updateCi({ deliveryCountry: v })}
                   allowCustom
                 />
                 <SearchableSelect
                   label="Delivery State"
                   value={ci.deliveryState}
+                  disabled={!isAdmin}
                   options={INDIAN_STATES.map((s) => ({ value: s, label: s }))}
-                  onChange={(v) => setCi({ ...ci, deliveryState: v })}
+                  onChange={(v) => updateCi({ deliveryState: v })}
                   allowCustom
                 />
-                <Field label="Delivery City" value={ci.deliveryCity} onChange={(v) => setCi({ ...ci, deliveryCity: v })} />
-                <Field label="Delivery Pincode" value={ci.deliveryPincode} onChange={(v) => setCi({ ...ci, deliveryPincode: v })} mono />
+                <Field label="Delivery City" value={ci.deliveryCity} disabled={!isAdmin} onChange={(v) => updateCi({ deliveryCity: v })} />
+                <Field label="Delivery Pincode" value={ci.deliveryPincode} disabled={!isAdmin} onChange={(v) => updateCi({ deliveryPincode: v })} mono />
               </div>
-              <TextAreaField label="Delivery Address" value={ci.deliveryAddress} onChange={(v) => setCi({ ...ci, deliveryAddress: v })} rows={2} />
+              <TextAreaField label="Delivery Address" value={ci.deliveryAddress} disabled={!isAdmin} onChange={(v) => updateCi({ deliveryAddress: v })} rows={2} />
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 pt-2 border-t border-[var(--gvpl-border)]">
-            <Field label="GSTIN" value={ci.gstin} onChange={(v) => setCi({ ...ci, gstin: v.toUpperCase() })} mono />
-            <Field label="PAN No." value={ci.panNo} onChange={(v) => setCi({ ...ci, panNo: v.toUpperCase() })} mono />
-            <Field label="UDYAM Reg. No." value={ci.udyamRegNo} onChange={(v) => setCi({ ...ci, udyamRegNo: v })} mono />
-            <Field label="CIN No." value={ci.cinNo} onChange={(v) => setCi({ ...ci, cinNo: v })} mono />
-            <Field label="MSME Reg. No." value={ci.msmeRegNo} onChange={(v) => setCi({ ...ci, msmeRegNo: v })} mono />
-            <Field label="IEC No." value={ci.iecNo} onChange={(v) => setCi({ ...ci, iecNo: v })} mono />
+            <Field label="GSTIN (15-char)" value={ci.gstin} disabled={!isAdmin} onChange={(v) => updateCi({ gstin: v.toUpperCase() })} mono />
+            <Field label="PAN No. (10-char)" value={ci.panNo} disabled={!isAdmin} onChange={(v) => updateCi({ panNo: v.toUpperCase() })} mono />
+            <Field label="UDYAM Reg. No." value={ci.udyamRegNo} disabled={!isAdmin} onChange={(v) => updateCi({ udyamRegNo: v.toUpperCase() })} mono />
+            <Field label="CIN No." value={ci.cinNo} disabled={!isAdmin} onChange={(v) => updateCi({ cinNo: v.toUpperCase() })} mono />
+            <Field label="MSME Reg. No." value={ci.msmeRegNo} disabled={!isAdmin} onChange={(v) => updateCi({ msmeRegNo: v.toUpperCase() })} mono />
+            <Field label="IEC No." value={ci.iecNo} disabled={!isAdmin} onChange={(v) => updateCi({ iecNo: v.toUpperCase() })} mono />
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 pt-2 border-t border-[var(--gvpl-border)]">
-            <Field label="Bank Name" value={ci.bankName} onChange={(v) => setCi({ ...ci, bankName: v })} />
-            <Field label="Bank Branch" value={ci.bankBranch} onChange={(v) => setCi({ ...ci, bankBranch: v })} />
-            <Field label="Account Name" value={ci.accountName} onChange={(v) => setCi({ ...ci, accountName: v })} />
-            <Field label="Account No." value={ci.accountNo} onChange={(v) => setCi({ ...ci, accountNo: v })} mono />
-            <Field label="IFSC Code" value={ci.ifscCode} onChange={(v) => setCi({ ...ci, ifscCode: v.toUpperCase() })} mono />
-            <Field label="SWIFT Code" value={ci.swiftCode} onChange={(v) => setCi({ ...ci, swiftCode: v.toUpperCase() })} mono />
+            <Field label="Bank Name" value={ci.bankName} disabled={!isAdmin} onChange={(v) => updateCi({ bankName: v })} />
+            <Field label="Bank Branch" value={ci.bankBranch} disabled={!isAdmin} onChange={(v) => updateCi({ bankBranch: v })} />
+            <Field label="Account Name" value={ci.accountName} disabled={!isAdmin} onChange={(v) => updateCi({ accountName: v })} />
+            <Field label="Account No." value={ci.accountNo} disabled={!isAdmin} onChange={(v) => updateCi({ accountNo: v })} mono />
+            <Field label="IFSC Code (11-char)" value={ci.ifscCode} disabled={!isAdmin} onChange={(v) => updateCi({ ifscCode: v.toUpperCase() })} mono />
+            <Field label="SWIFT Code" value={ci.swiftCode} disabled={!isAdmin} onChange={(v) => updateCi({ swiftCode: v.toUpperCase() })} mono />
           </div>
 
           <div className="pt-3 border-t border-[var(--gvpl-border)] space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-accent)]">
-              Authorized Digital Signature, Built-in GVPL Round Seal & Export LUT
+              Authorized Digital Signature, Built-in GVPL Round Seal &amp; Export LUT
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
               <Field
                 label="Authorized Signatory Name"
                 value={ci.authorizedSignatoryName || ''}
-                onChange={(v) => setCi({ ...ci, authorizedSignatoryName: v })}
+                disabled={!isAdmin}
+                onChange={(v) => updateCi({ authorizedSignatoryName: v })}
               />
               <Field
                 label="Signatory Designation"
                 value={ci.authorizedSignatoryTitle || ''}
-                onChange={(v) => setCi({ ...ci, authorizedSignatoryTitle: v })}
+                disabled={!isAdmin}
+                onChange={(v) => updateCi({ authorizedSignatoryTitle: v })}
               />
               <Field
                 label="Export LUT ARN No."
                 value={ci.exportLutNo || ''}
-                onChange={(v) => setCi({ ...ci, exportLutNo: v.toUpperCase() })}
+                disabled={!isAdmin}
+                onChange={(v) => updateCi({ exportLutNo: v.toUpperCase() })}
                 mono
               />
               <Field
                 label="Default Port of Loading"
                 value={ci.defaultPortOfLoading || ''}
-                onChange={(v) => setCi({ ...ci, defaultPortOfLoading: v })}
+                disabled={!isAdmin}
+                onChange={(v) => updateCi({ defaultPortOfLoading: v })}
               />
             </div>
 
@@ -574,24 +614,26 @@ export const ConfigurationView: React.FC = () => {
                     if (!f) return;
                     try {
                       const dataUrl = await compressImageFileToDataUrl(f, 460, 0.72);
-                      setCi((prev) => ({ ...prev, signatureImageDataUrl: dataUrl }));
+                      updateCi({ signatureImageDataUrl: dataUrl });
                       notify('Signature image loaded. Click Save Company Info to sync.', 'success');
                     } catch (err) {
                       notify(err instanceof Error ? err.message : 'Failed to load signature.', 'error');
                     }
                   }}
-                  className="text-xs block w-full"
+                  className="text-xs block w-full disabled:opacity-60"
                 />
                 {ci.signatureImageDataUrl && (
                   <div className="flex items-center gap-2 pt-1">
                     <img src={ci.signatureImageDataUrl} alt="Authorized Signature" className="h-12 max-w-[140px] object-contain border rounded bg-white p-1" />
-                    <button
-                      type="button"
-                      onClick={() => setCi({ ...ci, signatureImageDataUrl: '' })}
-                      className="text-[11px] font-semibold text-rose-600 hover:underline"
-                    >
-                      Clear
-                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => updateCi({ signatureImageDataUrl: '' })}
+                        className="text-[11px] font-semibold text-rose-600 hover:underline"
+                      >
+                        Clear
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -607,24 +649,26 @@ export const ConfigurationView: React.FC = () => {
                     if (!f) return;
                     try {
                       const dataUrl = await compressImageFileToDataUrl(f, 420, 0.72);
-                      setCi((prev) => ({ ...prev, stampImageDataUrl: dataUrl }));
+                      updateCi({ stampImageDataUrl: dataUrl });
                       notify('Company stamp image loaded. Click Save Company Info to sync.', 'success');
                     } catch (err) {
                       notify(err instanceof Error ? err.message : 'Failed to load stamp.', 'error');
                     }
                   }}
-                  className="text-xs block w-full"
+                  className="text-xs block w-full disabled:opacity-60"
                 />
                 {ci.stampImageDataUrl && (
                   <div className="flex items-center gap-2 pt-1">
                     <img src={ci.stampImageDataUrl} alt="Company Stamp" className="h-14 w-14 object-contain border rounded bg-white p-1" />
-                    <button
-                      type="button"
-                      onClick={() => setCi({ ...ci, stampImageDataUrl: '' })}
-                      className="text-[11px] font-semibold text-rose-600 hover:underline"
-                    >
-                      Clear
-                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => updateCi({ stampImageDataUrl: '' })}
+                        className="text-[11px] font-semibold text-rose-600 hover:underline"
+                      >
+                        Clear
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -633,8 +677,9 @@ export const ConfigurationView: React.FC = () => {
                 <label className="flex items-center gap-2 text-xs font-semibold text-[var(--gvpl-text)] cursor-pointer">
                   <input
                     type="checkbox"
+                    disabled={!isAdmin}
                     checked={ci.useBuiltInDigitalSeal !== false}
-                    onChange={(e) => setCi({ ...ci, useBuiltInDigitalSeal: e.target.checked })}
+                    onChange={(e) => updateCi({ useBuiltInDigitalSeal: e.target.checked })}
                   />
                   Use Built-in GVPL Round Seal
                 </label>
@@ -648,12 +693,19 @@ export const ConfigurationView: React.FC = () => {
             </div>
           </div>
         </div>
+      ) : tab === 'CURRENCY' ? (
+        <CurrencyMasterPanel
+          cloudCurrencies={currencyCloudRows}
+          canEdit={canEditCurrency}
+          onSaveBatch={saveCurrencyRatesBatch}
+          onRefresh={() => notify('Currency list refreshed from GVPL Cloud.', 'success')}
+        />
       ) : (
         <DataGrid
           rows={tabRows}
           columns={columns}
-          addLabel={canWrite ? `Add ${activeTabLabel}` : undefined}
-          onAdd={canWrite ? () => openModal(null) : undefined}
+          addLabel={canAddConfig ? `Add ${activeTabLabel}` : undefined}
+          onAdd={canAddConfig ? () => openModal(null) : undefined}
           onExport={(filtered) =>
             exportToCsv(
               `GVPL_${tab}.csv`,
@@ -663,7 +715,7 @@ export const ConfigurationView: React.FC = () => {
           }
           renderActions={(row) => (
             <div className="flex items-center gap-1">
-              {canModifyModule('Configuration') && (
+              {canEditConfig && (
                 <button
                   type="button"
                   title="Edit"
@@ -673,7 +725,7 @@ export const ConfigurationView: React.FC = () => {
                   <Edit2 className="w-3.5 h-3.5" />
                 </button>
               )}
-              {(canDeleteModule('Configuration') || isAdmin) && (
+              {canDeleteConfig && (
                 <button
                   type="button"
                   title="Delete"
@@ -690,88 +742,19 @@ export const ConfigurationView: React.FC = () => {
         />
       )}
 
-      <Modal
-        open={modalOpen}
-        onClose={() => !savingConfig && setModalOpen(false)}
-        title={`${editing ? 'Update' : 'Add'} ${activeTabLabel}`}
-        footer={
-          <>
-            <button
-              type="button"
-              disabled={savingConfig}
-              onClick={() => setModalOpen(false)}
-              className="px-4 py-2 text-xs font-medium rounded-md border border-[var(--gvpl-border)] disabled:opacity-50"
-            >
-              Cancel
-            </button>
-            <SaveActionButton saving={savingConfig} onClick={() => void handleSaveConfig()} />
-          </>
-        }
-      >
-        <InlineFormError message={configError} />
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label={tab === 'HSN' ? 'HSN Code *' : tab === 'CURRENCY' ? 'Currency Code *' : 'Code'} value={code} onChange={setCode} mono />
-          <Field label="Name / Title *" value={name} onChange={setName} />
-          <Field label="Category / Type" value={category} onChange={setCategory} />
-          <SelectField label="Status" value={status} options={['ACTIVE', 'INACTIVE']} onChange={setStatus} />
-          {(tab === 'HSN' || tab === 'CURRENCY' || tab === 'TAX' || tab === 'EXPENSE') && (
-            <Field label={tab === 'CURRENCY' ? 'Exchange Rate (INR)' : 'Primary Rate / IGST %'} value={numericA} onChange={setNumericA} type="number" />
-          )}
-          {tab === 'HSN' && (
-            <>
-              <Field label="CGST %" value={numericB} onChange={setNumericB} type="number" />
-              <Field label="SGST %" value={numericC} onChange={setNumericC} type="number" />
-            </>
-          )}
-          {tab === 'CURRENCY' && <Field label="Currency Symbol" value={symbol} onChange={setSymbol} placeholder="₹ / $ / €" />}
-          {tab === 'TRANSPORT' && <Field label="Transport ID / GSTIN" value={refCode} onChange={setRefCode} mono />}
-          {(tab === 'TEST_TYPE' || section === 'PLANT') && (
-            <Field
-              label={tab === 'TEST_TYPE' ? 'Standard Specification' : 'Specification / Timing / Make'}
-              value={subtitle}
-              onChange={setSubtitle}
-              placeholder={tab === 'TEST_TYPE' ? 'API 598 / ASME B16.34' : 'Optional specification or shift timing'}
-            />
-          )}
-          {(tab === 'TAX' || tab === 'TAX_CLASS' || tab === 'EXPENSE') && (
-            <>
-              <SelectField label="Entry Type" value={entryType} options={['Sales', 'Purchase', 'Both']} onChange={setEntryType} />
-              <Field label="Ledger Name" value={ledgerName} onChange={setLedgerName} />
-            </>
-          )}
-          {(tab === 'TAX' || tab === 'EXPENSE') && (
-            <>
-              <SelectField label="Calculation Type" value={calcType} options={['Percentage', 'Amount', 'Quantity']} onChange={setCalcType} />
-              <SelectField label="Calculate On" value={calcOn} options={['Net Amount', 'Basic Amount', 'Manual']} onChange={setCalcOn} />
-              <SelectField label="Amount Effect" value={amountEffect} options={['Add', 'Deduct']} onChange={setAmountEffect} />
-              <SelectField label="Position" value={position} options={['Before Tax', 'After Tax']} onChange={setPosition} />
-            </>
-          )}
-          {tab === 'TAX_CLASS' && (
-            <>
-              <Field label="Tax Names" value={taxNames} onChange={setTaxNames} placeholder="CGST 9%, SGST 9%" />
-              <Field label="Expense Names" value={expenseNames} onChange={setExpenseNames} placeholder="Packing, Freight" />
-            </>
-          )}
-          {tab === 'GROUP' && (
-            <>
-              <SearchableSelect
-                label="Parent Group"
-                value={parentGroup}
-                options={configMasters
-                  .filter((c) => c.masterType === 'GROUP' && c.id !== editing?.id)
-                  .map((g) => ({ value: g.name, label: g.name, sublabel: g.nature || undefined }))}
-                onChange={setParentGroup}
-                allowCustom
-                placeholder="Search or enter parent group..."
-              />
-              <SelectField label="Nature" value={nature} options={['Assets', 'Liabilities', 'Income', 'Expenses']} onChange={setNature} />
-              <SelectField label="Effect In" value={effectIn} options={['Balance Sheet', 'Trading Account', 'Profit & Loss']} onChange={setEffectIn} />
-            </>
-          )}
-        </div>
-        <TextAreaField label="Details / Conditions / Route" value={details} onChange={setDetails} rows={3} />
-      </Modal>
+      {tab !== 'COMPANY_INFO' && tab !== 'CURRENCY' && (
+        <ConfigMasterFormModal
+          open={modalOpen}
+          tab={tab}
+          tabLabel={activeTabLabel}
+          isPlantSection={section === 'PLANT'}
+          editing={editing}
+          allMasters={configMasters}
+          saving={savingConfig}
+          onClose={() => !savingConfig && setModalOpen(false)}
+          onSave={handleSaveMaster}
+        />
+      )}
     </div>
   );
 };

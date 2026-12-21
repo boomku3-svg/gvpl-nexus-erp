@@ -24,10 +24,13 @@ import com.example.data.ConfigMasterRecord
 import com.example.data.ErpDestination
 import com.example.data.ErpValidation
 import com.example.data.ItemRecord
+import com.example.data.OutsourceChallanLineInput
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PartyRecord
 import com.example.data.PrcRecord
 import com.example.data.ProductionCatalog
+import com.example.data.ProductionValidation
+import com.example.data.VendorRateRecord
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpSearchableDropdownField
@@ -43,6 +46,7 @@ fun PrcEditorDialog(
     itemsList: List<ItemRecord>,
     parties: List<PartyRecord>,
     stageOptions: List<String>,
+    existingPrcs: List<PrcRecord> = emptyList(),
     configMasters: List<ConfigMasterRecord> = emptyList(),
     onQuickAddItem: (ItemRecord) -> Unit = {},
     onQuickAddParty: (PartyRecord) -> Unit = {},
@@ -108,17 +112,30 @@ fun PrcEditorDialog(
         onDismiss = onDismiss,
         confirmEnabled = prcNo.isNotBlank() && productName.isNotBlank(),
         onConfirm = {
-            val qVal = qty.toDoubleOrNull() ?: 0.0
+            val qVal = qty.toDoubleOrNull() ?: -1.0
             val doneVal = if (completedQty.isBlank()) 0.0 else completedQty.toDoubleOrNull() ?: -1.0
-            if (qVal <= 0.0) {
-                errorText = "Order Qty must be greater than 0."
-                return@ErpFormDialog
-            }
-            if (doneVal < 0.0 || doneVal > qVal + 0.001) {
-                errorText = "Done Qty (${ErpValidation.roundQty(doneVal)}) cannot exceed Order Qty (${ErpValidation.roundQty(qVal)})."
-                return@ErpFormDialog
-            }
+            val resolvedPrcDate = prcDate.trim().ifBlank { today }
+            val resolvedTargetDate = targetDate.trim().ifBlank { today }
             val matchedItem = itemsList.firstOrNull { it.itemName.equals(productName.trim(), ignoreCase = true) }
+            val computedOrderVal = if ((initial?.orderValue ?: 0.0) > 0.0) initial!!.orderValue else (matchedItem?.price ?: 0.0) * qVal.coerceAtLeast(0.0)
+            val check = ProductionValidation.validatePrcRecord(
+                prcNo = prcNo.trim(),
+                prcDate = resolvedPrcDate,
+                targetDate = resolvedTargetDate,
+                soDate = soDate.trim(),
+                productName = productName.trim(),
+                qty = qVal,
+                completedQty = doneVal,
+                orderValue = computedOrderVal,
+                status = status,
+                existingPrcs = existingPrcs,
+                editingId = initial?.id.orEmpty()
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            errorText = null
             onSave(
                 (initial ?: PrcRecord()).copy(
                     prcNo = prcNo.trim(),
@@ -149,8 +166,12 @@ fun PrcEditorDialog(
     ) {
         ProductionDialogErrorBanner(errorText)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpTextField(prcNo, { prcNo = it }, "PRC No. *", modifier = Modifier.weight(1f))
-            ErpTextField(prcDate, { prcDate = it }, "PRC Date *", modifier = Modifier.weight(1f))
+            ErpTextField(prcNo, { prcNo = it; errorText = null }, "PRC No. *", modifier = Modifier.weight(1f))
+            ErpTextField(prcDate, { prcDate = it; errorText = null }, "PRC Date *", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(targetDate, { targetDate = it; errorText = null }, "Target Delivery Date", modifier = Modifier.weight(1f))
+            ErpTextField(soDate, { soDate = it; errorText = null }, "SO Date", modifier = Modifier.weight(1f))
         }
         ErpSearchableDropdownField(
             label = "Customer *",
@@ -244,6 +265,8 @@ fun OutsourceChallanEditorDialog(
     itemsList: List<ItemRecord>,
     configMasters: List<ConfigMasterRecord>,
     stageOptions: List<String>,
+    existingChallans: List<OutsourceChallanRecord> = emptyList(),
+    vendorRates: List<VendorRateRecord> = emptyList(),
     onQuickAddItem: (ItemRecord) -> Unit = {},
     onQuickAddParty: (PartyRecord) -> Unit = {},
     onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
@@ -262,7 +285,8 @@ fun OutsourceChallanEditorDialog(
     var vendorName by remember { mutableStateOf(initial?.vendorName ?: "") }
     var prcNo by remember { mutableStateOf(initial?.prcNo ?: prefillPrc?.prcNo ?: "") }
     var productName by remember { mutableStateOf(initial?.productName ?: prefillPrc?.productName ?: "") }
-    var processName by remember { mutableStateOf(initial?.processName?.ifBlank { "Forging" } ?: prefillPrc?.currentStage ?: "Forging") }
+    val initProcess = initial?.processName?.ifBlank { "Forging" } ?: prefillPrc?.currentStage ?: "Forging"
+    var processName by remember { mutableStateOf(initProcess) }
     var batchNo by remember { mutableStateOf(initial?.batchNo ?: prefillPrc?.batchNo ?: "") }
     var hsnCode by remember { mutableStateOf(initial?.hsnCode?.ifBlank { "73261990" } ?: seedItem?.hsnCode?.ifBlank { "73261990" } ?: "73261990") }
     var materialGrade by remember { mutableStateOf(initial?.materialGrade?.ifBlank { "ASTM A 105" } ?: seedItem?.materialGrade?.ifBlank { "ASTM A 105" } ?: "ASTM A 105") }
@@ -270,7 +294,11 @@ fun OutsourceChallanEditorDialog(
         mutableStateOf(
             when {
                 initial != null -> initial.challanQty.toString()
-                prefillPrc != null -> (prefillPrc.qty - prefillPrc.completedQty).coerceAtLeast(1.0).toString()
+                prefillPrc != null -> ProductionValidation.computeOpenChallanCapacityForPrcProcess(
+                    prc = prefillPrc,
+                    processName = initProcess,
+                    existingChallans = existingChallans
+                ).coerceAtLeast(1.0).toString()
                 else -> "100"
             }
         )
@@ -283,6 +311,14 @@ fun OutsourceChallanEditorDialog(
     var vehicleNo by remember { mutableStateOf(initial?.vehicleNo ?: "") }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val tryAutoFillRate: (String, String, String) -> Unit = { v, proc, prod ->
+        val contract = ProductionValidation.resolveVendorContractRate(v, proc, prod, vendorRates)
+        if (contract != null && (rate.toDoubleOrNull() ?: 0.0) <= 0.0) {
+            rate = contract.contractRate.toString()
+        }
+    }
 
     val vendorOptions = remember(parties) {
         val list = parties.filter { it.partyType in listOf("VENDOR", "SUPPLIER", "BOTH") }.ifEmpty { parties }
@@ -336,20 +372,47 @@ fun OutsourceChallanEditorDialog(
         onDismiss = onDismiss,
         confirmEnabled = challanNo.isNotBlank() && vendorName.isNotBlank() && prcNo.isNotBlank(),
         onConfirm = {
-            val q = challanQty.toDoubleOrNull() ?: 0.0
-            val r = rate.toDoubleOrNull() ?: 0.0
-            val wt = materialWeight.toDoubleOrNull() ?: 0.0
-            val mp = materialPrice.toDoubleOrNull() ?: 0.0
-            val pre = preProcessCost.toDoubleOrNull() ?: 0.0
+            val q = challanQty.toDoubleOrNull() ?: -1.0
+            val r = rate.toDoubleOrNull() ?: -1.0
+            val wt = materialWeight.toDoubleOrNull() ?: -1.0
+            val mp = materialPrice.toDoubleOrNull() ?: -1.0
+            val pre = preProcessCost.toDoubleOrNull() ?: -1.0
+            val resolvedChallanDate = challanDate.trim().ifBlank { today }
+            val resolvedDeliveryDate = deliveryDate.trim().ifBlank { today }
+            val check = ProductionValidation.validateOutsourceChallan(
+                challanNo = challanNo.trim(),
+                challanDate = resolvedChallanDate,
+                deliveryDate = resolvedDeliveryDate,
+                vendorName = vendorName.trim(),
+                lines = listOf(
+                    OutsourceChallanLineInput(
+                        prcNo = prcNo.trim(),
+                        processName = processName.trim(),
+                        challanQty = q,
+                        rate = r,
+                        materialWeight = wt,
+                        materialPrice = mp,
+                        preProcessCost = pre
+                    )
+                ),
+                existingChallans = existingChallans,
+                prcs = prcs,
+                editingId = initial?.id.orEmpty()
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            errorText = null
             onSave(
                 (initial ?: OutsourceChallanRecord()).copy(
                     challanNo = challanNo.trim(),
-                    challanDate = challanDate.trim().ifBlank { today },
-                    deliveryDate = deliveryDate.trim().ifBlank { today },
+                    challanDate = resolvedChallanDate,
+                    deliveryDate = resolvedDeliveryDate,
                     vendorName = vendorName.trim(),
                     prcNo = prcNo.trim(),
                     productName = productName.trim().ifBlank { "Valve Component" },
-                    processName = processName,
+                    processName = processName.trim(),
                     batchNo = batchNo.trim(),
                     hsnCode = hsnCode.trim().ifBlank { "73261990" },
                     materialGrade = materialGrade.trim().ifBlank { "ASTM A 105" },
@@ -367,15 +430,20 @@ fun OutsourceChallanEditorDialog(
             )
         }
     ) {
+        ProductionDialogErrorBanner(errorText)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpTextField(challanNo, { challanNo = it }, "Challan No. *", modifier = Modifier.weight(1f))
-            ErpTextField(challanDate, { challanDate = it }, "Challan Date *", modifier = Modifier.weight(1f))
+            ErpTextField(challanNo, { challanNo = it; errorText = null }, "Challan No. *", modifier = Modifier.weight(1f))
+            ErpTextField(challanDate, { challanDate = it; errorText = null }, "Challan Date *", modifier = Modifier.weight(1f))
         }
         ErpSearchableDropdownField(
             label = "Jobwork Vendor *",
             selectedValue = vendorName,
             options = vendorOptions,
-            onSelect = { vendorName = it },
+            onSelect = {
+                vendorName = it
+                errorText = null
+                tryAutoFillRate(it, processName, productName)
+            },
             allowCustom = true,
             addNewLabel = "+ Add Vendor Inline",
             onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.Customer("VENDOR", q) },
@@ -387,12 +455,20 @@ fun OutsourceChallanEditorDialog(
             options = prcOptions,
             onSelect = { selected ->
                 prcNo = selected
+                errorText = null
                 val p = prcs.firstOrNull { it.prcNo.equals(selected, ignoreCase = true) }
                 if (p != null) {
                     productName = p.productName
                     batchNo = p.batchNo
-                    if (p.currentStage != "Final Inspection") processName = p.currentStage
-                    challanQty = (p.qty - p.completedQty).coerceAtLeast(1.0).toString()
+                    val nextProc = if (p.currentStage != "Final Inspection") p.currentStage else processName
+                    processName = nextProc
+                    val cap = ProductionValidation.computeOpenChallanCapacityForPrcProcess(
+                        prc = p,
+                        processName = nextProc,
+                        existingChallans = existingChallans,
+                        excludeChallanId = initial?.id.orEmpty()
+                    )
+                    challanQty = (if (cap > 0.0) cap else ProductionValidation.computeOpenChallanCapacityForPrcProcess(p, nextProc, existingChallans)).toString()
                     val m = itemsList.firstOrNull { it.itemName.equals(p.productName, ignoreCase = true) }
                     if (m != null) {
                         if (m.hsnCode.isNotBlank()) hsnCode = m.hsnCode
@@ -400,6 +476,7 @@ fun OutsourceChallanEditorDialog(
                         if (m.weightKg > 0.0) materialWeight = m.weightKg.toString()
                         if (m.price > 0.0) materialPrice = m.price.toString()
                     }
+                    tryAutoFillRate(vendorName, nextProc, p.productName)
                 }
             },
             allowCustom = true,
@@ -413,14 +490,27 @@ fun OutsourceChallanEditorDialog(
                 label = "Challan Process",
                 selectedValue = processName,
                 options = remember(stageOptions) { stageOptions.map { SearchableOption(it, it) } },
-                onSelect = { processName = it },
+                onSelect = { proc ->
+                    processName = proc
+                    errorText = null
+                    val matchedPrc = prcs.firstOrNull { it.prcNo.equals(prcNo.trim(), ignoreCase = true) }
+                    if (matchedPrc != null && !isEdit) {
+                        val cap = ProductionValidation.computeOpenChallanCapacityForPrcProcess(
+                            prc = matchedPrc,
+                            processName = proc,
+                            existingChallans = existingChallans
+                        )
+                        challanQty = cap.toString()
+                    }
+                    tryAutoFillRate(vendorName, proc, productName)
+                },
                 allowCustom = true,
                 addNewLabel = "+ Add Process Stage",
                 onAddNew = { onNavigateToCreator("Outsource Challan", ErpDestination.PRODUCTION, "PROCESS") },
                 modifier = Modifier.weight(1f),
                 testTag = "challan_process_picker"
             )
-            ErpTextField(challanQty, { challanQty = it }, "Challan Qty *", modifier = Modifier.weight(0.8f))
+            ErpTextField(challanQty, { challanQty = it; errorText = null }, "Challan Qty *", modifier = Modifier.weight(0.8f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ErpSearchableDropdownField(
@@ -493,10 +583,12 @@ fun OutsourceChallanEditorDialog(
 @Composable
 fun ReceiveJobworkDialog(
     challan: OutsourceChallanRecord,
+    today: String,
     stageOptions: List<String>,
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onConfirm: (
+        inwardDate: String,
         okQty: Double,
         rejQty: Double,
         wpReturnQty: Double,
@@ -512,6 +604,7 @@ fun ReceiveJobworkDialog(
         val idx = ProductionCatalog.STAGE_ORDER.indexOfFirst { it.equals(challan.processName, ignoreCase = true) }
         if (idx >= 0 && idx < ProductionCatalog.STAGE_ORDER.lastIndex) ProductionCatalog.STAGE_ORDER[idx + 1] else "Final Inspection"
     }
+    var inwardDate by remember { mutableStateOf(today.ifBlank { java.text.SimpleDateFormat("dd-MM-yyyy", java.util.Locale.US).format(java.util.Date()) }) }
     var okQty by remember { mutableStateOf(challan.pendingQty.coerceAtLeast(0.0).toString()) }
     var rejQty by remember { mutableStateOf("0") }
     var wpReturn by remember { mutableStateOf("0") }
@@ -523,9 +616,12 @@ fun ReceiveJobworkDialog(
     var remark by remember { mutableStateOf("") }
     var errorText by remember(challan.id) { mutableStateOf<String?>(null) }
 
-    val wtBeforeNum = netWtBefore.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-    val wtAfterNum = netWtAfter.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-    val bhukkiNum = scrapWt.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val wtBeforeRaw = if (netWtBefore.isBlank()) 0.0 else netWtBefore.toDoubleOrNull() ?: -1.0
+    val wtAfterRaw = if (netWtAfter.isBlank()) 0.0 else netWtAfter.toDoubleOrNull() ?: -1.0
+    val bhukkiRaw = if (scrapWt.isBlank()) 0.0 else scrapWt.toDoubleOrNull() ?: -1.0
+    val wtBeforeNum = wtBeforeRaw.coerceAtLeast(0.0)
+    val wtAfterNum = wtAfterRaw.coerceAtLeast(0.0)
+    val bhukkiNum = bhukkiRaw.coerceAtLeast(0.0)
     val computedLossKg = (wtBeforeNum - wtAfterNum - bhukkiNum).coerceAtLeast(0.0)
     val lossPct = if (wtBeforeNum > 0.0) (computedLossKg / wtBeforeNum) * 100.0 else 0.0
     val okVal = if (okQty.isBlank()) 0.0 else okQty.toDoubleOrNull() ?: -1.0
@@ -542,16 +638,23 @@ fun ReceiveJobworkDialog(
         onDismiss = onDismiss,
         confirmEnabled = true,
         onConfirm = {
-            val check = ErpValidation.validateBreakdownWithinLimit(
-                parts = listOf("OK Qty" to okVal, "Rej Qty" to rejVal, "W.P. Return" to wpVal),
-                maxQty = challan.pendingQty,
-                docLabel = "Pending Challan Qty"
+            val err = ProductionValidation.validateReceiveJobworkInput(
+                inwardDate = inwardDate.trim(),
+                okQty = okVal,
+                rejQty = rejVal,
+                wpReturnQty = wpVal,
+                pendingCap = challan.pendingQty,
+                netWeightBefore = wtBeforeRaw,
+                netWeightAfter = wtAfterRaw,
+                scrapWeight = bhukkiRaw
             )
-            if (!check.valid) {
-                errorText = check.error
+            if (err != null) {
+                errorText = err
                 return@ErpFormDialog
             }
+            errorText = null
             onConfirm(
+                inwardDate.trim(),
                 okVal,
                 rejVal,
                 wpVal,
@@ -570,16 +673,17 @@ fun ReceiveJobworkDialog(
             "${challan.vendorName} • ${challan.prcNo} (${challan.processName}) • Pending: ${challan.pendingQty.toInt()}",
             style = MaterialTheme.typography.labelMedium
         )
+        ErpTextField(inwardDate, { inwardDate = it; errorText = null }, "Inward Date *")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ErpTextField(okQty, { okQty = it; errorText = null }, "OK Qty *", modifier = Modifier.weight(1f))
             ErpTextField(rejQty, { rejQty = it; errorText = null }, "Rej Qty", modifier = Modifier.weight(1f))
             ErpTextField(wpReturn, { wpReturn = it; errorText = null }, "W.P. Ret", modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpTextField(netWtBefore, { netWtBefore = it }, "Issued Wt Before (Kg)", modifier = Modifier.weight(1f))
-            ErpTextField(netWtAfter, { netWtAfter = it }, "Received Wt After (Kg)", modifier = Modifier.weight(1f))
+            ErpTextField(netWtBefore, { netWtBefore = it; errorText = null }, "Issued Wt Before (Kg)", modifier = Modifier.weight(1f))
+            ErpTextField(netWtAfter, { netWtAfter = it; errorText = null }, "Received Wt After (Kg)", modifier = Modifier.weight(1f))
         }
-        ErpTextField(scrapWt, { scrapWt = it }, "Recoverable Scrap / Bhukki Returned (Kg) — Auto-posts to Scrap Stock")
+        ErpTextField(scrapWt, { scrapWt = it; errorText = null }, "Recoverable Scrap / Bhukki Returned (Kg) — Auto-posts to Scrap Stock")
 
         Surface(
             shape = RoundedCornerShape(8.dp),
@@ -631,6 +735,7 @@ fun ReceiveJobworkDialog(
 fun ProcessMasterDialog(
     initial: ConfigMasterRecord?,
     nextCode: String,
+    existingMasters: List<ConfigMasterRecord> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (ConfigMasterRecord) -> Unit
 ) {
@@ -639,6 +744,7 @@ fun ProcessMasterDialog(
     var category by remember { mutableStateOf(initial?.category?.ifBlank { "Machining" } ?: "Machining") }
     var lineInspection by remember { mutableStateOf(initial?.flagA ?: true) }
     var remark by remember { mutableStateOf(initial?.subtitle ?: initial?.details ?: "") }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = if (initial == null) "Add Production Process" else "Edit Process",
@@ -646,10 +752,22 @@ fun ProcessMasterDialog(
         onDismiss = onDismiss,
         confirmEnabled = name.isNotBlank(),
         onConfirm = {
+            val resolvedCode = code.trim().ifBlank { nextCode }
+            val err = ProductionValidation.validateProcessMaster(
+                name = name.trim(),
+                code = resolvedCode,
+                existingMasters = existingMasters,
+                editingId = initial?.id.orEmpty()
+            )
+            if (err != null) {
+                errorText = err
+                return@ErpFormDialog
+            }
+            errorText = null
             onSave(
                 (initial ?: ConfigMasterRecord(masterType = "PROCESS_STAGE")).copy(
                     masterType = "PROCESS_STAGE",
-                    code = code.trim().ifBlank { nextCode },
+                    code = resolvedCode,
                     name = name.trim(),
                     category = category,
                     flagA = lineInspection,
@@ -660,9 +778,10 @@ fun ProcessMasterDialog(
             )
         }
     ) {
-        ErpTextField(name, { name = it }, "Process Name *")
+        ProductionDialogErrorBanner(errorText)
+        ErpTextField(name, { name = it; errorText = null }, "Process Name *")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpTextField(code, { code = it }, "Code", modifier = Modifier.weight(1f))
+            ErpTextField(code, { code = it; errorText = null }, "Code", modifier = Modifier.weight(1f))
             ErpDropdownField("Type", category, listOf("Machining", "Forging", "Other"), { category = it }, modifier = Modifier.weight(1f))
         }
         Row(
@@ -682,12 +801,14 @@ fun ReasonMasterDialog(
     initial: ConfigMasterRecord?,
     defaultType: String,
     nextCode: String,
+    existingMasters: List<ConfigMasterRecord> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (ConfigMasterRecord) -> Unit
 ) {
     var masterType by remember { mutableStateOf(initial?.masterType?.ifBlank { defaultType } ?: defaultType) }
     var code by remember { mutableStateOf(initial?.code?.ifBlank { nextCode } ?: nextCode) }
     var name by remember { mutableStateOf(initial?.name ?: "") }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = if (initial == null) "Add Reason Master" else "Edit Reason",
@@ -695,10 +816,23 @@ fun ReasonMasterDialog(
         onDismiss = onDismiss,
         confirmEnabled = name.isNotBlank(),
         onConfirm = {
+            val resolvedCode = code.trim().ifBlank { nextCode }
+            val err = ProductionValidation.validateReasonMaster(
+                masterType = masterType,
+                code = resolvedCode,
+                name = name.trim(),
+                existingMasters = existingMasters,
+                editingId = initial?.id.orEmpty()
+            )
+            if (err != null) {
+                errorText = err
+                return@ErpFormDialog
+            }
+            errorText = null
             onSave(
                 (initial ?: ConfigMasterRecord(masterType = masterType)).copy(
                     masterType = masterType,
-                    code = code.trim().ifBlank { nextCode },
+                    code = resolvedCode,
                     name = name.trim(),
                     category = masterType,
                     status = "ACTIVE"
@@ -706,14 +840,15 @@ fun ReasonMasterDialog(
             )
         }
     ) {
+        ProductionDialogErrorBanner(errorText)
         ErpDropdownField(
             label = "Reason Type",
             selectedValue = masterType,
             options = listOf("REJECTION_REASON", "IDLE_REASON", "REWORK_REASON", "NON_FEASIBILITY_REASON"),
-            onSelect = { masterType = it }
+            onSelect = { masterType = it; errorText = null }
         )
-        ErpTextField(code, { code = it }, "Reason Code *")
-        ErpTextField(name, { name = it }, "Reason Description *")
+        ErpTextField(code, { code = it; errorText = null }, "Reason Code *")
+        ErpTextField(name, { name = it; errorText = null }, "Reason Description *")
     }
 }
 

@@ -21,6 +21,57 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  GROUP_CHANNELS,
+  computeUnreadByThread,
+  formatChatTimestamp,
+  latestMessageMillisForThread,
+  normalizeOutgoingMessage,
+  sortTeamMessages,
+} from '../lib/teamChatEngine';
+import {
+  computeSmartAlerts,
+  isAlertTriaged,
+  type AlertTriageEntry,
+} from '../lib/smartAlertsEngine';
+import {
+  canApplyDiagnosticIssue,
+  collectionToModuleKey as diagnosticCollectionToModuleKey,
+  sanitizePatchFields,
+} from '../lib/erpDiagnostics';
+import {
+  deterministicConfigDocId,
+  validateCompanyInfo,
+  validateCurrencyBatch,
+} from '../lib/configurationValidation';
+import {
+  deterministicHrDefaultId,
+  isHrMasterType,
+} from '../lib/userValidation';
+import {
+  canApprovePurchaseDoc,
+  deterministicPurchaseSampleId,
+} from '../lib/purchaseValidation';
+import {
+  evaluatePoStatusAfterGrn,
+  isStockVerificationPosted,
+  roundStoreQty,
+} from '../lib/storeValidation';
+import {
+  normalizeIsoDate,
+  validateEInvoiceIrn,
+} from '../lib/accountsGstValidation';
+import {
+  buildNpdRbacCapabilities,
+  findMatchingNewEnquiryItems,
+  validateNpdApproveDecision,
+  validateNpdIndentHandoff,
+  validateNpdQuotationHandoff,
+  validateNpdRejectDecision,
+  validateNpdReopenDecision,
+  validateNpdSamplePrcHandoff,
+} from '../lib/npdValidation';
+import { serializeSalesLines, type SalesLineItem } from '../lib/salesHelpers';
+import {
   ERP_CONSTANTS,
   FIRESTORE_COLLECTIONS,
   type AccentPalette,
@@ -113,6 +164,8 @@ import {
 } from '../lib/cloudSyncParity';
 import { getPrimarySnapshotConfig, setActiveStorageProfile } from '../lib/storageTransfer';
 import { authenticConfigDefaults, authenticGvplParties, authenticItemMasterDefaults, DEFAULT_COMPANY_INFO } from '../data/gvplCatalogs';
+import { deterministicPartyDocId } from '../lib/accountValidation';
+import { deterministicItemDefaultId } from '../lib/itemValidation';
 import {
   authenticUserMasterDefaults,
   buildRolePermissionPreset,
@@ -177,6 +230,7 @@ interface ErpContextValue {
   canWriteModule: (moduleKey: string) => boolean;
   canModifyModule: (moduleKey: string) => boolean;
   canDeleteModule: (moduleKey: string) => boolean;
+  canApproveModule: (moduleKey: string) => boolean;
   canAccess: (permKey: string, action?: PermissionAction) => boolean;
   canAccessModule: (dest: ErpDestination) => boolean;
   authError: string | null;
@@ -279,12 +333,28 @@ interface ErpContextValue {
   requestPurchaseIndentForItem: (item: ItemRecord, qtyOverride?: number, sourceLabel?: string) => void;
   pendingSalesPrefill: SalesPrefillDraft | null;
   setPendingSalesPrefill: (draft: SalesPrefillDraft | null) => void;
-  requestSalesQuotationFromEnquiry: (enquiry: SalesDocRecord) => void;
+  requestSalesQuotationFromEnquiry: (enquiry: SalesDocRecord) => boolean;
   pendingPrcPrefill: PrcPrefillDraft | null;
   setPendingPrcPrefill: (draft: PrcPrefillDraft | null) => void;
-  requestSamplePrcFromEnquiry: (enquiry: SalesDocRecord, itemName: string, qty: number) => void;
-  approveNpdEnquiry: (enquiry: SalesDocRecord, engineeringNote?: string, promoteNewItems?: boolean) => Promise<void>;
-  rejectNpdEnquiry: (enquiry: SalesDocRecord, reason: string, details?: string) => Promise<void>;
+  requestSamplePrcFromEnquiry: (enquiry: SalesDocRecord, itemName: string, qty: number, itemId?: string) => boolean;
+  requestPurchaseIndentFromEnquiry: (enquiry: SalesDocRecord, itemName: string, qty: number, uom?: string, itemId?: string) => boolean;
+  approveNpdEnquiry: (
+    enquiry: SalesDocRecord,
+    engineeringNote?: string,
+    promoteNewItems?: boolean,
+    updatedLines?: SalesLineItem[],
+    targetDate?: string,
+    estLeadTimeDays?: number,
+    overrideReason?: string
+  ) => Promise<boolean>;
+  rejectNpdEnquiry: (
+    enquiry: SalesDocRecord,
+    reason: string,
+    details?: string,
+    overrideReason?: string
+  ) => Promise<boolean>;
+  reopenNpdEnquiry: (enquiry: SalesDocRecord, reopenReason: string) => Promise<boolean>;
+  promoteNewEnquiryItem: (item: ItemRecord) => Promise<boolean>;
 
   // Delete Integrity Guard
   deleteBlocker: {
@@ -367,13 +437,21 @@ interface ErpContextValue {
   ibrLogs: IbrLogRecord[];
   ibrMoves: IbrMoveRecord[];
   ibrOrders: IbrOrderRecord[];
+  allSmartAlerts: ErpSmartAlert[];
   smartAlerts: ErpSmartAlert[];
+  alertTriageMap: Record<string, AlertTriageEntry>;
+  acknowledgeAlert: (alertId: string) => void;
+  snoozeAlert: (alertId: string, durationMs: number, label: string) => void;
+  restoreAlert: (alertId: string) => void;
+  restoreAllTriagedAlerts: () => void;
   approvePurchaseOrder: (po: PurchaseDocRecord) => Promise<void>;
   approveStockAudit: (audit: GateAndAuditRecord, approve: boolean) => Promise<void>;
+  approveStockVerification: (txn: StoreTxnRecord, approve: boolean) => Promise<void>;
   updateVoucherEInvoice: (
     voucherId: string,
     voucherNo: string,
-    patch: { irnNo: string; ackNo: string; ackDate: string; signedQrText: string }
+    patch: { irnNo: string; ackNo: string; ackDate: string; signedQrText: string },
+    overrideReason?: string
   ) => Promise<void>;
   buildWorkspaceBackupJson: () => string;
   restoreWorkspaceBackupJson: (jsonText: string) => Promise<number>;
@@ -388,7 +466,8 @@ interface ErpContextValue {
     id: string | null,
     payload: T,
     moduleLabel: string,
-    docRef: string
+    docRef: string,
+    options?: { skipMemberSync?: boolean; allowApproveAction?: boolean }
   ) => Promise<string>;
   logAdminAudit: (
     moduleLabel: string,
@@ -404,7 +483,13 @@ interface ErpContextValue {
     options?: { onCommit?: () => Promise<void> }
   ) => Promise<boolean>;
   deleteStoreTxnWithReversal: (txn: StoreTxnRecord, moduleLabel?: string) => Promise<boolean>;
-  approveOrUpdateMember: (member: WorkspaceMember, role: WorkspaceMember['role'], active: boolean, permissions?: Record<string, string>) => Promise<void>;
+  approveOrUpdateMember: (
+    member: WorkspaceMember,
+    role: WorkspaceMember['role'],
+    active: boolean,
+    permissions?: Record<string, string>,
+    options?: { skipEmployeeSync?: boolean }
+  ) => Promise<void>;
   isProtectedOwnerMember: (member: WorkspaceMember) => boolean;
   saveUserPermissions: (
     target: { employee?: EmployeeRecord | null; member?: WorkspaceMember | null },
@@ -413,6 +498,15 @@ interface ErpContextValue {
   sendTeamMessage: (channel: TeamMessageRecord['channel'], text: string, recipientUid?: string, recipientName?: string, priority?: 'NORMAL' | 'URGENT') => Promise<{ ok: boolean; error?: string }>;
   deleteTeamMessage: (id: string) => Promise<void>;
   seedConfigDefaults: () => Promise<number>;
+  saveCurrencyRatesBatch: (
+    updates: Array<{
+      docId: string;
+      code: string;
+      name: string;
+      symbol: string;
+      rate: number;
+    }>
+  ) => Promise<number>;
   seedAccountDefaults: () => Promise<number>;
   seedItemMasterDefaults: () => Promise<number>;
   seedUserMasterDefaults: () => Promise<number>;
@@ -1400,14 +1494,71 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bindCollection<ShiftAttendanceRecord>(FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE, setRawShiftAttendance);
       bindCollection<MachineDowntimeRecord>(FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME, setRawMachineDowntime);
       bindCollection<AuditLogRecord>(FIRESTORE_COLLECTIONS.AUDIT_LOGS, setRawAuditLogs);
-      bindCollection<TeamMessageRecord>(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, setRawTeamMessages, (id, data) => {
-        const ts = data.createdAt as { toMillis?: () => number } | null | undefined;
-        return {
-          id,
-          ...(data as Omit<TeamMessageRecord, 'id'>),
-          createdAtMillis: typeof ts?.toMillis === 'function' ? ts.toMillis() : Date.now(),
+      const mForScoped = mySnap.exists() ? (mySnap.data() as WorkspaceMember) : null;
+      const isAdminForChat = isBootAdmin || mForScoped?.role === 'admin';
+      if (isAdminForChat) {
+        bindCollection<TeamMessageRecord>(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, setRawTeamMessages, (id, data) => {
+          const ts = data.createdAt as { toMillis?: () => number } | null | undefined;
+          return {
+            id,
+            ...(data as Omit<TeamMessageRecord, 'id'>),
+            createdAtMillis: typeof ts?.toMillis === 'function' ? ts.toMillis() : 0,
+          };
+        });
+      } else {
+        const chatCol = wsCol(db, FIRESTORE_COLLECTIONS.TEAM_MESSAGES);
+        const branchDocs = new Map<string, Map<string, TeamMessageRecord>>();
+        const branchCache = new Map<string, boolean>();
+        const emitMergedChat = () => {
+          const merged = new Map<string, TeamMessageRecord>();
+          for (const map of branchDocs.values()) {
+            for (const [id, msg] of map.entries()) merged.set(id, msg);
+          }
+          setRawTeamMessages(sortTeamMessages(Array.from(merged.values())));
+          const anyFromCache = Array.from(branchCache.values()).some(Boolean);
+          setFromCacheCollections((prev) => {
+            if (prev[FIRESTORE_COLLECTIONS.TEAM_MESSAGES] === anyFromCache) return prev;
+            return { ...prev, [FIRESTORE_COLLECTIONS.TEAM_MESSAGES]: anyFromCache };
+          });
+          if (!anyFromCache) {
+            recordSyncOk(FIRESTORE_COLLECTIONS.TEAM_MESSAGES);
+          }
         };
-      });
+        const bindChatBranch = (branchKey: string, qRef: ReturnType<typeof query>) => {
+          unsubsRef.current.push(
+            onSnapshot(
+              qRef,
+              { includeMetadataChanges: true },
+              (snap) => {
+                const map = new Map<string, TeamMessageRecord>();
+                snap.docs.forEach((d) => {
+                  const rawData = (d.data() || {}) as Record<string, unknown>;
+                  const ts = rawData.createdAt as { toMillis?: () => number } | null | undefined;
+                  map.set(d.id, {
+                    id: d.id,
+                    ...(rawData as Omit<TeamMessageRecord, 'id'>),
+                    createdAtMillis: typeof ts?.toMillis === 'function' ? ts.toMillis() : 0,
+                  });
+                });
+                branchDocs.set(branchKey, map);
+                branchCache.set(branchKey, snap.metadata.fromCache);
+                emitMergedChat();
+              },
+              (err) => {
+                if ((err as { code?: string })?.code === 'permission-denied') {
+                  branchDocs.set(branchKey, new Map());
+                  emitMergedChat();
+                } else {
+                  recordSyncErr(FIRESTORE_COLLECTIONS.TEAM_MESSAGES, err);
+                }
+              }
+            )
+          );
+        };
+        bindChatBranch('groups', query(chatCol, where('channel', 'in', [...GROUP_CHANNELS])));
+        bindChatBranch('sent', query(chatCol, where('senderUid', '==', u.uid)));
+        bindChatBranch('received', query(chatCol, where('recipientUid', '==', u.uid)));
+      }
       bindCollection<FinanceVoucherRecord>(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, setRawFinanceVouchers);
       bindCollection<ValveSerialRecord>(FIRESTORE_COLLECTIONS.VALVE_SERIALS, setRawValveSerials);
       bindCollection<BomDefinitionRecord>(FIRESTORE_COLLECTIONS.BOM_DEFINITIONS, setRawBomDefinitions);
@@ -1603,6 +1754,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const canDeleteModule = (moduleKey: string) =>
     canPerformModuleAction(currentMember, isAdmin, moduleKey, 'D');
+
+  const canApproveModule = (moduleKey: string) =>
+    canPerformModuleAction(currentMember, isAdmin, moduleKey, 'A');
 
   const canAccess = (permKey: string, action: PermissionAction = 'R') =>
     hasPermission(currentMember, isAdmin, permKey, action);
@@ -1810,7 +1964,24 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         FIRESTORE_COLLECTIONS.IBR_MOVES,
         FIRESTORE_COLLECTIONS.IBR_ORDERS,
       ];
-      const settled = await Promise.allSettled(cols.map((c) => getDocsFromServer(wsCol(handles.db, c))));
+      const settled = await Promise.allSettled(
+        cols.map(async (c) => {
+          if (c === FIRESTORE_COLLECTIONS.TEAM_MESSAGES && !isAdmin) {
+            const chatCol = wsCol(handles.db, c);
+            const [grp, snt, rcv] = await Promise.all([
+              getDocsFromServer(query(chatCol, where('channel', 'in', [...GROUP_CHANNELS]))),
+              getDocsFromServer(query(chatCol, where('senderUid', '==', user.uid))),
+              getDocsFromServer(query(chatCol, where('recipientUid', '==', user.uid))),
+            ]);
+            const seen = new Set<string>();
+            grp.docs.forEach((d) => seen.add(d.id));
+            snt.docs.forEach((d) => seen.add(d.id));
+            rcv.docs.forEach((d) => seen.add(d.id));
+            return { size: seen.size };
+          }
+          return getDocsFromServer(wsCol(handles.db, c));
+        })
+      );
       const summary = evaluateServerResyncResults(cols, settled);
       await bootstrapAndSubscribe(handles, user, true);
       if (summary.hasErrors) {
@@ -1873,9 +2044,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const markChatThreadRead = (threadKey: string) => {
-    const now = Date.now();
+    if (!threadKey || threadKey.startsWith('DM_PAIR:')) return;
+    const latestMsg = user?.uid ? latestMessageMillisForThread(teamMessages, threadKey, user.uid) : 0;
+    const stamp = Math.max(Date.now(), latestMsg);
     setChatReadMap((prev) => {
-      const next = { ...prev, [threadKey]: now };
+      if ((prev[threadKey] || 0) >= stamp && (prev[threadKey] || 0) > 0) return prev;
+      const next = { ...prev, [threadKey]: stamp };
       try {
         localStorage.setItem(CHAT_READ_KEY, JSON.stringify(next));
       } catch {
@@ -1910,6 +2084,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     if (!isAdmin) {
       const msg = 'Only GVPL Workspace Administrators can update Company Info.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    const validation = validateCompanyInfo(info);
+    if (!validation.isValid) {
+      const msg = validation.hardErrors[0];
       notify(msg, 'error');
       throw new Error(msg);
     }
@@ -2015,7 +2195,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     id: string | null,
     payload: T,
     moduleLabel: string,
-    docRefLabel: string
+    docRefLabel: string,
+    options?: { skipMemberSync?: boolean; allowApproveAction?: boolean }
   ) => {
     if (!handles || !user) {
       const msg = 'Not connected to GVPL Cloud. Please sign in and retry.';
@@ -2023,15 +2204,67 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       throw new Error(msg);
     }
     const targetMod = collectionToModuleKey(collectionName);
-    const reqAction: PermissionAction = id ? 'M' : 'W';
+    const reqAction: PermissionAction = options?.allowApproveAction ? 'A' : id ? 'M' : 'W';
+    const isHrCfg =
+      collectionName === FIRESTORE_COLLECTIONS.CONFIG_MASTERS &&
+      isHrMasterType(String(payload.masterType || ''));
+    const storeTxnTypeUpper =
+      collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS
+        ? String(payload.txnType || '').trim().toUpperCase()
+        : '';
+    const isAdminOnlyStoreAdjustment =
+      collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS &&
+      (storeTxnTypeUpper === 'OPENING_STOCK' ||
+        storeTxnTypeUpper === 'STOCK_ADJUSTMENT' ||
+        (storeTxnTypeUpper === 'STOCK_VERIFICATION' &&
+          isStockVerificationPosted({
+            txnType: 'STOCK_VERIFICATION',
+            status: String(payload.status || ''),
+          })));
+    const adminOnlyTarget =
+      collectionName === FIRESTORE_COLLECTIONS.EMPLOYEES || isHrCfg || isAdminOnlyStoreAdjustment;
+    if (adminOnlyTarget && !isAdmin) {
+      const msg = isAdminOnlyStoreAdjustment
+        ? 'Access Denied: Only GVPL Workspace Administrators can create, modify, or post Opening Stock or Stock Verification adjustments.'
+        : 'Access Denied: Only GVPL Workspace Administrators can add or edit Users, Roles, and HR Masters.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    const isStoreRequisitionIndent =
+      collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS &&
+      String(payload.docType || '').trim().toUpperCase() === 'INDENT' &&
+      (String(payload.refNo || '').trim().toUpperCase() === 'STORE_REQ' ||
+        String(payload.partyName || '').trim().toUpperCase().includes('STORE'));
     const moduleAllowed =
-      collectionName === FIRESTORE_COLLECTIONS.CONFIG_MASTERS
-        ? canPerformModuleAction(currentMember, isAdmin, 'Configuration', reqAction) ||
-          canPerformModuleAction(currentMember, isAdmin, 'Item Master', reqAction) ||
-          canPerformModuleAction(currentMember, isAdmin, 'User Master', reqAction) ||
-          canPerformModuleAction(currentMember, isAdmin, 'Maintenance', reqAction) ||
-          canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', reqAction) ||
-          canPerformModuleAction(currentMember, isAdmin, 'NPD', reqAction)
+      adminOnlyTarget
+        ? isAdmin
+        : collectionName === FIRESTORE_COLLECTIONS.VENDOR_RATES
+        ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', id ? 'M' : 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Production', id ? 'M' : 'W')
+        : collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS && options?.allowApproveAction
+        ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'A') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'M')
+        : isStoreRequisitionIndent
+        ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Store', reqAction)
+        : collectionName === FIRESTORE_COLLECTIONS.PRCS && id
+        ? canPerformModuleAction(currentMember, isAdmin, 'Production', 'M') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Store', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Store', 'M')
+        : collectionName === FIRESTORE_COLLECTIONS.CONFIG_MASTERS
+        ? (() => {
+            const mt = String(payload.masterType || '').trim().toUpperCase();
+            return (
+              canPerformModuleAction(currentMember, isAdmin, 'Configuration', reqAction) ||
+              canPerformModuleAction(currentMember, isAdmin, 'Item Master', reqAction) ||
+              (['MAINTENANCE_ACTIVITY', 'IDLE_REASON', 'MACHINE'].includes(mt) &&
+                canPerformModuleAction(currentMember, isAdmin, 'Maintenance', reqAction)) ||
+              (['PROCESS_STAGE', 'REJECTION_REASON', 'IDLE_REASON', 'REWORK_REASON'].includes(mt) &&
+                canPerformModuleAction(currentMember, isAdmin, 'Production', reqAction)) ||
+              canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', reqAction) ||
+              canPerformModuleAction(currentMember, isAdmin, 'NPD', reqAction)
+            );
+          })()
         : collectionName === FIRESTORE_COLLECTIONS.ITEMS && id
         ? canPerformModuleAction(currentMember, isAdmin, 'Item Master', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', 'W') ||
@@ -2055,8 +2288,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', reqAction)
         : canPerformModuleAction(currentMember, isAdmin, targetMod, reqAction);
 
-    if (!canWrite || !moduleAllowed) {
-      const verb = id ? 'modify' : 'create';
+    if ((!canWrite && !(isAdmin && isAdminOnlyStoreAdjustment)) || !moduleAllowed) {
+      const verb = options?.allowApproveAction ? 'approve' : id ? 'modify' : 'create';
       const msg = `Read-Only / Access Denied: You do not have permission to ${verb} records in ${targetMod}. Contact GVPL Admin.`;
       notify(msg, 'error');
       throw new Error(msg);
@@ -2147,7 +2380,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       // When saving an Employee, keep linked Cloud Member role, permissions & active status synchronized
-      if (collectionName === FIRESTORE_COLLECTIONS.EMPLOYEES && isAdmin) {
+      if (collectionName === FIRESTORE_COLLECTIONS.EMPLOYEES && isAdmin && !options?.skipMemberSync) {
         const linkedUid = typeof clean.linkedUid === 'string' ? clean.linkedUid.trim() : '';
         const empEmail = typeof clean.email === 'string' ? clean.email.trim().toLowerCase() : '';
         const matched =
@@ -2258,28 +2491,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [filterNotPending, rawTeamMessages]
   );
 
-  const unreadByThread = useMemo(() => {
-    const counts: Record<string, number> = {};
-    if (!user?.uid) return counts;
-    teamMessages.forEach((msg) => {
-      if (msg.senderUid === user.uid) return;
-      let key: string | null = null;
-      if (msg.channel === 'DIRECT') {
-        if (msg.recipientUid === user.uid) {
-          key = `DM:${msg.senderUid}`;
-        }
-      } else {
-        key = msg.channel;
-      }
-      if (!key) return;
-      const lastRead = chatReadMap[key] || 0;
-      const msgTime = msg.createdAtMillis ?? 0;
-      if (msgTime > lastRead) {
-        counts[key] = (counts[key] || 0) + 1;
-      }
-    });
-    return counts;
-  }, [teamMessages, chatReadMap, user]);
+  const unreadByThread = useMemo(
+    () => computeUnreadByThread(teamMessages, chatReadMap, user?.uid || ''),
+    [teamMessages, chatReadMap, user]
+  );
 
   const unreadChatCount = useMemo(
     () => Object.values(unreadByThread).reduce((sum, n) => sum + n, 0),
@@ -2458,8 +2673,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const approvePurchaseOrder = async (po: PurchaseDocRecord) => {
-    if (!isAdmin) {
-      notify('Only Admin / Managing Director can approve high-value POs (> INR 50,000).', 'error');
+    const allowed = canApprovePurchaseDoc({
+      docType: po.docType,
+      netAmount: Number(po.netAmount || 0),
+      hasApprovePerm: canApproveModule('Purchase'),
+      isAdmin,
+    });
+    if (!allowed) {
+      const msg =
+        po.docType === 'PO' && Number(po.netAmount || 0) > 50000
+          ? 'Only Admin / Managing Director can approve high-value POs (> INR 50,000).'
+          : 'Access Denied: You need Approve (A) permission in Purchase to approve documents.';
+      notify(msg, 'error');
       return;
     }
     const actor = currentMember?.displayName || user?.displayName || 'Admin';
@@ -2473,9 +2698,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         remark: cleanRemark ? `${cleanRemark} | Approved by ${actor}` : `Approved by ${actor}`,
       },
       'Purchase',
-      po.docNo
+      po.docNo,
+      { allowApproveAction: true }
     );
-    notify(`Approved high-value PO ${po.docNo} (INR ${Number(po.netAmount || 0).toLocaleString('en-IN')}).`, 'success');
+    notify(`Approved ${po.docType} ${po.docNo} (INR ${Number(po.netAmount || 0).toLocaleString('en-IN')}).`, 'success');
   };
 
   const resolvedAiKey = useMemo(() => {
@@ -2880,7 +3106,80 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): Promise<boolean> => {
     if (!handles || !user) return false;
     const targetMod = collectionToModuleKey(collectionName);
-    if (!canPerformModuleAction(currentMember, isAdmin, targetMod, 'D')) {
+    const cfgRow =
+      collectionName === FIRESTORE_COLLECTIONS.CONFIG_MASTERS
+        ? configMasters.find((c) => c.id === id)
+        : undefined;
+    const storeRow =
+      collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS
+        ? rawStoreTxns.find((s) => s.id === id)
+        : undefined;
+    const isAdminOnlyStoreDelete =
+      storeRow != null &&
+      (storeRow.txnType === 'OPENING_STOCK' || storeRow.txnType === 'STOCK_ADJUSTMENT');
+    const isAdminOnlyDelete =
+      collectionName === FIRESTORE_COLLECTIONS.EMPLOYEES ||
+      collectionName === FIRESTORE_COLLECTIONS.MEMBERS ||
+      (cfgRow ? isHrMasterType(cfgRow.masterType) : false) ||
+      isAdminOnlyStoreDelete;
+    if (isAdminOnlyDelete && !isAdmin) {
+      notify(
+        isAdminOnlyStoreDelete
+          ? 'Access Denied: Only GVPL Workspace Administrators can delete Opening Stock or Stock Adjustment entries.'
+          : 'Access Denied: Only GVPL Workspace Administrators can delete Users, Roles, or HR Masters.',
+        'error'
+      );
+      return false;
+    }
+    if (collectionName === FIRESTORE_COLLECTIONS.EMPLOYEES) {
+      const emp = employees.find((e) => e.id === id);
+      const linkedOwner = emp
+        ? members.find(
+            (m) =>
+              isProtectedOwnerMember(m) &&
+              ((emp.linkedUid && (m.uid === emp.linkedUid || m.id === emp.linkedUid)) ||
+                (emp.email && m.email.toLowerCase() === emp.email.toLowerCase()))
+          )
+        : undefined;
+      if (linkedOwner) {
+        notify('Primary Workspace Owner employee profile is protected and cannot be deleted.', 'error');
+        return false;
+      }
+    }
+    const purchaseRow =
+      collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS
+        ? rawPurchaseDocs.find((p) => p.id === id)
+        : undefined;
+    const isStoreReqDelete =
+      purchaseRow != null &&
+      purchaseRow.docType === 'INDENT' &&
+      (String(purchaseRow.refNo || '').trim().toUpperCase() === 'STORE_REQ' ||
+        String(purchaseRow.partyName || '').trim().toUpperCase().includes('STORE'));
+    const isMaintMasterDelete =
+      cfgRow != null &&
+      ['MAINTENANCE_ACTIVITY', 'IDLE_REASON', 'MACHINE'].includes(
+        String(cfgRow.masterType || '').trim().toUpperCase()
+      );
+    const isProdMasterDelete =
+      cfgRow != null &&
+      ['PROCESS_STAGE', 'REJECTION_REASON', 'IDLE_REASON', 'REWORK_REASON'].includes(
+        String(cfgRow.masterType || '').trim().toUpperCase()
+      );
+    const deleteAllowed =
+      collectionName === FIRESTORE_COLLECTIONS.VENDOR_RATES
+        ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'D') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Production', 'D')
+        : isStoreReqDelete
+        ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'D') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Store', 'D')
+        : isMaintMasterDelete
+        ? canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'D') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Configuration', 'D')
+        : isProdMasterDelete
+        ? canPerformModuleAction(currentMember, isAdmin, 'Production', 'D') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Configuration', 'D')
+        : canPerformModuleAction(currentMember, isAdmin, targetMod, 'D');
+    if (!deleteAllowed) {
       notify(`Read-Only / Access Denied: You do not have permission to delete records in ${targetMod}.`, 'error');
       return false;
     }
@@ -2942,6 +3241,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteStoreTxnWithReversal = async (txn: StoreTxnRecord, moduleLabel = 'Store'): Promise<boolean> => {
     if (!handles || !user) return false;
+    if ((txn.txnType === 'OPENING_STOCK' || txn.txnType === 'STOCK_ADJUSTMENT') && !isAdmin) {
+      notify('Access Denied: Only GVPL Workspace Administrators can delete Opening Stock or Stock Adjustment records.', 'error');
+      return false;
+    }
     if (!canPerformModuleAction(currentMember, isAdmin, 'Store', 'D')) {
       notify('Access Denied: Store Delete permission is required to reverse & delete store transactions.', 'error');
       return false;
@@ -3047,17 +3350,78 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  const autoFixUndoStorageKey = (uid: string) => `gvpl_autofix_undo_v1:${uid}`;
+
+  useEffect(() => {
+    const uid = user?.uid?.trim() || '';
+    if (!uid) {
+      setLastAutoFixUndo(null);
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(autoFixUndoStorageKey(uid));
+      if (!raw) {
+        setLastAutoFixUndo(null);
+        return;
+      }
+      const parsed = JSON.parse(raw) as AutoFixUndoEntry | null;
+      if (parsed && Array.isArray(parsed.patches) && parsed.patches.length > 0) {
+        setLastAutoFixUndo(parsed);
+      } else {
+        setLastAutoFixUndo(null);
+      }
+    } catch {
+      setLastAutoFixUndo(null);
+    }
+  }, [user?.uid]);
+
+  const persistAutoFixUndo = useCallback(
+    (entry: AutoFixUndoEntry | null) => {
+      setLastAutoFixUndo(entry);
+      const uid = user?.uid?.trim() || '';
+      if (!uid) return;
+      try {
+        if (!entry || entry.patches.length === 0) {
+          window.localStorage.removeItem(autoFixUndoStorageKey(uid));
+        } else {
+          window.localStorage.setItem(autoFixUndoStorageKey(uid), JSON.stringify(entry));
+        }
+      } catch {
+        // Ignore quota / private-mode storage errors cleanly
+      }
+    },
+    [user?.uid]
+  );
+
   const applyAutoFixBatch = async (issues: DiagnosticIssue[]): Promise<number> => {
     if (!handles || !user || !canWrite) return 0;
-    const fixable = issues.filter((i) => i.autoFixable && i.patches.length > 0);
-    if (fixable.length === 0) return 0;
-    const allPatches = fixable.flatMap((i) => i.patches);
-    try {
-      for (const patch of allPatches) {
-        const ref = doc(wsCol(handles.db, patch.collectionName), patch.docId);
-        await updateDoc(ref, { ...patch.fields, updatedAt: serverTimestamp() });
+    const selected = issues.filter((i) => i.autoFixable && i.patches.length > 0);
+    const fixable = selected.filter((i) => canApplyDiagnosticIssue(i, isAdmin, canWrite, canWriteModule));
+    if (fixable.length === 0) {
+      if (selected.length > 0) {
+        notify('Permission denied: You lack write access for the module(s) in the selected fix(es).', 'error');
       }
-      setLastAutoFixUndo({
+      return 0;
+    }
+    const allPatches = fixable.flatMap((i) =>
+      i.patches.map((p) => ({
+        ...p,
+        fields: sanitizePatchFields(p.fields),
+        previousFields: sanitizePatchFields(p.previousFields),
+      }))
+    );
+    try {
+      const CHUNK_SIZE = 350;
+      for (let i = 0; i < allPatches.length; i += CHUNK_SIZE) {
+        const batch = writeBatch(handles.db);
+        const chunk = allPatches.slice(i, i + CHUNK_SIZE);
+        for (const patch of chunk) {
+          const ref = doc(wsCol(handles.db, patch.collectionName), patch.docId);
+          batch.update(ref, { ...patch.fields, updatedAt: serverTimestamp() });
+        }
+        await batch.commit();
+      }
+      persistAutoFixUndo({
         appliedAt: nowDisplayTime(),
         issueCount: fixable.length,
         summary: fixable.map((i) => i.title).slice(0, 3).join('; '),
@@ -3071,7 +3435,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `${fixable.length} fixes`,
         `Applied ${allPatches.length} repairs: ${fixable.map((i) => i.title).slice(0, 3).join(', ')}`
       );
-      notify(`Applied ${fixable.length} Auto-Fix repair(s) to GVPL Cloud.`, 'success');
+      notify(`Applied ${fixable.length} Auto-Fix repair(s) atomically to GVPL Cloud.`, 'success');
       return fixable.length;
     } catch (err) {
       const msg = formatCloudError(err, 'Failed to apply Auto-Fix repairs.');
@@ -3082,14 +3446,30 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const undoLastAutoFix = async (): Promise<number> => {
     if (!handles || !user || !canWrite || !lastAutoFixUndo) return 0;
+    const canUndoAll =
+      isAdmin ||
+      lastAutoFixUndo.patches.every((p) => {
+        const mod = diagnosticCollectionToModuleKey(p.collectionName);
+        return mod !== null && canWriteModule(mod);
+      });
+    if (!canUndoAll) {
+      notify('Permission denied: Admin or module write access required to undo this Auto-Fix.', 'error');
+      return 0;
+    }
     try {
-      for (const patch of lastAutoFixUndo.patches) {
-        const ref = doc(wsCol(handles.db, patch.collectionName), patch.docId);
-        await updateDoc(ref, { ...patch.previousFields, updatedAt: serverTimestamp() });
+      const CHUNK_SIZE = 350;
+      for (let i = 0; i < lastAutoFixUndo.patches.length; i += CHUNK_SIZE) {
+        const batch = writeBatch(handles.db);
+        const chunk = lastAutoFixUndo.patches.slice(i, i + CHUNK_SIZE);
+        for (const patch of chunk) {
+          const ref = doc(wsCol(handles.db, patch.collectionName), patch.docId);
+          batch.update(ref, { ...sanitizePatchFields(patch.previousFields), updatedAt: serverTimestamp() });
+        }
+        await batch.commit();
       }
       const count = lastAutoFixUndo.patches.length;
       await writeAudit(handles.db, user, 'AI Auto-Fix', 'UPDATE', 'UNDO', `Rolled back ${count} Auto-Fix field(s)`);
-      setLastAutoFixUndo(null);
+      persistAutoFixUndo(null);
       notify(`Reverted ${count} Auto-Fix change(s).`, 'info');
       return count;
     } catch (err) {
@@ -3103,11 +3483,20 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     member: WorkspaceMember,
     role: WorkspaceMember['role'],
     active: boolean,
-    permissions?: Record<string, string>
+    permissions?: Record<string, string>,
+    options?: { skipEmployeeSync?: boolean }
   ) => {
-    if (!handles || !user || !isAdmin) return;
+    if (!handles || !user) return;
+    if (!isAdmin) {
+      notify('Access Denied: Only GVPL Workspace Administrators can modify cloud member roles.', 'error');
+      return;
+    }
     if (isProtectedOwnerMember(member) && !isBootstrappedAdminUser(user)) {
       notify('Primary Workspace Owner is protected and cannot be modified.', 'error');
+      return;
+    }
+    if (member.uid === user.uid && (!active || role !== 'admin') && currentMember?.role === 'admin') {
+      notify('Safety Lock: You cannot remove your own Admin role or suspend your own active session.', 'error');
       return;
     }
     try {
@@ -3135,22 +3524,24 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch {
         // ignore secondary workspace memberUids sync error
       }
-      const linkedEmp = employees.find(
-        (e) =>
-          (e.linkedUid && (e.linkedUid === member.uid || e.linkedUid === member.id)) ||
-          (e.email && e.email.toLowerCase() === member.email.toLowerCase())
-      );
-      if (linkedEmp) {
-        try {
-          await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.EMPLOYEES), linkedEmp.id), {
-            role,
-            active,
-            permissions: resolvedPerms,
-            linkedUid: member.uid,
-            updatedAt: serverTimestamp(),
-          });
-        } catch {
-          // ignore if employee doc update fails
+      if (!options?.skipEmployeeSync) {
+        const linkedEmp = employees.find(
+          (e) =>
+            (e.linkedUid && (e.linkedUid === member.uid || e.linkedUid === member.id)) ||
+            (e.email && e.email.toLowerCase() === member.email.toLowerCase())
+        );
+        if (linkedEmp) {
+          try {
+            await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.EMPLOYEES), linkedEmp.id), {
+              role,
+              active,
+              permissions: resolvedPerms,
+              linkedUid: member.uid,
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // ignore if employee doc update fails
+          }
         }
       }
       await writeAudit(
@@ -3259,28 +3650,34 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify(error, 'error');
       return { ok: false, error };
     }
-    const cleanText = text.trim();
-    if (!cleanText) {
-      return { ok: false, error: 'Message cannot be empty.' };
+    const normalized = normalizeOutgoingMessage({
+      channel,
+      recipientUid,
+      recipientName,
+      messageText: text,
+      priority,
+      senderUid: user.uid,
+    });
+    if (!normalized.ok) {
+      notify(normalized.error, 'error');
+      return { ok: false, error: normalized.error };
     }
     try {
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
       const safeSenderName = (currentMember?.displayName || user.displayName || user.email || 'GVPL User').trim().slice(0, 120);
       const safeSenderEmail = (user.email || currentMember?.email || 'user@gvpl.in').trim().slice(0, 180);
-      const safeRecipientUid = (recipientUid || 'ALL').trim().slice(0, 128);
-      const safeRecipientName = (recipientName || 'All Staff').trim().slice(0, 120);
       const ref = doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.TEAM_MESSAGES), slugId('msg'));
       await setDoc(ref, {
         senderUid: user.uid,
         senderName: safeSenderName,
         senderEmail: safeSenderEmail,
         senderRole: (currentMember?.role || (isAdmin ? 'admin' : 'staff')).slice(0, 32),
-        recipientUid: safeRecipientUid,
-        recipientName: safeRecipientName,
-        channel,
-        messageText: cleanText.slice(0, 1950),
-        sentTimeText: nowDisplayTime(),
-        priority,
+        recipientUid: normalized.value.recipientUid,
+        recipientName: normalized.value.recipientName,
+        channel: normalized.value.channel,
+        messageText: normalized.value.messageText,
+        sentTimeText: formatChatTimestamp(),
+        priority: normalized.value.priority,
         memberUids: membersList,
         createdBy: user.uid,
         createdAt: serverTimestamp(),
@@ -3312,31 +3709,48 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const seedConfigDefaults = async (): Promise<number> => {
-    if (!handles || !user || !canWrite) return 0;
+    if (!handles || !user) return 0;
+    if (!isAdmin) {
+      notify('Access Denied: Only Workspace Administrators can load GVPL Configuration defaults.', 'error');
+      return 0;
+    }
     try {
       const defaults = authenticConfigDefaults();
-      const existingKeys = new Set(configMasters.map((c) => `${c.masterType}::${c.name.toLowerCase()}`));
+      const existingIds = new Set(configMasters.map((c) => c.id));
+      const existingKeys = new Set(
+        configMasters.map((c) => `${(c.masterType || '').toUpperCase()}|${(c.code || '').trim().toUpperCase()}|${(c.name || '').trim().toUpperCase()}`)
+      );
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
-      let added = 0;
-      for (const item of defaults) {
-        const k = `${item.masterType}::${item.name.toLowerCase()}`;
-        if (!existingKeys.has(k)) {
-          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS), slugId('cfg')), {
+      const toWrite = defaults.filter((item) => {
+        const docId = deterministicConfigDocId(item.masterType, item.code, item.name);
+        const k = `${(item.masterType || '').toUpperCase()}|${(item.code || '').trim().toUpperCase()}|${(item.name || '').trim().toUpperCase()}`;
+        return !existingIds.has(docId) && !existingKeys.has(k);
+      });
+
+      const CHUNK = 350;
+      for (let i = 0; i < toWrite.length; i += CHUNK) {
+        const slice = toWrite.slice(i, i + CHUNK);
+        const batch = writeBatch(handles.db);
+        for (const item of slice) {
+          const docId = deterministicConfigDocId(item.masterType, item.code, item.name);
+          batch.set(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS), docId), {
             ...item,
             memberUids: membersList,
             createdBy: user.uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          added++;
         }
+        await batch.commit();
       }
-      if (added > 0) {
-        notify(`Loaded ${added} GVPL Configuration records to cloud.`, 'success');
+
+      if (toWrite.length > 0) {
+        await writeAudit(handles.db, user, 'Configuration', 'SETTINGS', 'GVPL Defaults', `Added ${toWrite.length} missing GVPL Configuration defaults`);
+        notify(`Loaded ${toWrite.length} GVPL Configuration records to cloud.`, 'success');
       } else {
         notify('All GVPL Configuration defaults are already present.', 'info');
       }
-      return added;
+      return toWrite.length;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load configuration defaults.';
       notify(msg, 'error');
@@ -3344,8 +3758,115 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const saveCurrencyRatesBatch = async (
+    updates: Array<{
+      docId: string;
+      code: string;
+      name: string;
+      symbol: string;
+      rate: number;
+    }>
+  ): Promise<number> => {
+    if (!handles || !user) {
+      notify('Not connected to GVPL Cloud.', 'error');
+      return 0;
+    }
+    const allowed = isAdmin || canWriteModule('Configuration') || canModifyModule('Configuration');
+    if (!allowed) {
+      notify('Access Denied: Write/Modify permission in Configuration is required to update Currency rates.', 'error');
+      return 0;
+    }
+    if (updates.length === 0) {
+      notify('No currency rate changes to save.', 'info');
+      return 0;
+    }
+    const errMsg = validateCurrencyBatch(updates);
+    if (errMsg) {
+      notify(errMsg, 'error');
+      return 0;
+    }
+    try {
+      const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+      const existingIds = new Set(configMasters.filter((c) => c.masterType === 'CURRENCY').map((c) => c.id));
+      const CHUNK = 350;
+      for (let i = 0; i < updates.length; i += CHUNK) {
+        const slice = updates.slice(i, i + CHUNK);
+        const batch = writeBatch(handles.db);
+        for (const u of slice) {
+          const safeCode = u.code.trim().toUpperCase();
+          const safeDocId = u.docId || `cfg_cur_${safeCode.toLowerCase()}`;
+          const ref = doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS), safeDocId);
+          if (existingIds.has(safeDocId)) {
+            batch.update(ref, {
+              name: u.name.trim(),
+              code: safeCode,
+              symbol: u.symbol.trim(),
+              subtitle: u.symbol.trim(),
+              numericA: u.rate,
+              status: 'ACTIVE',
+              memberUids: membersList,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(ref, {
+              masterType: 'CURRENCY',
+              code: safeCode,
+              name: u.name.trim(),
+              symbol: u.symbol.trim(),
+              subtitle: u.symbol.trim(),
+              category: '',
+              status: 'ACTIVE',
+              numericA: u.rate,
+              numericB: 0,
+              numericC: 0,
+              flagA: false,
+              flagB: false,
+              colorCode: '',
+              refCode: '',
+              details: '',
+              entryType: '',
+              calcType: '',
+              calcOn: '',
+              amountEffect: '',
+              position: '',
+              ledgerName: '',
+              parentGroup: '',
+              nature: '',
+              effectIn: '',
+              taxNames: '',
+              expenseNames: '',
+              memberUids: membersList,
+              createdBy: user.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
+      }
+      await writeAudit(
+        handles.db,
+        user,
+        'Configuration',
+        'UPDATE',
+        'Currency Master',
+        `Batch updated ${updates.length} INR exchange rate(s)`
+      );
+      notify(`Saved ${updates.length} currency exchange rate${updates.length === 1 ? '' : 's'} to GVPL Cloud.`, 'success');
+      return updates.length;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save currency rates.';
+      notify(msg, 'error');
+      return 0;
+    }
+  };
+
   const seedProductionDefaults = async (): Promise<number> => {
-    if (!handles || !user || !canWrite) return 0;
+    if (!handles || !user) return 0;
+    if (!isAdmin) {
+      notify('Only GVPL Workspace Administrators can load GVPL Production Defaults.', 'error');
+      return 0;
+    }
     try {
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
       let added = 0;
@@ -3487,31 +4008,56 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const seedAccountDefaults = async (): Promise<number> => {
-    if (!handles || !user || !canWrite) return 0;
+    if (!handles || !user) return 0;
+    if (!isAdmin) {
+      notify('Admin access required to load default GVPL accounts.', 'error');
+      return 0;
+    }
     try {
       const defaults = authenticGvplParties();
-      const existingKeys = new Set(parties.map((p) => `${p.partyType}::${p.companyName.toLowerCase()}`));
+      const existingIds = new Set(parties.map((p) => p.id));
+      const existingKeys = new Set(
+        parties.map((p) => `${p.partyType.toUpperCase()}::${p.companyName.trim().toLowerCase()}`)
+      );
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
-      let added = 0;
+      const perTypeIndex: Record<string, number> = {};
+      const pendingWrites: Array<{ docId: string; data: (typeof defaults)[number] }> = [];
       for (const p of defaults) {
-        const k = `${p.partyType}::${p.companyName.toLowerCase()}`;
-        if (!existingKeys.has(k)) {
-          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.PARTIES), slugId('pty')), {
-            ...p,
-            memberUids: membersList,
-            createdBy: user.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          added++;
+        perTypeIndex[p.partyType] = (perTypeIndex[p.partyType] || 0) + 1;
+        const docId = deterministicPartyDocId(p.partyType, perTypeIndex[p.partyType]);
+        const k = `${p.partyType.toUpperCase()}::${p.companyName.trim().toLowerCase()}`;
+        if (!existingIds.has(docId) && !existingKeys.has(k)) {
+          pendingWrites.push({ docId, data: p });
         }
       }
-      if (added > 0) {
-        notify(`Loaded ${added} authentic GVPL accounts to cloud.`, 'success');
+      if (pendingWrites.length > 0) {
+        for (let i = 0; i < pendingWrites.length; i += 350) {
+          const chunk = pendingWrites.slice(i, i + 350);
+          const batch = writeBatch(handles.db);
+          for (const item of chunk) {
+            batch.set(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.PARTIES), item.docId), {
+              ...item.data,
+              memberUids: membersList,
+              createdBy: user.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+        await writeAudit(
+          handles.db,
+          user,
+          'Account Master',
+          'SETTINGS',
+          'GVPL Accounts',
+          `Loaded ${pendingWrites.length} authentic GVPL accounts`
+        );
+        notify(`Loaded ${pendingWrites.length} authentic GVPL accounts to cloud.`, 'success');
       } else {
         notify('All 26 GVPL accounts are already loaded.', 'info');
       }
-      return added;
+      return pendingWrites.length;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load account defaults.';
       notify(msg, 'error');
@@ -3520,31 +4066,56 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const seedItemMasterDefaults = async (): Promise<number> => {
-    if (!handles || !user || !canWrite) return 0;
+    if (!handles || !user || !isAdmin) {
+      if (!isAdmin) notify('Only GVPL Administrators can load default Item Master catalogs.', 'error');
+      return 0;
+    }
     try {
       const defaults = authenticItemMasterDefaults();
-      const existingKeys = new Set(configMasters.map((c) => `${c.masterType}::${c.name.toLowerCase()}`));
+      const existingIds = new Set(configMasters.map((c) => c.id));
+      const existingKeys = new Set(
+        configMasters.map((c) => `${c.masterType.toUpperCase()}::${c.name.trim().toLowerCase()}`)
+      );
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
-      let added = 0;
+      const pendingWrites: Array<{ docId: string; data: (typeof defaults)[number] }> = [];
       for (const item of defaults) {
-        const k = `${item.masterType}::${item.name.toLowerCase()}`;
-        if (!existingKeys.has(k)) {
-          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS), slugId('itm')), {
-            ...item,
-            memberUids: membersList,
-            createdBy: user.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          added++;
+        const docId = deterministicItemDefaultId(item.masterType, item.code);
+        const k = `${item.masterType.toUpperCase()}::${item.name.trim().toLowerCase()}`;
+        if (!existingIds.has(docId) && !existingKeys.has(k)) {
+          pendingWrites.push({ docId, data: item });
         }
       }
-      if (added > 0) {
-        notify(`Loaded ${added} GVPL Item Master defaults (Categories, ASTM Grades & Scrap Groups).`, 'success');
+      if (pendingWrites.length > 0) {
+        for (let i = 0; i < pendingWrites.length; i += 350) {
+          const chunk = pendingWrites.slice(i, i + 350);
+          const batch = writeBatch(handles.db);
+          for (const entry of chunk) {
+            batch.set(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS), entry.docId), {
+              ...entry.data,
+              memberUids: membersList,
+              createdBy: user.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+        await writeAudit(
+          handles.db,
+          user,
+          'Item Master',
+          'SETTINGS',
+          'GVPL Defaults',
+          `Loaded ${pendingWrites.length} Item Master defaults`
+        );
+        notify(
+          `Loaded ${pendingWrites.length} GVPL Item Master defaults (Categories, ASTM Grades & Scrap Groups).`,
+          'success'
+        );
       } else {
         notify('All GVPL Item Master defaults are already loaded.', 'info');
       }
-      return added;
+      return pendingWrites.length;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load Item Master defaults.';
       notify(msg, 'error');
@@ -3559,28 +4130,48 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     try {
       const defaults = authenticUserMasterDefaults();
-      const existingKeys = new Set(configMasters.map((c) => `${c.masterType}::${c.name.toLowerCase()}`));
+      const existingIds = new Set(configMasters.map((c) => c.id));
+      const existingKeys = new Set(
+        configMasters.map((c) => `${c.masterType.toUpperCase()}::${c.name.trim().toLowerCase()}`)
+      );
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
-      let added = 0;
-      for (const item of defaults) {
-        const k = `${item.masterType}::${item.name.toLowerCase()}`;
-        if (!existingKeys.has(k)) {
-          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS), slugId('usr')), {
+      const missing = defaults.filter((item) => {
+        const docId = deterministicHrDefaultId(item.masterType, item.code);
+        const k = `${item.masterType.toUpperCase()}::${item.name.trim().toLowerCase()}`;
+        return !existingIds.has(docId) && !existingKeys.has(k);
+      });
+      if (missing.length === 0) {
+        notify('All GVPL User Master defaults are already loaded.', 'info');
+        return 0;
+      }
+      const colRef = wsCol(handles.db, FIRESTORE_COLLECTIONS.CONFIG_MASTERS);
+      for (let i = 0; i < missing.length; i += 400) {
+        const batch = writeBatch(handles.db);
+        missing.slice(i, i + 400).forEach((item) => {
+          const docId = deterministicHrDefaultId(item.masterType, item.code);
+          batch.set(doc(colRef, docId), {
             ...item,
             memberUids: membersList,
             createdBy: user.uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          added++;
-        }
+        });
+        await batch.commit();
       }
-      if (added > 0) {
-        notify(`Loaded ${added} GVPL User Master defaults (Categories, Departments, Designations & Shifts).`, 'success');
-      } else {
-        notify('All GVPL User Master defaults are already loaded.', 'info');
-      }
-      return added;
+      await writeAudit(
+        handles.db,
+        user,
+        'User Master',
+        'SETTINGS',
+        'GVPL HR Defaults',
+        `Loaded ${missing.length} missing User Master default(s)`
+      );
+      notify(
+        `Loaded ${missing.length} GVPL User Master defaults (Categories, Departments, Designations & Shifts).`,
+        'success'
+      );
+      return missing.length;
     } catch (err) {
       const msg = formatCloudError(err, 'Failed to load User Master defaults.');
       notify(msg, 'error');
@@ -3589,7 +4180,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const seedSamplePurchaseOrders = async (): Promise<number> => {
-    if (!handles || !user || !canWrite) return 0;
+    if (!handles || !user || (!isAdmin && !canWriteModule('Purchase'))) {
+      notify('You need Write (W) permission in Purchase to load sample Purchase Orders.', 'error');
+      return 0;
+    }
     try {
       const samples = authenticGvplSamplePurchaseOrders();
       const existingNos = new Set(rawPurchaseDocs.map((p) => `${p.docType}::${p.docNo.trim().toUpperCase()}`));
@@ -3598,7 +4192,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       for (const po of samples) {
         const key = `${po.docType}::${po.docNo.trim().toUpperCase()}`;
         if (!existingNos.has(key)) {
-          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.PURCHASE_ORDERS), slugId('po')), {
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.PURCHASE_ORDERS), deterministicPurchaseSampleId(po.docNo)), {
             ...po,
             memberUids: membersList,
             createdBy: user.uid,
@@ -3623,26 +4217,37 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const seedStoreDefaults = async (): Promise<number> => {
-    if (!handles || !user || !canWrite) return 0;
+    if (!handles || !user) return 0;
+    if (!isAdmin) {
+      notify('Access Denied: Only Admin can load GVPL Store Defaults.', 'error');
+      return 0;
+    }
     try {
       const defaults = authenticGvplStoreDefaults();
       const existingKeys = new Set(rawStoreTxns.map((s) => `${s.txnType}::${s.docNo.trim().toUpperCase()}`));
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
       let added = 0;
+      const insertedTxns: StoreTxnRecord[] = [];
       for (const entry of defaults) {
         const key = `${entry.txnType}::${entry.docNo.trim().toUpperCase()}`;
         if (!existingKeys.has(key)) {
-          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), slugId('stx')), {
+          const id = slugId('stx');
+          await setDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), id), {
             ...entry,
             memberUids: membersList,
             createdBy: user.uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          insertedTxns.push({ ...(entry as StoreTxnRecord), id, memberUids: membersList, createdBy: user.uid });
           added++;
         }
       }
       if (added > 0) {
+        await syncItemOperationalCounters({
+          storeTxns: [...insertedTxns, ...rawStoreTxns],
+          reconcileAllStock: true,
+        });
         await writeAudit(handles.db, user, 'Store', 'CREATE', 'GVPL Store Defaults', `Loaded ${added} GVPL Store Locations, Opening Stock & Sample GRNs`);
         notify(`Loaded ${added} GVPL Store defaults (Locations, Opening Stock & GRNs) to cloud.`, 'success');
       } else {
@@ -3828,12 +4433,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : totalReceivedDirect
     );
     const pendingQty = Math.max(0, Number((totalOrder - totalRecv).toFixed(3)));
-    const nextStatus =
-      pendingQty <= 0.0001 && totalOrder > 0
-        ? 'COMPLETED'
-        : po.status === 'COMPLETED' && pendingQty > 0.0001
-          ? 'PENDING'
-          : po.status;
+    const nextStatus = evaluatePoStatusAfterGrn({
+      po,
+      updatedLines,
+      totalOrder,
+      totalPending: pendingQty,
+    });
     try {
       await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.PURCHASE_ORDERS), po.id), {
         receiveQty: Number(totalRecv.toFixed(3)),
@@ -3893,15 +4498,54 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const requestSalesQuotationFromEnquiry = (enquiry: SalesDocRecord) => {
+  const getNpdRbac = () =>
+    buildNpdRbacCapabilities({
+      isAdmin,
+      canApproveNpd: canAccess('gen:npd:sales_enquiry', 'A'),
+      canModifyNpd: canAccess('gen:npd:sales_enquiry', 'M'),
+      canWriteSales: canAccess('gen:sales:sales_quotation', 'W'),
+      canWriteProduction: canAccess('gen:production:sop_desk', 'W'),
+      canWritePurchase: canAccess('gen:purchase:purchase_indent', 'W'),
+    });
+
+  const requestSalesQuotationFromEnquiry = (enquiry: SalesDocRecord): boolean => {
+    const check = validateNpdQuotationHandoff({
+      enquiry,
+      salesDocs,
+      rbac: getNpdRbac(),
+    });
+    if (!check.valid) {
+      notify(check.errors[0] || 'Cannot raise Quotation from this enquiry.', 'error');
+      return false;
+    }
     setPendingSalesPrefill({ mode: 'QUOTATION', sourceEnquiry: enquiry });
     setDestination('SALES');
+    return true;
   };
 
-  const requestSamplePrcFromEnquiry = (enquiry: SalesDocRecord, itemName: string, qty: number) => {
+  const requestSamplePrcFromEnquiry = (
+    enquiry: SalesDocRecord,
+    itemName: string,
+    qty: number,
+    itemId = ''
+  ): boolean => {
+    const check = validateNpdSamplePrcHandoff({
+      enquiry,
+      itemName,
+      qty,
+      prcs: visibleRawPrcOrders,
+      rbac: getNpdRbac(),
+    });
+    if (!check.valid) {
+      notify(check.errors[0] || 'Cannot raise Sample PRC from this enquiry.', 'error');
+      return false;
+    }
+    const matched =
+      (itemId ? items.find((it) => it.id === itemId) : undefined) ||
+      items.find((it) => it.itemName.trim().toLowerCase() === itemName.trim().toLowerCase());
     setPendingPrcPrefill({
       customerName: enquiry.customerName || 'SELF',
-      productName: itemName,
+      productName: matched?.itemName || itemName.trim(),
       qty: qty > 0 ? qty : 1,
       soNo: enquiry.docNo,
       mfgRoute: 'NPD',
@@ -3909,25 +4553,85 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     setProductionSubSection('SOP_DESK');
     setDestination('PRODUCTION');
+    return true;
+  };
+
+  const requestPurchaseIndentFromEnquiry = (
+    enquiry: SalesDocRecord,
+    itemName: string,
+    qty: number,
+    uom = 'NOS',
+    itemId = ''
+  ): boolean => {
+    const check = validateNpdIndentHandoff({
+      enquiry,
+      itemName,
+      qty,
+      purchaseDocs,
+      rbac: getNpdRbac(),
+    });
+    if (!check.valid) {
+      notify(check.errors[0] || 'Cannot raise Purchase Indent from this enquiry.', 'error');
+      return false;
+    }
+    const matched =
+      (itemId ? items.find((it) => it.id === itemId) : undefined) ||
+      items.find((it) => it.itemName.trim().toLowerCase() === itemName.trim().toLowerCase());
+    requestPurchaseIndent({
+      itemType: 'Raw Material',
+      itemName: matched?.itemName || itemName.trim(),
+      qty: qty > 0 ? qty : 1,
+      uom: matched?.uom || uom || 'NOS',
+      remark: `NPD Sample material indent for ${enquiry.docNo} (${enquiry.customerName})`,
+      sourceLabel: `NPD ${enquiry.docNo}`,
+    });
+    return true;
   };
 
   const approveNpdEnquiry = async (
     enquiry: SalesDocRecord,
     engineeringNote = '',
-    promoteNewItems = true
-  ) => {
-    if (!handles || !user) return;
-    const allowed = canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M') ||
-      canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'M');
-    if (!allowed) {
-      notify('Read-Only / Access Denied: NPD Modify permission required.', 'error');
-      return;
+    promoteNewItems = true,
+    updatedLines?: SalesLineItem[],
+    targetDate = '',
+    estLeadTimeDays = 0,
+    overrideReason = ''
+  ): Promise<boolean> => {
+    if (!handles || !user) {
+      notify('Session not ready. Please sign in and retry.', 'error');
+      return false;
+    }
+    const rbac = getNpdRbac();
+    const linesToPersist = updatedLines ?? parseSalesLines(enquiry.itemsJson);
+    const check = validateNpdApproveDecision({
+      enquiry,
+      lines: linesToPersist,
+      targetDate,
+      estLeadTimeDays,
+      overrideReason,
+      rbac,
+    });
+    if (!check.valid) {
+      notify(check.errors[0] || 'NPD approval blocked by validation.', 'error');
+      return false;
     }
     const actor = currentMember?.displayName || user.displayName || 'GVPL NPD';
     const cleanNote = engineeringNote.trim();
-    const nextRemark = [enquiry.remark?.trim(), cleanNote ? `NPD Feasible (${actor}): ${cleanNote}` : '']
+    const cleanOverride = overrideReason.trim();
+    const leadText = estLeadTimeDays > 0 ? `Lead: ${estLeadTimeDays}d` : '';
+    const noteBody = [cleanNote, leadText, cleanOverride ? `Override: ${cleanOverride}` : '']
       .filter(Boolean)
       .join(' | ');
+    const nextRemark = [enquiry.remark?.trim(), noteBody ? `NPD Feasible (${actor}): ${noteBody}` : '']
+      .filter(Boolean)
+      .join(' | ');
+    const normalizedLines = linesToPersist.map((ln) => ({
+      ...ln,
+      feasibilityStatus:
+        ln.feasibilityStatus && ln.feasibilityStatus !== 'PENDING'
+          ? ln.feasibilityStatus
+          : ('FEASIBLE' as const),
+    }));
     const { id, ...rest } = enquiry;
     const d = new Date();
     const todayDmy = `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
@@ -3938,6 +4642,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...rest,
         feasibleStatus: 'FEASIBLE',
         status: enquiry.status === 'REGRETTED' ? 'PENDING' : enquiry.status,
+        deliveryDate: targetDate.trim() || enquiry.deliveryDate,
+        itemsJson: normalizedLines.length > 0 ? serializeSalesLines(normalizedLines) : enquiry.itemsJson,
         approvedBy: actor,
         approvedDate: todayDmy,
         updatedByName: actor,
@@ -3947,50 +4653,68 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       enquiry.docNo
     );
     let promoted = 0;
+    let failedPromotions = 0;
     if (promoteNewItems) {
-      let lines: Array<{ itemId?: string; itemName?: string }> = [];
-      try {
-        lines = JSON.parse(enquiry.itemsJson || '[]');
-      } catch {
-        lines = [];
-      }
-      for (const ln of lines) {
-        const matched = items.find(
-          (it) =>
-            (ln.itemId && it.id === ln.itemId) ||
-            (ln.itemName && it.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase())
-        );
-        if (matched && String(matched.enquiryStatus || '').toUpperCase() === 'NEW_ENQUIRY') {
-          try {
-            await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS), matched.id), {
-              enquiryStatus: 'EXISTING',
-              updatedAt: serverTimestamp(),
-            });
-            promoted++;
-          } catch {
-            // continue other lines
-          }
+      const toPromote = findMatchingNewEnquiryItems(normalizedLines, items);
+      for (const matched of toPromote) {
+        try {
+          await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS), matched.id), {
+            enquiryStatus: 'EXISTING',
+            updatedAt: serverTimestamp(),
+          });
+          promoted++;
+        } catch {
+          failedPromotions++;
         }
       }
     }
-    if (promoted > 0) {
-      notify(`${enquiry.docNo} marked Feasible & promoted ${promoted} New Enquiry item(s) to Existing.`, 'success');
+    if (check.warnings.length > 0) {
+      notify(check.warnings[0], 'info');
     }
+    if (promoted > 0 || failedPromotions > 0) {
+      notify(
+        `${enquiry.docNo} marked Feasible. Promoted ${promoted} item(s)${failedPromotions > 0 ? ` (${failedPromotions} failed)` : ''}.`,
+        failedPromotions > 0 ? 'info' : 'success'
+      );
+    }
+    return true;
   };
 
-  const rejectNpdEnquiry = async (enquiry: SalesDocRecord, reason: string, details = '') => {
-    const allowed = canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M') ||
-      canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'M');
-    if (!allowed) {
-      notify('Read-Only / Access Denied: NPD Modify permission required.', 'error');
-      return;
+  const rejectNpdEnquiry = async (
+    enquiry: SalesDocRecord,
+    reason: string,
+    details = '',
+    overrideReason = ''
+  ): Promise<boolean> => {
+    if (!handles || !user) {
+      notify('Session not ready. Please sign in and retry.', 'error');
+      return false;
     }
-    const actor = currentMember?.displayName || user?.displayName || 'GVPL NPD';
-    const cleanReason = reason.trim() || 'Engineering Non-Feasible';
-    const note = details.trim()
-      ? `Non-Feasible (${cleanReason}): ${details.trim()}`
-      : `Non-Feasible: ${cleanReason}`;
+    const check = validateNpdRejectDecision({
+      enquiry,
+      reason,
+      salesDocs,
+      prcs: visibleRawPrcOrders,
+      overrideReason,
+      rbac: getNpdRbac(),
+    });
+    if (!check.valid) {
+      notify(check.errors[0] || 'NPD reject blocked by validation.', 'error');
+      return false;
+    }
+    const actor = currentMember?.displayName || user.displayName || 'GVPL NPD';
+    const cleanReason = reason.trim();
+    const cleanOverride = overrideReason.trim();
+    const extra = [details.trim(), cleanOverride ? `Override: ${cleanOverride}` : ''].filter(Boolean).join(' | ');
+    const note = extra ? `Non-Feasible (${cleanReason}): ${extra}` : `Non-Feasible: ${cleanReason}`;
     const nextRemark = [enquiry.remark?.trim(), note].filter(Boolean).join(' | ');
+    const parsedLines = parseSalesLines(enquiry.itemsJson).map((ln) => ({
+      ...ln,
+      feasibilityStatus:
+        ln.feasibilityStatus === 'PENDING' || !ln.feasibilityStatus
+          ? ('NOT_FEASIBLE' as const)
+          : ln.feasibilityStatus,
+    }));
     const { id, ...rest } = enquiry;
     await saveRecord(
       FIRESTORE_COLLECTIONS.SALES_DOCS,
@@ -3999,221 +4723,213 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...rest,
         feasibleStatus: 'NOT_FEASIBLE',
         status: 'REGRETTED',
+        itemsJson: parsedLines.length > 0 ? serializeSalesLines(parsedLines) : enquiry.itemsJson,
         updatedByName: actor,
         remark: nextRemark,
       },
       'NPD Feasibility Reject',
       enquiry.docNo
     );
+    return true;
   };
 
-  const smartAlerts = useMemo<ErpSmartAlert[]>(() => {
-    const alerts: ErpSmartAlert[] = [];
-    const pendingApprovals = members.filter((m) => !m.active || m.role === 'pending');
-    if (isAdmin && pendingApprovals.length > 0) {
-      alerts.push({
-        id: 'pending-users',
-        title: `${pendingApprovals.length} Pending Access Request${pendingApprovals.length > 1 ? 's' : ''}`,
-        message: pendingApprovals.map((m) => m.email).join(', '),
-        category: 'Access Control',
-        severity: 'WARNING',
-        targetDestination: 'USER_MASTER',
-        badgeCode: 'RBAC',
-      });
+  const reopenNpdEnquiry = async (enquiry: SalesDocRecord, reopenReason: string): Promise<boolean> => {
+    if (!handles || !user) {
+      notify('Session not ready. Please sign in and retry.', 'error');
+      return false;
     }
-    items
-      .filter((i) => i.minStockQty > 0 && i.stockQty < i.minStockQty)
-      .slice(0, 6)
-      .forEach((i) => {
-        alerts.push({
-          id: `low-stock-${i.id}`,
-          title: `Low Stock: ${i.itemName}`,
-          message: `Current ${i.stockQty} ${i.uom} is below minimum ${i.minStockQty} ${i.uom}.`,
-          category: 'Inventory',
-          severity: 'CRITICAL',
-          targetDestination: 'ITEM_MASTER',
-          badgeCode: i.itemCode || 'STOCK',
-        });
+    const check = validateNpdReopenDecision({
+      enquiry,
+      reopenReason,
+      rbac: getNpdRbac(),
+    });
+    if (!check.valid) {
+      notify(check.errors[0] || 'Cannot reopen enquiry.', 'error');
+      return false;
+    }
+    const actor = currentMember?.displayName || user.displayName || 'Admin';
+    const nextRemark = [enquiry.remark?.trim(), `Reopened by ${actor}: ${reopenReason.trim()}`]
+      .filter(Boolean)
+      .join(' | ');
+    const resetLines = parseSalesLines(enquiry.itemsJson).map((ln) => ({
+      ...ln,
+      feasibilityStatus: 'PENDING' as const,
+    }));
+    const { id, ...rest } = enquiry;
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.SALES_DOCS,
+      id,
+      {
+        ...rest,
+        feasibleStatus: 'PENDING',
+        status: 'PENDING',
+        approvedBy: '',
+        approvedDate: '',
+        itemsJson: resetLines.length > 0 ? serializeSalesLines(resetLines) : enquiry.itemsJson,
+        updatedByName: actor,
+        remark: nextRemark,
+      },
+      'NPD Reopen',
+      enquiry.docNo
+    );
+    notify(`Reopened ${enquiry.docNo} back to Pending NPD review.`, 'success');
+    return true;
+  };
+
+  const promoteNewEnquiryItem = async (item: ItemRecord): Promise<boolean> => {
+    if (!handles || !user) {
+      notify('Session not ready. Please sign in and retry.', 'error');
+      return false;
+    }
+    const rbac = getNpdRbac();
+    if (!rbac.canPromoteItems) {
+      notify('Access denied: NPD Approve or Modify permission required to promote items.', 'error');
+      return false;
+    }
+    if (String(item.enquiryStatus || '').toUpperCase() !== 'NEW_ENQUIRY') {
+      notify(`${item.itemName} is already marked Existing.`, 'info');
+      return false;
+    }
+    try {
+      await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS), item.id), {
+        enquiryStatus: 'EXISTING',
+        updatedAt: serverTimestamp(),
       });
-    qcRecords
-      .filter((q) => q.result === 'FAIL' || q.result === 'HOLD')
-      .slice(0, 5)
-      .forEach((q) => {
-        alerts.push({
-          id: `qc-${q.id}`,
-          title: `QC ${q.result}: ${q.reportNo}`,
-          message: `${q.productName} (PRC ${q.prcNo}) requires quality review.`,
-          category: 'Quality & NDT',
-          severity: q.result === 'FAIL' ? 'CRITICAL' : 'WARNING',
-          targetDestination: 'QUALITY_NDT',
-          badgeCode: q.reportNo,
-        });
-      });
-    machineDowntime
-      .filter((d) => effectiveRecordType(d) === 'BREAKDOWN' && d.status !== 'RESOLVED')
-      .slice(0, 5)
-      .forEach((d) => {
-        alerts.push({
-          id: `dt-${d.id}`,
-          title: `Machine Breakdown: ${d.machineName}`,
-          message: `${d.idleReason || d.category} — ${d.remark || d.rootCause || 'Maintenance required'} (${d.downtimeMinutes || 0} min).`,
-          category: 'Maintenance',
-          severity: d.status === 'OPEN' ? 'CRITICAL' : 'WARNING',
-          targetDestination: 'MAINTENANCE',
-          badgeCode: d.logNo || 'MAINT',
-        });
-      });
-    const machines = configMasters.filter((c) => c.masterType === 'MACHINE');
-    const activities = configMasters.filter((c) => c.masterType === 'MAINTENANCE_ACTIVITY');
-    computeAutoDuePmRows(machines, activities, machineDowntime)
-      .filter((pm) => pm.isOverdue)
-      .slice(0, 5)
-      .forEach((pm) => {
-        alerts.push({
-          id: `pm-due-${pm.id}`,
-          title: `Overdue PM: ${pm.machineName}`,
-          message: `${pm.activityName} (${pm.frequency}) due on ${pm.dueDate}. Schedule in Maintenance Plan.`,
-          category: 'Maintenance',
-          severity: 'WARNING',
-          targetDestination: 'MAINTENANCE',
-          badgeCode: 'PM DUE',
-        });
-      });
-    salesDocs
-      .filter((s) => s.docType === 'QUOTATION' && s.status === 'PENDING')
-      .slice(0, 5)
-      .forEach((sq) => {
-        alerts.push({
-          id: `sq-pend-${sq.id}`,
-          title: `Pending Quotation: ${sq.docNo}`,
-          message: `${sq.customerName} (Rev ${sq.revNo || '00'}) awaiting approval.`,
-          category: 'Sales',
-          severity: 'WARNING',
-          targetDestination: 'SALES',
-          badgeCode: sq.docNo,
-        });
-      });
-    salesDocs
-      .filter((s) => s.docType === 'SALES_ORDER' && (s.status === 'PENDING' || s.status === 'APPROVED'))
-      .forEach((so) => {
-        const due = computeDueDays(so.deliveryDate);
-        if (due !== null && due < 0) {
-          alerts.push({
-            id: `so-due-${so.id}`,
-            title: `Overdue Sales Order: ${so.docNo}`,
-            message: `${so.customerName} delivery was due ${-due} day(s) ago (${so.deliveryDate}).`,
-            category: 'Sales',
-            severity: 'CRITICAL',
-            targetDestination: 'SALES',
-            badgeCode: 'OVERDUE',
-          });
-        }
-      });
-    purchaseDocs
-      .filter((po) => requiresManagementApproval(po))
-      .forEach((po) => {
-        alerts.push({
-          id: `po-appr-${po.id}`,
-          title: `PO Approval Required: ${po.docNo}`,
-          message: `${po.partyName} — INR ${Number(po.netAmount || 0).toLocaleString('en-IN')} exceeds 50,000 threshold. Requires Admin/MD sign-off.`,
-          category: 'Management Approval',
-          severity: 'CRITICAL',
-          targetDestination: 'PURCHASE',
-          badgeCode: '>50K PO',
-        });
-      });
-    qaComplianceRecords
-      .filter((g) => g.recordType === 'CALIBRATION')
-      .forEach((g) => {
-        const left = daysUntilDate(g.dueDate);
-        if (g.status === 'OVERDUE' || (left !== null && left < 0)) {
-          alerts.push({
-            id: `cal-${g.id}`,
-            title: `NABL Calibration Overdue: ${g.gaugeCode || g.title}`,
-            message: `${g.title} expired on ${g.dueDate}. Re-calibrate before inspection use.`,
-            category: 'Quality & NABL',
-            severity: 'CRITICAL',
-            targetDestination: 'QUALITY_NDT',
-            badgeCode: 'NABL DUE',
-          });
-        }
-      });
-    gateAndAuditRecords
-      .filter((r) => r.recordType === 'RGP' && r.status !== 'RETURNED' && r.status !== 'CLOSED')
-      .forEach((r) => {
-        const left = daysUntilDate(r.expectedReturnDate);
-        if (left !== null && left < 0) {
-          alerts.push({
-            id: `rgp-${r.id}`,
-            title: `Overdue RGP Return: ${r.docNo}`,
-            message: `${r.itemName} at ${r.partyName} was expected back on ${r.expectedReturnDate}.`,
-            category: 'Security & Store',
-            severity: 'WARNING',
-            targetDestination: 'STORE',
-            badgeCode: 'RGP DUE',
-          });
-        }
-      });
-    gateAndAuditRecords
-      .filter((r) => r.recordType === 'STOCK_AUDIT' && r.approvalStatus === 'PENDING')
-      .forEach((a) => {
-        alerts.push({
-          id: `stkaud-${a.id}`,
-          title: `Stock Audit Pending Approval: ${a.docNo}`,
-          message: `${a.itemName}: Variance ${a.varianceQty} ${a.uom} awaits Admin approval.`,
-          category: 'Store Audit',
-          severity: 'WARNING',
-          targetDestination: 'STORE',
-          badgeCode: 'AUDIT',
-        });
-      });
-    toolingAssets
-      .filter((t) => t.assetType !== 'TOOL_CONSUMPTION' && Number(t.maxLifeShots || 0) > 0 && Number(t.currentShots || 0) / Number(t.maxLifeShots) >= 0.85)
-      .forEach((t) => {
-        const pct = Math.round((Number(t.currentShots) / Number(t.maxLifeShots)) * 100);
-        alerts.push({
-          id: `die-${t.id}`,
-          title: `Die/Pattern Life (${pct}%): ${t.assetCode || t.assetName}`,
-          message: `${t.assetName} reached ${t.currentShots}/${t.maxLifeShots} shots. Schedule re-sinking.`,
-          category: 'Tooling',
-          severity: pct >= 100 ? 'CRITICAL' : 'WARNING',
-          targetDestination: 'PRODUCTION',
-          badgeCode: `DIE ${pct}%`,
-        });
-      });
-    bankingComplianceRecords
-      .filter((b) => b.recordType === 'PDC_CHEQUE' && b.status === 'BOUNCED')
-      .forEach((b) => {
-        alerts.push({
-          id: `pdc-${b.id}`,
-          title: `Cheque Bounced: ${b.chequeNo}`,
-          message: `${b.partyName} cheque INR ${fmtInr(b.amount)} bounced.`,
-          category: 'Banking',
-          severity: 'CRITICAL',
-          targetDestination: 'ACCOUNTS_BILLING',
-          badgeCode: 'BOUNCED',
-        });
-      });
-    return alerts;
-  }, [
-    members,
-    isAdmin,
-    items,
-    qcRecords,
-    machineDowntime,
-    configMasters,
-    salesDocs,
-    purchaseDocs,
-    qaComplianceRecords,
-    gateAndAuditRecords,
-    toolingAssets,
-    bankingComplianceRecords,
-  ]);
+      notify(`Promoted "${item.itemName}" from New Enquiry to Existing Item Master.`, 'success');
+      return true;
+    } catch (err) {
+      notify(`Promotion failed: ${(err as Error).message}`, 'error');
+      return false;
+    }
+  };
+
+  const [alertTriageMap, setAlertTriageMap] = useState<Record<string, AlertTriageEntry>>({});
+  const alertTriageUidRef = useRef<string>('');
+
+  const alertStorageKey = (uid: string) => `gvpl_alert_triage_v1:${uid}`;
+
+  useEffect(() => {
+    const uid = user?.uid || '';
+    if (!uid) {
+      alertTriageUidRef.current = '';
+      setAlertTriageMap({});
+      return;
+    }
+    if (alertTriageUidRef.current === uid) return;
+    alertTriageUidRef.current = uid;
+    try {
+      const raw = localStorage.getItem(alertStorageKey(uid));
+      if (!raw) {
+        setAlertTriageMap({});
+        return;
+      }
+      const parsed = JSON.parse(raw) as Record<string, AlertTriageEntry>;
+      setAlertTriageMap(parsed && typeof parsed === 'object' ? parsed : {});
+    } catch {
+      setAlertTriageMap({});
+    }
+  }, [user?.uid]);
+
+  const persistAlertTriage = useCallback(
+    (next: Record<string, AlertTriageEntry>) => {
+      setAlertTriageMap(next);
+      const uid = user?.uid || '';
+      if (!uid) return;
+      try {
+        localStorage.setItem(alertStorageKey(uid), JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [user?.uid]
+  );
+
+  const acknowledgeAlert = useCallback(
+    (alertId: string) => {
+      if (!alertId) return;
+      persistAlertTriage({ ...alertTriageMap, [alertId]: { mode: 'ACK', untilMillis: Number.MAX_SAFE_INTEGER } });
+      notify('Alert acknowledged', 'info');
+    },
+    [alertTriageMap, persistAlertTriage, notify]
+  );
+
+  const snoozeAlert = useCallback(
+    (alertId: string, durationMs: number, label: string) => {
+      if (!alertId) return;
+      persistAlertTriage({ ...alertTriageMap, [alertId]: { mode: 'SNOOZE', untilMillis: Date.now() + durationMs } });
+      notify(`Alert snoozed for ${label}`, 'info');
+    },
+    [alertTriageMap, persistAlertTriage, notify]
+  );
+
+  const restoreAlert = useCallback(
+    (alertId: string) => {
+      if (!alertId || !(alertId in alertTriageMap)) return;
+      const next = { ...alertTriageMap };
+      delete next[alertId];
+      persistAlertTriage(next);
+      notify('Alert restored to active', 'success');
+    },
+    [alertTriageMap, persistAlertTriage, notify]
+  );
+
+  const restoreAllTriagedAlerts = useCallback(() => {
+    persistAlertTriage({});
+    notify('All snoozed and acknowledged alerts restored', 'success');
+  }, [persistAlertTriage, notify]);
+
+  const allSmartAlerts = useMemo<ErpSmartAlert[]>(
+    () =>
+      computeSmartAlerts({
+        items,
+        prcs: prcOrders,
+        qcRecords,
+        configMasters,
+        outsourceChallans,
+        dispatches: dispatchRecords,
+        machineDowntime,
+        members,
+        salesDocs,
+        purchaseDocs,
+        qaComplianceRecords,
+        gateAndAuditRecords,
+        toolingAssets,
+        bankingComplianceRecords,
+        isAdmin,
+      }),
+    [
+      items,
+      prcOrders,
+      qcRecords,
+      configMasters,
+      outsourceChallans,
+      dispatchRecords,
+      machineDowntime,
+      members,
+      salesDocs,
+      purchaseDocs,
+      qaComplianceRecords,
+      gateAndAuditRecords,
+      toolingAssets,
+      bankingComplianceRecords,
+      isAdmin,
+    ]
+  );
+
+  const smartAlerts = useMemo<ErpSmartAlert[]>(() => {
+    const nowMs = Date.now();
+    return allSmartAlerts.filter((a) => !isAlertTriaged(alertTriageMap[a.id], nowMs));
+  }, [allSmartAlerts, alertTriageMap]);
 
   const approveStockAudit = async (audit: GateAndAuditRecord, approve: boolean) => {
     if (!handles || !user) return;
     if (!isAdmin) {
       notify('Admin approval is required for Physical Stock Audit variance adjustments.', 'error');
+      return;
+    }
+    const curApproval = String(audit.approvalStatus || '').trim().toUpperCase();
+    if (curApproval === 'APPROVED' || curApproval === 'REJECTED') {
+      notify(`Stock Audit ${audit.docNo} is already ${curApproval} and cannot be processed again.`, 'info');
       return;
     }
     const adminName = currentMember?.displayName || user.displayName || 'GVPL Admin';
@@ -4226,12 +4942,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       if (approve) {
         const matched = items.find((i) => i.itemName.trim().toLowerCase() === audit.itemName.trim().toLowerCase());
-        if (matched) {
-          await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS), matched.id), {
-            stockQty: Math.max(0, Number(audit.physicalQty || 0)),
-            updatedAt: serverTimestamp(),
-          });
-        }
+        const varianceDelta = roundStoreQty(Number(audit.physicalQty || 0) - Number(audit.systemQty || 0));
         await saveRecord(
           FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
           null,
@@ -4251,7 +4962,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             location: 'Main Store',
             rack: '',
             heatBatchNo: '',
-            qty: Number(audit.varianceQty || 0),
+            qty: varianceDelta,
             returnQty: 0,
             acceptedQty: Number(audit.physicalQty || 0),
             rejectedQty: 0,
@@ -4268,7 +4979,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           audit.docNo
         );
         await writeAudit(handles.db, user, 'Store Audit', 'APPROVE', audit.docNo, `Adjusted ${audit.itemName}: ${audit.systemQty} -> ${audit.physicalQty}`);
-        notify(`Approved ${audit.docNo} & updated ${audit.itemName} stock to ${audit.physicalQty} ${audit.uom}.`, 'success');
+        notify(`Approved ${audit.docNo} & reconciled ${audit.itemName} stock to ${audit.physicalQty} ${audit.uom}.`, 'success');
       } else {
         await writeAudit(handles.db, user, 'Store Audit', 'REJECT', audit.docNo, `Rejected stock audit for ${audit.itemName}`);
         notify(`Rejected Stock Audit ${audit.docNo}.`, 'info');
@@ -4278,21 +4989,98 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const approveStockVerification = async (txn: StoreTxnRecord, approve: boolean) => {
+    if (!handles || !user) return;
+    if (!isAdmin) {
+      notify('Admin approval is required to post or reject Stock Verification adjustments.', 'error');
+      return;
+    }
+    const curStatus = String(txn.status || '').trim().toUpperCase();
+    if (curStatus === 'APPROVED' || curStatus === 'VERIFIED' || curStatus === 'COMPLETED' || curStatus === 'REJECTED') {
+      notify(`Stock Verification ${txn.docNo} is already ${curStatus} and cannot be processed again.`, 'info');
+      return;
+    }
+    const adminName = currentMember?.displayName || user.displayName || 'GVPL Admin';
+    const nextStatus = approve ? 'APPROVED' : 'REJECTED';
+    try {
+      const ref = doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), txn.id);
+      await updateDoc(ref, {
+        status: nextStatus,
+        issuedTo: adminName,
+        remark: [txn.remark, `${approve ? 'Approved' : 'Rejected'} by ${adminName}`].filter(Boolean).join(' • '),
+        updatedAt: serverTimestamp(),
+      });
+      const updatedTxn: StoreTxnRecord = { ...txn, status: nextStatus, issuedTo: adminName };
+      const nextTxns = rawStoreTxns.map((s) => (s.id === txn.id ? updatedTxn : s));
+      if (approve) {
+        await syncItemOperationalCounters({
+          storeTxns: nextTxns,
+          reconcileStockItemNames: [txn.itemName],
+        });
+      }
+      await writeAudit(
+        handles.db,
+        user,
+        'Stock Verification',
+        approve ? 'APPROVE' : 'REJECT',
+        txn.docNo,
+        `${approve ? 'Approved' : 'Rejected'} Stock Verification for ${txn.itemName} (${txn.stockBefore} -> ${txn.qty})`
+      );
+      notify(
+        approve
+          ? `Approved ${txn.docNo} & reconciled ${txn.itemName} ledger stock.`
+          : `Rejected Stock Verification ${txn.docNo}.`,
+        approve ? 'success' : 'info'
+      );
+    } catch (err) {
+      notify(formatCloudError(err, 'Failed to process Stock Verification approval.'), 'error');
+    }
+  };
+
   const updateVoucherEInvoice = async (
     voucherId: string,
     voucherNo: string,
-    patch: { irnNo: string; ackNo: string; ackDate: string; signedQrText: string }
+    patch: { irnNo: string; ackNo: string; ackDate: string; signedQrText: string },
+    overrideReason = ''
   ) => {
     if (!handles || !user) return;
+    if (!canModifyModule('Account Master')) {
+      notify('Permission denied: Account Master modify access required for e-Invoice IRN.', 'error');
+      return;
+    }
+    const target = financeVouchers.find((v) => v.id === voucherId);
+    if (target) {
+      const check = validateEInvoiceIrn({
+        voucher: target,
+        irnNo: patch.irnNo,
+        ackNo: patch.ackNo,
+        ackDate: patch.ackDate,
+        isAdmin,
+        overrideReason,
+      });
+      if (!check.isValid) {
+        notify(check.hardErrors[0], 'error');
+        return;
+      }
+    }
     try {
+      const normAckDate = normalizeIsoDate(patch.ackDate.trim());
       await updateDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS), voucherId), {
         irnNo: patch.irnNo.trim().slice(0, 128),
         ackNo: patch.ackNo.trim().slice(0, 80),
-        ackDate: patch.ackDate.trim().slice(0, 40),
+        ackDate: normAckDate.slice(0, 40),
         signedQrText: patch.signedQrText.trim().slice(0, 2000),
         updatedAt: serverTimestamp(),
       });
-      await writeAudit(handles.db, user, 'Accounts & Billing', 'UPDATE', voucherNo, `Updated NIC e-Invoice IRN ${patch.irnNo.slice(0, 18)}`);
+      const ov = overrideReason.trim() ? ` | Override: ${overrideReason.trim()}` : '';
+      await writeAudit(
+        handles.db,
+        user,
+        'Accounts & Billing',
+        'UPDATE',
+        voucherNo,
+        `Updated NIC e-Invoice IRN ${patch.irnNo.slice(0, 18)}${ov}`
+      );
       notify(`Saved e-Invoice IRN details for ${voucherNo}.`, 'success');
     } catch (err) {
       notify(formatCloudError(err, 'Failed to save IRN details.'), 'error');
@@ -4544,6 +5332,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     canWriteModule,
     canModifyModule,
     canDeleteModule,
+    canApproveModule,
     canAccess,
     canAccessModule,
     authError,
@@ -4630,8 +5419,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pendingPrcPrefill,
     setPendingPrcPrefill,
     requestSamplePrcFromEnquiry,
+    requestPurchaseIndentFromEnquiry,
     approveNpdEnquiry,
     rejectNpdEnquiry,
+    reopenNpdEnquiry,
+    promoteNewEnquiryItem,
     deleteBlocker,
     closeDeleteBlocker: () =>
       setDeleteBlocker({
@@ -4708,9 +5500,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ibrLogs,
     ibrMoves,
     ibrOrders,
+    allSmartAlerts,
     smartAlerts,
+    alertTriageMap,
+    acknowledgeAlert,
+    snoozeAlert,
+    restoreAlert,
+    restoreAllTriagedAlerts,
     approvePurchaseOrder,
     approveStockAudit,
+    approveStockVerification,
     updateVoucherEInvoice,
     buildWorkspaceBackupJson,
     restoreWorkspaceBackupJson,
@@ -4728,6 +5527,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     sendTeamMessage,
     deleteTeamMessage,
     seedConfigDefaults,
+    saveCurrencyRatesBatch,
     seedAccountDefaults,
     seedItemMasterDefaults,
     seedUserMasterDefaults,

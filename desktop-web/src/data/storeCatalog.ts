@@ -161,10 +161,13 @@ export function serializeStoreLineItems(lines: StoreLineItem[]): string {
 }
 
 function nextPrefixedSeq(docNos: string[], prefix: string, pad: number): string {
-  const re = new RegExp(`^${prefix}/(\\d+)$`, 'i');
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rePlain = new RegExp(`^${escaped}/(\\d+)$`, 'i');
+  const reFy = new RegExp(`^${escaped}/[^/]+/(\\d+)$`, 'i');
   let maxNum = 0;
   docNos.forEach((raw) => {
-    const m = raw.trim().match(re);
+    const clean = (raw || '').trim();
+    const m = clean.match(rePlain) || clean.match(reFy);
     if (m) {
       const n = parseInt(m[1], 10);
       if (Number.isFinite(n) && n > maxNum) maxNum = n;
@@ -369,14 +372,16 @@ export function computeBatchStockForItem(
     } else if (t.txnType === 'MANUAL_REJECTION') {
       addDelta(t.location, t.rack, t.heatBatchNo, -(t.qty || 0));
     } else if (t.txnType === 'STOCK_VERIFICATION') {
-      addDelta(t.location, t.rack, t.heatBatchNo, (t.qty || 0) - (t.stockBefore || 0));
+      if (statusUpper === 'APPROVED' || statusUpper === 'VERIFIED' || statusUpper === 'COMPLETED') {
+        addDelta(t.location, t.rack, t.heatBatchNo, (t.qty || 0) - (t.stockBefore || 0));
+      }
     } else if (t.txnType === 'STOCK_ADJUSTMENT') {
       addDelta(t.location, t.rack, t.heatBatchNo, t.qty || 0);
     } else if (t.txnType === 'INSPECTION' && statusUpper === 'COMPLETED') {
       const hasLinkedGrnWithAccepted = storeTxns.some(
         (g) =>
           g.txnType === 'GRN' &&
-          (g.docNo === t.challanInvNo || g.id === t.id) &&
+          (g.docNo.trim().toLowerCase() === (t.challanInvNo || '').trim().toLowerCase() || g.id === t.id) &&
           (g.acceptedQty || 0) > 0
       );
       if (!hasLinkedGrnWithAccepted) {
@@ -534,20 +539,22 @@ export function computeItemHistoryLedger(
         remark: t.remark || '',
       });
     } else if (t.txnType === 'STOCK_VERIFICATION') {
-      const diff = (t.qty || 0) - (t.stockBefore || 0);
-      rawEvents.push({
-        id: t.id,
-        txnType: t.txnType,
-        transTypeLabel: 'Stock Verification',
-        docNo: t.docNo,
-        txnDate: t.txnDate,
-        sortKey: ms,
-        inward: diff > 0 ? diff : 0,
-        outward: diff < 0 ? Math.abs(diff) : 0,
-        location: t.rack || t.location || '-',
-        heatBatchNo: t.heatBatchNo || '-',
-        remark: t.remark || `Verified ${t.stockBefore} -> ${t.qty}`,
-      });
+      if (statusUpper === 'APPROVED' || statusUpper === 'VERIFIED' || statusUpper === 'COMPLETED') {
+        const diff = (t.qty || 0) - (t.stockBefore || 0);
+        rawEvents.push({
+          id: t.id,
+          txnType: t.txnType,
+          transTypeLabel: 'Stock Verification',
+          docNo: t.docNo,
+          txnDate: t.txnDate,
+          sortKey: ms,
+          inward: diff > 0 ? diff : 0,
+          outward: diff < 0 ? Math.abs(diff) : 0,
+          location: t.rack || t.location || '-',
+          heatBatchNo: t.heatBatchNo || '-',
+          remark: t.remark || `Verified ${t.stockBefore} -> ${t.qty}`,
+        });
+      }
     } else if (t.txnType === 'STOCK_ADJUSTMENT') {
       const diff = Number(t.qty) || 0;
       rawEvents.push({
@@ -567,7 +574,7 @@ export function computeItemHistoryLedger(
       const hasLinkedGrnWithAccepted = storeTxns.some(
         (g) =>
           g.txnType === 'GRN' &&
-          (g.docNo === t.challanInvNo || g.id === t.id) &&
+          (g.docNo.trim().toLowerCase() === (t.challanInvNo || '').trim().toLowerCase() || g.id === t.id) &&
           (g.acceptedQty || 0) > 0
       );
       const nonOk = (t.rejectedQty || 0) + (t.missedQty || 0) + (t.scrapQty || 0);

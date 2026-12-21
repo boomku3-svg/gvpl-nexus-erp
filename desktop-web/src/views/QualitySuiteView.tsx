@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ClipboardCheck,
   Edit2,
@@ -37,6 +38,14 @@ import {
   serializeQualityDetails,
   type QualitySectionKey,
 } from '../lib/qualityHelpers';
+import {
+  buildQualityRbacCapabilities,
+  computeReviewedQtyForSource,
+  evaluateFinalQcGaugeGate,
+  roundQualQty,
+  validateCompleteQcChallan,
+  validateExactQtyBreakdown,
+} from '../lib/qualityValidation';
 import {
   FIRESTORE_COLLECTIONS,
   type OutsourceChallanRecord,
@@ -92,8 +101,9 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     companyInfo,
     financialYear,
     isAdmin,
-    canWrite,
     canWriteModule,
+    canModifyModule,
+    canDeleteModule,
     agentDraftAction,
     setAgentDraftAction,
     saveRecord,
@@ -102,6 +112,17 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     syncItemOperationalCounters,
     notify,
   } = useErp();
+
+  const rbac = useMemo(
+    () =>
+      buildQualityRbacCapabilities({
+        isAdmin,
+        canWrite: canWriteModule('Quality & NDT'),
+        canModify: canModifyModule('Quality & NDT'),
+        canDelete: canDeleteModule('Quality & NDT'),
+      }),
+    [isAdmin, canWriteModule, canModifyModule, canDeleteModule]
+  );
 
   // Sub-tabs matching walkthrough video
   const [inwardTab, setInwardTab] = useState<'PENDING' | 'DONE' | 'TP_QC'>('PENDING');
@@ -119,6 +140,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
   const [inspectGrn, setInspectGrn] = useState<StoreTxnRecord | null>(null);
   const [overrideInwardQc, setOverrideInwardQc] = useState<QcRecord | null>(null);
   const [showTpModal, setShowTpModal] = useState(false);
+  const [editingTpQc, setEditingTpQc] = useState<QcRecord | null>(null);
   const [rejModalSource, setRejModalSource] = useState<{
     sourceType: 'MANUFACTURING' | 'GRN' | 'MANUAL';
     sourceDocId?: string;
@@ -128,11 +150,14 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     processName?: string;
     partyName?: string;
     qty: number;
+    maxAvailableQty?: number;
     existingQc?: QcRecord | null;
   } | null>(null);
-  const [sarModalState, setSarModalState] = useState<{ mode: 'SAR' | 'IPR'; prc: PrcRecord } | null>(null);
+  const [sarModalState, setSarModalState] = useState<{ mode: 'SAR' | 'IPR'; prc: PrcRecord | null; editing?: QcRecord | null } | null>(null);
   const [vendorInspectTarget, setVendorInspectTarget] = useState<OutsourceChallanRecord | null>(null);
+  const [editingVendorQc, setEditingVendorQc] = useState<QcRecord | null>(null);
   const [pdiTarget, setPdiTarget] = useState<PrcRecord | null>(null);
+  const [editingPdi, setEditingPdi] = useState<QcRecord | null>(null);
   const [firAddLotPrc, setFirAddLotPrc] = useState<PrcRecord | null>(null);
   const [firCompleteTarget, setFirCompleteTarget] = useState<QcRecord | null>(null);
   const [gaugeFormOpen, setGaugeFormOpen] = useState(false);
@@ -207,17 +232,8 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     [storeTxns, inspectedGrnDocNos]
   );
 
-  // --- 2. REJECTION REVIEW DERIVED QUEUES ---
+  // --- 2. REJECTION REVIEW DERIVED QUEUES (REMAINING-QTY ACCOUNTING) ---
   const reviewedRejections = byModule['REJECTION_REVIEW'] || [];
-  const reviewedSourceIds = useMemo(
-    () =>
-      new Set(
-        reviewedRejections
-          .map((r) => parseQualityDetails(r.detailsJson).sourceDocId || r.refDocNo)
-          .filter(Boolean)
-      ),
-    [reviewedRejections]
-  );
   interface PendingRejRow {
     id: string;
     sourceType: 'MANUFACTURING' | 'GRN' | 'MANUAL';
@@ -228,61 +244,83 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     processName: string;
     partyName: string;
     qty: number;
+    origQty: number;
     remark: string;
   }
   const pendingMfgRejections = useMemo<PendingRejRow[]>(
     () =>
       processLogs
-        .filter((l) => Number(l.rejectedQty || 0) > 0 && !reviewedSourceIds.has(l.id))
-        .map((l) => ({
-          id: l.id,
-          sourceType: 'MANUFACTURING',
-          refDocNo: l.prcNo,
-          prcNo: l.prcNo,
-          date: l.logDate,
-          itemName: prcOrders.find((p) => p.prcNo === l.prcNo)?.productName || l.stageName,
-          processName: l.stageName,
-          partyName: l.operatorName || 'Inhouse',
-          qty: Number(l.rejectedQty || 0),
-          remark: l.remark || '',
-        })),
-    [processLogs, prcOrders, reviewedSourceIds]
+        .filter((l) => Number(l.rejectedQty || 0) > 0)
+        .map((l) => {
+          const orig = Number(l.rejectedQty || 0);
+          const reviewed = computeReviewedQtyForSource(l.id, 'MANUFACTURING', l.prcNo, reviewedRejections);
+          const rem = roundQualQty(orig - reviewed);
+          return {
+            id: l.id,
+            sourceType: 'MANUFACTURING' as const,
+            refDocNo: l.prcNo,
+            prcNo: l.prcNo,
+            date: l.logDate,
+            itemName: prcOrders.find((p) => p.prcNo === l.prcNo)?.productName || l.stageName,
+            processName: l.stageName,
+            partyName: l.operatorName || 'Inhouse',
+            qty: rem,
+            origQty: orig,
+            remark: l.remark || '',
+          };
+        })
+        .filter((r) => r.qty > 0.001),
+    [processLogs, prcOrders, reviewedRejections]
   );
   const pendingGrnRejections = useMemo<PendingRejRow[]>(
     () =>
       storeTxns
-        .filter((t) => t.txnType === 'GRN' && Number(t.rejectedQty || 0) > 0 && !reviewedSourceIds.has(t.id))
-        .map((t) => ({
-          id: t.id,
-          sourceType: 'GRN',
-          refDocNo: t.docNo,
-          prcNo: '',
-          date: t.txnDate,
-          itemName: t.itemName,
-          processName: 'Inward QC',
-          partyName: t.partyName || '-',
-          qty: Number(t.rejectedQty || 0),
-          remark: t.remark || '',
-        })),
-    [storeTxns, reviewedSourceIds]
+        .filter((t) => t.txnType === 'GRN' && Number(t.rejectedQty || 0) > 0)
+        .map((t) => {
+          const orig = Number(t.rejectedQty || 0);
+          const reviewed = computeReviewedQtyForSource(t.id, 'GRN', t.docNo, reviewedRejections);
+          const rem = roundQualQty(orig - reviewed);
+          return {
+            id: t.id,
+            sourceType: 'GRN' as const,
+            refDocNo: t.docNo,
+            prcNo: '',
+            date: t.txnDate,
+            itemName: t.itemName,
+            processName: 'Inward QC',
+            partyName: t.partyName || '-',
+            qty: rem,
+            origQty: orig,
+            remark: t.remark || '',
+          };
+        })
+        .filter((r) => r.qty > 0.001),
+    [storeTxns, reviewedRejections]
   );
   const pendingManualRejections = useMemo<PendingRejRow[]>(
     () =>
       storeTxns
-        .filter((t) => t.txnType === 'MANUAL_REJECTION' && !reviewedSourceIds.has(t.id))
-        .map((t) => ({
-          id: t.id,
-          sourceType: 'MANUAL',
-          refDocNo: t.docNo,
-          prcNo: '',
-          date: t.txnDate,
-          itemName: t.itemName,
-          processName: 'Store Manual Rejection',
-          partyName: t.partyName || 'Main Store',
-          qty: Number(t.qty || t.rejectedQty || 0),
-          remark: t.remark || '',
-        })),
-    [storeTxns, reviewedSourceIds]
+        .filter((t) => t.txnType === 'MANUAL_REJECTION')
+        .map((t) => {
+          const orig = Number(t.qty || t.rejectedQty || 0);
+          const reviewed = computeReviewedQtyForSource(t.id, 'MANUAL', t.docNo, reviewedRejections);
+          const rem = roundQualQty(orig - reviewed);
+          return {
+            id: t.id,
+            sourceType: 'MANUAL' as const,
+            refDocNo: t.docNo,
+            prcNo: '',
+            date: t.txnDate,
+            itemName: t.itemName,
+            processName: 'Store Manual Rejection',
+            partyName: t.partyName || 'Main Store',
+            qty: rem,
+            origQty: orig,
+            remark: t.remark || '',
+          };
+        })
+        .filter((r) => r.qty > 0.001),
+    [storeTxns, reviewedRejections]
   );
 
   // --- 3. SAR / IPR ---
@@ -378,11 +416,19 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     [prcOrders, firOpenQtyByPrc]
   );
 
-  // --- 7. GAUGES STOCK ---
+  // --- 7. GAUGES STOCK & CALIBRATED GATE ---
   const allGauges = byModule['GAUGE_STOCK'] || [];
+  const gaugeGate = useMemo(
+    () => evaluateFinalQcGaugeGate(qcRecords, qaComplianceRecords),
+    [qcRecords, qaComplianceRecords]
+  );
+  const isGaugeEligibleForDueAlert = (g: QcRecord) => {
+    const st = String(g.subStatus || 'IN_STOCK').trim().toUpperCase();
+    return st !== 'REJECTED' && st !== 'NON_USE' && isGaugeDueForCalibration(parseQualityDetails(g.detailsJson).dueDate, 30);
+  };
   const filteredGauges = useMemo(() => {
     if (gaugeTab === 'DUE_CALIBRATION') {
-      return allGauges.filter((g) => isGaugeDueForCalibration(parseQualityDetails(g.detailsJson).dueDate, 30));
+      return allGauges.filter(isGaugeEligibleForDueAlert);
     }
     return allGauges.filter((g) => (g.subStatus || 'IN_STOCK') === gaugeTab);
   }, [allGauges, gaugeTab]);
@@ -718,20 +764,26 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     const sourceDocId = (sourceCtx?.sourceDocId || parsedRecDetails.sourceDocId || '').trim();
     const refNoCheck = (rec.refDocNo || sourceCtx?.refDocNo || rec.reportNo || '').trim();
     const lockKey = (rec.id || sourceDocId || rec.reportNo || refNoCheck || '').trim().toLowerCase();
-    if (adminOverride && !isAdmin) {
+    if (adminOverride && !rbac.canOverrideCompletedQc) {
       notify('Only an active Admin can override reviewed rejections.', 'error');
       return;
     }
-    const alreadyReviewed = !adminOverride && Boolean(
+    if (!adminOverride && !rbac.canWriteQuality) {
+      notify('Permission denied: Quality & NDT Write permission required.', 'error');
+      return;
+    }
+    const dupReport = !adminOverride && Boolean(
       rec.id ||
         reviewedRejections.some(
-          (r) =>
-            (sourceDocId && parseQualityDetails(r.detailsJson).sourceDocId === sourceDocId) ||
-            (rec.reportNo && r.reportNo.trim().toLowerCase() === rec.reportNo.trim().toLowerCase())
+          (r) => rec.reportNo && r.reportNo.trim().toLowerCase() === rec.reportNo.trim().toLowerCase()
         )
     );
-    if (alreadyReviewed) {
-      notify(`Rejection Review ${rec.reportNo || refNoCheck} is already completed and locked against duplicate consequences.`, 'info');
+    if (dupReport) {
+      notify(`Rejection Review ${rec.reportNo || refNoCheck} is already saved and locked against duplicates.`, 'info');
+      return;
+    }
+    if (!adminOverride && sourceDocId && sourceCtx && sourceCtx.maxAvailableQty && Number(rec.inspectedQty || 0) > sourceCtx.maxAvailableQty + 0.001) {
+      notify(`Review Qty (${rec.inspectedQty}) exceeds remaining pending rejection qty (${sourceCtx.maxAvailableQty}).`, 'error');
       return;
     }
     if (lockKey && rejConsequenceLockRef.current.has(lockKey)) return;
@@ -800,14 +852,18 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       reportImageThumb,
     } = input;
     const liveGrn = storeTxns.find((s) => s.id === grn.id) || grn;
-    const totalQc = Number(((Number(okQty) || 0) + (Number(rejQty) || 0) + (Number(shortQty) || 0)).toFixed(3));
     const maxGrnQty = Number(liveGrn.qty || 0);
-    if (okQty < 0 || rejQty < 0 || shortQty < 0 || totalQc <= 0) {
-      notify('Enter valid non-negative OK / Rejected / Short quantities greater than 0.', 'error');
-      return;
-    }
-    if (maxGrnQty > 0 && totalQc > maxGrnQty + 0.001) {
-      notify(`Total OK (${okQty}) + Rej (${rejQty}) + Short (${shortQty}) = ${totalQc} exceeds GRN Qty (${maxGrnQty}).`, 'error');
+    const qtyCheck = validateExactQtyBreakdown({
+      parts: [
+        { label: 'OK Qty', value: Number(okQty) || 0 },
+        { label: 'Rejected Qty', value: Number(rejQty) || 0 },
+        { label: 'Short Qty', value: Number(shortQty) || 0 },
+      ],
+      expectedQty: maxGrnQty,
+      expectedLabel: 'GRN Qty',
+    });
+    if (!qtyCheck.valid) {
+      notify(qtyCheck.errors[0], 'error');
       return;
     }
     const existingQc = existingQcId ? allQcRecords.find((q) => q.id === existingQcId) : undefined;
@@ -987,8 +1043,29 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
   ) => {
     const liveLot = allQcRecords.find((q) => q.id === lot.id) || lot;
     const isAlreadyDone = String(liveLot.subStatus || '').toUpperCase() === 'COMPLETED';
-    if (isAlreadyDone && (!adminOverride || !isAdmin)) {
+    if (isAlreadyDone && !rbac.canOverrideCompletedQc) {
       notify(`Final Inspection ${liveLot.reportNo} is already completed and locked against duplicate stock credit.`, 'info');
+      return;
+    }
+    if (!isAlreadyDone && !rbac.canModifyQuality) {
+      notify('Permission denied: Quality & NDT Modify permission required to complete Final Inspection.', 'error');
+      return;
+    }
+    if (!isAlreadyDone && !gaugeGate.allowed) {
+      notify(gaugeGate.reason || 'Final QC blocked: no valid calibrated gauge available.', 'error');
+      return;
+    }
+    const lotExpected = Number(liveLot.inspectedQty) > 0 ? Number(liveLot.inspectedQty) : okQty + rejQty;
+    const qtyCheck = validateExactQtyBreakdown({
+      parts: [
+        { label: 'Accepted (OK) Qty', value: okQty },
+        { label: 'Rejected Qty', value: rejQty },
+      ],
+      expectedQty: lotExpected,
+      expectedLabel: 'Lot Qty',
+    });
+    if (!qtyCheck.valid) {
+      notify(qtyCheck.errors[0], 'error');
       return;
     }
     if (liveLot.id && firCompletionLockRef.current.has(liveLot.id)) return;
@@ -1138,7 +1215,17 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     dueDate: string,
     remark: string
   ) => {
+    if (!rbac.canModifyQuality) {
+      notify('Permission denied: Quality & NDT Modify permission required.', 'error');
+      return;
+    }
     const cDet = parseQualityDetails(challan.detailsJson);
+    const challanType = cDet.challanType || challan.testMethod || '';
+    const check = validateCompleteQcChallan({ challanType, certNo, calDate, dueDate });
+    if (!check.valid) {
+      notify(check.errors[0], 'error');
+      return;
+    }
     await handleSaveQcDoc(
       challan.id,
       {
@@ -1181,7 +1268,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     { key: 'VENDOR_INSPECTION', label: 'Vendor Inspection', badge: pendingVendorChallans.length },
     { key: 'PDI', label: 'PDI', badge: pendingPdiPrcs.length },
     { key: 'FINAL_INSPECTION', label: 'Final Inspection', badge: firInprogress.length },
-    { key: 'GAUGES_STOCK', label: 'Gauges & Inst.', badge: allGauges.filter((g) => isGaugeDueForCalibration(parseQualityDetails(g.detailsJson).dueDate, 30)).length },
+    { key: 'GAUGES_STOCK', label: 'Gauges & Inst.', badge: allGauges.filter(isGaugeEligibleForDueAlert).length },
     { key: 'QC_CHALLAN', label: 'QC Challan', badge: allQcChallans.filter((c) => c.subStatus !== 'COMPLETED').length },
     { key: 'HYDRO_NDT', label: 'Hydro / NDT Tests' },
     { key: 'SERIALS_MTC', label: 'Serials & 3.1 MTC', badge: valveSerials.length },
@@ -1204,7 +1291,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       >
         <Printer className="w-3.5 h-3.5" />
       </button>
-      {isAdmin && (
+      {rbac.canDeleteQuality && (
         <button
           type="button"
           title={`Delete ${row.reportNo}`}
@@ -1373,10 +1460,13 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 </button>
               ))}
             </div>
-            {canWrite && (
+            {rbac.canWriteQuality && (
               <button
                 type="button"
-                onClick={() => setShowTpModal(true)}
+                onClick={() => {
+                  setEditingTpQc(null);
+                  setShowTpModal(true);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
               >
                 <Plus className="w-3.5 h-3.5" /> Add T.P. QC
@@ -1399,7 +1489,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                   >
                     <Printer className="w-3.5 h-3.5" />
                   </button>
-                  {canWrite && (
+                  {rbac.canWriteQuality && (
                     <>
                       <button
                         type="button"
@@ -1445,7 +1535,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 qcRowActions(
                   row,
                   <>
-                    {isAdmin && (
+                    {rbac.canOverrideCompletedQc && (
                       <button
                         type="button"
                         title="Admin Override Inward QC"
@@ -1487,7 +1577,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                         Override
                       </button>
                     )}
-                    {canWrite && isStoreOrQcIbr(row.productName, row.remarks, items, row.refDocNo) && (
+                    {rbac.canWriteQuality && isStoreOrQcIbr(row.productName, row.remarks, items, row.refDocNo) && (
                       <button
                         type="button"
                         title="Log inspected material into Quality -> IBR MTC Vault"
@@ -1518,27 +1608,49 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
             <DataGrid
               rows={tpQcRecords}
               columns={tpQcCols}
-              addLabel={canWrite ? 'Add T.P. QC' : undefined}
-              onAdd={canWrite ? () => setShowTpModal(true) : undefined}
+              addLabel={rbac.canWriteQuality ? 'Add T.P. QC' : undefined}
+              onAdd={
+                rbac.canWriteQuality
+                  ? () => {
+                      setEditingTpQc(null);
+                      setShowTpModal(true);
+                    }
+                  : undefined
+              }
               onExport={(f) => exportToCsv('GVPL_TP_QC.csv', tpQcCols.map((c) => c.label), f.map((r) => tpQcCols.map((c) => c.accessor(r))))}
               renderActions={(row) =>
                 qcRowActions(
                   row,
-                  canWrite && row.result === 'PENDING' ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleSaveQcDoc(
-                          row.id,
-                          { ...row, subStatus: 'COMPLETED', result: 'PASS', acceptedQty: row.inspectedQty },
-                          'T.P. QC'
-                        )
-                      }
-                      className="px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
-                    >
-                      Mark Pass
-                    </button>
-                  ) : null
+                  <>
+                    {rbac.canModifyQuality && row.result === 'PENDING' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleSaveQcDoc(
+                            row.id,
+                            { ...row, subStatus: 'COMPLETED', result: 'PASS', acceptedQty: row.inspectedQty },
+                            'T.P. QC'
+                          )
+                        }
+                        className="px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
+                      >
+                        Mark Pass
+                      </button>
+                    )}
+                    {rbac.canModifyQuality && (
+                      <button
+                        type="button"
+                        title={`Edit ${row.reportNo}`}
+                        onClick={() => {
+                          setEditingTpQc(row);
+                          setShowTpModal(true);
+                        }}
+                        className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </>
                 )
               }
             />
@@ -1595,7 +1707,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 Reviewed ({reviewedRejections.length})
               </button>
             </div>
-            {canWrite && (
+            {rbac.canWriteQuality && (
               <button
                 type="button"
                 onClick={() =>
@@ -1622,10 +1734,10 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'itemName', label: 'Item', accessor: (r) => r.itemName },
                 { key: 'processName', label: 'Stage / Source', accessor: (r) => r.processName },
                 { key: 'partyName', label: 'Operator / Supplier', accessor: (r) => r.partyName },
-                { key: 'qty', label: 'Rej Qty', align: 'right', mono: true, accessor: (r) => String(r.qty) },
+                { key: 'qty', label: 'Pending Rej Qty', align: 'right', mono: true, accessor: (r) => r.origQty > r.qty ? `${r.qty} / ${r.origQty}` : String(r.qty) },
               ]}
               renderActions={(row) =>
-                canWrite ? (
+                rbac.canWriteQuality ? (
                   <button
                     type="button"
                     onClick={() =>
@@ -1638,6 +1750,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                         processName: row.processName,
                         partyName: row.partyName,
                         qty: row.qty,
+                        maxAvailableQty: row.qty,
                       })
                     }
                     className="px-2.5 py-1 rounded text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700"
@@ -1656,7 +1769,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 qcRowActions(
                   row,
                   <>
-                    {canWrite && row.subStatus === 'PARTIAL_PENDING' && (
+                    {rbac.canModifyQuality && row.subStatus === 'PARTIAL_PENDING' && (
                       <button
                         type="button"
                         onClick={() => void handleRetryRejectionConsequence(row)}
@@ -1666,7 +1779,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                         Retry Action
                       </button>
                     )}
-                    {isAdmin && (
+                    {rbac.canOverrideCompletedQc && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1751,7 +1864,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'qty', label: 'PRC Qty', align: 'right', mono: true, accessor: (r) => String(r.qty) },
               ]}
               renderActions={(row) =>
-                canWrite ? (
+                rbac.canWriteQuality ? (
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
@@ -1776,7 +1889,25 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               rows={sarIprReports}
               columns={sarFilledCols}
               onExport={(f) => exportToCsv('GVPL_SAR_IPR_Reports.csv', sarFilledCols.map((c) => c.label), f.map((r) => sarFilledCols.map((c) => c.accessor(r))))}
-              renderActions={(row) => qcRowActions(row)}
+              renderActions={(row) =>
+                qcRowActions(
+                  row,
+                  rbac.canModifyQuality ? (
+                    <button
+                      type="button"
+                      title={`Edit ${row.reportNo}`}
+                      onClick={() => {
+                        const mod = effectiveQcModule(row) === 'SAR' ? 'SAR' : 'IPR';
+                        const linkedPrc = prcOrders.find((p) => p.prcNo === row.prcNo) || null;
+                        setSarModalState({ mode: mod, prc: linkedPrc, editing: row });
+                      }}
+                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null
+                )
+              }
             />
           )}
         </div>
@@ -1819,10 +1950,13 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'qty', label: 'Qty', align: 'right', mono: true, accessor: (r) => String(r.challanQty) },
               ]}
               renderActions={(row) =>
-                canWrite ? (
+                rbac.canWriteQuality ? (
                   <button
                     type="button"
-                    onClick={() => setVendorInspectTarget(row)}
+                    onClick={() => {
+                      setEditingVendorQc(null);
+                      setVendorInspectTarget(row);
+                    }}
                     className="px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
                   >
                     Inspect Vendor Lot
@@ -1842,7 +1976,24 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'qty', label: 'Acc / Rej', align: 'right', mono: true, accessor: (r) => `${r.acceptedQty} / ${r.rejectedQty}` },
                 { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
               ]}
-              renderActions={(row) => qcRowActions(row)}
+              renderActions={(row) =>
+                qcRowActions(
+                  row,
+                  rbac.canModifyQuality ? (
+                    <button
+                      type="button"
+                      title={`Edit ${row.reportNo}`}
+                      onClick={() => {
+                        setVendorInspectTarget(null);
+                        setEditingVendorQc(row);
+                      }}
+                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null
+                )
+              }
             />
           )}
         </div>
@@ -1884,10 +2035,13 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'qty', label: 'Qty', align: 'right', mono: true, accessor: (r) => String(r.qty) },
               ]}
               renderActions={(row) =>
-                canWrite ? (
+                rbac.canWriteQuality ? (
                   <button
                     type="button"
-                    onClick={() => setPdiTarget(row)}
+                    onClick={() => {
+                      setEditingPdi(null);
+                      setPdiTarget(row);
+                    }}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
                   >
                     <ShieldCheck className="w-3.5 h-3.5" /> PDI Inspect
@@ -1907,7 +2061,24 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'qty', label: 'Cleared Qty', align: 'right', mono: true, accessor: (r) => `${r.acceptedQty} / ${r.inspectedQty}` },
                 { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
               ]}
-              renderActions={(row) => qcRowActions(row)}
+              renderActions={(row) =>
+                qcRowActions(
+                  row,
+                  rbac.canModifyQuality ? (
+                    <button
+                      type="button"
+                      title={`Edit ${row.reportNo}`}
+                      onClick={() => {
+                        setPdiTarget(null);
+                        setEditingPdi(row);
+                      }}
+                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null
+                )
+              }
             />
           )}
         </div>
@@ -1916,6 +2087,48 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       {/* 6. FINAL INSPECTION (FIR) */}
       {section === 'FINAL_INSPECTION' && (
         <div className="space-y-3">
+          <div
+            className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+              gaugeGate.allowed
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                : 'border-rose-500/50 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {gaugeGate.allowed ? (
+                <Gauge className="w-4 h-4 shrink-0 text-emerald-600" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+              )}
+              <div>
+                <strong>
+                  {gaugeGate.allowed
+                    ? `Calibrated Gauge Gate Ready (${gaugeGate.validGaugeCount} active calibrated gauge/cert${gaugeGate.overdueGaugeCount > 0 ? `, ${gaugeGate.overdueGaugeCount} overdue` : ''})`
+                    : 'Calibrated Gauge Gate Blocked'}
+                </strong>
+                {!gaugeGate.allowed && <p className="mt-0.5 text-[11px]">{gaugeGate.reason}</p>}
+              </div>
+            </div>
+            {!gaugeGate.allowed && (
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSection('GAUGES_STOCK')}
+                  className="px-2.5 py-1 rounded text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
+                >
+                  Open Gauges Stock
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('CALIBRATION')}
+                  className="px-2.5 py-1 rounded text-[11px] font-semibold border border-rose-500/50 bg-white/70 dark:bg-black/20"
+                >
+                  NABL Calibration
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="flex gap-1.5">
             {(
               [
@@ -1948,11 +2161,23 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'pending', label: 'Pending Qty', align: 'right', mono: true, accessor: (r) => String(getFirRemainingPending(r)) },
               ]}
               renderActions={(row) =>
-                canWrite ? (
+                rbac.canWriteQuality ? (
                   <button
                     type="button"
-                    onClick={() => setFirAddLotPrc(row)}
-                    className="px-2.5 py-1 rounded text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+                    disabled={!gaugeGate.allowed}
+                    title={!gaugeGate.allowed ? gaugeGate.reason || 'Calibrate a gauge first' : 'Start Final Inspection Lot'}
+                    onClick={() => {
+                      if (!gaugeGate.allowed) {
+                        notify(gaugeGate.reason || 'Calibrated gauge required before starting Final Inspection.', 'error');
+                        return;
+                      }
+                      setFirAddLotPrc(row);
+                    }}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold ${
+                      gaugeGate.allowed
+                        ? 'bg-[var(--gvpl-accent)] text-white'
+                        : 'bg-slate-400/40 text-slate-500 cursor-not-allowed'
+                    }`}
                   >
                     + Add Lot [Pending: {getFirRemainingPending(row)}]
                   </button>
@@ -1974,11 +2199,21 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               renderActions={(row) =>
                 qcRowActions(
                   row,
-                  canWrite ? (
+                  rbac.canModifyQuality ? (
                     <button
                       type="button"
-                      onClick={() => setFirCompleteTarget(row)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white"
+                      disabled={!gaugeGate.allowed}
+                      title={!gaugeGate.allowed ? gaugeGate.reason || 'Calibrate a gauge first' : 'Complete Final Inspection Lot'}
+                      onClick={() => {
+                        if (!gaugeGate.allowed) {
+                          notify(gaugeGate.reason || 'Calibrated gauge required before completing Final Inspection.', 'error');
+                          return;
+                        }
+                        setFirCompleteTarget(row);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold ${
+                        gaugeGate.allowed ? 'bg-emerald-600 text-white' : 'bg-slate-400/40 text-slate-500 cursor-not-allowed'
+                      }`}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" /> Complete Lot
                     </button>
@@ -2002,7 +2237,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               renderActions={(row) =>
                 qcRowActions(
                   row,
-                  isAdmin ? (
+                  rbac.canOverrideCompletedQc ? (
                     <button
                       type="button"
                       onClick={() => setFirCompleteTarget(row)}
@@ -2027,7 +2262,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               {GAUGE_TABS.map((gt) => {
                 const count =
                   gt.key === 'DUE_CALIBRATION'
-                    ? allGauges.filter((g) => isGaugeDueForCalibration(parseQualityDetails(g.detailsJson).dueDate, 30)).length
+                    ? allGauges.filter(isGaugeEligibleForDueAlert).length
                     : allGauges.filter((g) => (g.subStatus || 'IN_STOCK') === gt.key).length;
                 return (
                   <button
@@ -2045,7 +2280,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 );
               })}
             </div>
-            {canWrite && (
+            {rbac.canWriteQuality && (
               <button
                 type="button"
                 onClick={() => {
@@ -2066,8 +2301,8 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
             renderActions={(row) =>
               qcRowActions(
                 row,
-                canWrite ? (
-                  <>
+                <>
+                  {rbac.canWriteQuality && (
                     <button
                       type="button"
                       title="Issue / Send for Calibration (QC Challan)"
@@ -2076,6 +2311,8 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                     >
                       <Send className="w-3.5 h-3.5" />
                     </button>
+                  )}
+                  {rbac.canModifyQuality && (
                     <button
                       type="button"
                       title="Edit Gauge"
@@ -2087,8 +2324,8 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
-                  </>
-                ) : null
+                  )}
+                </>
               )
             }
           />
@@ -2126,7 +2363,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
             renderActions={(row) =>
               qcRowActions(
                 row,
-                canWrite && row.subStatus !== 'COMPLETED' ? (
+                rbac.canModifyQuality && row.subStatus !== 'COMPLETED' ? (
                   <button
                     type="button"
                     onClick={() => setCompleteChallanTarget(row)}
@@ -2175,18 +2412,24 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
 
       <TpQcCreateModal
         open={showTpModal}
+        editing={editingTpQc}
+        existingQcRecords={allQcRecords}
         reportNo={nextNo('TPQC')}
         items={items}
         parties={parties}
-        onClose={() => setShowTpModal(false)}
-        onSave={(rec) => handleSaveQcDoc(null, rec, 'T.P. QC')}
+        onClose={() => {
+          setShowTpModal(false);
+          setEditingTpQc(null);
+        }}
+        onSave={(rec) => handleSaveQcDoc(editingTpQc?.id || null, rec, 'T.P. QC')}
       />
 
       {rejModalSource && (
         <RejectionReviewModal
           open={Boolean(rejModalSource)}
           source={rejModalSource}
-          isAdmin={isAdmin}
+          existingReviews={reviewedRejections}
+          isAdmin={rbac.canOverrideCompletedQc}
           reportNo={nextNo('REJ')}
           items={items}
           employees={employees}
@@ -2201,6 +2444,8 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
           open={Boolean(sarModalState)}
           mode={sarModalState.mode}
           prc={sarModalState.prc}
+          editing={sarModalState.editing || null}
+          existingQcRecords={allQcRecords}
           reportNo={nextNo(sarModalState.mode)}
           employees={employees}
           configMasters={configMasters}
@@ -2208,28 +2453,38 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
           bomDefinitions={bomDefinitions}
           gaugeOptions={gaugeOptions}
           onClose={() => setSarModalState(null)}
-          onSave={(rec) => handleSaveQcDoc(null, rec, sarModalState.mode)}
+          onSave={(rec, editId) => handleSaveQcDoc(editId || null, rec, sarModalState.mode)}
         />
       )}
 
       <VendorInspectionModal
         challan={vendorInspectTarget}
+        editing={editingVendorQc}
+        existingQcRecords={allQcRecords}
         reportNo={nextNo('VQC')}
         gaugeOptions={gaugeOptions}
         items={items}
         bomDefinitions={bomDefinitions}
-        onClose={() => setVendorInspectTarget(null)}
-        onSave={(rec) => handleSaveQcDoc(null, rec, 'Vendor Inspection')}
+        onClose={() => {
+          setVendorInspectTarget(null);
+          setEditingVendorQc(null);
+        }}
+        onSave={(rec, editId) => handleSaveQcDoc(editId || null, rec, 'Vendor Inspection')}
       />
 
       <PdiInspectionModal
         prc={pdiTarget}
+        editing={editingPdi}
+        existingQcRecords={allQcRecords}
         reportNo={nextNo('PDI')}
         gaugeOptions={gaugeOptions}
         items={items}
         bomDefinitions={bomDefinitions}
-        onClose={() => setPdiTarget(null)}
-        onSave={(rec) => handleSaveQcDoc(null, rec, 'PDI')}
+        onClose={() => {
+          setPdiTarget(null);
+          setEditingPdi(null);
+        }}
+        onSave={(rec, editId) => handleSaveQcDoc(editId || null, rec, 'PDI')}
       />
 
       <FinalInspectionLotModal
@@ -2241,7 +2496,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
 
       <FinalInspectionCompleteModal
         lot={firCompleteTarget}
-        isAdmin={isAdmin}
+        isAdmin={rbac.canOverrideCompletedQc}
         onClose={() => setFirCompleteTarget(null)}
         onComplete={handleCompleteFirLot}
       />
@@ -2250,6 +2505,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         <GaugeStockFormModal
           open={gaugeFormOpen}
           editing={editingGauge}
+          existingGauges={allGauges}
           reportNo={nextNo('GAU')}
           onClose={() => {
             setGaugeFormOpen(false);

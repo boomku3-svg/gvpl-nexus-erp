@@ -144,8 +144,8 @@ fun MdAnalyticsChartsSection(viewModel: ErpViewModel) {
                     )
                 }
                 StatusBadge(
-                    label = "Exp ${ErpFormatters.inrCompact(analytics.totalExpensesInr)}",
-                    tone = BadgeTone.INFO
+                    label = "Cost ${ErpFormatters.inrCompact(analytics.totalPurchaseInr + analytics.totalExpensesInr)}",
+                    tone = BadgeTone.WARNING
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -153,8 +153,8 @@ fun MdAnalyticsChartsSection(viewModel: ErpViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ChartLegendDot(color = Color(0xFF0052CC), label = "Revenue (INR)")
-                ChartLegendDot(color = Color(0xFFD97706), label = "Purchase + Expenses")
+                ChartLegendDot(color = t.accentPrimary, label = "Revenue (${ErpFormatters.inrCompact(analytics.totalRevenueInr)})")
+                ChartLegendDot(color = t.warningInk, label = "Purchase + Expenses")
             }
             Spacer(Modifier.height(12.dp))
             MonthlyRevenueCostBarChart(series = analytics.monthlySeries)
@@ -255,8 +255,8 @@ private fun MonthlyRevenueCostBarChart(series: List<Phase3Engines.MonthlyFinance
     val maxVal = remember(series) {
         max(1.0, series.maxOfOrNull { max(it.revenueInr, it.expenseAndPurchaseInr) } ?: 1.0)
     }
-    val revColor = Color(0xFF0052CC)
-    val costColor = Color(0xFFD97706)
+    val revColor = t.accentPrimary
+    val costColor = t.warningInk
     val gridColor = t.border
 
     Column(modifier = Modifier.fillMaxWidth()) {

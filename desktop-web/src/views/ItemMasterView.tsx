@@ -7,6 +7,13 @@ import { formatAuditStamp, parseBomLines, parseGroupNames } from '../lib/imageTh
 import { ItemConfigMasterModal, ItemInventoryModal, MachineActivityModal } from './ItemMasterModals';
 import { ItemDetailWorkbenchModal } from './ItemDetailWorkbenchModal';
 import { ValveBomTab } from './ValveBomTab';
+import { authenticItemMasterDefaults } from '../data/gvplCatalogs';
+import {
+  deterministicItemDefaultId,
+  isDiscontinuedItem,
+  isLowOrShortageItem,
+  isMissingHsn,
+} from '../lib/itemValidation';
 import {
   FIRESTORE_COLLECTIONS,
   ITEM_MASTER_SECTIONS,
@@ -42,15 +49,22 @@ export const ItemMasterView: React.FC = () => {
     setPermissionTargetKey,
     requestPurchaseIndentForItem,
     isAdmin,
-    canWrite,
     canWriteModule,
+    canModifyModule,
+    canDeleteModule,
+    saveRecord,
     deleteRecord,
     seedItemMasterDefaults,
     showSampleAndDefaultLoaders,
   } = useErp();
 
+  const canWriteItem = canWriteModule('Item Master');
+  const canModifyItem = canModifyModule('Item Master');
+  const canDeleteItem = canDeleteModule('Item Master');
+  const canWritePurchase = canWriteModule('Purchase');
   const canWriteMaintenance = canWriteModule('Maintenance');
   const [fgEnquiryTab, setFgEnquiryTab] = useState<'EXISTING' | 'NEW_ENQUIRY'>('EXISTING');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'LOW_SHORTAGE' | 'MISSING_HSN' | 'DISCONTINUED'>('ALL');
   const [seeding, setSeeding] = useState(false);
 
   // Modals
@@ -91,8 +105,8 @@ export const ItemMasterView: React.FC = () => {
     return { existing, enquiry };
   }, [items]);
 
-  // Filtered rows for ITEMS-backed sections
-  const itemRows = useMemo(() => {
+  // Base rows for ITEMS-backed sections (before status filter)
+  const itemRowsBase = useMemo(() => {
     if (activeDef.source !== 'ITEMS') return [];
     const base = items.filter((i) => i.itemType === itemSubSection);
     if (itemSubSection === 'FINISH_GOODS') {
@@ -104,6 +118,40 @@ export const ItemMasterView: React.FC = () => {
     }
     return base;
   }, [items, itemSubSection, activeDef.source, fgEnquiryTab]);
+
+  const statusCounts = useMemo(() => {
+    return {
+      all: itemRowsBase.length,
+      active: itemRowsBase.filter((i) => !isDiscontinuedItem(i.mfgStatus)).length,
+      low: itemRowsBase.filter((i) => isLowOrShortageItem(i)).length,
+      missingHsn: itemRowsBase.filter((i) => isMissingHsn(i)).length,
+      discontinued: itemRowsBase.filter((i) => isDiscontinuedItem(i.mfgStatus)).length,
+    };
+  }, [itemRowsBase]);
+
+  // Filtered rows for ITEMS-backed sections
+  const itemRows = useMemo(() => {
+    if (itemSubSection === 'PRODUCT_GROUP') return itemRowsBase;
+    return itemRowsBase.filter((i) => {
+      if (statusFilter === 'ACTIVE') return !isDiscontinuedItem(i.mfgStatus);
+      if (statusFilter === 'LOW_SHORTAGE') return isLowOrShortageItem(i);
+      if (statusFilter === 'MISSING_HSN') return isMissingHsn(i);
+      if (statusFilter === 'DISCONTINUED') return isDiscontinuedItem(i.mfgStatus);
+      return true;
+    });
+  }, [itemRowsBase, itemSubSection, statusFilter]);
+
+  const missingDefaultsCount = useMemo(() => {
+    const existingIds = new Set(configMasters.map((c) => c.id));
+    const existingKeys = new Set(
+      configMasters.map((c) => `${c.masterType.toUpperCase()}::${c.name.trim().toLowerCase()}`)
+    );
+    return authenticItemMasterDefaults().filter((item) => {
+      const docId = deterministicItemDefaultId(item.masterType, item.code);
+      const key = `${item.masterType.toUpperCase()}::${item.name.trim().toLowerCase()}`;
+      return !existingIds.has(docId) && !existingKeys.has(key);
+    }).length;
+  }, [configMasters]);
 
   // Filtered rows for CONFIG-backed sections
   const configRows = useMemo(() => {
@@ -125,11 +173,11 @@ export const ItemMasterView: React.FC = () => {
       },
       {
         key: 'updatedAt',
-        label: 'Updated By/At',
-        accessor: (r) => (r.updatedAtMillis ? formatAuditStamp(r.createdBy, r.updatedAtMillis, members) : ''),
+        label: 'Last Updated',
+        accessor: (r) => (r.updatedAtMillis ? new Date(r.updatedAtMillis).toLocaleString('en-IN') : ''),
         render: (r) => (
           <div className="whitespace-pre-line text-[11px] leading-tight text-[var(--gvpl-text-sec)]">
-            {r.updatedAtMillis ? formatAuditStamp(r.createdBy, r.updatedAtMillis, members) : '-'}
+            {r.updatedAtMillis ? new Date(r.updatedAtMillis).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : '-'}
           </div>
         ),
       },
@@ -198,6 +246,20 @@ export const ItemMasterView: React.FC = () => {
                     +{directBomCount} BOM parts
                   </span>
                 )}
+                {isDiscontinuedItem(r.mfgStatus) ? (
+                  <span className="px-1.5 py-0.2 text-[10px] font-bold rounded bg-slate-500/15 text-slate-600 dark:text-slate-300">
+                    DISCONTINUED
+                  </span>
+                ) : isLowOrShortageItem(r) ? (
+                  <span className="px-1.5 py-0.2 text-[10px] font-bold rounded bg-rose-500/15 text-rose-600 dark:text-rose-300">
+                    LOW / SHORT
+                  </span>
+                ) : null}
+                {isMissingHsn(r) && (
+                  <span className="px-1.5 py-0.2 text-[10px] font-semibold rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                    NO HSN
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -260,11 +322,11 @@ export const ItemMasterView: React.FC = () => {
       },
       {
         key: 'updatedAt',
-        label: 'Updated By/At',
-        accessor: (r) => (r.updatedAtMillis ? formatAuditStamp(r.createdBy, r.updatedAtMillis, members) : ''),
+        label: 'Last Updated',
+        accessor: (r) => (r.updatedAtMillis ? new Date(r.updatedAtMillis).toLocaleString('en-IN') : ''),
         render: (r) => (
           <div className="whitespace-pre-line text-[11px] leading-tight text-[var(--gvpl-text-sec)]">
-            {r.updatedAtMillis ? formatAuditStamp(r.createdBy, r.updatedAtMillis, members) : '-'}
+            {r.updatedAtMillis ? new Date(r.updatedAtMillis).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : '-'}
           </div>
         ),
       },
@@ -354,9 +416,21 @@ export const ItemMasterView: React.FC = () => {
   };
 
   const showDefaultsButton =
-    canWrite &&
+    isAdmin &&
     showSampleAndDefaultLoaders &&
+    missingDefaultsCount > 0 &&
     (itemSubSection === 'ITEM_CATEGORY' || itemSubSection === 'MATERIAL_GRADE' || itemSubSection === 'SCRAP_GROUP');
+
+  const handleToggleDiscontinued = async (row: ItemRecord) => {
+    const nextStatus = isDiscontinuedItem(row.mfgStatus) ? 'Regular' : 'Discontinued';
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.ITEMS,
+      row.id,
+      { mfgStatus: nextStatus },
+      `Item Master (${activeDef.label})`,
+      `${row.itemName} -> ${nextStatus}`
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -369,7 +443,10 @@ export const ItemMasterView: React.FC = () => {
               <button
                 key={sec.id}
                 type="button"
-                onClick={() => setItemSubSection(sec.id)}
+                onClick={() => {
+                  setItemSubSection(sec.id);
+                  setStatusFilter('ALL');
+                }}
                 className={`px-2.5 py-1.5 text-xs font-semibold rounded-md border transition ${
                   active
                     ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)] shadow-sm'
@@ -390,7 +467,7 @@ export const ItemMasterView: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] hover:opacity-90 disabled:opacity-50"
           >
             <Database className="w-3.5 h-3.5" />
-            {seeding ? 'Loading Defaults...' : 'Load GVPL Defaults'}
+            {seeding ? 'Loading Defaults...' : `Load ${missingDefaultsCount} Missing GVPL Defaults`}
           </button>
         )}
       </div>
@@ -423,6 +500,32 @@ export const ItemMasterView: React.FC = () => {
         </div>
       )}
 
+      {/* Quick status & data-hygiene filter pills for inventory tabs */}
+      {activeDef.source === 'ITEMS' && itemSubSection !== 'VALVE_BOM' && itemSubSection !== 'PRODUCT_GROUP' && (
+        <div className="flex flex-wrap gap-1.5">
+          {([
+            ['ALL', `All (${statusCounts.all})`],
+            ['ACTIVE', `Active (${statusCounts.active})`],
+            ['LOW_SHORTAGE', `Low / Short (${statusCounts.low})`],
+            ['MISSING_HSN', `No HSN (${statusCounts.missingHsn})`],
+            ['DISCONTINUED', `Discontinued (${statusCounts.discontinued})`],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setStatusFilter(key)}
+              className={`px-2.5 py-1 text-[11px] font-semibold rounded-full border transition ${
+                statusFilter === key
+                  ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+                  : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Main DataGrid or Structured Valve BOM */}
       {itemSubSection === 'VALVE_BOM' ? (
         <ValveBomTab />
@@ -430,22 +533,39 @@ export const ItemMasterView: React.FC = () => {
         <DataGrid
           rows={itemRows}
           columns={itemColumns}
-          addLabel={canWrite ? addLabels[itemSubSection] : undefined}
+          addLabel={canWriteItem ? addLabels[itemSubSection] : undefined}
           onAdd={
-            canWrite
+            canWriteItem
               ? () => {
                   setEditingItem(null);
                   setItemModalOpen(true);
                 }
               : undefined
           }
-          onExport={(f) =>
+          onExport={(f) => {
+            const extraHeaders =
+              itemSubSection === 'PRODUCT_GROUP'
+                ? []
+                : ['Stock', 'WIP', 'Demand', 'PO Qty', 'MFG Status', 'Make/Brand', 'Packing Type'];
             exportToCsv(
               `GVPL_${itemSubSection}.csv`,
-              itemColumns.map((c) => c.label),
-              f.map((r) => itemColumns.map((c) => c.accessor(r)))
-            )
-          }
+              [...itemColumns.map((c) => c.label), ...extraHeaders],
+              f.map((r) => [
+                ...itemColumns.map((c) => c.accessor(r)),
+                ...(itemSubSection === 'PRODUCT_GROUP'
+                  ? []
+                  : [
+                      r.stockQty ?? 0,
+                      r.wipQty ?? 0,
+                      r.demandQty ?? 0,
+                      r.poQty ?? 0,
+                      r.mfgStatus || '',
+                      r.makeBrand || '',
+                      r.packingType || '',
+                    ]),
+              ])
+            );
+          }}
           renderActions={(row) => (
             <div className="flex items-center gap-1">
               <button
@@ -466,7 +586,7 @@ export const ItemMasterView: React.FC = () => {
                   <Wrench className="w-3.5 h-3.5" />
                 </button>
               )}
-              {itemSubSection !== 'PRODUCT_GROUP' && canWrite && (
+              {itemSubSection !== 'PRODUCT_GROUP' && canWritePurchase && (
                 <button
                   type="button"
                   title="Need to Buy — Raise Purchase Indent"
@@ -476,7 +596,21 @@ export const ItemMasterView: React.FC = () => {
                   <ShoppingCart className="w-3.5 h-3.5" />
                 </button>
               )}
-              {canWrite && (
+              {itemSubSection !== 'PRODUCT_GROUP' && canModifyItem && (
+                <button
+                  type="button"
+                  title={isDiscontinuedItem(row.mfgStatus) ? 'Reactivate Item' : 'Mark Discontinued'}
+                  onClick={() => void handleToggleDiscontinued(row)}
+                  className={`px-2 py-1 rounded text-[10px] font-semibold border ${
+                    isDiscontinuedItem(row.mfgStatus)
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)] hover:border-amber-500/50'
+                  }`}
+                >
+                  {isDiscontinuedItem(row.mfgStatus) ? 'Reactivate' : 'Discontinue'}
+                </button>
+              )}
+              {canModifyItem && (
                 <button
                   type="button"
                   title="Edit"
@@ -489,7 +623,7 @@ export const ItemMasterView: React.FC = () => {
                   <Edit2 className="w-3.5 h-3.5" />
                 </button>
               )}
-              {isAdmin && (
+              {canDeleteItem && (
                 <button
                   type="button"
                   title="Delete"
@@ -508,9 +642,9 @@ export const ItemMasterView: React.FC = () => {
         <DataGrid
           rows={configRows}
           columns={configColumns}
-          addLabel={canWrite ? addLabels[itemSubSection] : undefined}
+          addLabel={canWriteItem ? addLabels[itemSubSection] : undefined}
           onAdd={
-            canWrite
+            canWriteItem
               ? () => {
                   setEditingCfg(null);
                   setCfgModalOpen(true);
@@ -544,7 +678,7 @@ export const ItemMasterView: React.FC = () => {
                   <Wrench className="w-3 h-3" /> Machine Activity
                 </button>
               )}
-              {canWrite && (
+              {canModifyItem && (
                 <button
                   type="button"
                   title="Edit"
@@ -557,7 +691,7 @@ export const ItemMasterView: React.FC = () => {
                   <Edit2 className="w-3.5 h-3.5" />
                 </button>
               )}
-              {isAdmin && (
+              {canDeleteItem && (
                 <button
                   type="button"
                   title="Delete"
@@ -692,7 +826,7 @@ export const ItemMasterView: React.FC = () => {
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--gvpl-border)]">
-                    {previewItem.itemType !== 'PRODUCT_GROUP' && canWrite && (
+                    {previewItem.itemType !== 'PRODUCT_GROUP' && canWritePurchase && (
                       <button
                         type="button"
                         onClick={() => {

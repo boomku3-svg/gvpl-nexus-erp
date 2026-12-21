@@ -59,7 +59,9 @@ import com.example.data.ProductionCatalog
 import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
 import com.example.data.SalesDocRecord
+import com.example.data.SalesDueStatus
 import com.example.data.SalesFeasibilityEngine
+import com.example.data.SalesValidation
 import com.example.services.PrintAndExportService
 import com.example.services.ShareAndLabelService
 import com.example.services.ThermalLabelPayload
@@ -377,7 +379,9 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                 items = allItems,
                 searchQuery = searchQuery,
                 canWrite = canWrite,
+                canModify = canModify,
                 canDelete = canDelete,
+                isAdmin = isAdmin,
                 externalAddRequestCounter = crmAddTrigger,
                 onSaveRecord = viewModel::saveCrmServiceRecord,
                 onDeleteRecord = viewModel::deleteCrmServiceRecord
@@ -428,10 +432,22 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                         Text("+${lines.size - 3} more item(s)", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        val seClosed = SalesValidation.isClosedSalesDocStatus(se.status)
+                                        val seLocked = seClosed && !isAdmin
+                                        if (seClosed) {
+                                            StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
+                                        }
                                         if (canWrite && se.status == "PENDING") {
                                             Button(
-                                                onClick = { openSalesEditor("QUOTATION", null, se) },
-                                                modifier = Modifier.testTag("se_to_sq_$idx")
+                                                onClick = {
+                                                    val elig = SalesValidation.validateConversionEligibility(se, "QUOTATION", allSalesDocs)
+                                                    if (!elig.valid) {
+                                                        viewModel.showMessage(elig.errors.joinToString(" "))
+                                                    } else {
+                                                        openSalesEditor("QUOTATION", null, se)
+                                                    }
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("se_to_sq_$idx")
                                             ) {
                                                 Text("Create Quotation")
                                             }
@@ -445,12 +461,12 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                                 Text("Regret")
                                             }
                                         }
-                                        if (canModify) {
+                                        if (canModify && !seLocked) {
                                             IconButton(onClick = { openSalesEditor("ENQUIRY", se, null) }) {
                                                 Icon(GvplIcons.EditPen, contentDescription = "Edit enquiry", tint = t.warningInk)
                                             }
                                         }
-                                        if (canDelete) {
+                                        if (canDelete && !seLocked) {
                                             IconButton(onClick = { viewModel.deleteSalesDoc(se) }) {
                                                 Icon(GvplIcons.TrashDelete, contentDescription = "Delete enquiry", tint = t.dangerInk)
                                             }
@@ -513,10 +529,18 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                                 modifier = Modifier.testTag("sq_approve_$idx")
                                             ) { Text("Approve") }
                                         }
+                                        val sqClosed = SalesValidation.isClosedSalesDocStatus(sq.status)
+                                        val sqLocked = sqClosed && !isAdmin
+                                        if (sqClosed) {
+                                            StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
+                                        }
                                         if (canWrite && sq.status in listOf("PENDING", "APPROVED")) {
                                             Button(
                                                 onClick = {
-                                                    if (sq.status.equals("APPROVED", ignoreCase = true)) {
+                                                    val elig = SalesValidation.validateConversionEligibility(sq, "SALES_ORDER", allSalesDocs)
+                                                    if (!elig.valid) {
+                                                        viewModel.showMessage(elig.errors.joinToString(" "))
+                                                    } else if (sq.status.equals("APPROVED", ignoreCase = true)) {
                                                         openSalesEditor("SALES_ORDER", null, sq)
                                                     } else {
                                                         pendingApprovalQuoteForSo = sq
@@ -544,15 +568,15 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                         if (canModify && sq.status != "CANCELLED") {
                                             OutlinedButton(onClick = {
                                                 val nextRev = GvplSalesCatalog.nextRevisionNo(sq.revNo)
-                                                openSalesEditor("QUOTATION", sq.copy(revNo = nextRev, status = "PENDING"), null)
+                                                openSalesEditor("QUOTATION", sq.copy(id = "", revNo = nextRev, docDate = GvplSalesCatalog.todayIso(), status = "PENDING", approvedBy = "", approvedDate = ""), null)
                                             }) { Text("Revise") }
                                         }
-                                        if (canModify) {
+                                        if (canModify && !sqLocked) {
                                             IconButton(onClick = { openSalesEditor("QUOTATION", sq, null) }) {
                                                 Icon(GvplIcons.EditPen, contentDescription = "Edit quotation", tint = t.warningInk)
                                             }
                                         }
-                                        if (canDelete) {
+                                        if (canDelete && !sqLocked) {
                                             IconButton(onClick = { viewModel.deleteSalesDoc(sq) }) {
                                                 Icon(GvplIcons.TrashDelete, contentDescription = "Delete quotation", tint = t.dangerInk)
                                             }
@@ -701,12 +725,17 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                                 Text("Short Close")
                                             }
                                         }
-                                        if (canModify) {
+                                        val soClosed = SalesValidation.isClosedSalesDocStatus(so.status)
+                                        val soLocked = soClosed && !isAdmin
+                                        if (soClosed) {
+                                            StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
+                                        }
+                                        if (canModify && !soLocked) {
                                             IconButton(onClick = { openSalesEditor("SALES_ORDER", so, null) }) {
                                                 Icon(GvplIcons.EditPen, contentDescription = "Edit order", tint = t.warningInk)
                                             }
                                         }
-                                        if (canDelete) {
+                                        if (canDelete && !soLocked) {
                                             IconButton(onClick = { viewModel.deleteSalesDoc(so) }) {
                                                 Icon(GvplIcons.TrashDelete, contentDescription = "Delete order", tint = t.dangerInk)
                                             }
@@ -821,17 +850,22 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                         }) {
                                             Text("Box Labels")
                                         }
+                                        val pkClosed = SalesValidation.isClosedDispatchStatus("PACKING", pk.status)
+                                        val pkLocked = pkClosed && !isAdmin
+                                        if (pkClosed) {
+                                            StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
+                                        }
                                         if (canModify && pk.status != "COMPLETED") {
                                             OutlinedButton(onClick = { viewModel.saveDispatch(pk.copy(status = "COMPLETED")) }) {
                                                 Text("Mark Completed")
                                             }
                                         }
-                                        if (canModify) {
+                                        if (canModify && !pkLocked) {
                                             IconButton(onClick = { editingPacking = pk; showPackingDialog = true }) {
                                                 Icon(GvplIcons.EditPen, contentDescription = "Edit packing", tint = t.warningInk)
                                             }
                                         }
-                                        if (canDelete) {
+                                        if (canDelete && !pkLocked) {
                                             IconButton(onClick = { viewModel.deleteDispatchWithReversal(pk) }) {
                                                 Icon(GvplIcons.TrashDelete, contentDescription = "Delete packing", tint = t.dangerInk)
                                             }
@@ -948,12 +982,17 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             val body = "Dear ${dc.customerName},\n\nYour shipment under Delivery Challan ${dc.dispatchNo} dated ${dc.dispatchDate} has been dispatched.\nSO No: ${dc.soNo.ifBlank { "-" }}\nTotal Qty: ${ErpFormatters.qty(dc.totalQty)} (${dc.boxCount} Boxes)\nTransport / Vehicle: ${dc.transportName.ifBlank { "-" }} / ${dc.vehicleNo.ifBlank { "-" }}\n\nRegards,\nGhanshyam Valves Private Limited"
                                             ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Dispatch Advice ${dc.dispatchNo} - GVPL", body)
                                         }) { Text("Email") }
-                                        if (canModify) {
+                                        val dcClosed = SalesValidation.isClosedDispatchStatus("DELIVERY_CHALLAN", dc.status)
+                                        val dcLocked = dcClosed && !isAdmin
+                                        if (dcClosed) {
+                                            StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
+                                        }
+                                        if (canModify && !dcLocked) {
                                             IconButton(onClick = { editingChallan = dc; showChallanDialog = true }) {
                                                 Icon(GvplIcons.EditPen, contentDescription = "Edit challan", tint = t.warningInk)
                                             }
                                         }
-                                        if (canDelete) {
+                                        if (canDelete && !dcLocked) {
                                             IconButton(onClick = { viewModel.deleteDispatchWithReversal(dc) }) {
                                                 Icon(GvplIcons.TrashDelete, contentDescription = "Delete challan", tint = t.dangerInk)
                                             }
@@ -978,8 +1017,11 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text("${ml.order.docNo} | ${ml.order.customerName}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                                        ml.dueDays?.let { d ->
-                                            StatusBadge(if (d < 0) "OVERDUE ${-d}d" else "Due ${d}d", if (d < 0) BadgeTone.DANGER else BadgeTone.SUCCESS)
+                                        when (SalesValidation.computeSalesDueStatus(ml.dueDays, ml.pendingQty)) {
+                                            SalesDueStatus.OVERDUE -> StatusBadge("OVERDUE ${-(ml.dueDays ?: 0)}d", BadgeTone.DANGER)
+                                            SalesDueStatus.DUE_TODAY -> StatusBadge("DUE TODAY", BadgeTone.WARNING)
+                                            SalesDueStatus.UPCOMING -> StatusBadge("Due ${ml.dueDays}d", BadgeTone.SUCCESS)
+                                            SalesDueStatus.NONE -> Unit
                                         }
                                     }
                                     Text(ml.line.itemName, style = MaterialTheme.typography.bodySmall, color = t.accentPrimary)
@@ -1101,6 +1143,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             allPurchaseDocs = allPurchaseDocs,
             downtimeRecords = downtimeRecords,
             allFinanceVouchers = allFinanceVouchers,
+            allDispatches = dispatches,
             isAdmin = isAdmin,
             fyShort = fyShort,
             onSaveConfig = viewModel::saveConfigMaster,

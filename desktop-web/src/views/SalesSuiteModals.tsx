@@ -25,8 +25,12 @@ import {
   evaluateDeliveryChallanGate,
   evaluatePackingGate,
   roundQty,
-  validateDeliveryChallanAgainstSo,
 } from '../lib/erpValidation';
+import {
+  buildSalesRbacCapabilities,
+  validateDispatchSave,
+  validateSalesDocSave,
+} from '../lib/salesValidation';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   clearLocalDraft,
@@ -391,16 +395,34 @@ export const SalesDocumentModal: React.FC<{
     parties,
     items,
     allSalesDocs,
+    allDispatchRecords,
     allPurchaseDocs,
     allPrcOrders,
     machineDowntime,
     financeVouchers,
     isAdmin,
+    canWriteModule,
+    canModifyModule,
+    canDeleteModule,
     financialYear,
     currentMember,
     saveRecord,
     notify,
   } = useErp();
+
+  const salesRbac = useMemo(
+    () =>
+      buildSalesRbacCapabilities({
+        isAdmin,
+        canWriteSales: canWriteModule('Packing & Dispatch'),
+        canModifySales: canModifyModule('Packing & Dispatch'),
+        canDeleteSales: canDeleteModule('Packing & Dispatch'),
+        canModifyNpd: canModifyModule('NPD'),
+        canWritePurchase: canWriteModule('Purchase'),
+        canWriteProduction: canWriteModule('Production'),
+      }),
+    [isAdmin, canWriteModule, canModifyModule, canDeleteModule]
+  );
 
   const [docNo, setDocNo] = useState(defaultDocNo);
   const [docDate, setDocDate] = useState(todayIsoDate());
@@ -668,10 +690,11 @@ export const SalesDocumentModal: React.FC<{
         allSalesDocs,
         allPurchaseDocs,
         downtimeRecords: machineDowntime,
+        allDispatches: allDispatchRecords,
         currentOrderId: initial?.id || '',
         meta: currentOrderMeta,
       }),
-    [lines, items, allSalesDocs, allPurchaseDocs, machineDowntime, initial?.id, currentOrderMeta]
+    [lines, items, allSalesDocs, allPurchaseDocs, machineDowntime, allDispatchRecords, initial?.id, currentOrderMeta]
   );
 
   if (!open) return null;
@@ -713,16 +736,8 @@ export const SalesDocumentModal: React.FC<{
       setError('Document No. is required.');
       return;
     }
-    if (!customerName.trim()) {
-      setError('Customer Name is required.');
-      return;
-    }
-    if (lines.length === 0) {
-      setError('Add at least one Finish Goods item.');
-      return;
-    }
-    setError(null);
-    setSaving(true);
+    const parsedFreight = freightAmount.trim() === '' ? 0 : Number(freightAmount.trim());
+    const parsedPacking = packingAmount.trim() === '' ? 0 : Number(packingAmount.trim());
     const breached = Boolean(creditStatus?.isBreached);
     const creditTag = !breached
       ? ''
@@ -733,6 +748,35 @@ export const SalesDocumentModal: React.FC<{
           : '[CREDIT HOLD — PENDING ADMIN APPROVAL]';
     const finalRemark = [remark.trim(), creditTag].filter(Boolean).join(' | ');
     const finalStatus = breached && !(isAdmin && creditOverride) ? 'PENDING' : status;
+
+    const validation = validateSalesDocSave({
+      doc: {
+        id: initial?.id || '',
+        docType: mode,
+        docNo: docNo.trim(),
+        docDate: docDate.trim() || todayIsoDate(),
+        revNo: revisionNo.trim() || '00',
+        customerName: customerName.trim(),
+        refNo: customerPoNo.trim(),
+        refDate: customerPoDate.trim(),
+        deliveryDate: deliveryDate.trim(),
+        sourceDocId: customerId.trim(),
+        sourceDocNo: refDocNo.trim(),
+        freightAmount: parsedFreight,
+        packingAmount: parsedPacking,
+        status: finalStatus,
+      },
+      lines,
+      existingDocs: allSalesDocs,
+      previousDoc: initial,
+      rbac: salesRbac,
+    });
+    if (!validation.valid) {
+      setError(validation.errors.join(' '));
+      return;
+    }
+    setError(null);
+    setSaving(true);
     try {
       await onSave(
         {
@@ -1202,7 +1246,7 @@ export const SalesDocumentModal: React.FC<{
                       >
                         Set Safe Target ({feasibility.maxDeliveryDate})
                       </button>
-                      {mode === 'SALES_ORDER' && feasibility.shortageRows.length > 0 && (
+                      {mode === 'SALES_ORDER' && feasibility.shortageRows.length > 0 && salesRbac.canWritePurchase && (
                         <button
                           type="button"
                           disabled={autoDemandBusy || !customerName.trim()}
@@ -1212,8 +1256,21 @@ export const SalesDocumentModal: React.FC<{
                             try {
                               const banner = buildSpecialRequirementsBanner(currentOrderMeta, customerName.trim(), docNo.trim());
                               const existingList = [...allPurchaseDocs];
+                              let createdCount = 0;
+                              let skippedCount = 0;
                               for (let idx = 0; idx < feasibility.shortageRows.length; idx++) {
                                 const row = feasibility.shortageRows[idx];
+                                const dupIndent = existingList.some(
+                                  (d) =>
+                                    d.docType === 'INDENT' &&
+                                    d.status === 'PENDING' &&
+                                    safeLower(d.refNo) === safeLower(docNo.trim()) &&
+                                    safeLower(d.itemName) === safeLower(row.itemName)
+                                );
+                                if (dupIndent) {
+                                  skippedCount += 1;
+                                  continue;
+                                }
                                 const nextNo = nextPurchaseDocNo(existingList, 'INDENT', financialYear);
                                 const rate = row.item?.price || 0;
                                 const gst = row.item?.gstPercent ?? 18;
@@ -1267,8 +1324,14 @@ export const SalesDocumentModal: React.FC<{
                                   ...rec,
                                 } as unknown as PurchaseDocRecord);
                                 await saveRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, null, rec, 'Auto-Shortage Purchase Indent', nextNo);
+                                createdCount += 1;
                               }
-                              notify(`Generated ${feasibility.shortageRows.length} shortage Purchase Indent(s) for ${docNo}`, 'success');
+                              notify(
+                                skippedCount > 0
+                                  ? `Generated ${createdCount} indent(s) for ${docNo} (${skippedCount} duplicate skipped).`
+                                  : `Generated ${createdCount} shortage Purchase Indent(s) for ${docNo}`,
+                                createdCount > 0 ? 'success' : 'info'
+                              );
                             } finally {
                               setAutoDemandBusy(false);
                             }
@@ -1278,7 +1341,7 @@ export const SalesDocumentModal: React.FC<{
                           Generate {feasibility.shortageRows.length} Shortage Indent(s)
                         </button>
                       )}
-                      {mode === 'SALES_ORDER' && (
+                      {mode === 'SALES_ORDER' && salesRbac.canWriteProduction && (
                         <button
                           type="button"
                           disabled={autoDemandBusy || !customerName.trim()}
@@ -1288,8 +1351,20 @@ export const SalesDocumentModal: React.FC<{
                             try {
                               const banner = buildSpecialRequirementsBanner(currentOrderMeta, customerName.trim(), docNo.trim());
                               const existingPrcs = [...allPrcOrders];
+                              let createdCount = 0;
+                              let skippedCount = 0;
                               for (let idx = 0; idx < lines.length; idx++) {
                                 const ln = lines[idx];
+                                const dupPrc = existingPrcs.some(
+                                  (p) =>
+                                    safeLower(p.soNo) === safeLower(docNo.trim()) &&
+                                    safeLower(p.productName) === safeLower(ln.itemName) &&
+                                    (p.status === 'PLANNING' || p.status === 'IN_PROGRESS' || p.status === 'ON_HOLD')
+                                );
+                                if (dupPrc) {
+                                  skippedCount += 1;
+                                  continue;
+                                }
                                 const prcNo = nextPrcNumber(existingPrcs, financialYear);
                                 const matched = items.find((i) => i.itemName.toLowerCase() === ln.itemName.toLowerCase());
                                 const prcPayload = {
@@ -1320,8 +1395,14 @@ export const SalesDocumentModal: React.FC<{
                                 };
                                 existingPrcs.push({ id: `tmp_prc_${idx}`, memberUids: [], createdBy: '', ...prcPayload });
                                 await saveRecord(FIRESTORE_COLLECTIONS.PRCS, null, prcPayload, 'Auto-Create PRC from Sales Order', prcNo);
+                                createdCount += 1;
                               }
-                              notify(`Created ${lines.length} Production PRC(s) carrying Special PO Requirements`, 'success');
+                              notify(
+                                skippedCount > 0
+                                  ? `Created ${createdCount} PRC(s) (${skippedCount} existing open PRC skipped).`
+                                  : `Created ${createdCount} Production PRC(s) carrying Special PO Requirements`,
+                                createdCount > 0 ? 'success' : 'info'
+                              );
                             } finally {
                               setAutoDemandBusy(false);
                             }
@@ -1506,7 +1587,31 @@ export const SalesPackingModal: React.FC<{
   onClose: () => void;
   onSave: (payload: DispatchPayload, existingId: string | null) => Promise<void>;
 }> = ({ open, initial, defaultNo, salesOrders, onClose, onSave }) => {
-  const { items, prcOrders: prcs, qcRecords, dispatchRecords, bomDefinitions, configMasters } = useErp();
+  const {
+    items,
+    prcOrders: prcs,
+    allPrcOrders,
+    qcRecords,
+    dispatchRecords,
+    allDispatchRecords,
+    allSalesDocs,
+    bomDefinitions,
+    configMasters,
+    isAdmin,
+    canWriteModule,
+    canModifyModule,
+    canDeleteModule,
+  } = useErp();
+  const salesRbac = useMemo(
+    () =>
+      buildSalesRbacCapabilities({
+        isAdmin,
+        canWriteSales: canWriteModule('Packing & Dispatch'),
+        canModifySales: canModifyModule('Packing & Dispatch'),
+        canDeleteSales: canDeleteModule('Packing & Dispatch'),
+      }),
+    [isAdmin, canWriteModule, canModifyModule, canDeleteModule]
+  );
   const unitNetWeightRef = useRef<number>(0);
   const tarePerBoxRef = useRef<number>(1.2);
 
@@ -1773,51 +1878,49 @@ export const SalesPackingModal: React.FC<{
       setError('Qty Per Box and Total Boxes must produce a positive Total Qty.');
       return;
     }
-    const gateErr = evaluatePackingGate({
-      productName,
-      packingQty: totalQty,
-      batches,
+    const payload = {
+      recordType: 'PACKING' as const,
+      dispatchNo: dispatchNo.trim(),
+      dispatchDate: dispatchDate.trim() || todayIsoDate(),
+      targetDate: dispatchDate.trim() || todayIsoDate(),
+      soNo: soNo.trim(),
+      prcNo: batches[0]?.batchNo || '',
+      customerName: customerName.trim() || 'SELF STOCK',
+      invoiceNo: '',
+      productName: productName.trim(),
+      packingStandard: packingStandard.trim(),
+      packingMaterial: packingMaterial.trim(),
+      qtyPerBox: Number(qtyPerBox) || 0,
+      boxCount: Math.max(1, Math.round(Number(boxCount) || 1)),
+      totalQty,
+      netWeightKg: Number(netWeightKg) || 0,
+      grossWeightKg: Number(grossWeightKg) || 0,
+      transportName: '',
+      vehicleNo: '',
+      lrNo: '',
+      boxDetailsText: `${boxCount} Box x ${qtyPerBox} = ${totalQty} (${packingStandard})`,
+      batchDetailsJson: serializePackingBatches(batches),
+      status,
+      remark: remark.trim(),
+    };
+    const validation = validateDispatchSave({
+      dsp: { id: initial?.id || '', ...payload },
+      existingDispatches: allDispatchRecords,
+      allSalesDocs,
       items,
-      prcs,
+      prcs: allPrcOrders,
       qcRecords,
-      dispatches: dispatchRecords,
-      excludeDispatchId: initial?.id || '',
+      previousDispatch: initial,
+      rbac: salesRbac,
     });
-    if (gateErr) {
-      setError(gateErr);
+    if (!validation.valid) {
+      setError(validation.errors.join(' '));
       return;
     }
     setError(null);
     setSaving(true);
     try {
-      await onSave(
-        {
-          recordType: 'PACKING',
-          dispatchNo: dispatchNo.trim(),
-          dispatchDate: dispatchDate.trim() || todayIsoDate(),
-          targetDate: dispatchDate.trim() || todayIsoDate(),
-          soNo: soNo.trim(),
-          prcNo: batches[0]?.batchNo || '',
-          customerName: customerName.trim() || 'SELF STOCK',
-          invoiceNo: '',
-          productName: productName.trim(),
-          packingStandard: packingStandard.trim(),
-          packingMaterial: packingMaterial.trim(),
-          qtyPerBox: Number(qtyPerBox) || 0,
-          boxCount: Math.max(1, Math.round(Number(boxCount) || 1)),
-          totalQty,
-          netWeightKg: Number(netWeightKg) || 0,
-          grossWeightKg: Number(grossWeightKg) || 0,
-          transportName: '',
-          vehicleNo: '',
-          lrNo: '',
-          boxDetailsText: `${boxCount} Box x ${qtyPerBox} = ${totalQty} (${packingStandard})`,
-          batchDetailsJson: serializePackingBatches(batches),
-          status,
-          remark: remark.trim(),
-        },
-        initial?.id || null
-      );
+      await onSave(payload, initial?.id || null);
       clearLocalDraft(packingSessionKey);
       onClose();
     } catch (err) {
@@ -2084,7 +2187,31 @@ export const DeliveryChallanModal: React.FC<{
     syncStockAndOrder: boolean
   ) => Promise<void>;
 }> = ({ open, initial, defaultNo, salesOrders, onClose, onSave }) => {
-  const { items, parties, configMasters, qcRecords, financeVouchers, dispatchRecords, isAdmin } = useErp();
+  const {
+    items,
+    parties,
+    configMasters,
+    qcRecords,
+    financeVouchers,
+    dispatchRecords,
+    allDispatchRecords,
+    allSalesDocs,
+    allPrcOrders,
+    isAdmin,
+    canWriteModule,
+    canModifyModule,
+    canDeleteModule,
+  } = useErp();
+  const salesRbac = useMemo(
+    () =>
+      buildSalesRbacCapabilities({
+        isAdmin,
+        canWriteSales: canWriteModule('Packing & Dispatch'),
+        canModifySales: canModifyModule('Packing & Dispatch'),
+        canDeleteSales: canDeleteModule('Packing & Dispatch'),
+      }),
+    [isAdmin, canWriteModule, canModifyModule, canDeleteModule]
+  );
 
   const [dispatchNo, setDispatchNo] = useState(defaultNo);
   const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
@@ -2332,41 +2459,6 @@ export const DeliveryChallanModal: React.FC<{
       setError('Every Delivery Challan line item must have Qty greater than 0.');
       return;
     }
-    if (soNo.trim()) {
-      const linkedSo = salesOrders.find((s) => s.docNo.trim().toLowerCase() === soNo.trim().toLowerCase());
-      if (linkedSo) {
-        const soLines = parseSalesLines(linkedSo.itemsJson);
-        const alreadyDispatched: Record<string, number> = {};
-        dispatchRecords.forEach((dc) => {
-          if (dc.id === initial?.id) return;
-          if (dc.recordType === 'PACKING') return;
-          if (String(dc.status || '').toUpperCase() === 'CANCELLED') return;
-          if ((dc.soNo || '').trim().toLowerCase() !== soNo.trim().toLowerCase()) return;
-          parseSalesLines(dc.itemsJson).forEach((dLine) => {
-            const k = dLine.itemName.trim().toLowerCase();
-            if (k) alreadyDispatched[k] = roundQty((alreadyDispatched[k] || 0) + (Number(dLine.qty) || 0));
-          });
-        });
-        const soErr = validateDeliveryChallanAgainstSo(lines, linkedSo, soLines, alreadyDispatched);
-        if (soErr) {
-          setError(soErr);
-          return;
-        }
-      }
-    }
-    const dcGateErrors = evaluateDeliveryChallanGate({
-      dcLines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty })),
-      items,
-      qcRecords,
-      dispatches: dispatchRecords,
-      excludeDispatchId: initial?.id || '',
-    });
-    if (dcGateErrors.length > 0) {
-      setError(dcGateErrors.join(' '));
-      return;
-    }
-    setError(null);
-    setSaving(true);
     const breached = Boolean(dcCreditStatus?.isBreached);
     const creditTag = !breached
       ? ''
@@ -2377,39 +2469,55 @@ export const DeliveryChallanModal: React.FC<{
           : '[CREDIT HOLD — PENDING ADMIN APPROVAL]';
     const finalRemark = [remark.trim(), creditTag].filter(Boolean).join(' | ');
     const finalStatus = breached && !(isAdmin && creditOverride) ? 'READY' : status;
+
+    const payload = {
+      recordType: 'DELIVERY_CHALLAN' as const,
+      dispatchNo: dispatchNo.trim(),
+      dispatchDate: dispatchDate.trim() || todayIsoDate(),
+      targetDate: dispatchDate.trim() || todayIsoDate(),
+      soNo: soNo.trim(),
+      prcNo: batches[0]?.batchNo || '',
+      customerName: customerName.trim(),
+      customerGstin: customerGstin.trim().toUpperCase(),
+      poNo: poNo.trim(),
+      poDate: poDate.trim(),
+      shipTo: shipTo.trim(),
+      invoiceNo: '',
+      productName: lines[0]?.itemName || '',
+      packingMaterial: '',
+      boxCount: Math.max(1, Math.round(Number(boxCount) || 1)),
+      totalQty,
+      netWeightKg: Number(netWeightKg) || 0,
+      grossWeightKg: Number(grossWeightKg) || 0,
+      transportName: transportName.trim(),
+      vehicleNo: vehicleNo.trim().toUpperCase(),
+      lrNo: lrNo.trim(),
+      boxDetailsText: lines.map((l) => `${l.itemName} x ${l.qty} ${l.uom}`).join('; '),
+      itemsJson: serializeSalesLines(lines),
+      batchDetailsJson: serializeChallanBatches(batches),
+      status: finalStatus,
+      remark: finalRemark,
+    };
+
+    const validation = validateDispatchSave({
+      dsp: { id: initial?.id || '', ...payload },
+      existingDispatches: allDispatchRecords,
+      allSalesDocs,
+      items,
+      prcs: allPrcOrders,
+      qcRecords,
+      previousDispatch: initial,
+      rbac: salesRbac,
+    });
+    if (!validation.valid) {
+      setError(validation.errors.join(' '));
+      return;
+    }
+
+    setError(null);
+    setSaving(true);
     try {
-      await onSave(
-        {
-          recordType: 'DELIVERY_CHALLAN',
-          dispatchNo: dispatchNo.trim(),
-          dispatchDate: dispatchDate.trim() || todayIsoDate(),
-          targetDate: dispatchDate.trim() || todayIsoDate(),
-          soNo: soNo.trim(),
-          prcNo: batches[0]?.batchNo || '',
-          customerName: customerName.trim(),
-          customerGstin: customerGstin.trim().toUpperCase(),
-          poNo: poNo.trim(),
-          poDate: poDate.trim(),
-          shipTo: shipTo.trim(),
-          invoiceNo: '',
-          productName: lines[0]?.itemName || '',
-          packingMaterial: '',
-          boxCount: Math.max(1, Math.round(Number(boxCount) || 1)),
-          totalQty,
-          netWeightKg: Number(netWeightKg) || 0,
-          grossWeightKg: Number(grossWeightKg) || 0,
-          transportName: transportName.trim(),
-          vehicleNo: vehicleNo.trim().toUpperCase(),
-          lrNo: lrNo.trim(),
-          boxDetailsText: lines.map((l) => `${l.itemName} x ${l.qty} ${l.uom}`).join('; '),
-          itemsJson: serializeSalesLines(lines),
-          batchDetailsJson: serializeChallanBatches(batches),
-          status: finalStatus,
-          remark: finalRemark,
-        },
-        initial?.id || null,
-        true
-      );
+      await onSave(payload, initial?.id || null, true);
       clearLocalDraft(challanSessionKey);
       onClose();
     } catch (err) {

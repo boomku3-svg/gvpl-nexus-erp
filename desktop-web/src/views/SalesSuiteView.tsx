@@ -40,7 +40,6 @@ import {
   nextDispatchDocNo,
   nextRevisionNo,
   nextSalesDocNo,
-  parsePackingBatches,
   parseSalesLines,
   serializeChallanBatches,
   serializeSalesLines,
@@ -54,7 +53,17 @@ import {
   parseIbrOrderSpec,
 } from '../lib/ibrEngine';
 import { evaluateSalesOrderCompletionUpdates } from '../lib/itemCountersSync';
-import { evaluateDeliveryChallanGate, evaluatePackingGate } from '../lib/erpValidation';
+import {
+  buildSalesRbacCapabilities,
+  computeSalesDueStatus,
+  isClosedDispatchStatus,
+  isClosedSalesDocStatus,
+  validateConversionEligibility,
+  validateDispatchDelete,
+  validateDispatchSave,
+  validateSalesDocDelete,
+  validateSalesDocSave,
+} from '../lib/salesValidation';
 import {
   buildDefaultPrcMaterials,
   buildDefaultPrcRoute,
@@ -121,6 +130,7 @@ export const SalesSuiteView: React.FC = () => {
     canWriteModule,
     canModifyModule,
     canDeleteModule,
+    isAdmin,
     currentMember,
     pendingSalesPrefill,
     setPendingSalesPrefill,
@@ -137,6 +147,22 @@ export const SalesSuiteView: React.FC = () => {
   const canWrite = canWriteModule('Packing & Dispatch');
   const canModify = canModifyModule('Packing & Dispatch');
   const canDelete = canDeleteModule('Packing & Dispatch');
+  const canModifyNpd = canModifyModule('NPD');
+  const canWritePurchase = canWriteModule('Purchase');
+  const canWriteProduction = canWriteModule('Production');
+  const salesRbac = useMemo(
+    () =>
+      buildSalesRbacCapabilities({
+        isAdmin,
+        canWriteSales: canWrite,
+        canModifySales: canModify,
+        canDeleteSales: canDelete,
+        canModifyNpd,
+        canWritePurchase,
+        canWriteProduction,
+      }),
+    [isAdmin, canWrite, canModify, canDelete, canModifyNpd, canWritePurchase, canWriteProduction]
+  );
 
   const activeTab: SalesTab = salesSubSection;
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -300,6 +326,19 @@ export const SalesSuiteView: React.FC = () => {
     payload: Omit<SalesDocRecord, 'id' | 'memberUids' | 'createdBy' | 'createdAtMillis' | 'updatedAtMillis'>,
     existingId: string | null
   ) => {
+    const prevDoc = existingId ? allSalesDocs.find((d) => d.id === existingId) || null : null;
+    const validation = validateSalesDocSave({
+      doc: { id: existingId || '', ...payload },
+      lines: parseSalesLines(payload.itemsJson),
+      existingDocs: allSalesDocs,
+      previousDoc: prevDoc,
+      rbac: salesRbac,
+    });
+    if (!validation.valid) {
+      const msg = validation.errors.join(' ');
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
     await saveRecord(
       FIRESTORE_COLLECTIONS.SALES_DOCS,
       existingId,
@@ -310,7 +349,34 @@ export const SalesSuiteView: React.FC = () => {
     notify(`Saved ${payload.docNo}`, 'success');
   };
 
+  const handleDeleteSalesDoc = async (doc: SalesDocRecord, label: string) => {
+    const validation = validateSalesDocDelete({
+      doc,
+      existingDocs: allSalesDocs,
+      dispatches: allDispatchRecords,
+      prcs: allPrcOrders,
+      rbac: salesRbac,
+    });
+    if (!validation.valid) {
+      notify(validation.errors.join(' '), 'error');
+      return;
+    }
+    await deleteRecord(FIRESTORE_COLLECTIONS.SALES_DOCS, doc.id, label, doc.docNo);
+  };
+
   const handleQuickStatusUpdate = async (doc: SalesDocRecord, nextStatus: SalesDocRecord['status'], label: string) => {
+    const nextPayload = { ...doc, status: nextStatus };
+    const validation = validateSalesDocSave({
+      doc: nextPayload,
+      lines: parseSalesLines(doc.itemsJson),
+      existingDocs: allSalesDocs,
+      previousDoc: doc,
+      rbac: salesRbac,
+    });
+    if (!validation.valid) {
+      notify(validation.errors.join(' '), 'error');
+      return;
+    }
     if (nextStatus === 'SHORT_CLOSED' || nextStatus === 'CANCELLED') {
       const verb = nextStatus === 'SHORT_CLOSED' ? 'Short Close' : 'Cancel';
       const ok = await confirmAction({
@@ -340,11 +406,18 @@ export const SalesSuiteView: React.FC = () => {
       revNo: nextRevisionNo(q.revNo),
       docDate: todayIsoDate(),
       status: 'PENDING',
+      approvedBy: '',
+      approvedDate: '',
     });
     setDocModalMode('QUOTATION');
   };
 
   const handleConvertEnquiryToQuotation = async (enq: SalesDocRecord) => {
+    const check = validateConversionEligibility(enq, 'QUOTATION', allSalesDocs);
+    if (!check.valid) {
+      notify(check.errors.join(' '), 'error');
+      return;
+    }
     const nextNo = nextSalesDocNo('SQ', fyShort, allSalesDocs);
     setEditingDoc({
       ...enq,
@@ -376,6 +449,11 @@ export const SalesSuiteView: React.FC = () => {
   };
 
   const handleConvertQuotationToOrder = (q: SalesDocRecord) => {
+    const check = validateConversionEligibility(q, 'SALES_ORDER', allSalesDocs);
+    if (!check.valid) {
+      notify(check.errors.join(' '), 'error');
+      return;
+    }
     if (q.status !== 'APPROVED') {
       setPendingQuoteForSo(q);
       return;
@@ -414,6 +492,10 @@ export const SalesSuiteView: React.FC = () => {
   };
 
   const handlePlanPrcFromMonitor = async (m: OrderMonitorLine) => {
+    if (!salesRbac.canWriteProduction) {
+      notify('Access denied: Production Write permission required to plan a PRC.', 'error');
+      return;
+    }
     const netShortage = Number(Math.max(0, m.pendingQty - m.stockQty - m.wipQty).toFixed(3));
     if (netShortage <= 0) {
       notify(
@@ -484,6 +566,10 @@ export const SalesSuiteView: React.FC = () => {
   };
 
   const handleRaisePurchaseIndent = async (m: OrderMonitorLine) => {
+    if (!salesRbac.canWritePurchase) {
+      notify('Access denied: Purchase Write permission required to raise a Purchase Indent.', 'error');
+      return;
+    }
     const shortQty = Number(Math.max(0, m.pendingQty - m.stockQty - m.wipQty).toFixed(3));
     if (shortQty <= 0) {
       notify(
@@ -649,19 +735,23 @@ export const SalesSuiteView: React.FC = () => {
     payload: Omit<DispatchRecord, 'id' | 'memberUids' | 'createdBy'>,
     existingId: string | null
   ) => {
-    const gateErr = evaluatePackingGate({
-      productName: payload.productName || '',
-      packingQty: Number(payload.totalQty) || 0,
-      batches: parsePackingBatches(payload.batchDetailsJson),
+    const prevPacking = existingId
+      ? allDispatchRecords.find((d) => d.id === existingId) || dispatches.find((d) => d.id === existingId) || null
+      : null;
+    const validation = validateDispatchSave({
+      dsp: { id: existingId || '', ...payload },
+      existingDispatches: allDispatchRecords,
+      allSalesDocs,
       items,
       prcs: allPrcOrders,
       qcRecords,
-      dispatches: allDispatchRecords,
-      excludeDispatchId: existingId || '',
+      previousDispatch: prevPacking,
+      rbac: salesRbac,
     });
-    if (gateErr) {
-      notify(gateErr, 'error');
-      throw new Error(gateErr);
+    if (!validation.valid) {
+      const msg = validation.errors.join(' ');
+      notify(msg, 'error');
+      throw new Error(msg);
     }
     await saveRecord(
       FIRESTORE_COLLECTIONS.DISPATCHES,
@@ -671,6 +761,19 @@ export const SalesSuiteView: React.FC = () => {
       payload.dispatchNo
     );
     notify(`Saved Packing ${payload.dispatchNo}`, 'success');
+  };
+
+  const handleDeletePacking = async (p: DispatchRecord) => {
+    const validation = validateDispatchDelete({
+      dsp: p,
+      existingDispatches: allDispatchRecords,
+      rbac: salesRbac,
+    });
+    if (!validation.valid) {
+      notify(validation.errors.join(' '), 'error');
+      return;
+    }
+    await deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, p.id, 'Sales Packing', p.dispatchNo);
   };
 
   const reconcileDispatchesAndSalesOrders = async (
@@ -703,30 +806,25 @@ export const SalesSuiteView: React.FC = () => {
     existingId: string | null,
     syncStockAndOrder: boolean
   ) => {
-    if (String(payload.status || '').toUpperCase() !== 'CANCELLED') {
-      const dcLines = parseSalesLines(payload.itemsJson);
-      const effectiveLines =
-        dcLines.length > 0
-          ? dcLines.map((l) => ({ itemName: l.itemName, qty: l.qty }))
-          : payload.productName
-          ? [{ itemName: payload.productName, qty: Number(payload.totalQty) || 0 }]
-          : [];
-      const gateErrors = evaluateDeliveryChallanGate({
-        dcLines: effectiveLines,
-        items,
-        qcRecords,
-        dispatches: allDispatchRecords,
-        excludeDispatchId: existingId || '',
-      });
-      if (gateErrors.length > 0) {
-        const msg = gateErrors.join(' ');
-        notify(msg, 'error');
-        throw new Error(msg);
-      }
-    }
     const prevChallan = existingId
       ? allDispatchRecords.find((d) => d.id === existingId) || dispatches.find((d) => d.id === existingId) || null
       : null;
+
+    const validation = validateDispatchSave({
+      dsp: { id: existingId || '', ...payload },
+      existingDispatches: allDispatchRecords,
+      allSalesDocs,
+      items,
+      prcs: allPrcOrders,
+      qcRecords,
+      previousDispatch: prevChallan,
+      rbac: salesRbac,
+    });
+    if (!validation.valid) {
+      const msg = validation.errors.join(' ');
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
 
     const savedId = await saveRecord(
       FIRESTORE_COLLECTIONS.DISPATCHES,
@@ -740,7 +838,7 @@ export const SalesSuiteView: React.FC = () => {
       ? allDispatchRecords.map((d) => (d.id === existingId ? { ...d, ...payload } : d))
       : [{ id: savedId || `tmp_${payload.dispatchNo}`, ...payload } as DispatchRecord, ...allDispatchRecords];
 
-    if (syncStockAndOrder) {
+    if (syncStockAndOrder || Boolean(existingId) || String(payload.status || '').toUpperCase() === 'CANCELLED') {
       const affectedItems = Array.from(
         new Set(
           [
@@ -760,6 +858,15 @@ export const SalesSuiteView: React.FC = () => {
   };
 
   const handleDeleteChallan = async (c: DispatchRecord) => {
+    const validation = validateDispatchDelete({
+      dsp: c,
+      existingDispatches: allDispatchRecords,
+      rbac: salesRbac,
+    });
+    if (!validation.valid) {
+      notify(validation.errors.join(' '), 'error');
+      return;
+    }
     await deleteRecord(
       FIRESTORE_COLLECTIONS.DISPATCHES,
       c.id,
@@ -1115,10 +1222,19 @@ export const SalesSuiteView: React.FC = () => {
                         {lines.length > 2 && <span className="text-[11px] text-[var(--gvpl-accent)]">+{lines.length - 2} more</span>}
                       </td>
                       <td className="px-3 py-2.5 text-center"><StatusBadge label={e.feasibleStatus} /></td>
-                      <td className="px-3 py-2.5 text-center"><StatusBadge label={e.status} /></td>
+                      <td className="px-3 py-2.5 text-center">
+                        <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                          <StatusBadge label={e.status} />
+                          {isClosedSalesDocStatus(e.status) && (
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${isAdmin ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'}`}>
+                              {isAdmin ? 'ADMIN OVERRIDE' : 'LOCKED'}
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-3 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">
-                          {canWrite && (
+                          {canWrite && !isClosedSalesDocStatus(e.status) && (
                             <button
                               type="button"
                               onClick={() => handleConvertEnquiryToQuotation(e)}
@@ -1128,7 +1244,7 @@ export const SalesSuiteView: React.FC = () => {
                               Quote <ArrowRight className="w-3 h-3" />
                             </button>
                           )}
-                          {canModify && (
+                          {(canModify || canModifyNpd) && (!isClosedSalesDocStatus(e.status) || isAdmin) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1136,15 +1252,17 @@ export const SalesSuiteView: React.FC = () => {
                                 setDocModalMode('ENQUIRY');
                               }}
                               className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                              title={isClosedSalesDocStatus(e.status) ? 'Admin Override Edit' : 'Edit Enquiry'}
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          {canDelete && (
+                          {canDelete && (!isClosedSalesDocStatus(e.status) || isAdmin) && (
                             <button
                               type="button"
-                              onClick={() => deleteRecord(FIRESTORE_COLLECTIONS.SALES_DOCS, e.id, 'Sales Enquiry', e.docNo)}
+                              onClick={() => void handleDeleteSalesDoc(e, 'Sales Enquiry')}
                               className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              title={isClosedSalesDocStatus(e.status) ? 'Admin Override Delete' : 'Delete Enquiry'}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1202,7 +1320,16 @@ export const SalesSuiteView: React.FC = () => {
                       <td className="px-3 py-2.5 text-right font-mono font-bold">
                         {q.currency} {Number(q.netAmount || 0).toFixed(2)}
                       </td>
-                      <td className="px-3 py-2.5 text-center"><StatusBadge label={q.status} /></td>
+                      <td className="px-3 py-2.5 text-center">
+                        <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                          <StatusBadge label={q.status} />
+                          {isClosedSalesDocStatus(q.status) && (
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${isAdmin ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'}`}>
+                              {isAdmin ? 'ADMIN OVERRIDE' : 'LOCKED'}
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-3 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">
                           {canModify && q.status === 'PENDING' && (
@@ -1274,7 +1401,7 @@ export const SalesSuiteView: React.FC = () => {
                           >
                             <Mail className="w-3.5 h-3.5" />
                           </button>
-                          {canModify && (
+                          {canModify && (!isClosedSalesDocStatus(q.status) || isAdmin) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1282,15 +1409,17 @@ export const SalesSuiteView: React.FC = () => {
                                 setDocModalMode('QUOTATION');
                               }}
                               className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                              title={isClosedSalesDocStatus(q.status) ? 'Admin Override Edit' : 'Edit Quotation'}
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          {canDelete && (
+                          {canDelete && (!isClosedSalesDocStatus(q.status) || isAdmin) && (
                             <button
                               type="button"
-                              onClick={() => deleteRecord(FIRESTORE_COLLECTIONS.SALES_DOCS, q.id, 'Sales Quotation', q.docNo)}
+                              onClick={() => void handleDeleteSalesDoc(q, 'Sales Quotation')}
                               className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              title={isClosedSalesDocStatus(q.status) ? 'Admin Override Delete' : 'Delete Quotation'}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1372,7 +1501,16 @@ export const SalesSuiteView: React.FC = () => {
                       <td className="px-3 py-2.5 text-right font-mono font-bold">
                         {o.currency} {Number(o.netAmount || 0).toFixed(2)}
                       </td>
-                      <td className="px-3 py-2.5 text-center"><StatusBadge label={o.status} /></td>
+                      <td className="px-3 py-2.5 text-center">
+                        <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                          <StatusBadge label={o.status} />
+                          {isClosedSalesDocStatus(o.status) && (
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${isAdmin ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'}`}>
+                              {isAdmin ? 'ADMIN OVERRIDE' : 'LOCKED'}
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-3 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">
                           {ibrLine && (
@@ -1450,7 +1588,7 @@ export const SalesSuiteView: React.FC = () => {
                           >
                             <Mail className="w-3.5 h-3.5" />
                           </button>
-                          {canModify && (
+                          {canModify && (!isClosedSalesDocStatus(o.status) || isAdmin) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1458,15 +1596,17 @@ export const SalesSuiteView: React.FC = () => {
                                 setDocModalMode('SALES_ORDER');
                               }}
                               className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                              title={isClosedSalesDocStatus(o.status) ? 'Admin Override Edit' : 'Edit Sales Order'}
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          {canDelete && (
+                          {canDelete && (!isClosedSalesDocStatus(o.status) || isAdmin) && (
                             <button
                               type="button"
-                              onClick={() => deleteRecord(FIRESTORE_COLLECTIONS.SALES_DOCS, o.id, 'Sales Order', o.docNo)}
+                              onClick={() => void handleDeleteSalesDoc(o, 'Sales Order')}
                               className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              title={isClosedSalesDocStatus(o.status) ? 'Admin Override Delete' : 'Delete Sales Order'}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1521,7 +1661,16 @@ export const SalesSuiteView: React.FC = () => {
                       {p.qtyPerBox || '-'} × {p.boxCount}
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono font-bold">{Number(p.totalQty || 0).toFixed(2)}</td>
-                    <td className="px-3 py-2.5 text-center"><StatusBadge label={p.status} /></td>
+                    <td className="px-3 py-2.5 text-center">
+                      <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                        <StatusBadge label={p.status} />
+                        {isClosedDispatchStatus('PACKING', p.status) && (
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${isAdmin ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'}`}>
+                            {isAdmin ? 'ADMIN OVERRIDE' : 'LOCKED'}
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-3 py-2.5 text-right">
                       <div className="inline-flex items-center gap-1">
                         {canWrite && (
@@ -1631,7 +1780,7 @@ export const SalesSuiteView: React.FC = () => {
                         >
                           <QrCode className="w-3.5 h-3.5" />
                         </button>
-                        {canModify && (
+                        {canModify && (!isClosedDispatchStatus('PACKING', p.status) || isAdmin) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1639,15 +1788,17 @@ export const SalesSuiteView: React.FC = () => {
                               setPackingModalOpen(true);
                             }}
                             className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                            title={isClosedDispatchStatus('PACKING', p.status) ? 'Admin Override Edit' : 'Edit Packing'}
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        {canDelete && (
+                        {canDelete && (!isClosedDispatchStatus('PACKING', p.status) || isAdmin) && (
                           <button
                             type="button"
-                            onClick={() => deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, p.id, 'Sales Packing', p.dispatchNo)}
+                            onClick={() => void handleDeletePacking(p)}
                             className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                            title={isClosedDispatchStatus('PACKING', p.status) ? 'Admin Override Delete' : 'Delete Packing'}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1705,7 +1856,14 @@ export const SalesSuiteView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold">{Number(c.totalQty || 0).toFixed(2)}</td>
                       <td className="px-3 py-2.5 text-center">
-                        <StatusBadge label={c.status} />
+                        <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                          <StatusBadge label={c.status} />
+                          {isClosedDispatchStatus('DELIVERY_CHALLAN', c.status) && (
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${isAdmin ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'}`}>
+                              {isAdmin ? 'ADMIN OVERRIDE' : 'LOCKED'}
+                            </span>
+                          )}
+                        </div>
                         {linkedLog && (
                           <div className="mt-1 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
                             IBR: {linkedLog.status || 'MTC LINKED'}
@@ -1798,7 +1956,7 @@ export const SalesSuiteView: React.FC = () => {
                           >
                             <Mail className="w-3.5 h-3.5" />
                           </button>
-                          {canModify && (
+                          {canModify && (!isClosedDispatchStatus('DELIVERY_CHALLAN', c.status) || isAdmin) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1806,15 +1964,17 @@ export const SalesSuiteView: React.FC = () => {
                                 setChallanModalOpen(true);
                               }}
                               className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                              title={isClosedDispatchStatus('DELIVERY_CHALLAN', c.status) ? 'Admin Override Edit' : 'Edit Challan'}
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          {canDelete && (
+                          {canDelete && (!isClosedDispatchStatus('DELIVERY_CHALLAN', c.status) || isAdmin) && (
                             <button
                               type="button"
                               onClick={() => void handleDeleteChallan(c)}
                               className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              title={isClosedDispatchStatus('DELIVERY_CHALLAN', c.status) ? 'Admin Override Delete' : 'Delete Challan'}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1858,7 +2018,6 @@ export const SalesSuiteView: React.FC = () => {
               ) : (
                 filteredMonitor.map((m) => {
                   const isShort = m.pendingQty > m.stockQty + m.wipQty;
-                  const isOverdue = m.dueDays !== null && m.dueDays < 0 && m.pendingQty > 0;
                   const isMonLineIbr = evaluateSalesOrderLineIbr(
                     m.order,
                     m.line,
@@ -1892,18 +2051,33 @@ export const SalesSuiteView: React.FC = () => {
                         {m.pendingQty.toFixed(1)}
                       </td>
                       <td className="px-2.5 py-2.5 text-center">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded font-mono text-[11px] font-bold ${
-                            isOverdue
+                        {(() => {
+                          const dueStatus = computeSalesDueStatus(m.dueDays, m.pendingQty);
+                          const badgeCls =
+                            dueStatus === 'OVERDUE'
                               ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
-                              : 'bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)]'
-                          }`}
-                        >
-                          {m.dueDays === null ? '-' : `${m.dueDays}d`}
-                        </span>
+                              : dueStatus === 'DUE_TODAY'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                                : dueStatus === 'UPCOMING'
+                                  ? 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                                  : 'bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)]';
+                          const badgeText =
+                            dueStatus === 'OVERDUE'
+                              ? `OVERDUE ${Math.abs(m.dueDays ?? 0)}d`
+                              : dueStatus === 'DUE_TODAY'
+                                ? 'DUE TODAY'
+                                : dueStatus === 'UPCOMING'
+                                  ? `Due ${m.dueDays}d`
+                                  : '-';
+                          return (
+                            <span className={`inline-block px-2 py-0.5 rounded font-mono text-[11px] font-bold ${badgeCls}`}>
+                              {badgeText}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="px-2.5 py-2.5 text-right">
-                        {m.pendingQty > 0 && canWrite && (
+                        {m.pendingQty > 0 && (isMonLineIbr || salesRbac.canWriteProduction || (isShort && salesRbac.canWritePurchase)) && (
                           <div className="inline-flex items-center gap-1">
                             {isMonLineIbr && (
                               <button
@@ -1926,15 +2100,17 @@ export const SalesSuiteView: React.FC = () => {
                                 <Flame className="w-3 h-3" /> IBR
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => handlePlanPrcFromMonitor(m)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
-                              title="Create Production PRC for pending qty"
-                            >
-                              <Factory className="w-3 h-3" /> Plan PRC
-                            </button>
-                            {isShort && (
+                            {salesRbac.canWriteProduction && (
+                              <button
+                                type="button"
+                                onClick={() => handlePlanPrcFromMonitor(m)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+                                title="Create Production PRC for pending qty"
+                              >
+                                <Factory className="w-3 h-3" /> Plan PRC
+                              </button>
+                            )}
+                            {isShort && salesRbac.canWritePurchase && (
                               <button
                                 type="button"
                                 onClick={() => handleRaisePurchaseIndent(m)}

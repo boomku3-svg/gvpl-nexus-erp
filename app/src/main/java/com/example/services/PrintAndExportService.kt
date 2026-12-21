@@ -355,11 +355,21 @@ object PrintAndExportService {
         }
 
         val taxRows = mutableListOf<Pair<String, Double>>()
+        val slabSummary = com.example.data.PurchaseValidation.summarizePurchaseTaxSlabs(lines, isInterstate)
         if (isInterstate) {
-            taxRows.add("IGST" to totals.igstTotal)
+            val label = if (!slabSummary.isMixedSlabs && slabSummary.distinctRates.size == 1) {
+                "IGST (${numFmt.format(slabSummary.distinctRates.first())}%)"
+            } else {
+                slabSummary.slabLabel
+            }
+            taxRows.add(label to totals.igstTotal)
+        } else if (!slabSummary.isMixedSlabs && slabSummary.distinctRates.size == 1) {
+            val half = catalog.round2(slabSummary.distinctRates.first() / 2.0)
+            taxRows.add("CGST (${numFmt.format(half)}%)" to totals.cgstTotal)
+            taxRows.add("SGST (${numFmt.format(half)}%)" to totals.sgstTotal)
         } else {
-            taxRows.add("CGST" to totals.cgstTotal)
-            taxRows.add("SGST" to totals.sgstTotal)
+            taxRows.add("CGST (${slabSummary.slabLabel})" to totals.cgstTotal)
+            taxRows.add("SGST (${slabSummary.slabLabel})" to totals.sgstTotal)
         }
         if (totals.tcsAmount > 0.0) {
             taxRows.add("TCS (${numFmt.format(totals.tcsPercent)}%)" to totals.tcsAmount)
@@ -384,10 +394,26 @@ object PrintAndExportService {
         } else ""
 
         val preparedBy = po.createdByName.trim().ifBlank { "GVPL" }
-        val docLabel = when (po.docType) {
+        val docType = po.docType.trim().uppercase()
+        val docLabel = when (docType) {
             "PO" -> "PURCHASE ORDER"
             "RFQ" -> "REQUEST FOR QUOTATION"
             else -> "PURCHASE INDENT"
+        }
+        val docNoLabel = when (docType) {
+            "PO" -> "PO. No."
+            "RFQ" -> "Enquiry No."
+            else -> "Indent No."
+        }
+        val docDateLabel = when (docType) {
+            "PO" -> "PO Date"
+            "RFQ" -> "Enquiry Date"
+            else -> "Indent Date"
+        }
+        val greetingHtml = when (docType) {
+            "PO" -> "Dear sir,<br/>We are pleased to place an order for the following materials on the below terms and conditions of supply."
+            "RFQ" -> "Dear sir,<br/>Please quote your best rate, delivery schedule, and minimum order quantity (MOQ) for the following required items."
+            else -> "Internal Material Requisition,<br/>Kindly arrange procurement / enquiry for the following required items as per target delivery schedule."
         }
         val sigCompany = companyName.replace(Regex("Pvt\\.\\s*Ltd\\.?", RegexOption.IGNORE_CASE), "Private Limited")
 
@@ -460,15 +486,15 @@ object PrintAndExportService {
                     <div><b>Email :</b> ${escapeHtml(partyEmail)}</div>
                     <div style="margin-top:4px;"><b>GSTIN :</b> <span class="mono">${escapeHtml(effectiveGstin)}</span></div>
                   </td>
-                  <td class="meta-label">PO. No.</td>
+                  <td class="meta-label">${escapeHtml(docNoLabel)}</td>
                   <td class="meta-val bold">${escapeHtml(po.docNo)}</td>
                 </tr>
-                <tr><td class="meta-label">PO Date</td><td class="meta-val">${escapeHtml(poDateStr)}</td></tr>
+                <tr><td class="meta-label">${escapeHtml(docDateLabel)}</td><td class="meta-val">${escapeHtml(poDateStr)}</td></tr>
                 <tr><td class="meta-label">Ref. No.</td><td class="meta-val">${escapeHtml(po.refNo.ifBlank { po.indentRefNo })}</td></tr>
                 <tr><td class="meta-label">Ref. Date</td><td class="meta-val">${escapeHtml(refDateStr)}</td></tr>
               </table>
               <div class="deliv-bar"><b>Delivery Address:</b> ${escapeHtml(fullDeliveryAddr)}</div>
-              <div class="greeting-bar">Dear sir,<br/>We are pleased to place an order for the following materials on the below terms and conditions of supply.</div>
+              <div class="greeting-bar">$greetingHtml</div>
               <div class="items-wrap">
                 <div class="watermark"><img src="$TOKEN_WATERMARK_URI" alt="" /></div>
                 <table class="items-table">
@@ -525,7 +551,7 @@ object PrintAndExportService {
                 </div>
               </div>
               <div class="doc-footer">
-                <span>PO No. &amp; Date : ${escapeHtml(po.docNo)} [${escapeHtml(poDateStr)}]</span>
+                <span>${escapeHtml(docNoLabel)} &amp; Date : ${escapeHtml(po.docNo)} [${escapeHtml(poDateStr)}]</span>
                 <span>Page No. 1/1</span>
               </div>
             </div>

@@ -264,7 +264,11 @@ object ItemCountersSync {
                             add(ln.itemName, -(ln.qty - retHere).coerceAtLeast(0.0))
                         }
                         "MANUAL_REJECTION" -> add(ln.itemName, -ln.qty)
-                        "STOCK_VERIFICATION" -> add(ln.itemName, ln.qty - txn.stockBefore)
+                        "STOCK_VERIFICATION" -> {
+                            if (StoreValidation.isStockVerificationPosted(txn)) {
+                                add(ln.itemName, ln.qty - txn.stockBefore)
+                            }
+                        }
                         "STOCK_ADJUSTMENT" -> add(ln.itemName, ln.qty)
                     }
                 }
@@ -282,8 +286,10 @@ object ItemCountersSync {
                     }
                     "MANUAL_REJECTION" -> add(txn.itemName, -txn.qty)
                     "STOCK_VERIFICATION" -> {
-                        val physical = if (txn.acceptedQty > 0.0) txn.acceptedQty else txn.qty
-                        add(txn.itemName, physical - txn.stockBefore)
+                        if (StoreValidation.isStockVerificationPosted(txn)) {
+                            val physical = if (txn.acceptedQty > 0.0) txn.acceptedQty else txn.qty
+                            add(txn.itemName, physical - txn.stockBefore)
+                        }
                     }
                     "STOCK_ADJUSTMENT" -> add(txn.itemName, txn.qty)
                 }

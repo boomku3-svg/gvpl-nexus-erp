@@ -15,6 +15,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -29,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.BomDefinitionRecord
 import com.example.data.CompanyInfo
@@ -46,7 +48,9 @@ import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
 import com.example.data.StoreCatalog
 import com.example.data.StoreLineItem
+import com.example.data.StoreStockCheckLine
 import com.example.data.StoreTxnRecord
+import com.example.data.StoreValidation
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -68,24 +72,40 @@ fun StoreLocationDialog(
     initial: StoreTxnRecord?,
     nextDocNo: String,
     today: String,
+    txns: List<StoreTxnRecord> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (StoreTxnRecord) -> Unit
 ) {
+    var docNo by remember { mutableStateOf(initial?.docNo ?: nextDocNo) }
     var storeName by remember { mutableStateOf(initial?.itemName ?: "Main Store") }
     var area by remember { mutableStateOf(initial?.location ?: "General Store") }
     var rack by remember { mutableStateOf(initial?.rack ?: "") }
     var finalStore by remember { mutableStateOf(initial?.finalStore ?: false) }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = if (initial == null) "Add Store Location" else "Edit Store Location",
         confirmLabel = "Save Location",
         onDismiss = onDismiss,
-        confirmEnabled = storeName.isNotBlank() && rack.isNotBlank(),
+        confirmEnabled = docNo.isNotBlank() && storeName.isNotBlank() && rack.isNotBlank(),
         onConfirm = {
+            val err = StoreValidation.validateStoreLocationInput(
+                docNo = docNo,
+                areaName = area.ifBlank { storeName },
+                rack = rack,
+                existingTxns = txns,
+                excludeId = initial?.id.orEmpty()
+            )
+            if (err != null) {
+                errorText = err
+                return@ErpFormDialog
+            }
             onSave(
-                (initial ?: StoreTxnRecord(txnType = "STORE_LOCATION", docNo = nextDocNo, txnDate = today)).copy(
+                (initial ?: StoreTxnRecord(txnType = "STORE_LOCATION", docNo = docNo.trim(), txnDate = today)).copy(
                     txnType = "STORE_LOCATION",
+                    docNo = docNo.trim(),
+                    txnDate = initial?.txnDate?.ifBlank { today } ?: today,
                     itemName = storeName.trim(),
                     itemCategory = area.trim(),
                     location = area.trim().ifBlank { storeName.trim() },
@@ -97,14 +117,16 @@ fun StoreLocationDialog(
             )
         }
     ) {
-        ErpTextField(storeName, { storeName = it }, "Store Name *")
+        StoreDialogErrorBanner(errorText)
+        ErpTextField(docNo, { docNo = it; errorText = null }, "Location Code (Doc No.) *")
+        ErpTextField(storeName, { storeName = it; errorText = null }, "Store Name *")
         ErpDropdownField(
             label = "Store Area",
             selectedValue = area,
             options = listOf("General Store", "Raw Material Area", "Final Store", "Tooling Store", "Packing Area"),
-            onSelect = { area = it }
+            onSelect = { area = it; errorText = null }
         )
-        ErpTextField(rack, { rack = it }, "Rack / Bin Code * (e.g. RM A-1)")
+        ErpTextField(rack, { rack = it; errorText = null }, "Rack / Bin Code * (e.g. RM A-1)")
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -117,6 +139,16 @@ fun StoreLocationDialog(
     }
 }
 
+private data class GrnDraftLine(
+    val id: String,
+    val itemName: String = "",
+    val uom: String = "NOS",
+    val qtyText: String = "",
+    val rateText: String = "",
+    val heatBatchNo: String = "",
+    val rack: String = "RM A-1"
+)
+
 @Composable
 fun StoreGrnDialog(
     editing: StoreTxnRecord?,
@@ -127,6 +159,7 @@ fun StoreGrnDialog(
     itemsList: List<ItemRecord>,
     locations: List<StoreTxnRecord>,
     purchaseDocs: List<PurchaseDocRecord> = emptyList(),
+    txns: List<StoreTxnRecord> = emptyList(),
     configMasters: List<ConfigMasterRecord> = emptyList(),
     onQuickAddItem: (ItemRecord) -> Unit = {},
     onQuickAddParty: (PartyRecord) -> Unit = {},
@@ -135,8 +168,70 @@ fun StoreGrnDialog(
     onDismiss: () -> Unit,
     onSave: (StoreTxnRecord) -> Unit
 ) {
-    val poLines = remember(fromPo) { fromPo?.let { GvplPurchaseCatalog.parsePurchaseLineItems(it) }.orEmpty() }
-    val firstPoLine = poLines.firstOrNull { (it.qty - it.receiveQty) > 0.0 } ?: poLines.firstOrNull()
+    val initialDraftLines = remember(editing, fromPo) {
+        when {
+            editing != null -> {
+                val parsed = StoreCatalog.parseStoreLineItems(editing)
+                if (parsed.isNotEmpty()) {
+                    parsed.mapIndexed { idx, ln ->
+                        GrnDraftLine(
+                            id = ln.id.ifBlank { "ln_${idx + 1}" },
+                            itemName = ln.itemName,
+                            uom = ln.uom.ifBlank { "NOS" },
+                            qtyText = if (ln.qty > 0.0) ln.qty.toString() else "",
+                            rateText = if (ln.price > 0.0) ln.price.toString() else "",
+                            heatBatchNo = ln.heatBatchNo,
+                            rack = ln.rack.ifBlank { editing.rack.ifBlank { "RM A-1" } }
+                        )
+                    }
+                } else {
+                    listOf(
+                        GrnDraftLine(
+                            id = "ln_1",
+                            itemName = editing.itemName,
+                            uom = editing.uom.ifBlank { "NOS" },
+                            qtyText = if (editing.qty > 0.0) editing.qty.toString() else "",
+                            rateText = if (editing.price > 0.0) editing.price.toString() else "",
+                            heatBatchNo = editing.heatBatchNo,
+                            rack = editing.rack.ifBlank { "RM A-1" }
+                        )
+                    )
+                }
+            }
+            fromPo != null -> {
+                val pLines = GvplPurchaseCatalog.parsePurchaseLineItems(fromPo)
+                    .filter { !it.shortClosed }
+                val openLines = pLines.filter { StoreValidation.roundQty(it.qty - it.receiveQty) > StoreValidation.EPS }
+                val src = openLines.ifEmpty { pLines }
+                if (src.isNotEmpty()) {
+                    src.mapIndexed { idx, pl ->
+                        val pend = StoreValidation.roundQty((pl.qty - pl.receiveQty).coerceAtLeast(0.0))
+                        GrnDraftLine(
+                            id = pl.id.ifBlank { "ln_${idx + 1}" },
+                            itemName = pl.itemName,
+                            uom = pl.uom.ifBlank { "NOS" },
+                            qtyText = if (pend > 0.0) pend.toString() else "",
+                            rateText = if (pl.rate > 0.0) pl.rate.toString() else "",
+                            rack = "RM A-1"
+                        )
+                    }
+                } else {
+                    val pend = StoreValidation.roundQty((fromPo.orderQty - fromPo.receiveQty).coerceAtLeast(0.0))
+                    listOf(
+                        GrnDraftLine(
+                            id = "ln_1",
+                            itemName = fromPo.itemName,
+                            uom = fromPo.uom.ifBlank { "NOS" },
+                            qtyText = if (pend > 0.0) pend.toString() else "",
+                            rateText = if (fromPo.rate > 0.0) fromPo.rate.toString() else "",
+                            rack = "RM A-1"
+                        )
+                    )
+                }
+            }
+            else -> listOf(GrnDraftLine(id = "ln_1"))
+        }
+    }
 
     var docNo by remember { mutableStateOf(editing?.docNo ?: nextDocNo) }
     var txnDate by remember { mutableStateOf(editing?.txnDate?.ifBlank { today } ?: today) }
@@ -145,27 +240,37 @@ fun StoreGrnDialog(
     var poNo by remember { mutableStateOf(editing?.poNo ?: fromPo?.docNo ?: "") }
     var challanInvNo by remember { mutableStateOf(editing?.challanInvNo ?: "") }
     var challanInvDate by remember { mutableStateOf(editing?.challanInvDate?.ifBlank { today } ?: today) }
-    var itemName by remember { mutableStateOf(editing?.itemName ?: firstPoLine?.itemName ?: "") }
-    var uom by remember { mutableStateOf(editing?.uom?.ifBlank { "NOS" } ?: firstPoLine?.uom ?: "NOS") }
-    var heatBatchNo by remember { mutableStateOf(editing?.heatBatchNo ?: "") }
-    var rack by remember { mutableStateOf(editing?.rack?.ifBlank { "RM A-1" } ?: "RM A-1") }
-    var qty by remember {
-        mutableStateOf(
-            when {
-                editing != null -> editing.qty.toString()
-                firstPoLine != null -> (firstPoLine.qty - firstPoLine.receiveQty).coerceAtLeast(0.0).toString()
-                else -> ""
-            }
-        )
-    }
-    var price by remember { mutableStateOf((editing?.price ?: firstPoLine?.rate ?: 0.0).let { if (it == 0.0) "" else it.toString() }) }
+    var draftLines by remember { mutableStateOf(initialDraftLines) }
     var remark by remember { mutableStateOf(editing?.remark ?: fromPo?.remark ?: "") }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    var quickTargetLineIdx by remember { mutableStateOf(0) }
     var errorText by remember { mutableStateOf<String?>(null) }
+
+    val approvedPos = remember(purchaseDocs) {
+        purchaseDocs.filter { StoreValidation.isPoEligibleForGrn(it) }
+    }
+    val poPickerOptions = remember(approvedPos) {
+        approvedPos.sortedByDescending { it.docNo }.map { po ->
+            val pLines = GvplPurchaseCatalog.parsePurchaseLineItems(po).filter { !it.shortClosed }
+            val pend = if (pLines.isNotEmpty()) {
+                pLines.sumOf { (it.qty - it.receiveQty).coerceAtLeast(0.0) }
+            } else {
+                (po.orderQty - po.receiveQty).coerceAtLeast(0.0)
+            }
+            SearchableOption(
+                value = po.docNo,
+                label = "${po.docNo} • ${po.partyName}",
+                sublabel = po.itemName,
+                badge = "Pend ${ErpFormatters.qty(pend)}"
+            )
+        }
+    }
     val effectivePo = remember(fromPo, poNo, purchaseDocs) {
-        fromPo ?: if (poNo.isNotBlank()) {
-            purchaseDocs.firstOrNull { it.docType == "PO" && it.docNo.equals(poNo.trim(), true) }
-        } else null
+        when {
+            poNo.isNotBlank() -> purchaseDocs.firstOrNull { it.docType == "PO" && it.docNo.equals(poNo.trim(), true) }
+            fromPo != null -> fromPo
+            else -> null
+        }
     }
     val effectivePoLines = remember(effectivePo) {
         effectivePo?.let { GvplPurchaseCatalog.parsePurchaseLineItems(it) }.orEmpty()
@@ -208,39 +313,64 @@ fun StoreGrnDialog(
         },
         confirmLabel = "Save GRN",
         onDismiss = onDismiss,
-        confirmEnabled = docNo.isNotBlank() && itemName.isNotBlank(),
+        confirmEnabled = docNo.isNotBlank() && draftLines.any { it.itemName.isNotBlank() },
         onConfirm = {
-            val q = qty.toDoubleOrNull() ?: 0.0
-            if (q <= 0.0) {
-                errorText = "Received Qty must be greater than 0."
+            val activeDrafts = draftLines.filter { it.itemName.isNotBlank() || it.qtyText.isNotBlank() }
+            if (activeDrafts.isEmpty()) {
+                errorText = "Add at least one item line with GRN Qty > 0."
                 return@ErpFormDialog
             }
-            if (editing == null && effectivePo != null) {
-                val poErr = ErpValidation.validateGrnAgainstPo(
-                    lines = listOf(itemName.trim() to q),
-                    po = effectivePo,
-                    poLines = effectivePoLines
-                )
-                if (poErr != null) {
-                    errorText = poErr
-                    return@ErpFormDialog
-                }
-            }
-            val r = price.toDoubleOrNull() ?: 0.0
-            val matchedItem = itemsList.firstOrNull { it.itemName.equals(itemName.trim(), true) }
-            val ln = StoreLineItem(
-                id = "ln_1",
-                itemName = itemName.trim(),
-                itemCategory = matchedItem?.itemType ?: "RAW_MATERIAL",
-                uom = uom.ifBlank { "NOS" },
-                poNo = poNo.trim(),
-                location = "Raw Material Area",
-                rack = rack.trim(),
-                heatBatchNo = heatBatchNo.trim(),
-                qty = q,
-                price = r,
-                remark = remark.trim()
+            val pairs = activeDrafts.map { it.itemName.trim() to (it.qtyText.toDoubleOrNull() ?: 0.0) }
+            val prices = activeDrafts.map { it.rateText.toDoubleOrNull() ?: 0.0 }
+            val err = StoreValidation.validateStoreGrnInput(
+                docNo = docNo,
+                txnDate = txnDate,
+                challanInvNo = challanInvNo,
+                challanInvDate = challanInvDate,
+                partyName = partyName,
+                lines = pairs,
+                linePrices = prices,
+                po = effectivePo,
+                poLines = effectivePoLines,
+                existingTxns = txns,
+                excludeGrnId = editing?.id.orEmpty(),
+                poNoInput = poNo,
+                requireParty = false
             )
+            if (err != null) {
+                errorText = err
+                return@ErpFormDialog
+            }
+            val builtLines = activeDrafts.mapIndexed { idx, dl ->
+                val q = StoreValidation.roundQty(dl.qtyText.toDoubleOrNull() ?: 0.0)
+                val r = dl.rateText.toDoubleOrNull() ?: 0.0
+                val matchedItem = itemsList.firstOrNull { it.itemName.equals(dl.itemName.trim(), true) }
+                StoreLineItem(
+                    id = dl.id.ifBlank { "ln_${idx + 1}" },
+                    itemName = dl.itemName.trim(),
+                    itemCategory = matchedItem?.itemType ?: "RAW_MATERIAL",
+                    uom = dl.uom.ifBlank { matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS" },
+                    poNo = poNo.trim(),
+                    location = "Raw Material Area",
+                    rack = dl.rack.trim().ifBlank { "RM A-1" },
+                    heatBatchNo = dl.heatBatchNo.trim(),
+                    qty = q,
+                    price = r,
+                    remark = remark.trim()
+                )
+            }
+            val totalQty = StoreValidation.roundQty(builtLines.sumOf { it.qty })
+            val weightedPrice = if (totalQty > 0.0) {
+                StoreValidation.roundQty(builtLines.sumOf { it.qty * it.price } / totalQty)
+            } else {
+                builtLines.firstOrNull()?.price ?: 0.0
+            }
+            val firstLine = builtLines.first()
+            val summaryItemName = if (builtLines.size == 1) {
+                firstLine.itemName
+            } else {
+                "${firstLine.itemName} (+${builtLines.size - 1} items)"
+            }
             onSave(
                 (editing ?: StoreTxnRecord(txnType = "GRN")).copy(
                     txnType = "GRN",
@@ -251,17 +381,17 @@ fun StoreGrnDialog(
                     poNo = poNo.trim(),
                     challanInvNo = challanInvNo.trim(),
                     challanInvDate = challanInvDate.trim(),
-                    itemName = itemName.trim(),
-                    itemCategory = matchedItem?.itemType ?: "RAW_MATERIAL",
-                    uom = uom.ifBlank { "NOS" },
+                    itemName = summaryItemName,
+                    itemCategory = firstLine.itemCategory,
+                    uom = firstLine.uom,
                     location = "Raw Material Area",
-                    rack = rack.trim(),
-                    heatBatchNo = heatBatchNo.trim(),
-                    qty = q,
+                    rack = firstLine.rack,
+                    heatBatchNo = firstLine.heatBatchNo,
+                    qty = totalQty,
                     acceptedQty = editing?.acceptedQty ?: 0.0,
                     rejectedQty = editing?.rejectedQty ?: 0.0,
-                    price = r,
-                    lineItemsText = StoreCatalog.serializeStoreLineItems(listOf(ln)),
+                    price = weightedPrice,
+                    lineItemsText = StoreCatalog.serializeStoreLineItems(builtLines),
                     status = editing?.status ?: "PENDING",
                     remark = remark.trim()
                 )
@@ -286,70 +416,178 @@ fun StoreGrnDialog(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(docNo, { docNo = it }, "GI / GRN No. *", modifier = Modifier.weight(1f))
-            ErpTextField(txnDate, { txnDate = it }, "GI Date *", modifier = Modifier.weight(1f))
+            ErpTextField(docNo, { docNo = it; errorText = null }, "GI / GRN No. *", modifier = Modifier.weight(1f))
+            ErpTextField(txnDate, { txnDate = it; errorText = null }, "GI Date *", modifier = Modifier.weight(1f))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpDropdownField("GRN Type", grnType, StoreCatalog.GRN_TYPES, { grnType = it }, modifier = Modifier.weight(1f))
-            ErpTextField(poNo, { poNo = it; errorText = null }, "PO No.", modifier = Modifier.weight(1f))
-        }
+        ErpDropdownField("GRN Type", grnType, StoreCatalog.GRN_TYPES, { grnType = it })
+        ErpSearchableDropdownField(
+            label = "Approved PO No. (leave blank for Direct GRN)",
+            selectedValue = poNo,
+            options = poPickerOptions,
+            onSelect = { chosenPoNo ->
+                poNo = chosenPoNo
+                errorText = null
+                val poRec = purchaseDocs.firstOrNull { it.docType == "PO" && it.docNo.equals(chosenPoNo.trim(), true) }
+                if (poRec != null && editing == null) {
+                    if (poRec.partyName.isNotBlank()) partyName = poRec.partyName
+                    val pLines = GvplPurchaseCatalog.parsePurchaseLineItems(poRec).filter { !it.shortClosed }
+                    val openLines = pLines.filter { StoreValidation.roundQty(it.qty - it.receiveQty) > StoreValidation.EPS }
+                    val src = openLines.ifEmpty { pLines }
+                    if (src.isNotEmpty()) {
+                        draftLines = src.mapIndexed { idx, pl ->
+                            val pend = StoreValidation.roundQty((pl.qty - pl.receiveQty).coerceAtLeast(0.0))
+                            GrnDraftLine(
+                                id = pl.id.ifBlank { "ln_${idx + 1}" },
+                                itemName = pl.itemName,
+                                uom = pl.uom.ifBlank { "NOS" },
+                                qtyText = if (pend > 0.0) pend.toString() else "",
+                                rateText = if (pl.rate > 0.0) pl.rate.toString() else "",
+                                rack = "RM A-1"
+                            )
+                        }
+                    }
+                }
+            },
+            allowCustom = true,
+            testTag = "grn_po_picker"
+        )
         ErpSearchableDropdownField(
             label = "Search Supplier / Party",
             selectedValue = partyName,
             options = partyOptions,
-            onSelect = { partyName = it },
+            onSelect = { partyName = it; errorText = null },
             allowCustom = true,
             addNewLabel = "+ Add Supplier Inline",
             onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.Customer("SUPPLIER", q) },
             testTag = "grn_party_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(challanInvNo, { challanInvNo = it }, "Challan / Inv No.", modifier = Modifier.weight(1f))
-            ErpTextField(challanInvDate, { challanInvDate = it }, "Challan Date", modifier = Modifier.weight(1f))
+            ErpTextField(challanInvNo, { challanInvNo = it; errorText = null }, "Challan / Inv No. *", modifier = Modifier.weight(1f))
+            ErpTextField(challanInvDate, { challanInvDate = it; errorText = null }, "Challan Date", modifier = Modifier.weight(1f))
         }
-        ErpSearchableDropdownField(
-            label = "Search Item from Item Master *",
-            selectedValue = itemName,
-            options = itemOptions,
-            onSelect = { chosen ->
-                itemName = chosen
-                itemsList.firstOrNull { it.itemName.equals(chosen, true) }?.let { rec ->
-                    if (rec.uom.isNotBlank()) uom = rec.uom
-                    if (rec.price > 0.0 && price.isBlank()) price = rec.price.toString()
+        HorizontalDivider()
+        Text("GRN Material Lines (${draftLines.size})", style = MaterialTheme.typography.labelLarge, color = LocalGvplTheme.current.accentPrimary)
+        draftLines.forEachIndexed { idx, line ->
+            val tCard = LocalGvplTheme.current
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = tCard.headerSurface,
+                border = BorderStroke(1.dp, tCard.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Item Line #${idx + 1}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        if (draftLines.size > 1) {
+                            IconButton(
+                                onClick = {
+                                    draftLines = draftLines.filterIndexed { i, _ -> i != idx }
+                                    errorText = null
+                                }
+                            ) {
+                                Icon(GvplIcons.TrashDelete, contentDescription = "Remove line", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    ErpSearchableDropdownField(
+                        label = "Search Item from Item Master *",
+                        selectedValue = line.itemName,
+                        options = itemOptions,
+                        onSelect = { chosen ->
+                            val rec = itemsList.firstOrNull { it.itemName.equals(chosen, true) }
+                            draftLines = draftLines.mapIndexed { i, cur ->
+                                if (i != idx) cur else cur.copy(
+                                    itemName = chosen,
+                                    uom = rec?.uom?.ifBlank { cur.uom } ?: cur.uom,
+                                    rateText = if (cur.rateText.isBlank() && (rec?.price ?: 0.0) > 0.0) rec!!.price.toString() else cur.rateText
+                                )
+                            }
+                            errorText = null
+                        },
+                        allowCustom = true,
+                        addNewLabel = "+ Add New Item to Item Master",
+                        onAddNewWithQuery = { q ->
+                            quickTargetLineIdx = idx
+                            quickTarget = QuickAddTarget.SubItem("RAW_MATERIAL", q)
+                        },
+                        testTag = if (idx == 0) "grn_item_picker" else "grn_item_picker_$idx"
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ErpTextField(
+                            value = line.qtyText,
+                            onValueChange = { v ->
+                                draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(qtyText = v) else cur }
+                                errorText = null
+                            },
+                            label = "Received Qty *",
+                            keyboardType = KeyboardType.Decimal,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ErpTextField(
+                            value = line.rateText,
+                            onValueChange = { v ->
+                                draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(rateText = v) else cur }
+                                errorText = null
+                            },
+                            label = "Unit Rate",
+                            keyboardType = KeyboardType.Decimal,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (effectivePo != null && line.itemName.isNotBlank()) {
+                        val matchedPoLines = effectivePoLines.filter { !it.shortClosed && it.itemName.trim().equals(line.itemName.trim(), true) }
+                        val pendCap = if (matchedPoLines.isNotEmpty()) {
+                            matchedPoLines.sumOf { (it.qty - it.receiveQty).coerceAtLeast(0.0) }
+                        } else if (effectivePoLines.isEmpty()) {
+                            (effectivePo.orderQty - effectivePo.receiveQty).coerceAtLeast(0.0)
+                        } else 0.0
+                        Text(
+                            text = "PO ${effectivePo.docNo} Pending Limit: ${ErpFormatters.qty(pendCap)} ${line.uom}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalGvplTheme.current.accentPrimary
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ErpTextField(
+                            value = line.heatBatchNo,
+                            onValueChange = { v ->
+                                draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(heatBatchNo = v) else cur }
+                            },
+                            label = "Batch / Heat No.",
+                            modifier = Modifier.weight(1f)
+                        )
+                        ErpSearchableDropdownField(
+                            label = "Rack / Location",
+                            selectedValue = line.rack,
+                            options = rackSearchOptions,
+                            onSelect = { v ->
+                                draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(rack = v) else cur }
+                            },
+                            allowCustom = true,
+                            addNewLabel = "+ Add Store Location",
+                            onAddNew = { onNavigateToCreator("GRN", ErpDestination.STORE, "STORE_LOCATION") },
+                            modifier = Modifier.weight(1f),
+                            testTag = if (idx == 0) "grn_rack_picker" else "grn_rack_picker_$idx"
+                        )
+                    }
                 }
+            }
+        }
+        OutlinedButton(
+            onClick = {
+                draftLines = draftLines + GrnDraftLine(id = "ln_${draftLines.size + 1}")
+                errorText = null
             },
-            allowCustom = true,
-            addNewLabel = "+ Add New Item to Item Master",
-            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.SubItem("RAW_MATERIAL", q) },
-            testTag = "grn_item_picker"
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(qty, { qty = it; errorText = null }, "Received Qty *", modifier = Modifier.weight(1f))
-            ErpTextField(price, { price = it }, "Unit Rate", modifier = Modifier.weight(1f))
-        }
-        if (effectivePo != null && editing == null) {
-            val matchedLine = effectivePoLines.firstOrNull { it.itemName.trim().equals(itemName.trim(), true) }
-            val pendCap = matchedLine?.let { (it.qty - it.receiveQty).coerceAtLeast(0.0) }
-                ?: if (effectivePo.pendingQty > 0.0) effectivePo.pendingQty else (effectivePo.orderQty - effectivePo.receiveQty).coerceAtLeast(0.0)
-            Text(
-                text = "PO ${effectivePo.docNo} Pending Limit: ${ErpFormatters.qty(pendCap)} $uom",
-                style = MaterialTheme.typography.labelSmall,
-                color = LocalGvplTheme.current.accentPrimary
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(heatBatchNo, { heatBatchNo = it }, "Batch / Heat No.", modifier = Modifier.weight(1f))
-            ErpSearchableDropdownField(
-                label = "Rack / Location",
-                selectedValue = rack,
-                options = rackSearchOptions,
-                onSelect = { rack = it },
-                allowCustom = true,
-                addNewLabel = "+ Add Store Location",
-                onAddNew = { onNavigateToCreator("GRN", ErpDestination.STORE, "STORE_LOCATION") },
-                modifier = Modifier.weight(1f),
-                testTag = "grn_rack_picker"
-            )
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            shape = RoundedCornerShape(8.dp)
+        ) {
+            Icon(GvplIcons.Plus, contentDescription = "Add GRN Item Line", modifier = Modifier.size(16.dp))
+            Spacer(Modifier.size(6.dp))
+            Text("Add Another Item Line")
         }
         ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
     }
@@ -365,7 +603,11 @@ fun StoreGrnDialog(
             onSaveParty = onQuickAddParty,
             onCreated = { created, _ ->
                 when (target) {
-                    is QuickAddTarget.SubItem -> itemName = created
+                    is QuickAddTarget.SubItem -> {
+                        draftLines = draftLines.mapIndexed { i, cur ->
+                            if (i == quickTargetLineIdx) cur.copy(itemName = created) else cur
+                        }
+                    }
                     is QuickAddTarget.Customer -> partyName = created
                     else -> Unit
                 }
@@ -459,32 +701,38 @@ fun StoreIssueDialog(
         onDismiss = onDismiss,
         confirmEnabled = itemName.isNotBlank(),
         onConfirm = {
+            if (docNo.isBlank()) {
+                errorText = "Issue No. is required."
+                return@ErpFormDialog
+            }
+            if (StoreValidation.findDuplicateStoreDocNo(docNo, mode, txns) != null) {
+                errorText = "Issue No. \"${docNo.trim()}\" already exists."
+                return@ErpFormDialog
+            }
+            if (StoreValidation.parseStrictDateMillis(txnDate) == null) {
+                errorText = "Valid Issue Date is required."
+                return@ErpFormDialog
+            }
             val q = qty.toDoubleOrNull() ?: 0.0
-            if (q <= 0.0) {
-                errorText = "Issue Qty must be greater than 0."
+            val stkErr = StoreValidation.validateStoreStockIssue(
+                txnType = mode,
+                entries = listOf(
+                    StoreStockCheckLine(
+                        itemName = itemName.trim(),
+                        qty = q,
+                        location = location.trim(),
+                        rack = rack.trim(),
+                        heatBatchNo = heatBatchNo.trim()
+                    )
+                ),
+                items = itemsList,
+                storeTxns = txns
+            )
+            if (stkErr != null) {
+                errorText = stkErr
                 return@ErpFormDialog
             }
             val matched = itemsList.firstOrNull { it.itemName.equals(itemName.trim(), true) }
-            if (matched != null) {
-                val stkErr = ErpValidation.validateSingleQtyWithinCap(q, matched.stockQty, "Issue Qty", "Available Stock")
-                if (stkErr != null) {
-                    errorText = stkErr
-                    return@ErpFormDialog
-                }
-            }
-            if (batchRows.isNotEmpty() && heatBatchNo.isNotBlank()) {
-                val matchedBatch = batchRows.firstOrNull {
-                    it.heatBatchNo.equals(heatBatchNo.trim(), true) &&
-                        (rack.isBlank() || it.rack.equals(rack.trim(), true))
-                }
-                if (matchedBatch != null) {
-                    val batchErr = ErpValidation.validateSingleQtyWithinCap(q, matchedBatch.availableQty, "Issue Qty", "Batch Available Qty")
-                    if (batchErr != null) {
-                        errorText = batchErr
-                        return@ErpFormDialog
-                    }
-                }
-            }
             onSave(
                 StoreTxnRecord(
                     txnType = mode,
@@ -497,7 +745,7 @@ fun StoreIssueDialog(
                     location = location.trim().ifBlank { "Raw Material Area" },
                     rack = rack.trim(),
                     heatBatchNo = heatBatchNo.trim(),
-                    qty = q,
+                    qty = StoreValidation.roundQty(q),
                     returnable = returnable,
                     issuedTo = issuedTo.trim(),
                     status = if (returnable) "PENDING_RETURN" else "ISSUED",
@@ -508,8 +756,8 @@ fun StoreIssueDialog(
     ) {
         StoreDialogErrorBanner(errorText)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(docNo, { docNo = it }, "Issue No. *", modifier = Modifier.weight(1f))
-            ErpTextField(txnDate, { txnDate = it }, "Date *", modifier = Modifier.weight(1f))
+            ErpTextField(docNo, { docNo = it; errorText = null }, "Issue No. *", modifier = Modifier.weight(1f))
+            ErpTextField(txnDate, { txnDate = it; errorText = null }, "Date *", modifier = Modifier.weight(1f))
         }
         OutlinedButton(
             onClick = { showQrScanner = true },
@@ -760,22 +1008,38 @@ fun StoreReturnDialog(
     onDismiss: () -> Unit,
     onConfirmReturn: (Double, String, String) -> Unit
 ) {
-    val pending = (target.qty - target.returnQty).coerceAtLeast(0.0)
+    val pending = StoreValidation.roundQty((target.qty - target.returnQty).coerceAtLeast(0.0))
     var returnQty by remember { mutableStateOf(pending.toString()) }
     var returnedDate by remember { mutableStateOf(IbrEngine.todayIso()) }
     var remark by remember { mutableStateOf(target.remark) }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = "${if (target.txnType == "OUT_CHALLAN") "Return Out Challan" else "Return Material"} — ${target.docNo}",
         confirmLabel = "Record Return",
         onDismiss = onDismiss,
-        confirmEnabled = (returnQty.toDoubleOrNull() ?: 0.0) in 0.001..(pending + 0.001) && returnedDate.isNotBlank(),
-        onConfirm = { onConfirmReturn(returnQty.toDoubleOrNull() ?: 0.0, remark, returnedDate) }
+        confirmEnabled = returnQty.isNotBlank() && returnedDate.isNotBlank(),
+        onConfirm = {
+            val rq = returnQty.toDoubleOrNull() ?: 0.0
+            val err = StoreValidation.validateStoreReturnInput(
+                returnedQty = rq,
+                previouslyReturned = target.returnQty,
+                originalQty = target.qty,
+                txnDate = target.txnDate,
+                returnedDate = returnedDate
+            )
+            if (err != null) {
+                errorText = err
+                return@ErpFormDialog
+            }
+            onConfirmReturn(StoreValidation.roundQty(rq), remark, returnedDate.trim())
+        }
     ) {
+        StoreDialogErrorBanner(errorText)
         Text("${target.itemName} • Pending Return: ${ErpFormatters.qty(pending)}", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(returnQty, { returnQty = it }, "Return Qty (Max ${ErpFormatters.qty(pending)}) *", modifier = Modifier.weight(1f))
-            ErpTextField(returnedDate, { returnedDate = it }, "Return Date *", modifier = Modifier.weight(1f))
+            ErpTextField(returnQty, { returnQty = it; errorText = null }, "Return Qty (Max ${ErpFormatters.qty(pending)}) *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            ErpTextField(returnedDate, { returnedDate = it; errorText = null }, "Return Date *", modifier = Modifier.weight(1f))
         }
         ErpTextField(remark, { remark = it }, "Return Remark", singleLine = false, minLines = 2)
     }
@@ -840,7 +1104,11 @@ fun StoreInspectionDialog(
         )
     }
     val totalChecked = breakdownCheck.sum
-    val isValid = breakdownCheck.valid
+    val dateError = if (transDate.isBlank() || StoreValidation.parseStrictDateMillis(transDate) == null) {
+        "Valid Trans. Date is required (dd-MM-yyyy or yyyy-MM-dd)."
+    } else null
+    val combinedError = dateError ?: breakdownCheck.error
+    val isValid = combinedError == null
 
     ErpFormDialog(
         title = if (isLockedCompleted) "Admin Override Inspection — ${target.docNo}" else "Store Inspection — ${target.docNo}",
@@ -856,7 +1124,7 @@ fun StoreInspectionDialog(
         }
     ) {
         if (!isValid) {
-            StoreDialogErrorBanner(breakdownCheck.error)
+            StoreDialogErrorBanner(combinedError)
         }
         if (isLockedCompleted) {
             Surface(
@@ -979,6 +1247,7 @@ fun StorePurchaseRequestDialog(
     nextIndentNo: String,
     today: String,
     itemsList: List<ItemRecord>,
+    existingPurchaseDocs: List<PurchaseDocRecord> = emptyList(),
     parties: List<PartyRecord> = emptyList(),
     configMasters: List<ConfigMasterRecord> = emptyList(),
     onQuickAddItem: (ItemRecord) -> Unit = {},
@@ -989,12 +1258,14 @@ fun StorePurchaseRequestDialog(
     onSaveIndent: (PurchaseDocRecord) -> Unit
 ) {
     var docNo by remember { mutableStateOf(nextIndentNo) }
+    var docDate by remember { mutableStateOf(today) }
     var itemName by remember { mutableStateOf("") }
     var uom by remember { mutableStateOf("NOS") }
     var qty by remember { mutableStateOf("10") }
     var reqDate by remember { mutableStateOf(today) }
     var remark by remember { mutableStateOf("") }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     val itemOptions = remember(itemsList) {
         itemsList.sortedBy { it.itemName }.map {
@@ -1011,9 +1282,20 @@ fun StorePurchaseRequestDialog(
         title = "Add Store Purchase Request",
         confirmLabel = "Send to Purchase",
         onDismiss = onDismiss,
-        confirmEnabled = itemName.isNotBlank() && (qty.toDoubleOrNull() ?: 0.0) > 0.0,
+        confirmEnabled = docNo.isNotBlank() && itemName.isNotBlank(),
         onConfirm = {
             val q = qty.toDoubleOrNull() ?: 0.0
+            val err = StoreValidation.validateStorePurchaseRequestInput(
+                docNo = docNo,
+                docDate = docDate,
+                deliveryDate = reqDate,
+                lines = listOf(itemName.trim() to q),
+                existingPurchaseDocs = existingPurchaseDocs
+            )
+            if (err != null) {
+                errorText = err
+                return@ErpFormDialog
+            }
             val matched = itemsList.firstOrNull { it.itemName.equals(itemName.trim(), true) }
             val ln = PurchaseLineItem(
                 id = "ln_1",
@@ -1022,7 +1304,7 @@ fun StorePurchaseRequestDialog(
                 hsnCode = matched?.hsnCode.orEmpty(),
                 materialGrade = matched?.materialGrade.orEmpty(),
                 uom = uom.ifBlank { "NOS" },
-                qty = q,
+                qty = StoreValidation.roundQty(q),
                 rate = matched?.price ?: 0.0,
                 gstPercent = matched?.gstPercent?.takeIf { it > 0.0 } ?: 18.0,
                 deliveryDate = reqDate.trim(),
@@ -1032,13 +1314,15 @@ fun StorePurchaseRequestDialog(
                 PurchaseDocRecord(
                     docType = "INDENT",
                     docNo = docNo.trim(),
-                    docDate = today,
+                    docDate = docDate.trim(),
                     deliveryDate = reqDate.trim(),
                     partyName = "STORE REQUISITION",
+                    refNo = "STORE_REQ",
+                    refDate = docDate.trim(),
                     itemName = itemName.trim(),
                     uom = uom.ifBlank { "NOS" },
-                    orderQty = q,
-                    pendingQty = q,
+                    orderQty = StoreValidation.roundQty(q),
+                    pendingQty = StoreValidation.roundQty(q),
                     status = "PENDING",
                     lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(listOf(ln)),
                     remark = remark.trim()
@@ -1046,7 +1330,11 @@ fun StorePurchaseRequestDialog(
             )
         }
     ) {
-        ErpTextField(docNo, { docNo = it }, "Request / Indent No. *")
+        StoreDialogErrorBanner(errorText)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(docNo, { docNo = it; errorText = null }, "Request / Indent No. *", modifier = Modifier.weight(1f))
+            ErpTextField(docDate, { docDate = it; errorText = null }, "Request Date *", modifier = Modifier.weight(1f))
+        }
         ErpSearchableDropdownField(
             label = "Search Item to Purchase *",
             selectedValue = itemName,
@@ -1054,6 +1342,7 @@ fun StorePurchaseRequestDialog(
             onSelect = { chosen ->
                 itemName = chosen
                 itemsList.firstOrNull { it.itemName.equals(chosen, true) }?.uom?.takeIf(String::isNotBlank)?.let { uom = it }
+                errorText = null
             },
             allowCustom = true,
             addNewLabel = "+ Add New Item to Item Master",
@@ -1061,10 +1350,10 @@ fun StorePurchaseRequestDialog(
             testTag = "pr_item_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(qty, { qty = it }, "Required Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(qty, { qty = it; errorText = null }, "Required Qty *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
             ErpDropdownField("UOM", uom, GvplPurchaseCatalog.PURCHASE_UOM_OPTIONS, { uom = it }, modifier = Modifier.weight(0.9f))
         }
-        ErpTextField(reqDate, { reqDate = it }, "Required By Date")
+        ErpTextField(reqDate, { reqDate = it; errorText = null }, "Required By Date")
         ErpTextField(remark, { remark = it }, "Store Remark", singleLine = false, minLines = 2)
     }
 
@@ -1088,49 +1377,95 @@ fun StoreVerifyDialog(
     item: ItemRecord,
     nextDocNo: String,
     today: String,
+    txns: List<StoreTxnRecord> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (StoreTxnRecord) -> Unit
 ) {
+    val t = LocalGvplTheme.current
+    var docNo by remember { mutableStateOf(nextDocNo) }
+    var txnDate by remember { mutableStateOf(today) }
     var physicalQty by remember { mutableStateOf(item.stockQty.toString()) }
     var rack by remember { mutableStateOf("RM A-1") }
     var remark by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
     val variance = StoreCatalog.round3((physicalQty.toDoubleOrNull() ?: 0.0) - item.stockQty)
 
     ErpFormDialog(
         title = "Verify Stock — ${item.itemCode}",
-        confirmLabel = "Apply Verification",
+        confirmLabel = "Submit for Approval",
         onDismiss = onDismiss,
-        confirmEnabled = physicalQty.toDoubleOrNull() != null,
+        confirmEnabled = docNo.isNotBlank() && physicalQty.toDoubleOrNull() != null,
         onConfirm = {
+            val pq = physicalQty.toDoubleOrNull() ?: -1.0
+            val err = StoreValidation.validateStockVerificationInput(
+                docNo = docNo,
+                txnDate = txnDate,
+                itemName = item.itemName,
+                physicalQty = pq,
+                existingTxns = txns
+            )
+            if (err != null) {
+                errorText = err
+                return@ErpFormDialog
+            }
             onConfirm(
                 StoreTxnRecord(
                     txnType = "STOCK_VERIFICATION",
-                    docNo = nextDocNo,
-                    txnDate = today,
+                    docNo = docNo.trim(),
+                    txnDate = txnDate.trim(),
                     itemName = item.itemName,
                     itemCategory = item.itemType,
                     uom = item.uom.ifBlank { "NOS" },
                     location = "Main Store",
                     rack = rack.trim(),
-                    qty = physicalQty.toDoubleOrNull() ?: 0.0,
+                    qty = StoreValidation.roundQty(pq),
                     stockBefore = item.stockQty,
-                    status = "VERIFIED",
-                    remark = remark.trim().ifBlank { "Physical count variance: $variance" }
+                    status = "PENDING_APPROVAL",
+                    remark = remark.trim().ifBlank { "Physical count variance: ${if (variance >= 0) "+" else ""}$variance" }
                 )
             )
         }
     ) {
+        StoreDialogErrorBanner(errorText)
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = t.warningBg,
+            border = BorderStroke(1.dp, t.warningInk.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Admin Approval Required: Stock Verification logs a physical count snapshot. Inventory balance updates only after GVPL Admin approves the variance.",
+                style = MaterialTheme.typography.labelSmall,
+                color = t.warningInk,
+                modifier = Modifier.padding(8.dp)
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(docNo, { docNo = it; errorText = null }, "Verify Doc No. *", modifier = Modifier.weight(1f))
+            ErpTextField(txnDate, { txnDate = it; errorText = null }, "Date *", modifier = Modifier.weight(1f))
+        }
         Text(item.itemName, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
         Text("System Stock: ${ErpFormatters.qty(item.stockQty)} ${item.uom} • Variance: ${if (variance >= 0) "+" else ""}$variance", style = MaterialTheme.typography.bodySmall)
-        ErpTextField(physicalQty, { physicalQty = it }, "Physical Count Qty *")
+        ErpTextField(physicalQty, { physicalQty = it; errorText = null }, "Physical Count Qty *", keyboardType = KeyboardType.Decimal)
         ErpTextField(rack, { rack = it }, "Rack / Bin")
         ErpTextField(remark, { remark = it }, "Verification Remark", singleLine = false, minLines = 2)
     }
 }
 
+private data class SimpleLineDraft(
+    val id: String,
+    val itemName: String = "",
+    val qtyText: String = "",
+    val heatBatchNo: String = "",
+    val location: String = "Main Store",
+    val rack: String = "RM A-1"
+)
+
 @Composable
 fun StoreSimpleEntryDialog(
     txnType: String, // MANUAL_REJECTION, OPENING_STOCK, OUT_CHALLAN
+    editing: StoreTxnRecord? = null,
+    isAdmin: Boolean = false,
     nextDocNo: String,
     today: String,
     itemsList: List<ItemRecord>,
@@ -1145,20 +1480,51 @@ fun StoreSimpleEntryDialog(
     onSave: (StoreTxnRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
-    var docNo by remember { mutableStateOf(nextDocNo) }
-    var txnDate by remember { mutableStateOf(today) }
-    var itemName by remember { mutableStateOf("") }
-    var partyName by remember { mutableStateOf("") }
-    var location by remember { mutableStateOf("Main Store") }
-    var rack by remember { mutableStateOf("RM A-1") }
-    var heatBatchNo by remember { mutableStateOf("") }
-    var qty by remember { mutableStateOf("") }
-    var returnable by remember { mutableStateOf(txnType == "OUT_CHALLAN") }
-    var remark by remember { mutableStateOf("") }
+    val initialSimpleLines = remember(editing, txnType) {
+        if (editing != null) {
+            val parsed = StoreCatalog.parseStoreLineItems(editing)
+            if (parsed.isNotEmpty()) {
+                parsed.mapIndexed { idx, ln ->
+                    SimpleLineDraft(
+                        id = ln.id.ifBlank { "ln_${idx + 1}" },
+                        itemName = ln.itemName,
+                        qtyText = if (ln.qty > 0.0) ln.qty.toString() else "",
+                        heatBatchNo = ln.heatBatchNo.ifBlank { editing.heatBatchNo },
+                        location = ln.location.ifBlank { editing.location.ifBlank { "Main Store" } },
+                        rack = ln.rack.ifBlank { editing.rack.ifBlank { "RM A-1" } }
+                    )
+                }
+            } else {
+                listOf(
+                    SimpleLineDraft(
+                        id = "ln_1",
+                        itemName = editing.itemName,
+                        qtyText = if (editing.qty > 0.0) editing.qty.toString() else "",
+                        heatBatchNo = editing.heatBatchNo,
+                        location = editing.location.ifBlank { "Main Store" },
+                        rack = editing.rack.ifBlank { "RM A-1" }
+                    )
+                )
+            }
+        } else {
+            listOf(SimpleLineDraft(id = "ln_1"))
+        }
+    }
+
+    var docNo by remember { mutableStateOf(editing?.docNo ?: nextDocNo) }
+    var txnDate by remember { mutableStateOf(editing?.txnDate?.ifBlank { today } ?: today) }
+    var partyName by remember { mutableStateOf(editing?.partyName ?: "") }
+    var draftLines by remember { mutableStateOf(initialSimpleLines) }
+    var activeLineIdx by remember { mutableStateOf(0) }
+    var rateText by remember { mutableStateOf(editing?.price?.let { if (it > 0.0) it.toString() else "" } ?: "") }
+    var returnable by remember { mutableStateOf(editing?.returnable ?: (txnType == "OUT_CHALLAN")) }
+    var remark by remember { mutableStateOf(editing?.remark ?: "") }
     var qrBanner by remember { mutableStateOf<String?>(null) }
     var showQrScanner by remember { mutableStateOf(false) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
+    val supportsMultiLine = txnType == "OUT_CHALLAN" || txnType == "MANUAL_REJECTION"
     val itemOptions = remember(itemsList) {
         itemsList.sortedBy { it.itemName }.map {
             SearchableOption(
@@ -1172,55 +1538,171 @@ fun StoreSimpleEntryDialog(
     val partyOptions = remember(parties) {
         parties.sortedBy { it.companyName }.map { SearchableOption(it.companyName, it.companyName, it.partyType) }
     }
-    val batchRows = remember(itemName, txns, txnType) {
-        if (txnType == "OUT_CHALLAN" || txnType == "MANUAL_REJECTION") {
-            StoreCatalog.computeBatchStockForItem(itemName, txns)
-        } else emptyList()
-    }
 
     ErpFormDialog(
-        title = when (txnType) {
-            "MANUAL_REJECTION" -> "Add Manual Rejection"
-            "OPENING_STOCK" -> "Add Opening Stock"
+        title = when {
+            editing != null && txnType == "OUT_CHALLAN" -> "Edit Out Challan — ${editing.docNo}"
+            editing != null && txnType == "OPENING_STOCK" -> "Edit Opening Stock — ${editing.docNo}"
+            editing != null -> "Edit Entry — ${editing.docNo}"
+            txnType == "MANUAL_REJECTION" -> "Add Manual Rejection"
+            txnType == "OPENING_STOCK" -> "Add Opening Stock"
             else -> "Add Out Challan"
         },
         confirmLabel = "Save Entry",
         onDismiss = onDismiss,
-        confirmEnabled = itemName.isNotBlank() && (qty.toDoubleOrNull() ?: 0.0) > 0.0,
+        confirmEnabled = docNo.isNotBlank() && draftLines.any { it.itemName.isNotBlank() } && (txnType != "OPENING_STOCK" || isAdmin),
         onConfirm = {
-            val q = qty.toDoubleOrNull() ?: 0.0
-            val matched = itemsList.firstOrNull { it.itemName.equals(itemName.trim(), true) }
+            if (txnType == "OPENING_STOCK") {
+                val first = draftLines.firstOrNull() ?: SimpleLineDraft(id = "ln_1")
+                val q = first.qtyText.toDoubleOrNull() ?: 0.0
+                val p = rateText.toDoubleOrNull() ?: 0.0
+                val err = StoreValidation.validateOpeningStockInput(
+                    docNo = docNo,
+                    txnDate = txnDate,
+                    itemName = first.itemName,
+                    qty = q,
+                    price = p,
+                    existingTxns = txns,
+                    excludeId = editing?.id.orEmpty(),
+                    isAdmin = isAdmin
+                )
+                if (err != null) {
+                    errorText = err
+                    return@ErpFormDialog
+                }
+                val matched = itemsList.firstOrNull { it.itemName.equals(first.itemName.trim(), true) }
+                onSave(
+                    (editing ?: StoreTxnRecord(txnType = "OPENING_STOCK")).copy(
+                        txnType = "OPENING_STOCK",
+                        docNo = docNo.trim(),
+                        txnDate = txnDate.trim(),
+                        partyName = partyName.trim(),
+                        itemName = first.itemName.trim(),
+                        itemCategory = matched?.itemType ?: "RAW_MATERIAL",
+                        uom = matched?.uom?.ifBlank { "NOS" } ?: "NOS",
+                        location = first.location.trim().ifBlank { "Main Store" },
+                        rack = first.rack.trim().ifBlank { "RM A-1" },
+                        heatBatchNo = first.heatBatchNo.trim(),
+                        qty = StoreValidation.roundQty(q),
+                        price = p,
+                        status = "COMPLETED",
+                        remark = remark.trim()
+                    )
+                )
+                return@ErpFormDialog
+            }
+
+            if (docNo.isBlank()) {
+                errorText = "Doc No. is required."
+                return@ErpFormDialog
+            }
+            if (StoreValidation.findDuplicateStoreDocNo(docNo, txnType, txns, editing?.id.orEmpty()) != null) {
+                errorText = "Doc No. \"${docNo.trim()}\" already exists."
+                return@ErpFormDialog
+            }
+            if (StoreValidation.parseStrictDateMillis(txnDate) == null) {
+                errorText = "Valid Date is required."
+                return@ErpFormDialog
+            }
+            val activeLines = draftLines.filter { it.itemName.isNotBlank() || it.qtyText.isNotBlank() }
+            if (activeLines.isEmpty()) {
+                errorText = "Add at least one item line with quantity greater than 0."
+                return@ErpFormDialog
+            }
+            val checkLines = activeLines.map {
+                StoreStockCheckLine(
+                    itemName = it.itemName.trim(),
+                    qty = it.qtyText.toDoubleOrNull() ?: 0.0,
+                    location = it.location.trim(),
+                    rack = it.rack.trim(),
+                    heatBatchNo = it.heatBatchNo.trim()
+                )
+            }
+            val stkErr = StoreValidation.validateStoreStockIssue(
+                txnType = txnType,
+                entries = checkLines,
+                items = itemsList,
+                storeTxns = txns,
+                excludeTxnId = editing?.id.orEmpty()
+            )
+            if (stkErr != null) {
+                errorText = stkErr
+                return@ErpFormDialog
+            }
+            val builtLines = activeLines.mapIndexed { idx, dl ->
+                val q = StoreValidation.roundQty(dl.qtyText.toDoubleOrNull() ?: 0.0)
+                val matched = itemsList.firstOrNull { it.itemName.equals(dl.itemName.trim(), true) }
+                StoreLineItem(
+                    id = dl.id.ifBlank { "ln_${idx + 1}" },
+                    itemName = dl.itemName.trim(),
+                    itemCategory = matched?.itemType ?: "RAW_MATERIAL",
+                    uom = matched?.uom?.ifBlank { "NOS" } ?: "NOS",
+                    location = dl.location.trim().ifBlank { "Main Store" },
+                    rack = dl.rack.trim().ifBlank { "RM A-1" },
+                    heatBatchNo = dl.heatBatchNo.trim(),
+                    qty = q,
+                    returnable = returnable,
+                    remark = remark.trim()
+                )
+            }
+            val totalQty = StoreValidation.roundQty(builtLines.sumOf { it.qty })
+            val firstLine = builtLines.first()
+            val summaryName = if (builtLines.size == 1) {
+                firstLine.itemName
+            } else {
+                "${firstLine.itemName} (+${builtLines.size - 1} items)"
+            }
+            val prevRet = editing?.returnQty ?: 0.0
             val resolvedStatus = when {
+                txnType == "OUT_CHALLAN" && returnable && prevRet >= totalQty - StoreValidation.EPS -> "COMPLETED"
                 txnType == "OUT_CHALLAN" && returnable -> "PENDING_RETURN"
                 txnType == "OUT_CHALLAN" -> "ISSUED"
                 else -> "COMPLETED"
             }
             onSave(
-                StoreTxnRecord(
+                (editing ?: StoreTxnRecord(txnType = txnType)).copy(
                     txnType = txnType,
                     docNo = docNo.trim(),
                     txnDate = txnDate.trim(),
                     partyName = partyName.trim(),
-                    itemName = itemName.trim(),
-                    itemCategory = matched?.itemType ?: "RAW_MATERIAL",
-                    uom = matched?.uom?.ifBlank { "NOS" } ?: "NOS",
-                    location = location.trim().ifBlank { "Main Store" },
-                    rack = rack.trim(),
-                    heatBatchNo = heatBatchNo.trim(),
-                    qty = q,
-                    rejectedQty = if (txnType == "MANUAL_REJECTION") q else 0.0,
+                    itemName = summaryName,
+                    itemCategory = firstLine.itemCategory,
+                    uom = firstLine.uom,
+                    location = firstLine.location,
+                    rack = firstLine.rack,
+                    heatBatchNo = firstLine.heatBatchNo,
+                    qty = totalQty,
+                    returnQty = prevRet,
+                    rejectedQty = if (txnType == "MANUAL_REJECTION") totalQty else (editing?.rejectedQty ?: 0.0),
                     returnable = returnable,
+                    lineItemsText = StoreCatalog.serializeStoreLineItems(builtLines),
                     status = resolvedStatus,
                     remark = remark.trim()
                 )
             )
         }
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(docNo, { docNo = it }, "Doc No. *", modifier = Modifier.weight(1f))
-            ErpTextField(txnDate, { txnDate = it }, "Date *", modifier = Modifier.weight(1f))
+        StoreDialogErrorBanner(errorText)
+        if (txnType == "OPENING_STOCK" && !isAdmin) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerBg,
+                border = BorderStroke(1.dp, t.dangerBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "Admin Only: Opening Stock balances can only be added or edited by GVPL Admin.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
         }
-        if (txnType == "OUT_CHALLAN" || txnType == "MANUAL_REJECTION") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(docNo, { docNo = it; errorText = null }, "Doc No. *", modifier = Modifier.weight(1f))
+            ErpTextField(txnDate, { txnDate = it; errorText = null }, "Date *", modifier = Modifier.weight(1f))
+        }
+        if (supportsMultiLine) {
             OutlinedButton(
                 onClick = { showQrScanner = true },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("simple_scan_qr_btn"),
@@ -1254,58 +1736,154 @@ fun StoreSimpleEntryDialog(
                 testTag = "oc_party_picker"
             )
         }
-        ErpSearchableDropdownField(
-            label = "Search Item from Master *",
-            selectedValue = itemName,
-            options = itemOptions,
-            onSelect = { itemName = it },
-            allowCustom = true,
-            addNewLabel = "+ Add New Item to Item Master",
-            onAddNewWithQuery = { q -> quickTarget = QuickAddTarget.SubItem("RAW_MATERIAL", q) },
-            testTag = "simple_item_picker"
-        )
-        if (batchRows.isNotEmpty()) {
+        draftLines.forEachIndexed { idx, line ->
+            val batchRows = remember(line.itemName, txns, txnType) {
+                if (supportsMultiLine) StoreCatalog.computeBatchStockForItem(line.itemName, txns) else emptyList()
+            }
             Surface(
-                shape = RoundedCornerShape(6.dp),
+                shape = RoundedCornerShape(8.dp),
                 color = t.headerSurface,
                 border = BorderStroke(1.dp, t.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Location & Batch Stock Table (tap row to pick batch):", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
-                    batchRows.take(6).forEach { b ->
-                        val isSelected = heatBatchNo.equals(b.heatBatchNo, true) && rack.equals(b.rack, true)
-                        Surface(
-                            onClick = {
-                                heatBatchNo = b.heatBatchNo
-                                rack = b.rack
-                                location = b.location
-                                if (qty.isBlank()) qty = b.availableQty.toString()
-                            },
-                            shape = RoundedCornerShape(4.dp),
-                            color = if (isSelected) t.accentContainer else t.cardSurface,
-                            border = BorderStroke(1.dp, if (isSelected) t.accentPrimary else t.border)
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (supportsMultiLine && draftLines.size > 1) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Text("Item Line #${idx + 1}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            IconButton(
+                                onClick = {
+                                    draftLines = draftLines.filterIndexed { i, _ -> i != idx }
+                                    errorText = null
+                                }
                             ) {
-                                Text("${b.location} • ${b.rack} • ${b.heatBatchNo}", style = MonoCodeStyle, color = t.textPrimary, modifier = Modifier.weight(1f))
-                                Text("Avail: ${ErpFormatters.qty(b.availableQty)}", style = MaterialTheme.typography.labelSmall, color = ForestGreen)
+                                Icon(GvplIcons.TrashDelete, contentDescription = "Remove line", tint = MutedCrimson, modifier = Modifier.size(18.dp))
                             }
                         }
+                    }
+                    ErpSearchableDropdownField(
+                        label = "Search Item from Master *",
+                        selectedValue = line.itemName,
+                        options = itemOptions,
+                        onSelect = { chosen ->
+                            draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(itemName = chosen) else cur }
+                            activeLineIdx = idx
+                            errorText = null
+                        },
+                        allowCustom = true,
+                        addNewLabel = "+ Add New Item to Item Master",
+                        onAddNewWithQuery = { q ->
+                            activeLineIdx = idx
+                            quickTarget = QuickAddTarget.SubItem("RAW_MATERIAL", q)
+                        },
+                        testTag = if (idx == 0) "simple_item_picker" else "simple_item_picker_$idx"
+                    )
+                    if (batchRows.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = t.cardSurface,
+                            border = BorderStroke(1.dp, t.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Location & Batch Stock Table (tap row to pick batch):", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
+                                batchRows.take(6).forEach { b ->
+                                    val isSelected = line.heatBatchNo.equals(b.heatBatchNo, true) && line.rack.equals(b.rack, true)
+                                    Surface(
+                                        onClick = {
+                                            draftLines = draftLines.mapIndexed { i, cur ->
+                                                if (i != idx) cur else cur.copy(
+                                                    heatBatchNo = b.heatBatchNo,
+                                                    rack = b.rack,
+                                                    location = b.location,
+                                                    qtyText = if (cur.qtyText.isBlank() && b.availableQty > 0.0) b.availableQty.toString() else cur.qtyText
+                                                )
+                                            }
+                                            errorText = null
+                                        },
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = if (isSelected) t.accentContainer else t.headerSurface,
+                                        border = BorderStroke(1.dp, if (isSelected) t.accentPrimary else t.border)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("${b.location} • ${b.rack} • ${b.heatBatchNo}", style = MonoCodeStyle, color = t.textPrimary, modifier = Modifier.weight(1f))
+                                            Text(
+                                                "Avail: ${ErpFormatters.qty(b.availableQty)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (b.availableQty > 0.0) ForestGreen else MutedCrimson
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ErpTextField(
+                            value = line.qtyText,
+                            onValueChange = { v ->
+                                draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(qtyText = v) else cur }
+                                errorText = null
+                            },
+                            label = "Quantity *",
+                            keyboardType = KeyboardType.Decimal,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ErpTextField(
+                            value = line.heatBatchNo,
+                            onValueChange = { v ->
+                                draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(heatBatchNo = v) else cur }
+                                errorText = null
+                            },
+                            label = "Batch / Heat No.",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ErpTextField(
+                            value = line.location,
+                            onValueChange = { v ->
+                                draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(location = v) else cur }
+                            },
+                            label = "Store Area",
+                            modifier = Modifier.weight(1f)
+                        )
+                        ErpTextField(
+                            value = line.rack,
+                            onValueChange = { v ->
+                                draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(rack = v) else cur }
+                            },
+                            label = "Store Rack",
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(qty, { qty = it }, "Quantity *", modifier = Modifier.weight(1f))
-            ErpTextField(heatBatchNo, { heatBatchNo = it }, "Batch / Heat No.", modifier = Modifier.weight(1f))
+        if (supportsMultiLine) {
+            OutlinedButton(
+                onClick = {
+                    draftLines = draftLines + SimpleLineDraft(id = "ln_${draftLines.size + 1}")
+                    activeLineIdx = draftLines.lastIndex
+                    errorText = null
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Icon(GvplIcons.Plus, contentDescription = "Add Item Line", modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Add Another Item Line")
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(location, { location = it }, "Store Area", modifier = Modifier.weight(1f))
-            ErpTextField(rack, { rack = it }, "Store Rack", modifier = Modifier.weight(1f))
+        if (txnType == "OPENING_STOCK") {
+            ErpTextField(rateText, { rateText = it; errorText = null }, "Unit Rate", keyboardType = KeyboardType.Decimal)
         }
         if (txnType == "OUT_CHALLAN") {
             Row(
@@ -1341,12 +1919,18 @@ fun StoreSimpleEntryDialog(
                     ?: ""
                 val resolvedBatch = matchedTxn?.heatBatchNo?.takeIf(String::isNotBlank) ?: parsed?.heatBatchNo.orEmpty()
                 val resolvedRack = matchedTxn?.rack?.takeIf(String::isNotBlank) ?: parsed?.rack.orEmpty()
-                val resolvedLoc = matchedTxn?.location?.takeIf(String::isNotBlank) ?: location
-                if (resolvedItem.isNotBlank()) itemName = resolvedItem
-                if (resolvedBatch.isNotBlank()) heatBatchNo = resolvedBatch
-                if (resolvedRack.isNotBlank()) rack = resolvedRack
-                if (resolvedLoc.isNotBlank()) location = resolvedLoc
-                if (qty.isBlank() && (parsed?.qty ?: 0.0) > 0.0) qty = parsed!!.qty.toString()
+                val resolvedLoc = matchedTxn?.location?.takeIf(String::isNotBlank) ?: "Main Store"
+                val targetIdx = activeLineIdx.coerceIn(0, draftLines.lastIndex)
+                draftLines = draftLines.mapIndexed { i, cur ->
+                    if (i != targetIdx) cur else cur.copy(
+                        itemName = if (resolvedItem.isNotBlank()) resolvedItem else cur.itemName,
+                        heatBatchNo = if (resolvedBatch.isNotBlank()) resolvedBatch else cur.heatBatchNo,
+                        rack = if (resolvedRack.isNotBlank()) resolvedRack else cur.rack,
+                        location = resolvedLoc,
+                        qtyText = if (cur.qtyText.isBlank() && (parsed?.qty ?: 0.0) > 0.0) parsed!!.qty.toString() else cur.qtyText
+                    )
+                }
+                errorText = null
                 qrBanner = if (resolvedItem.isNotBlank()) {
                     "QR matched: $resolvedItem${if (resolvedBatch.isNotBlank()) " | Batch $resolvedBatch" else ""}${if (resolvedRack.isNotBlank()) " | Rack $resolvedRack" else ""}"
                 } else {
@@ -1368,7 +1952,10 @@ fun StoreSimpleEntryDialog(
             onSaveParty = onQuickAddParty,
             onCreated = { created, _ ->
                 when (target) {
-                    is QuickAddTarget.SubItem -> itemName = created
+                    is QuickAddTarget.SubItem -> {
+                        val targetIdx = activeLineIdx.coerceIn(0, draftLines.lastIndex)
+                        draftLines = draftLines.mapIndexed { i, cur -> if (i == targetIdx) cur.copy(itemName = created) else cur }
+                    }
                     is QuickAddTarget.Customer -> partyName = created
                     else -> Unit
                 }

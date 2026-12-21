@@ -475,6 +475,7 @@ export interface ItemRecord {
   demandQty: number;
   poQty: number;
   pendingQcQty: number;
+  netShortage?: number;
   mfgStatus: string;
   makeBrand: string;
   packingType: string;
@@ -1053,6 +1054,9 @@ export interface ErpSmartAlert {
   severity: 'CRITICAL' | 'WARNING' | 'INFO';
   targetDestination: ErpDestination;
   badgeCode: string;
+  targetItemId?: string;
+  targetPoId?: string;
+  adminOnly?: boolean;
 }
 
 export interface LegacyFeatureFlags {
@@ -1307,7 +1311,7 @@ export interface VendorRateRecord {
   scrapAllowancePct: number;
   validFrom: string;
   validTo: string;
-  status: 'ACTIVE' | 'EXPIRED';
+  status: 'ACTIVE' | 'INACTIVE' | 'EXPIRED';
   remark: string;
   memberUids: string[];
   createdBy: string;

@@ -303,16 +303,39 @@ fun AutoFixDiagnosticsDialog(
     lastUndo: AutoFixUndoEntry?,
     onApplyFixes: (Set<String>) -> Unit,
     onUndoLast: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    auditLogs: List<com.example.data.AuditLogRecord> = emptyList(),
+    canApplyIssue: (DiagnosticIssue) -> Boolean = { true },
+    canUndoLast: Boolean = true
 ) {
     val t = LocalGvplTheme.current
-    val fixableIds = remember(issues) {
-        issues.filter { it.autoFixable && it.patches.isNotEmpty() }.map { it.id }.toSet()
-    }
-    var selectedIds by remember(issues) { mutableStateOf(fixableIds) }
+    var activeTab by remember { mutableStateOf("ISSUES") } // ISSUES | HISTORY
+    var severityFilter by remember { mutableStateOf("ALL") }
+    var categoryFilter by remember { mutableStateOf("ALL") }
+    var selectionOverrides by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
 
-    LaunchedEffect(fixableIds) {
-        selectedIds = fixableIds
+    val fixableIssues = remember(issues) {
+        issues.filter { it.autoFixable && it.patches.isNotEmpty() }
+    }
+    val permittedFixableIds = remember(fixableIssues, canApplyIssue) {
+        fixableIssues.filter { canApplyIssue(it) }.map { it.id }.toSet()
+    }
+    fun isSelected(id: String): Boolean = selectionOverrides[id] ?: true
+    val selectedIds = remember(permittedFixableIds, selectionOverrides) {
+        permittedFixableIds.filter { isSelected(it) }.toSet()
+    }
+
+    val autoFixHistory = remember(auditLogs) {
+        auditLogs.filter {
+            it.module.contains("Auto-Fix", ignoreCase = true)
+        }.take(40)
+    }
+
+    val filteredIssues = remember(issues, severityFilter, categoryFilter) {
+        issues.filter { issue ->
+            (severityFilter == "ALL" || issue.severity.name == severityFilter) &&
+                (categoryFilter == "ALL" || issue.category.name == categoryFilter)
+        }
     }
 
     val critCount = issues.count { it.severity == DiagnosticSeverity.CRITICAL }
@@ -333,8 +356,8 @@ fun AutoFixDiagnosticsDialog(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 680.dp)
-                    .heightIn(max = 680.dp),
+                    .widthIn(max = 700.dp)
+                    .heightIn(max = 720.dp),
                 shape = RoundedCornerShape(10.dp),
                 color = t.cardSurface,
                 border = BorderStroke(1.dp, t.border)
@@ -366,7 +389,7 @@ fun AutoFixDiagnosticsDialog(
                                     color = t.textPrimary
                                 )
                                 Text(
-                                    text = "${issues.size} check(s) found • ${fixableIds.size} safe auto-fixable",
+                                    text = "${issues.size} check(s) found • ${fixableIssues.size} auto-fixable (${permittedFixableIds.size} permitted)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = t.textSecondary
                                 )
@@ -391,20 +414,39 @@ fun AutoFixDiagnosticsDialog(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            StatusBadge(
-                                label = "$critCount Critical",
-                                tone = if (critCount > 0) BadgeTone.DANGER else BadgeTone.NEUTRAL
-                            )
-                            StatusBadge(
-                                label = "$warnCount Warning",
-                                tone = if (warnCount > 0) BadgeTone.WARNING else BadgeTone.NEUTRAL
-                            )
-                            StatusBadge(
-                                label = "$infoCount Info",
-                                tone = BadgeTone.INFO
-                            )
+                            OutlinedButton(
+                                onClick = { activeTab = "ISSUES" },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("autofix_tab_issues"),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, if (activeTab == "ISSUES") t.accentPrimary else t.border),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (activeTab == "ISSUES") t.accentContainer else t.cardSurface
+                                )
+                            ) {
+                                Text(
+                                    text = "Issues (${issues.size})",
+                                    color = if (activeTab == "ISSUES") t.accentPrimary else t.textSecondary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { activeTab = "HISTORY" },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("autofix_tab_history"),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, if (activeTab == "HISTORY") t.accentPrimary else t.border),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (activeTab == "HISTORY") t.accentContainer else t.cardSurface
+                                )
+                            ) {
+                                Text(
+                                    text = "History (${autoFixHistory.size})",
+                                    color = if (activeTab == "HISTORY") t.accentPrimary else t.textSecondary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
 
                         if (lastUndo != null) {
@@ -435,116 +477,276 @@ fun AutoFixDiagnosticsDialog(
                                     }
                                     OutlinedButton(
                                         onClick = onUndoLast,
-                                        enabled = !isApplying,
+                                        enabled = !isApplying && canUndoLast,
                                         modifier = Modifier
-                                            .heightIn(min = 44.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("autofix_undo_btn"),
                                         shape = RoundedCornerShape(6.dp),
-                                        border = BorderStroke(1.dp, t.accentPrimary)
+                                        border = BorderStroke(1.dp, if (canUndoLast) t.accentPrimary else t.border)
                                     ) {
-                                        Text("Undo Last Fix", color = t.accentPrimary)
+                                        Text(
+                                            text = if (canUndoLast) "Undo Last Fix" else "Locked",
+                                            color = if (canUndoLast) t.accentPrimary else t.textMeta
+                                        )
                                     }
                                 }
                             }
                         }
 
-                        if (issues.isEmpty()) {
-                            EmptyStateCard(
-                                title = "All ERP Data Healthy",
-                                subtitle = "Zero Purchase-to-GRN mismatches, broken master links, or PRC math errors detected across Firestore.",
-                                actionLabel = "Close",
-                                onAction = onClose
-                            )
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f, fill = false)
-                                    .heightIn(max = 380.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(issues, key = { it.id }) { issue ->
-                                    val isChecked = issue.id in selectedIds
-                                    val tone = when (issue.severity) {
-                                        DiagnosticSeverity.CRITICAL -> BadgeTone.DANGER
-                                        DiagnosticSeverity.WARNING -> BadgeTone.WARNING
-                                        DiagnosticSeverity.INFO -> BadgeTone.INFO
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = t.headerSurface,
-                                        border = BorderStroke(1.dp, if (isChecked) t.accentBorder else t.border),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable(enabled = issue.autoFixable) {
-                                                selectedIds = if (isChecked) selectedIds - issue.id else selectedIds + issue.id
-                                            }
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        if (activeTab == "HISTORY") {
+                            if (autoFixHistory.isEmpty()) {
+                                EmptyStateCard(
+                                    title = "No Auto-Fix History Yet",
+                                    subtitle = "Every applied Auto-Fix batch and Undo rollback is logged here from the workspace audit trail.",
+                                    actionLabel = "View Issues",
+                                    onAction = { activeTab = "ISSUES" }
+                                )
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f, fill = false)
+                                        .heightIn(max = 380.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(autoFixHistory, key = { it.id.ifBlank { "${it.logTime}_${it.docRef}_${it.summary}" } }) { log ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = t.headerSurface,
+                                            border = BorderStroke(1.dp, t.border),
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
+                                            Column(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
                                                 Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    modifier = Modifier.weight(1f)
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    if (issue.autoFixable) {
-                                                        Checkbox(
-                                                            checked = isChecked,
-                                                            onCheckedChange = { checked ->
-                                                                selectedIds = if (checked) selectedIds + issue.id else selectedIds - issue.id
-                                                            },
-                                                            colors = CheckboxDefaults.colors(checkedColor = t.accentPrimary)
-                                                        )
-                                                    }
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                            StatusBadge(label = issue.severity.name, tone = tone)
-                                                            StatusBadge(
-                                                                label = if (issue.autoFixable) "AUTO-FIXABLE" else "REVIEW",
-                                                                tone = if (issue.autoFixable) BadgeTone.SUCCESS else BadgeTone.NEUTRAL
-                                                            )
-                                                        }
-                                                        Spacer(Modifier.height(4.dp))
-                                                        Text(
-                                                            text = issue.title,
-                                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                            color = t.textPrimary
-                                                        )
-                                                    }
+                                                    StatusBadge(
+                                                        label = log.docRef.ifBlank { log.action },
+                                                        tone = if (log.docRef.contains("Undo", true)) BadgeTone.WARNING else BadgeTone.SUCCESS
+                                                    )
+                                                    Text(
+                                                        text = log.logTime,
+                                                        style = MonoCodeStyle,
+                                                        color = t.textMeta
+                                                    )
+                                                }
+                                                Text(
+                                                    text = log.summary,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = t.textPrimary
+                                                )
+                                                if (log.actorName.isNotBlank()) {
+                                                    Text(
+                                                        text = "By ${log.actorName}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = t.textMeta
+                                                    )
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                StatusBadge(
+                                    label = "$critCount Critical",
+                                    tone = if (critCount > 0) BadgeTone.DANGER else BadgeTone.NEUTRAL
+                                )
+                                StatusBadge(
+                                    label = "$warnCount Warning",
+                                    tone = if (warnCount > 0) BadgeTone.WARNING else BadgeTone.NEUTRAL
+                                )
+                                StatusBadge(
+                                    label = "$infoCount Info",
+                                    tone = BadgeTone.INFO
+                                )
+                            }
+
+                            androidx.compose.foundation.lazy.LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(listOf("ALL", "CRITICAL", "WARNING", "INFO")) { sev ->
+                                    val active = severityFilter == sev
+                                    Surface(
+                                        onClick = { severityFilter = sev },
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (active) t.accentPrimary else t.headerSurface,
+                                        border = BorderStroke(1.dp, if (active) t.accentPrimary else t.border),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
                                             Text(
-                                                text = issue.description,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = t.textSecondary
+                                                text = sev,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = if (active) Color.White else t.textSecondary
                                             )
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = t.cardSurface,
-                                                border = BorderStroke(1.dp, t.border),
-                                                modifier = Modifier.fillMaxWidth()
+                                        }
+                                    }
+                                }
+                            }
+
+                            val categories = remember(issues) {
+                                listOf("ALL") + issues.map { it.category.name }.distinct().sorted()
+                            }
+                            if (categories.size > 2) {
+                                androidx.compose.foundation.lazy.LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items(categories) { cat ->
+                                        val active = categoryFilter == cat
+                                        Surface(
+                                            onClick = { categoryFilter = cat },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = if (active) t.accentContainer else t.pageBackground,
+                                            border = BorderStroke(1.dp, if (active) t.accentPrimary else t.border),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Column(
-                                                    modifier = Modifier.padding(8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                Text(
+                                                    text = cat.replace("_", " "),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = if (active) t.accentPrimary else t.textMeta
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (filteredIssues.isEmpty()) {
+                                EmptyStateCard(
+                                    title = if (issues.isEmpty()) "All ERP Data Healthy" else "No Matching Issues",
+                                    subtitle = if (issues.isEmpty()) {
+                                        "Zero Purchase-to-GRN mismatches, broken master links, or PRC math errors detected across Firestore."
+                                    } else {
+                                        "Try clearing severity or category filters."
+                                    },
+                                    actionLabel = if (issues.isEmpty()) "Close" else "Reset Filters",
+                                    onAction = {
+                                        if (issues.isEmpty()) {
+                                            onClose()
+                                        } else {
+                                            severityFilter = "ALL"
+                                            categoryFilter = "ALL"
+                                        }
+                                    }
+                                )
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f, fill = false)
+                                        .heightIn(max = 360.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(filteredIssues, key = { it.id }) { issue ->
+                                        val permitted = issue.autoFixable && issue.patches.isNotEmpty() && canApplyIssue(issue)
+                                        val isChecked = permitted && isSelected(issue.id)
+                                        val tone = when (issue.severity) {
+                                            DiagnosticSeverity.CRITICAL -> BadgeTone.DANGER
+                                            DiagnosticSeverity.WARNING -> BadgeTone.WARNING
+                                            DiagnosticSeverity.INFO -> BadgeTone.INFO
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = t.headerSurface,
+                                            border = BorderStroke(1.dp, if (isChecked) t.accentBorder else t.border),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(enabled = permitted) {
+                                                    selectionOverrides = selectionOverrides + (issue.id to !isChecked)
+                                                }
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Text(
-                                                        text = "Before: ${issue.beforeSummary}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = t.dangerInk
-                                                    )
-                                                    Text(
-                                                        text = "After: ${issue.afterSummary}",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = t.successInk
-                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        if (issue.autoFixable && issue.patches.isNotEmpty()) {
+                                                            Checkbox(
+                                                                checked = isChecked,
+                                                                enabled = permitted,
+                                                                onCheckedChange = { checked ->
+                                                                    selectionOverrides = selectionOverrides + (issue.id to checked)
+                                                                },
+                                                                colors = CheckboxDefaults.colors(checkedColor = t.accentPrimary)
+                                                            )
+                                                        }
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                                StatusBadge(label = issue.severity.name, tone = tone)
+                                                                StatusBadge(
+                                                                    label = when {
+                                                                        !issue.autoFixable -> "REVIEW"
+                                                                        permitted -> "AUTO-FIXABLE"
+                                                                        else -> "LOCKED"
+                                                                    },
+                                                                    tone = when {
+                                                                        !issue.autoFixable -> BadgeTone.NEUTRAL
+                                                                        permitted -> BadgeTone.SUCCESS
+                                                                        else -> BadgeTone.WARNING
+                                                                    }
+                                                                )
+                                                            }
+                                                            Spacer(Modifier.height(4.dp))
+                                                            Text(
+                                                                text = issue.title,
+                                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                                color = t.textPrimary
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Text(
+                                                    text = issue.description,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = t.textSecondary
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = t.cardSurface,
+                                                    border = BorderStroke(1.dp, t.border),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(8.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "Before: ${issue.beforeSummary}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = t.dangerInk
+                                                        )
+                                                        Text(
+                                                            text = "After: ${issue.afterSummary}",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = t.successInk
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -568,7 +770,7 @@ fun AutoFixDiagnosticsDialog(
                         ) {
                             Text("Close", color = t.textSecondary)
                         }
-                        if (fixableIds.isNotEmpty()) {
+                        if (activeTab == "ISSUES" && permittedFixableIds.isNotEmpty()) {
                             Button(
                                 onClick = { onApplyFixes(selectedIds) },
                                 enabled = !isApplying && selectedIds.isNotEmpty(),

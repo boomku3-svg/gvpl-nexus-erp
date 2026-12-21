@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { InlineFormError, StatusBadge } from '../components/UiPrimitives';
+import { SearchableSelect } from '../components/SearchableSelect';
+import { evaluateSyncDrift, findLinkedMember } from '../lib/userValidation';
 import {
   buildRolePermissionPreset,
   countGrantedPermissions,
@@ -47,6 +49,7 @@ export const UserPermissionMatrix: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copyOpen, setCopyOpen] = useState(false);
+  const [pendingSwitchKey, setPendingSwitchKey] = useState<string | null>(null);
   const [expandedGeneral, setExpandedGeneral] = useState<Record<string, boolean>>({
     configuration: true,
     user_master: true,
@@ -62,12 +65,7 @@ export const UserPermissionMatrix: React.FC = () => {
     const linkedMemberIds = new Set<string>();
 
     employees.forEach((emp) => {
-      const matched =
-        (emp.linkedUid ? members.find((m) => m.uid === emp.linkedUid || m.id === emp.linkedUid) : undefined) ||
-        (emp.email?.trim()
-          ? members.find((m) => m.email?.toLowerCase() === emp.email.trim().toLowerCase())
-          : undefined) ||
-        null;
+      const matched = findLinkedMember(emp, members);
       if (matched) linkedMemberIds.add(matched.id);
 
       const mergedPerms = isGranularConfigured(emp.permissions)
@@ -117,6 +115,24 @@ export const UserPermissionMatrix: React.FC = () => {
     () => subjects.find((s) => s.key === selectedKey) || null,
     [subjects, selectedKey]
   );
+
+  const activeDrift = useMemo(
+    () =>
+      evaluateSyncDrift({
+        emp: activeSubject?.employee || null,
+        member: activeSubject?.member || null,
+      }),
+    [activeSubject]
+  );
+
+  const requestSwitchSubject = (nextKey: string) => {
+    if (!nextKey || nextKey === selectedKey) return;
+    if (dirty) {
+      setPendingSwitchKey(nextKey);
+      return;
+    }
+    setSelectedKey(nextKey);
+  };
 
   const permsFingerprint = useMemo(() => {
     const p = activeSubject?.permissions || {};
@@ -282,19 +298,19 @@ export const UserPermissionMatrix: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 min-w-[260px] flex-1 sm:flex-initial justify-end">
-            <select
-              aria-label="Select Employee"
-              value={selectedKey}
-              onChange={(e) => setSelectedKey(e.target.value)}
-              className="w-full sm:w-80 px-3 py-2 text-xs font-medium rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
-            >
-              {subjects.length === 0 && <option value="">No employees or members yet</option>}
-              {subjects.map((s) => (
-                <option key={s.key} value={s.key}>
-                  {s.label} — {s.subtitle}
-                </option>
-              ))}
-            </select>
+            <div className="w-full sm:w-80">
+              <SearchableSelect
+                label="Employee / Cloud Member"
+                value={selectedKey}
+                options={subjects.map((s) => ({
+                  value: s.key,
+                  label: s.label,
+                  sublabel: s.subtitle,
+                }))}
+                onChange={requestSwitchSubject}
+                placeholder="Search user or email..."
+              />
+            </div>
           </div>
         </div>
 
@@ -377,6 +393,65 @@ export const UserPermissionMatrix: React.FC = () => {
       </div>
 
       <InlineFormError message={saveError} />
+
+      {pendingSwitchKey && (
+        <div className="px-3.5 py-2.5 rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-100">
+          <span>You have unsaved permission changes for <strong>{activeSubject?.label}</strong>. Discard them and switch user?</span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setPendingSwitchKey(null)}
+              className="px-2.5 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] font-semibold"
+            >
+              Stay Here
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const target = pendingSwitchKey;
+                setPendingSwitchKey(null);
+                setDirty(false);
+                setSelectedKey(target);
+              }}
+              className="px-2.5 py-1 rounded bg-amber-600 text-white font-semibold"
+            >
+              Discard &amp; Switch
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeDrift.hasDrift && activeSubject?.employee && activeSubject?.member && (
+        <div className="px-3.5 py-2.5 rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-100">
+          <div>
+            <strong>Permission Drift Detected:</strong> {activeDrift.summary}
+          </div>
+          {isAdmin && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft({ ...(activeSubject.employee?.permissions || {}) });
+                  setDirty(true);
+                }}
+                className="px-2.5 py-1 rounded border border-amber-500 font-semibold"
+              >
+                Load Employee Rules
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft({ ...(activeSubject.member?.permissions || {}) });
+                  setDirty(true);
+                }}
+                className="px-2.5 py-1 rounded bg-amber-600 text-white font-semibold"
+              >
+                Load Cloud Rules
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {!isAdmin && (
         <div className="px-3.5 py-2.5 rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">

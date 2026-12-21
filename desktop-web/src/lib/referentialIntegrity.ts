@@ -433,6 +433,60 @@ export function findLinkedRecordsForMaster(
       });
     }
 
+    if (mt === 'GROUP') {
+      snapshot.configMasters.forEach((other) => {
+        if (other.id !== cfg.id && other.masterType === 'GROUP' && eq(other.parentGroup, name)) {
+          push({
+            module: 'Group Master',
+            collectionName: FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+            recordId: other.id,
+            docRef: other.code || other.name,
+            summary: `Child group "${other.name}" uses parent "${name}"`,
+            targetDestination: 'CONFIGURATION',
+            targetSubSection: 'GROUP',
+          });
+        }
+      });
+    }
+
+    if (mt === 'TAX') {
+      snapshot.configMasters.forEach((other) => {
+        if (other.id !== cfg.id && other.masterType === 'TAX_CLASS') {
+          const refs = (other.taxNames || '').split(',').map((s) => s.trim()).filter(Boolean);
+          if (refs.some((t) => eq(t, name))) {
+            push({
+              module: 'Tax Class',
+              collectionName: FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+              recordId: other.id,
+              docRef: other.code || other.name,
+              summary: `Tax Class "${other.name}" links Tax "${name}"`,
+              targetDestination: 'CONFIGURATION',
+              targetSubSection: 'TAX_CLASS',
+            });
+          }
+        }
+      });
+    }
+
+    if (mt === 'EXPENSE') {
+      snapshot.configMasters.forEach((other) => {
+        if (other.id !== cfg.id && other.masterType === 'TAX_CLASS') {
+          const refs = (other.expenseNames || '').split(',').map((s) => s.trim()).filter(Boolean);
+          if (refs.some((e) => eq(e, name))) {
+            push({
+              module: 'Tax Class',
+              collectionName: FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+              recordId: other.id,
+              docRef: other.code || other.name,
+              summary: `Tax Class "${other.name}" links Expense "${name}"`,
+              targetDestination: 'CONFIGURATION',
+              targetSubSection: 'TAX_CLASS',
+            });
+          }
+        }
+      });
+    }
+
     return { targetLabel: label, links };
   }
 

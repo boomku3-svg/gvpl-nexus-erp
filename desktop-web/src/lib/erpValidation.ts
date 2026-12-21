@@ -96,32 +96,55 @@ export function validateSingleQtyWithinCap(
 export function validateGrnAgainstPo(
   lines: Array<{ itemName: string; qty: number }>,
   po: PurchaseDocRecord | null | undefined,
-  poLines: Array<{ itemName: string; qty: number; receiveQty?: number; pendingQty?: number }>
+  poLines: Array<{ itemName: string; qty: number; receiveQty?: number; pendingQty?: number; shortClosed?: boolean }>
 ): string | null {
   if (!po) return null;
   const poStatus = String(po.status || '').toUpperCase();
-  if (poStatus === 'COMPLETED' || poStatus === 'SHORT_CLOSE' || poStatus === 'CANCELLED' || poStatus === 'CLOSED') {
-    return `PO ${po.docNo} is already ${poStatus} and cannot receive more material.`;
+  if (
+    poStatus === 'PENDING' ||
+    poStatus === 'REJECTED' ||
+    poStatus === 'QUOTATION_RECEIVED' ||
+    poStatus === 'COMPLETED' ||
+    poStatus === 'SHORT_CLOSE' ||
+    poStatus === 'CANCELLED' ||
+    poStatus === 'CLOSED'
+  ) {
+    return `PO ${po.docNo} has status ${poStatus} and cannot receive material.`;
   }
   if (poLines.length === 0) {
-    const poPend = po.pendingQty > 0 ? po.pendingQty : Math.max(0, (po.orderQty || 0) - (po.receiveQty || 0));
+    const poPend =
+      po.pendingQty > 0 || po.receiveQty > 0
+        ? Math.max(0, (po.orderQty || 0) - (po.receiveQty || 0))
+        : Math.max(0, po.orderQty || 0);
     const totalGrn = roundQty(lines.reduce((s, l) => s + (Number(l.qty) || 0), 0));
-    if (poPend > 0 && totalGrn > poPend + EPS) {
+    if (totalGrn > poPend + EPS) {
       return `GRN total (${totalGrn}) exceeds PO ${po.docNo} pending qty (${roundQty(poPend)}).`;
     }
     return null;
   }
+  const aggByItem = new Map<string, { displayName: string; qty: number }>();
   for (const ln of lines) {
-    const targetPoLine = poLines.find(
-      (pl) => pl.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase()
-    );
-    if (!targetPoLine) continue;
-    const linePend =
-      targetPoLine.pendingQty !== undefined
-        ? Math.max(0, targetPoLine.pendingQty)
-        : Math.max(0, roundQty((targetPoLine.qty || 0) - (targetPoLine.receiveQty || 0)));
-    if (ln.qty > linePend + EPS) {
-      return `GRN qty (${roundQty(ln.qty)}) for "${ln.itemName}" exceeds PO pending qty (${roundQty(linePend)}).`;
+    const key = ln.itemName.trim().toLowerCase();
+    if (!key) continue;
+    const prev = aggByItem.get(key)?.qty || 0;
+    aggByItem.set(key, { displayName: ln.itemName, qty: roundQty(prev + (Number(ln.qty) || 0)) });
+  }
+  for (const [key, req] of aggByItem.entries()) {
+    const matching = poLines.filter((pl) => pl.itemName.trim().toLowerCase() === key);
+    if (matching.length === 0) continue;
+    const active = matching.filter((pl) => !pl.shortClosed);
+    if (active.length === 0) {
+      return `Item "${req.displayName}" is short-closed on PO ${po.docNo}.`;
+    }
+    const linePend = active.reduce((sum, pl) => {
+      const p =
+        pl.pendingQty !== undefined
+          ? Math.max(0, pl.pendingQty)
+          : Math.max(0, roundQty((pl.qty || 0) - (pl.receiveQty || 0)));
+      return roundQty(sum + p);
+    }, 0);
+    if (req.qty > linePend + EPS) {
+      return `GRN qty (${req.qty}) for "${req.displayName}" exceeds PO pending qty (${linePend}).`;
     }
   }
   return null;
@@ -136,15 +159,25 @@ export function validateDeliveryChallanAgainstSo(
   soLines: Array<{ itemName: string; qty: number }>,
   alreadyDispatchedByItem: Record<string, number>
 ): string | null {
-  if (!so || soLines.length === 0) return null;
+  if (!so) return null;
+  const dcTotal = roundQty(dcLines.reduce((s, l) => s + Math.max(0, Number(l.qty) || 0), 0));
+  if (dcTotal <= 0) return 'Dispatch quantity must be greater than 0.';
+  if (soLines.length === 0) return null;
+  const requestedByItem = new Map<string, { displayName: string; qty: number }>();
   for (const ln of dcLines) {
     const key = ln.itemName.trim().toLowerCase();
-    const soLine = soLines.find((s) => s.itemName.trim().toLowerCase() === key);
-    if (!soLine) continue;
+    if (!key) continue;
+    const prev = requestedByItem.get(key)?.qty || 0;
+    requestedByItem.set(key, { displayName: ln.itemName, qty: roundQty(prev + Math.max(0, Number(ln.qty) || 0)) });
+  }
+  for (const [key, req] of requestedByItem.entries()) {
+    const matching = soLines.filter((s) => s.itemName.trim().toLowerCase() === key);
+    if (matching.length === 0) continue;
+    const orderedQty = roundQty(matching.reduce((s, m) => s + Math.max(0, Number(m.qty) || 0), 0));
     const prevDispatched = Math.max(0, alreadyDispatchedByItem[key] || 0);
-    const remaining = Math.max(0, roundQty((soLine.qty || 0) - prevDispatched));
-    if (ln.qty > remaining + EPS) {
-      return `Dispatch qty (${roundQty(ln.qty)}) for "${ln.itemName}" exceeds remaining SO qty (${remaining}).`;
+    const remaining = Math.max(0, roundQty(orderedQty - prevDispatched));
+    if (req.qty > remaining + EPS) {
+      return `Dispatch qty (${roundQty(req.qty)}) for "${req.displayName}" exceeds remaining SO ${so.docNo} qty (${remaining} of ${orderedQty}).`;
     }
   }
   return null;

@@ -12,9 +12,12 @@ export const INDIAN_STATES = [
 
 export const REGISTRATION_TYPES = [
   'Registered',
+  'Unregistered',
   'Composition',
+  'SEZ',
+  'Export',
   'Overseas',
-  'Un-Registered',
+  'UIN Holder',
 ];
 
 const GST_STATE_CODES: Record<string, string> = {

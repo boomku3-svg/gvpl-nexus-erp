@@ -16,6 +16,7 @@ import {
   type QcRecord,
 } from '../types/erp';
 import { effectiveQcModule } from '../lib/qualityHelpers';
+import { buildQualityRbacCapabilities, validateHydroNdtRecord } from '../lib/qualityValidation';
 import { QualitySuiteView } from './QualitySuiteView';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 
@@ -30,10 +31,11 @@ const HydroNdtSubView: React.FC = () => {
     allQcRecords,
     prcOrders,
     items,
+    employees,
     financialYear,
     companyInfo,
     isAdmin,
-    canWrite,
+    canWriteModule,
     canModifyModule,
     canDeleteModule,
     saveRecord,
@@ -41,8 +43,16 @@ const HydroNdtSubView: React.FC = () => {
     navigateToMasterCreator,
     notify,
   } = useErp();
-  const canModifyQc = canModifyModule('Quality & NDT');
-  const canDeleteQc = canDeleteModule('Quality & NDT');
+  const rbac = useMemo(
+    () =>
+      buildQualityRbacCapabilities({
+        isAdmin,
+        canWrite: canWriteModule('Quality & NDT'),
+        canModify: canModifyModule('Quality & NDT'),
+        canDelete: canDeleteModule('Quality & NDT'),
+      }),
+    [isAdmin, canWriteModule, canModifyModule, canDeleteModule]
+  );
 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<QcRecord | null>(null);
@@ -61,8 +71,12 @@ const HydroNdtSubView: React.FC = () => {
   const [standardSpec, setStandardSpec] = useState('API 598 / ASME B16.34');
   const [shellPressureBar, setShellPressureBar] = useState('207');
   const [seatPressureBar, setSeatPressureBar] = useState('152');
+  const [pneumaticPressureBar, setPneumaticPressureBar] = useState('6');
+  const [holdTimeSec, setHoldTimeSec] = useState('60');
   const [inspectedQty, setInspectedQty] = useState('10');
   const [acceptedQty, setAcceptedQty] = useState('10');
+  const [rejectedQty, setRejectedQty] = useState('0');
+  const [inspectorName, setInspectorName] = useState('GVPL QC Engineer');
   const [result, setResult] = useState<QcRecord['result']>('PASS');
   const [remarks, setRemarks] = useState('');
   const [photoProofDataUrl, setPhotoProofDataUrl] = useState('');
@@ -110,14 +124,28 @@ const HydroNdtSubView: React.FC = () => {
     setStandardSpec(q?.standardSpec || 'API 598 / ASME B16.34');
     setShellPressureBar(String(q?.shellPressureBar ?? 207));
     setSeatPressureBar(String(q?.seatPressureBar ?? 152));
+    setPneumaticPressureBar(String(q?.pneumaticPressureBar ?? 6));
+    setHoldTimeSec(String(q?.holdTimeSec ?? 60));
     setInspectedQty(String(q?.inspectedQty ?? 10));
     setAcceptedQty(String(q?.acceptedQty ?? 10));
+    setRejectedQty(String(q?.rejectedQty ?? Math.max(0, (q?.inspectedQty ?? 10) - (q?.acceptedQty ?? 10))));
+    setInspectorName(q?.inspectorName || 'GVPL QC Engineer');
     setResult(q?.result || 'PASS');
     setRemarks(q?.remarks || '');
     setPhotoProofDataUrl(q?.photoProofDataUrl || '');
     setFormError(null);
     setOpen(true);
   };
+
+  const employeeOptions = useMemo(
+    () =>
+      employees.map((e) => ({
+        value: e.name,
+        label: e.name,
+        sublabel: e.department || 'Quality',
+      })),
+    [employees]
+  );
 
   const handlePrcPick = (selectedPrcNo: string) => {
     setPrcNo(selectedPrcNo);
@@ -131,6 +159,7 @@ const HydroNdtSubView: React.FC = () => {
         const defaultQty = matched.pendingQcQty > 0 ? matched.pendingQcQty : matched.qty;
         setInspectedQty(String(defaultQty));
         setAcceptedQty(String(defaultQty));
+        setRejectedQty('0');
       }
     }
   };
@@ -166,8 +195,8 @@ const HydroNdtSubView: React.FC = () => {
       <DataGrid
         rows={hydroNdtRows}
         columns={cols}
-        addLabel={canWrite ? 'Log QC / NDT Test' : undefined}
-        onAdd={canWrite ? () => openModal(null) : undefined}
+        addLabel={rbac.canWriteQuality ? 'Log QC / NDT Test' : undefined}
+        onAdd={rbac.canWriteQuality ? () => openModal(null) : undefined}
         onExport={(f) => exportToCsv('GVPL_QC_NDT_Reports.csv', cols.map((c) => c.label), f.map((r) => cols.map((c) => c.accessor(r))))}
         renderActions={(row) => (
           <div className="flex gap-1">
@@ -179,12 +208,12 @@ const HydroNdtSubView: React.FC = () => {
             >
               <Printer className="w-3.5 h-3.5" />
             </button>
-            {canModifyQc && (
+            {rbac.canModifyQuality && (
               <button type="button" onClick={() => openModal(row)} className="p-1.5 rounded-full bg-amber-500/15 text-amber-600">
                 <Edit2 className="w-3.5 h-3.5" />
               </button>
             )}
-            {(canDeleteQc || isAdmin) && (
+            {rbac.canDeleteQuality && (
               <button
                 type="button"
                 onClick={() =>
@@ -233,14 +262,39 @@ const HydroNdtSubView: React.FC = () => {
               label="Save QC Report"
               onClick={async () => {
                 if (saving) return;
-                if (!reportNo.trim() || !prcNo.trim() || !productName.trim()) {
-                  const msg = 'Report No, PRC No, and Product Name are required.';
+                if (!prcNo.trim()) {
+                  const msg = 'PRC No. is required for Hydro / NDT QC reports.';
                   setFormError(msg);
                   notify(msg, 'error');
                   return;
                 }
+                const shell = Number(shellPressureBar) || 0;
+                const seat = Number(seatPressureBar) || 0;
+                const pneu = Number(pneumaticPressureBar) || 0;
+                const hold = Number(holdTimeSec) || 0;
                 const insp = Number(inspectedQty) || 0;
-                const acc = Math.min(insp, Math.max(0, Number(acceptedQty) || 0));
+                const acc = Number(acceptedQty) || 0;
+                const rej = Number(rejectedQty) || 0;
+                const check = validateHydroNdtRecord({
+                  reportNo: reportNo.trim(),
+                  inspectionDate: inspectionDate.trim(),
+                  productName: productName.trim(),
+                  testCategory,
+                  shellPressureBar: shell,
+                  seatPressureBar: seat,
+                  pneumaticPressureBar: pneu,
+                  holdTimeSec: hold,
+                  inspectedQty: insp,
+                  acceptedQty: acc,
+                  rejectedQty: rej,
+                  existingQcRecords: allQcRecords,
+                  editingId: editing?.id,
+                });
+                if (!check.valid) {
+                  setFormError(check.errors[0]);
+                  notify(check.errors[0], 'error');
+                  return;
+                }
                 setFormError(null);
                 setSaving(true);
                 try {
@@ -265,14 +319,14 @@ const HydroNdtSubView: React.FC = () => {
                           : editing?.subStatus || '',
                       testMethod: testMethod.trim() || 'HYDROSTATIC_SHELL',
                       standardSpec: standardSpec.trim() || 'API 598 / ASME B16.34',
-                      shellPressureBar: Number(shellPressureBar) || 0,
-                      seatPressureBar: Number(seatPressureBar) || 0,
-                      pneumaticPressureBar: 6,
-                      holdTimeSec: 60,
+                      shellPressureBar: shell,
+                      seatPressureBar: seat,
+                      pneumaticPressureBar: pneu,
+                      holdTimeSec: hold,
                       inspectedQty: insp,
                       acceptedQty: acc,
-                      rejectedQty: Math.max(0, insp - acc),
-                      inspectorName: editing?.inspectorName || 'GVPL QC Engineer',
+                      rejectedQty: rej,
+                      inspectorName: inspectorName.trim() || 'GVPL QC Engineer',
                       result,
                       remarks: remarks.trim(),
                       photoProofDataUrl,
@@ -358,8 +412,19 @@ const HydroNdtSubView: React.FC = () => {
           <Field label="Standard / Spec" value={standardSpec} onChange={setStandardSpec} />
           <Field label="Shell Pressure (Bar)" value={shellPressureBar} onChange={setShellPressureBar} type="number" />
           <Field label="Seat Pressure (Bar)" value={seatPressureBar} onChange={setSeatPressureBar} type="number" />
-          <Field label="Inspected Qty" value={inspectedQty} onChange={setInspectedQty} type="number" />
-          <Field label="Accepted Qty" value={acceptedQty} onChange={setAcceptedQty} type="number" />
+          <Field label="Pneumatic Air (Bar)" value={pneumaticPressureBar} onChange={setPneumaticPressureBar} type="number" />
+          <Field label="Hold Time (Sec) *" value={holdTimeSec} onChange={setHoldTimeSec} type="number" />
+          <Field label="Inspected Qty *" value={inspectedQty} onChange={setInspectedQty} type="number" />
+          <Field label="Accepted Qty *" value={acceptedQty} onChange={setAcceptedQty} type="number" />
+          <Field label="Rejected Qty" value={rejectedQty} onChange={setRejectedQty} type="number" />
+          <SearchableSelect
+            label="Inspector Name"
+            value={inspectorName}
+            options={employeeOptions}
+            onChange={setInspectorName}
+            placeholder="Select QC Inspector..."
+            allowCustom
+          />
         </div>
         <TextAreaField label="Inspection Remarks" value={remarks} onChange={setRemarks} rows={2} />
         <div className="mt-2">

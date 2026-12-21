@@ -54,6 +54,7 @@ export interface VendorScorecard {
   vendorName: string;
   partyType: string;
   gstin: string;
+  isActive: boolean;
   totalOrders: number;
   completedOrders: number;
   onTimePct: number;
@@ -164,8 +165,9 @@ export function buildMiracleSalesCsv(vouchers: FinanceVoucherRecord[], company: 
     } else {
       lines.forEach((ln, idx) => {
         const taxable = ln.qty * ln.rate;
-        const isInter = v.gstType === 'IGST';
-        const isExempt = v.gstType === 'EXEMPT' || isExp;
+        const isExpWithIgst = isExp && (String(v.lutOrIgstType || '').toUpperCase() === 'IGST' || Number(v.igstAmount || 0) > 0);
+        const isInter = v.gstType === 'IGST' || isExpWithIgst;
+        const isExempt = v.gstType === 'EXEMPT' || (isExp && !isExpWithIgst);
         const cgstP = isInter || isExempt ? 0 : ln.gstPercent / 2;
         const sgstP = isInter || isExempt ? 0 : ln.gstPercent / 2;
         const igstP = !isInter || isExempt ? 0 : ln.gstPercent;
@@ -311,8 +313,11 @@ export function buildMiracleItemMasterCsv(items: ItemRecord[]): string {
 
 export function buildMiracleGstr2bItcCsv(
   vouchers: FinanceVoucherRecord[],
-  expenses: FactoryExpenseRecord[]
+  expenses: FactoryExpenseRecord[],
+  companyGstin = '24'
 ): string {
+  const cleanCo = String(companyGstin || '24').trim();
+  const coStateCode = /^\d{2}/.test(cleanCo) ? cleanCo.slice(0, 2) : '24';
   const rows: string[] = [
     'Source,Doc No,Doc Date,Supplier Name,GSTIN,Taxable Value,CGST,SGST,IGST,Total GST/ITC,ITC Eligible,Payment Status',
   ];
@@ -331,10 +336,15 @@ export function buildMiracleGstr2bItcCsv(
   expenses
     .filter((e) => Number(e.gstAmount || 0) > 0)
     .forEach((e) => {
+      const supCode = String(e.gstin || '').trim().slice(0, 2);
+      const isInterState = /^\d{2}$/.test(supCode) && supCode !== coStateCode;
+      const cgst = isInterState ? 0 : e.gstAmount / 2;
+      const sgst = isInterState ? 0 : e.gstAmount / 2;
+      const igst = isInterState ? e.gstAmount : 0;
       rows.push(
         [
           'FACTORY_EXPENSE', e.expenseNo, e.expenseDate, e.vendorName || e.category, e.gstin,
-          fmt2(e.taxableAmount), fmt2(e.gstAmount / 2), fmt2(e.gstAmount / 2), '0.00',
+          fmt2(e.taxableAmount), fmt2(cgst), fmt2(sgst), fmt2(igst),
           fmt2(e.gstAmount), e.itcEligible && (e.gstin || '').length >= 15 ? 'ELIGIBLE' : 'INELIGIBLE', e.status,
         ].map(csvCell).join(',')
       );
@@ -726,24 +736,31 @@ export function computeVendorScorecards(
   qcRecords: QcRecord[],
   outsourceChallans: OutsourceChallanRecord[]
 ): VendorScorecard[] {
-  const map = new Map<string, PartyRecord | null>();
+  const map = new Map<string, { displayName: string; party: PartyRecord | null }>();
+  const registerVendor = (rawName: string, party: PartyRecord | null) => {
+    const trimmed = (rawName || '').trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, { displayName: party?.companyName?.trim() || trimmed, party });
+    } else if (!existing.party && party) {
+      map.set(key, { displayName: party.companyName?.trim() || existing.displayName, party });
+    }
+  };
+
   parties
     .filter((p) => ['SUPPLIER', 'VENDOR', 'BOTH'].includes(p.partyType))
-    .forEach((p) => map.set(p.companyName.trim(), p));
+    .forEach((p) => registerVendor(p.companyName, p));
   purchaseDocs
     .filter((d) => d.docType === 'PO' && d.partyName)
-    .forEach((d) => {
-      if (!map.has(d.partyName.trim())) map.set(d.partyName.trim(), null);
-    });
+    .forEach((d) => registerVendor(d.partyName, null));
   outsourceChallans
     .filter((c) => c.vendorName)
-    .forEach((c) => {
-      if (!map.has(c.vendorName.trim())) map.set(c.vendorName.trim(), null);
-    });
+    .forEach((c) => registerVendor(c.vendorName, null));
 
   const out: VendorScorecard[] = [];
-  map.forEach((party, name) => {
-    const low = name.toLowerCase();
+  map.forEach(({ displayName, party }, low) => {
     const pos = purchaseDocs.filter((p) => p.docType === 'PO' && (p.partyName || '').trim().toLowerCase() === low);
     const vcs = outsourceChallans.filter((c) => (c.vendorName || '').trim().toLowerCase() === low);
     const totalOrders = pos.length + vcs.length;
@@ -763,9 +780,10 @@ export function computeVendorScorecards(
     const compositeScore = Math.min(100, Math.max(0, onTimePct * 0.4 + qcAcceptPct * 0.6));
     const grade: 'A' | 'B' | 'C' = compositeScore >= 85 ? 'A' : compositeScore >= 70 ? 'B' : 'C';
     out.push({
-      vendorName: name,
+      vendorName: displayName,
       partyType: party?.partyType || (vcs.length > 0 && pos.length === 0 ? 'VENDOR' : 'SUPPLIER'),
       gstin: party?.gstin || '',
+      isActive: party ? party.active !== false : true,
       totalOrders,
       completedOrders,
       onTimePct: Math.min(100, Math.max(0, onTimePct)),
@@ -920,7 +938,7 @@ export function buildMdAnalytics(
 
   const stageMap = new Map<string, number>();
   prcs
-    .filter((p) => p.status === 'PLANNING' || p.status === 'IN_PROGRESS')
+    .filter((p) => p.status === 'PLANNING' || p.status === 'IN_PROGRESS' || p.status === 'ON_HOLD')
     .forEach((p) => {
       const st = p.currentStage || 'Cutting';
       stageMap.set(st, (stageMap.get(st) || 0) + Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0)));

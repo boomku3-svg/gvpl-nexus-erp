@@ -39,6 +39,7 @@ import com.example.data.ItemRecord
 import com.example.data.PartyRecord
 import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
+import com.example.data.PurchaseValidation
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpFormatters
@@ -52,6 +53,10 @@ import com.example.ui.theme.LocalGvplTheme
 fun PurchaseIndentDialog(
     initial: PurchaseDocRecord,
     itemsList: List<ItemRecord>,
+    existingDocs: List<PurchaseDocRecord> = emptyList(),
+    companyGstin: String = "",
+    isAdmin: Boolean = false,
+    actorName: String = "GVPL",
     configMasters: List<ConfigMasterRecord> = emptyList(),
     parties: List<PartyRecord> = emptyList(),
     onQuickAddItem: (ItemRecord) -> Unit = {},
@@ -61,29 +66,33 @@ fun PurchaseIndentDialog(
     onDismiss: () -> Unit,
     onSave: (PurchaseDocRecord) -> Unit
 ) {
+    val t = LocalGvplTheme.current
+    val initialLine = remember(initial.id, initial.lineItemsText) {
+        GvplPurchaseCatalog.parsePurchaseLineItems(initial).firstOrNull()
+    }
     var docNo by remember { mutableStateOf(initial.docNo) }
     var docDate by remember { mutableStateOf(initial.docDate) }
     var deliveryDate by remember { mutableStateOf(initial.deliveryDate) }
+    var itemType by remember { mutableStateOf(initialLine?.itemType?.ifBlank { "Raw Material" } ?: "Raw Material") }
     var itemName by remember { mutableStateOf(initial.itemName) }
-    var uom by remember { mutableStateOf(initial.uom.ifBlank { "NOS" }) }
+    var uom by remember { mutableStateOf(initial.uom.ifBlank { initialLine?.uom?.ifBlank { "NOS" } ?: "NOS" }) }
     var qty by remember { mutableStateOf(if (initial.orderQty == 0.0) "" else initial.orderQty.toString()) }
     var status by remember { mutableStateOf(initial.status.ifBlank { "PENDING" }) }
     var remark by remember { mutableStateOf(initial.remark) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
-
-    val itemNames = remember(itemsList) { itemsList.map { it.itemName }.distinct().sorted() }
 
     ErpFormDialog(
         title = if (initial.id.isBlank()) "Add Purchase Indent" else "Edit Indent — ${initial.docNo}",
         confirmLabel = "Save Indent",
         onDismiss = onDismiss,
-        confirmEnabled = docNo.isNotBlank() && itemName.isNotBlank() && (qty.toDoubleOrNull() ?: 0.0) > 0.0,
+        confirmEnabled = docNo.isNotBlank() && itemName.isNotBlank() && qty.isNotBlank(),
         onConfirm = {
-            val q = qty.toDoubleOrNull() ?: 0.0
+            val q = qty.trim().toDoubleOrNull() ?: Double.NaN
             val matchedItem = itemsList.firstOrNull { it.itemName.equals(itemName.trim(), ignoreCase = true) }
             val line = PurchaseLineItem(
-                id = "ln_1",
-                itemType = "Raw Material",
+                id = initialLine?.id?.ifBlank { "ln_1" } ?: "ln_1",
+                itemType = itemType,
                 itemName = itemName.trim(),
                 hsnCode = matchedItem?.hsnCode.orEmpty(),
                 materialGrade = matchedItem?.materialGrade.orEmpty(),
@@ -94,28 +103,55 @@ fun PurchaseIndentDialog(
                 deliveryDate = deliveryDate.trim(),
                 remark = remark.trim()
             )
-            onSave(
-                initial.copy(
-                    docType = "INDENT",
-                    docNo = docNo.trim(),
-                    docDate = docDate.trim(),
-                    deliveryDate = deliveryDate.trim(),
-                    partyName = initial.partyName.ifBlank { "INTERNAL REQUISITION" },
-                    itemName = itemName.trim(),
-                    uom = uom.ifBlank { "NOS" },
-                    orderQty = q,
-                    pendingQty = q,
-                    status = status,
-                    lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(listOf(line)),
-                    remark = remark.trim()
-                )
+            val candidate = initial.copy(
+                docType = "INDENT",
+                docNo = docNo.trim(),
+                docDate = docDate.trim(),
+                deliveryDate = deliveryDate.trim(),
+                partyName = initial.partyName.trim(),
+                itemName = itemName.trim(),
+                uom = uom.ifBlank { "NOS" },
+                status = if (initial.id.isBlank()) "PENDING" else status,
+                remark = remark.trim()
             )
+            val check = PurchaseValidation.validateAndNormalizePurchaseDoc(
+                raw = candidate,
+                lines = listOf(line),
+                editingId = initial.id.ifBlank { null },
+                existingDocs = existingDocs,
+                parties = parties,
+                companyGstin = companyGstin,
+                isAdmin = isAdmin,
+                actorName = actorName
+            )
+            if (!check.isValid) {
+                errorMsg = check.hardErrors.joinToString("\n")
+                return@ErpFormDialog
+            }
+            errorMsg = null
+            onSave(check.normalized)
         }
     ) {
+        if (!errorMsg.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerInk.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, t.dangerInk),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorMsg!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(docNo, { docNo = it }, "Indent No. *", modifier = Modifier.weight(1f))
             ErpTextField(docDate, { docDate = it }, "Indent Date *", modifier = Modifier.weight(1f))
         }
+        ErpDropdownField("Item Type", itemType, GvplPurchaseCatalog.PURCHASE_ITEM_TYPES, { itemType = it })
         ErpSearchableDropdownField(
             label = "Search Item Master (Live Stock)",
             selectedValue = itemName,
@@ -132,7 +168,17 @@ fun PurchaseIndentDialog(
             onSelect = { chosen ->
                 itemName = chosen
                 val rec = itemsList.firstOrNull { it.itemName.equals(chosen, ignoreCase = true) }
-                if (rec != null && rec.uom.isNotBlank()) uom = rec.uom
+                if (rec != null) {
+                    if (rec.uom.isNotBlank()) uom = rec.uom
+                    itemType = when (rec.itemType) {
+                        "RAW_MATERIAL" -> "Raw Material"
+                        "SEMI_FINISH" -> "Semi Finish"
+                        "CONSUMABLE" -> "Consumables"
+                        "PACKING_MATERIAL" -> "Packing Material"
+                        "FINISH_GOODS" -> "Finish Goods"
+                        else -> itemType
+                    }
+                }
             },
             allowCustom = true,
             addNewLabel = "+ Add New Item to Item Master",
@@ -146,7 +192,9 @@ fun PurchaseIndentDialog(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(deliveryDate, { deliveryDate = it }, "Required By Date", modifier = Modifier.weight(1f))
-            ErpDropdownField("Status", status, listOf("PENDING", "COMPLETED", "CLOSED"), { status = it }, modifier = Modifier.weight(1f))
+            if (initial.id.isNotBlank()) {
+                ErpDropdownField("Status", status, listOf("PENDING", "COMPLETED", "CLOSED"), { status = it }, modifier = Modifier.weight(1f))
+            }
         }
         ErpTextField(remark, { remark = it }, "Requisition Remark", singleLine = false, minLines = 2)
     }
@@ -172,6 +220,10 @@ fun PurchaseRfqFormDialog(
     parties: List<PartyRecord>,
     itemsList: List<ItemRecord>,
     configMasters: List<ConfigMasterRecord>,
+    existingDocs: List<PurchaseDocRecord> = emptyList(),
+    companyGstin: String = "",
+    isAdmin: Boolean = false,
+    actorName: String = "GVPL",
     onQuickAddItem: (ItemRecord) -> Unit = {},
     onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
     onQuickAddParty: (PartyRecord) -> Unit = {},
@@ -186,6 +238,7 @@ fun PurchaseRfqFormDialog(
 
     var docNo by remember { mutableStateOf(initial.docNo) }
     var docDate by remember { mutableStateOf(initial.docDate) }
+    var deliveryDate by remember { mutableStateOf(initial.deliveryDate) }
     var partyName by remember { mutableStateOf(initial.partyName) }
     var gstin by remember { mutableStateOf(initial.gstin) }
     var indentRefNo by remember { mutableStateOf(initial.indentRefNo) }
@@ -196,15 +249,12 @@ fun PurchaseRfqFormDialog(
         )
     }
     var lines by remember { mutableStateOf(initialLines) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var showLineEditor by remember { mutableStateOf(false) }
     var editingLineIndex by remember { mutableStateOf<Int?>(null) }
     var showTermsEditor by remember { mutableStateOf(false) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
-
-    val suppliers = remember(parties) {
-        parties.filter { it.partyType != "CUSTOMER" }.map { it.companyName }.distinct().sorted()
-    }
 
     ErpFormDialog(
         title = if (initial.id.isBlank()) "Add Purchase Enquiry (RFQ)" else "Edit Enquiry — ${initial.docNo}",
@@ -212,27 +262,51 @@ fun PurchaseRfqFormDialog(
         onDismiss = onDismiss,
         confirmEnabled = docNo.isNotBlank() && partyName.isNotBlank() && lines.isNotEmpty(),
         onConfirm = {
-            val totalQty = lines.sumOf { it.qty }
-            onSave(
-                initial.copy(
-                    docType = "RFQ",
-                    docNo = docNo.trim(),
-                    docDate = docDate.trim(),
-                    partyName = partyName.trim(),
-                    gstin = gstin.trim().uppercase(),
-                    indentRefNo = indentRefNo.trim(),
-                    itemName = GvplPurchaseCatalog.summarizeLineItemName(lines),
-                    uom = lines.firstOrNull()?.uom ?: "NOS",
-                    orderQty = GvplPurchaseCatalog.round2(totalQty),
-                    pendingQty = GvplPurchaseCatalog.round2(totalQty),
-                    termsText = termsText.trim(),
-                    status = initial.status.ifBlank { "PENDING" },
-                    lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(lines),
-                    remark = remark.trim()
-                )
+            val candidate = initial.copy(
+                docType = "RFQ",
+                docNo = docNo.trim(),
+                docDate = docDate.trim(),
+                deliveryDate = deliveryDate.trim(),
+                partyName = partyName.trim(),
+                gstin = gstin.trim().uppercase(),
+                indentRefNo = indentRefNo.trim(),
+                termsText = termsText.trim(),
+                status = initial.status.ifBlank { "PENDING" },
+                remark = remark.trim()
             )
+            val check = PurchaseValidation.validateAndNormalizePurchaseDoc(
+                raw = candidate,
+                lines = lines,
+                editingId = initial.id.ifBlank { null },
+                existingDocs = existingDocs,
+                parties = parties,
+                companyGstin = companyGstin,
+                isAdmin = isAdmin,
+                actorName = actorName
+            )
+            if (!check.isValid) {
+                errorMsg = check.hardErrors.joinToString("\n")
+                return@ErpFormDialog
+            }
+            errorMsg = null
+            onSave(check.normalized)
         }
     ) {
+        if (!errorMsg.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerInk.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, t.dangerInk),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorMsg!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(docNo, { docNo = it }, "Enquiry No. *", modifier = Modifier.weight(1f))
             ErpTextField(docDate, { docDate = it }, "Enquiry Date *", modifier = Modifier.weight(1f))
@@ -245,7 +319,7 @@ fun PurchaseRfqFormDialog(
                     SearchableOption(
                         value = p.companyName,
                         label = p.companyName,
-                        sublabel = listOf(p.city, p.gstin).filter { it.isNotBlank() }.joinToString(" • "),
+                        sublabel = listOf(p.city, p.gstin, if (!p.active) "INACTIVE" else "").filter { it.isNotBlank() }.joinToString(" • "),
                         badge = p.partyType
                     )
                 }
@@ -261,7 +335,10 @@ fun PurchaseRfqFormDialog(
             testTag = "rfq_supplier_search_picker"
         )
         ErpTextField(partyName, { partyName = it }, "Supplier Name *")
-        ErpTextField(indentRefNo, { indentRefNo = it }, "Linked Indent Ref No.")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(indentRefNo, { indentRefNo = it }, "Linked Indent Ref No.", modifier = Modifier.weight(1f))
+            ErpTextField(deliveryDate, { deliveryDate = it }, "Target Delivery", modifier = Modifier.weight(1f))
+        }
 
         HorizontalDivider(color = t.border)
 
@@ -315,11 +392,11 @@ fun PurchaseRfqFormDialog(
                         )
                     }
                     Row {
-                        IconButton(onClick = { editingLineIndex = idx; showLineEditor = true }, modifier = Modifier.size(40.dp)) {
-                            Icon(GvplIcons.EditPen, contentDescription = "Edit RFQ line", tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+                        IconButton(onClick = { editingLineIndex = idx; showLineEditor = true }) {
+                            Icon(GvplIcons.EditPen, contentDescription = "Edit RFQ line", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = { lines = lines.filterIndexed { i, _ -> i != idx } }, modifier = Modifier.size(40.dp)) {
-                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete RFQ line", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                        IconButton(onClick = { lines = lines.filterIndexed { i, _ -> i != idx } }) {
+                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete RFQ line", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -404,7 +481,14 @@ fun RfqQuotationDialog(
     onDismiss: () -> Unit,
     onSave: (PurchaseDocRecord) -> Unit
 ) {
-    var rate by remember { mutableStateOf(if (doc.rate == 0.0) "" else doc.rate.toString()) }
+    val t = LocalGvplTheme.current
+    val parsedLines = remember(doc.id, doc.lineItemsText, doc.itemName) {
+        GvplPurchaseCatalog.parsePurchaseLineItems(doc)
+    }
+    var bulkRate by remember { mutableStateOf(if (doc.rate == 0.0) "" else doc.rate.toString()) }
+    var lineRates by remember(parsedLines) {
+        mutableStateOf(parsedLines.associate { l -> l.id to (if (l.rate > 0.0) l.rate.toString() else if (doc.rate > 0.0) doc.rate.toString() else "") })
+    }
     var moq by remember { mutableStateOf(doc.moq.toString()) }
     var leadTime by remember { mutableStateOf(doc.leadTimeDays.toString()) }
     var quotNo by remember { mutableStateOf(doc.quotNo) }
@@ -412,24 +496,60 @@ fun RfqQuotationDialog(
     var deliveryDate by remember { mutableStateOf(doc.deliveryDate.ifBlank { todayStr }) }
     var feasible by remember { mutableStateOf(doc.feasible.ifBlank { "Yes" }) }
     var quotRemark by remember { mutableStateOf(doc.quotRemark) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = "Record Quotation — ${doc.docNo}",
         confirmLabel = "Save Quotation",
         onDismiss = onDismiss,
-        confirmEnabled = feasible == "No" || (rate.toDoubleOrNull() ?: 0.0) > 0.0,
         onConfirm = {
-            val quotedRate = rate.toDoubleOrNull() ?: 0.0
-            val existingLines = GvplPurchaseCatalog.parsePurchaseLineItems(doc)
-            val updatedLines = existingLines.map { l ->
-                l.copy(rate = if (quotedRate > 0.0) quotedRate else l.rate, deliveryDate = deliveryDate.trim())
+            if (quotDate.isNotBlank() && !PurchaseValidation.isValidPurchaseDate(quotDate)) {
+                errorMsg = "Quotation Date must be a valid calendar date."
+                return@ErpFormDialog
             }
+            if (deliveryDate.isNotBlank() && !PurchaseValidation.isValidPurchaseDate(deliveryDate)) {
+                errorMsg = "Delivery Date must be a valid calendar date."
+                return@ErpFormDialog
+            }
+            if (PurchaseValidation.isEndDateBeforeStartDate(doc.docDate, quotDate)) {
+                errorMsg = "Quotation Date cannot be earlier than Enquiry Date."
+                return@ErpFormDialog
+            }
+            if (PurchaseValidation.isEndDateBeforeStartDate(doc.docDate, deliveryDate)) {
+                errorMsg = "Delivery Date cannot be earlier than Enquiry Date."
+                return@ErpFormDialog
+            }
+            val moqNum = moq.trim().toDoubleOrNull()
+            if (moqNum == null || moqNum < 0.0) {
+                errorMsg = "MOQ cannot be negative."
+                return@ErpFormDialog
+            }
+            val leadNum = leadTime.trim().toIntOrNull()
+            if (leadNum == null || leadNum < 0) {
+                errorMsg = "Lead Time Days cannot be negative."
+                return@ErpFormDialog
+            }
+
+            val updatedLines = parsedLines.map { l ->
+                val lr = lineRates[l.id]?.trim()?.toDoubleOrNull() ?: bulkRate.trim().toDoubleOrNull() ?: l.rate
+                if (lr < 0.0) {
+                    errorMsg = "Quoted rate for ${l.itemName} cannot be negative."
+                    return@ErpFormDialog
+                }
+                l.copy(rate = GvplPurchaseCatalog.round2(lr), deliveryDate = deliveryDate.trim())
+            }
+            val headerRate = updatedLines.firstOrNull { it.rate > 0.0 }?.rate ?: (bulkRate.trim().toDoubleOrNull() ?: 0.0)
+            if (feasible == "Yes" && headerRate <= 0.0) {
+                errorMsg = "Enter a valid quoted rate (> 0) or mark Feasible as No."
+                return@ErpFormDialog
+            }
+            errorMsg = null
             val nextStatus = if (feasible == "No") "REJECTED" else "QUOTATION_RECEIVED"
             onSave(
                 doc.copy(
-                    rate = quotedRate,
-                    moq = moq.toDoubleOrNull() ?: 1.0,
-                    leadTimeDays = leadTime.toIntOrNull() ?: 7,
+                    rate = GvplPurchaseCatalog.round2(headerRate),
+                    moq = GvplPurchaseCatalog.round2(moqNum),
+                    leadTimeDays = leadNum,
                     quotNo = quotNo.trim(),
                     quotDate = quotDate.trim(),
                     deliveryDate = deliveryDate.trim(),
@@ -441,19 +561,72 @@ fun RfqQuotationDialog(
             )
         }
     ) {
+        if (!errorMsg.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerInk.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, t.dangerInk),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorMsg!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ErpTextField(bulkRate, { bulkRate = it }, "Default / Bulk Price", modifier = Modifier.weight(1f))
+            if (parsedLines.size > 1) {
+                OutlinedButton(
+                    onClick = {
+                        val v = bulkRate.trim()
+                        if (v.isNotBlank()) lineRates = parsedLines.associate { it.id to v }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Apply All", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        if (parsedLines.isNotEmpty()) {
+            parsedLines.forEachIndexed { idx, line ->
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = t.headerSurface,
+                    border = BorderStroke(1.dp, t.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1.2f)) {
+                            Text("${idx + 1}. ${line.itemName}", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Qty: ${ErpFormatters.qty(line.qty)} ${line.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                        }
+                        ErpTextField(
+                            value = lineRates[line.id].orEmpty(),
+                            onValueChange = { nv -> lineRates = lineRates + (line.id to nv) },
+                            label = "Rate (INR)",
+                            modifier = Modifier.weight(0.8f)
+                        )
+                    }
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(rate, { rate = it }, "Quoted Price (INR) *", modifier = Modifier.weight(1f))
-            ErpTextField(moq, { moq = it }, "M.O.Q.", modifier = Modifier.weight(0.8f))
-            ErpTextField(leadTime, { leadTime = it }, "Lead Days", modifier = Modifier.weight(0.8f))
+            ErpTextField(moq, { moq = it }, "M.O.Q.", modifier = Modifier.weight(1f))
+            ErpTextField(leadTime, { leadTime = it }, "Lead Days", modifier = Modifier.weight(1f))
+            ErpDropdownField("Feasible", feasible, listOf("Yes", "No"), { feasible = it }, modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(quotNo, { quotNo = it }, "Quot. No.", modifier = Modifier.weight(1f))
             ErpTextField(quotDate, { quotDate = it }, "Quot. Date", modifier = Modifier.weight(1f))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(deliveryDate, { deliveryDate = it }, "Delivery Date", modifier = Modifier.weight(1f))
-            ErpDropdownField("Feasible", feasible, listOf("Yes", "No"), { feasible = it }, modifier = Modifier.weight(0.9f))
-        }
+        ErpTextField(deliveryDate, { deliveryDate = it }, "Quoted Delivery Date")
         ErpTextField(quotRemark, { quotRemark = it }, "Quotation Remark", singleLine = false, minLines = 2)
     }
 }

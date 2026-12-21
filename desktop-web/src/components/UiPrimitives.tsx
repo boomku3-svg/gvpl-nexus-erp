@@ -193,13 +193,15 @@ export const SelectField: React.FC<{
   value: string;
   options: SelectOption[];
   onChange: (v: string) => void;
-}> = ({ label, value, options, onChange }) => (
+  disabled?: boolean;
+}> = ({ label, value, options, onChange, disabled }) => (
   <label className="block space-y-1">
     <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">{label}</span>
     <select
       value={value}
+      disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
-      className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] focus:outline-none focus:ring-2 focus:ring-[var(--gvpl-accent)]/40 focus:border-[var(--gvpl-accent)]"
+      className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] focus:outline-none focus:ring-2 focus:ring-[var(--gvpl-accent)]/40 focus:border-[var(--gvpl-accent)] disabled:opacity-60 disabled:cursor-not-allowed"
     >
       {options.map((opt, idx) => {
         const optValue = typeof opt === 'string' ? opt : opt.value;
@@ -220,15 +222,17 @@ export const TextAreaField: React.FC<{
   onChange: (v: string) => void;
   placeholder?: string;
   rows?: number;
-}> = ({ label, value, onChange, placeholder, rows = 3 }) => (
+  disabled?: boolean;
+}> = ({ label, value, onChange, placeholder, rows = 3, disabled }) => (
   <label className="block space-y-1">
     <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">{label}</span>
     <textarea
       value={value}
+      disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
       rows={rows}
-      className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] placeholder:text-[var(--gvpl-text-meta)] focus:outline-none focus:ring-2 focus:ring-[var(--gvpl-accent)]/40 focus:border-[var(--gvpl-accent)]"
+      className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] placeholder:text-[var(--gvpl-text-meta)] focus:outline-none focus:ring-2 focus:ring-[var(--gvpl-accent)]/40 focus:border-[var(--gvpl-accent)] disabled:opacity-60 disabled:cursor-not-allowed"
     />
   </label>
 );

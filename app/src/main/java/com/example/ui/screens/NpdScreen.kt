@@ -22,7 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -49,17 +48,15 @@ import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.ErpDestination
 import com.example.data.GvplSalesCatalog
-import com.example.data.GvplUserCatalog
-import com.example.data.IndentPrefillDraft
 import com.example.data.ItemRecord
+import com.example.data.NpdQueueBucket
+import com.example.data.NpdValidation
+import com.example.data.PrcRecord
+import com.example.data.PurchaseDocRecord
 import com.example.data.SalesDocRecord
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
-import com.example.ui.components.ErpFormDialog
-import com.example.ui.components.ErpFormatters
-import com.example.ui.components.ErpSearchableDropdownField
-import com.example.ui.components.ErpTextField
 import com.example.ui.components.GvplCard
 import com.example.ui.components.SearchableOption
 import com.example.ui.components.StatusBadge
@@ -70,15 +67,11 @@ import com.example.viewmodel.ErpViewModel
 private enum class NpdTab(val label: String) {
     PENDING("Pending"),
     ACCEPTED("Accepted"),
-    REJECTED("Rejected")
+    REJECTED("Rejected"),
+    NEW_ITEMS("New Items"),
+    SAMPLE_PRCS("Sample PRCs"),
+    ALL("All")
 }
-
-private val DEFAULT_NF_REASONS = listOf(
-    "NF - 001 — Manufacturing facility not available.",
-    "NF - 002 — Critical Parts",
-    "NF - 003 — Customer's stringent requirement",
-    "NF - 004 — Not suitable for our machines."
-)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -89,89 +82,105 @@ fun NpdScreen(viewModel: ErpViewModel) {
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val salesDocs by viewModel.salesDocs.collectAsStateWithLifecycle()
     val items by viewModel.items.collectAsStateWithLifecycle()
+    val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
+    val purchaseDocs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
 
-    val canModifyNpd = remember(session) {
-        GvplUserCatalog.canPerformModuleAction(session.member, session.isAdmin, "NPD", 'M') ||
-            GvplUserCatalog.canPerformModuleAction(session.member, session.isAdmin, "Packing & Dispatch", 'M')
-    }
-    val canCreateSalesOrPrc = remember(session) {
-        viewModel.canCurrentUserWrite("Packing & Dispatch") || viewModel.canCurrentUserWrite("Production")
-    }
+    val rbac = remember(session) { viewModel.currentNpdRbac() }
 
     val enquiries = remember(salesDocs) {
         salesDocs.filter { it.docType.equals("ENQUIRY", true) }
     }
-    val newEnquiryItemCount = remember(items) {
-        items.count { it.enquiryStatus.equals("NEW_ENQUIRY", true) }
+    val pendingEnquiries = remember(enquiries) {
+        enquiries.filter { NpdValidation.classifyEnquiryQueue(it) == NpdQueueBucket.PENDING }
+    }
+    val acceptedEnquiries = remember(enquiries) {
+        enquiries.filter { NpdValidation.classifyEnquiryQueue(it) == NpdQueueBucket.ACCEPTED }
+    }
+    val rejectedEnquiries = remember(enquiries) {
+        enquiries.filter { NpdValidation.classifyEnquiryQueue(it) == NpdQueueBucket.REJECTED }
+    }
+    val newEnquiryItems = remember(items) {
+        items.filter { it.enquiryStatus.equals("NEW_ENQUIRY", true) }
+    }
+    val samplePrcs = remember(allPrcs) {
+        allPrcs.filter { it.mfgRoute.equals("NPD", true) }
+    }
+    val activeSamplePrcCount = remember(samplePrcs) {
+        samplePrcs.count { it.status.uppercase() in NpdValidation.ACTIVE_PRC_STATUSES }
     }
 
     var activeTab by remember { mutableStateOf(NpdTab.PENDING) }
     var searchQuery by remember { mutableStateOf("") }
     var approveTarget by remember { mutableStateOf<SalesDocRecord?>(null) }
     var rejectTarget by remember { mutableStateOf<SalesDocRecord?>(null) }
+    var reopenTarget by remember { mutableStateOf<SalesDocRecord?>(null) }
+    var handoffTarget by remember { mutableStateOf<Pair<Boolean, SalesDocRecord>?>(null) } // true=Sample PRC, false=Indent
+    var promotingItemId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(activeTab, searchQuery) {
         viewModel.reportScreenUiState(
-            destination = com.example.data.ErpDestination.NPD,
+            destination = ErpDestination.NPD,
             subTab = activeTab.label,
             searchQuery = searchQuery
         )
     }
 
-    val pendingEnquiries = remember(enquiries) {
-        enquiries.filter {
-            it.feasibleStatus.equals("PENDING", true) && !it.status.equals("REGRETTED", true)
-        }
-    }
-    val acceptedEnquiries = remember(enquiries) {
-        enquiries.filter { it.feasibleStatus.equals("FEASIBLE", true) }
-    }
-    val rejectedEnquiries = remember(enquiries) {
-        enquiries.filter {
-            it.feasibleStatus.equals("NOT_FEASIBLE", true) || it.status.equals("REGRETTED", true)
-        }
-    }
-
-    val currentList = remember(activeTab, pendingEnquiries, acceptedEnquiries, rejectedEnquiries, searchQuery) {
+    val filteredEnquiries = remember(activeTab, enquiries, pendingEnquiries, acceptedEnquiries, rejectedEnquiries, searchQuery) {
         val base = when (activeTab) {
             NpdTab.PENDING -> pendingEnquiries
             NpdTab.ACCEPTED -> acceptedEnquiries
             NpdTab.REJECTED -> rejectedEnquiries
+            NpdTab.ALL -> enquiries
+            else -> emptyList()
         }
         val q = searchQuery.trim().lowercase()
         if (q.isBlank()) base
         else base.filter { se ->
-            se.docNo.lowercase().contains(q) ||
-                se.customerName.lowercase().contains(q) ||
-                se.itemsJson.lowercase().contains(q) ||
-                se.remark.lowercase().contains(q)
+            listOf(se.docNo, se.customerName, se.itemsJson, se.remark, se.refNo, se.status, se.feasibleStatus)
+                .joinToString(" ").lowercase().contains(q)
+        }
+    }
+
+    val filteredNewItems = remember(newEnquiryItems, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isBlank()) newEnquiryItems
+        else newEnquiryItems.filter {
+            listOf(it.itemCode, it.itemName, it.category, it.materialGrade, it.bomSummary).joinToString(" ").lowercase().contains(q)
+        }
+    }
+
+    val filteredSamplePrcs = remember(samplePrcs, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isBlank()) samplePrcs
+        else samplePrcs.filter {
+            listOf(it.prcNo, it.soNo, it.customerName, it.productName, it.currentStage, it.status).joinToString(" ").lowercase().contains(q)
         }
     }
 
     val nfReasonOptions = remember(configMasters) {
         val fromCfg = configMasters
-            .filter { it.masterType == "NON_FEASIBILITY_REASON" && it.status != "INACTIVE" }
+            .filter { it.masterType == "NON_FEASIBILITY_REASON" && !it.status.equals("INACTIVE", true) }
             .map {
                 val label = listOf(it.code, it.name).filter { s -> s.isNotBlank() }.joinToString(" — ")
                 SearchableOption(value = label, label = label, badge = it.code.ifBlank { "NF" })
             }
         fromCfg.ifEmpty {
-            DEFAULT_NF_REASONS.map { SearchableOption(value = it, label = it, badge = "NF") }
+            NpdValidation.DEFAULT_NF_REASONS.map { SearchableOption(value = it, label = it, badge = "NF") }
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        // Header + Export / Print actions
+        // Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 8.dp, bottom = 6.dp),
+                .padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -183,7 +192,7 @@ fun NpdScreen(viewModel: ErpViewModel) {
                     color = t.textPrimary
                 )
                 Text(
-                    text = "Engineering review synced with Sales Enquiries, Item Master, Sample PRC & Purchase",
+                    text = "Per-line feasibility, tooling cost, Item Master promotion, Sample PRCs & Indents",
                     style = MaterialTheme.typography.labelSmall,
                     color = t.textMeta
                 )
@@ -191,44 +200,116 @@ fun NpdScreen(viewModel: ErpViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(
                     onClick = {
-                        val rows = currentList.map { se ->
-                            val lines = GvplSalesCatalog.parseSalesLines(se.itemsJson)
-                            val totalQty = lines.sumOf { it.qty }
-                            listOf(
-                                se.docNo,
-                                se.docDate,
-                                se.customerName,
-                                lines.joinToString("; ") { "${it.itemName} (${it.qty.toInt()} ${it.uom})" },
-                                totalQty.toInt().toString(),
-                                se.feasibleStatus,
-                                se.status,
-                                se.remark
-                            )
+                        when (activeTab) {
+                            NpdTab.NEW_ITEMS -> {
+                                val rows = filteredNewItems.map { it ->
+                                    listOf(
+                                        it.itemCode,
+                                        it.itemName,
+                                        it.category,
+                                        it.materialGrade,
+                                        it.bomSummary,
+                                        NpdValidation.extractEnquiryRefsForItem(it, enquiries).joinToString(", ") { e -> e.docNo },
+                                        it.enquiryStatus
+                                    )
+                                }
+                                PrintAndExportService.exportCsvAndShare(
+                                    context = context,
+                                    fileNamePrefix = "GVPL_NPD_NEW_ITEMS_$selectedFy",
+                                    headers = listOf("Code", "Item Name", "Category", "Grade", "BOM Summary", "Enquiries", "Status"),
+                                    rows = rows
+                                ).onSuccess { viewModel.showMessage(it) }
+                            }
+                            NpdTab.SAMPLE_PRCS -> {
+                                val rows = filteredSamplePrcs.map { p ->
+                                    listOf(
+                                        p.prcNo,
+                                        p.soNo,
+                                        p.customerName,
+                                        p.productName,
+                                        NpdValidation.formatQty(p.qty),
+                                        p.currentStage,
+                                        p.status
+                                    )
+                                }
+                                PrintAndExportService.exportCsvAndShare(
+                                    context = context,
+                                    fileNamePrefix = "GVPL_NPD_SAMPLE_PRCS_$selectedFy",
+                                    headers = listOf("PRC No", "Enquiry", "Customer", "Product", "Qty", "Stage", "Status"),
+                                    rows = rows
+                                ).onSuccess { viewModel.showMessage(it) }
+                            }
+                            else -> {
+                                val rows = filteredEnquiries.map { se ->
+                                    val lines = GvplSalesCatalog.parseSalesLines(se.itemsJson)
+                                    val links = NpdValidation.findEnquiryLinkedDocs(se, salesDocs, allPrcs, purchaseDocs)
+                                    listOf(
+                                        se.docNo,
+                                        se.docDate,
+                                        se.customerName,
+                                        lines.joinToString("; ") { "${it.itemName} (${NpdValidation.formatQty(it.qty)} ${it.uom}, ${it.feasibilityStatus})" },
+                                        NpdValidation.formatQty(lines.sumOf { it.qty }),
+                                        se.feasibleStatus,
+                                        se.status,
+                                        links.activeQuotation?.docNo ?: "-",
+                                        links.samplePrcs.joinToString(", ") { it.prcNo }.ifBlank { "-" },
+                                        se.remark
+                                    )
+                                }
+                                PrintAndExportService.exportCsvAndShare(
+                                    context = context,
+                                    fileNamePrefix = "GVPL_NPD_${activeTab.name}_$selectedFy",
+                                    headers = listOf("Enq. No.", "Enq. Date", "Customer", "Items", "Total Qty", "Feasibility", "Status", "Quotation", "Sample PRCs", "Remark"),
+                                    rows = rows
+                                ).onSuccess { viewModel.showMessage(it) }
+                            }
                         }
-                        PrintAndExportService.exportCsvAndShare(
-                            context = context,
-                            fileNamePrefix = "GVPL_NPD_${activeTab.name}_$selectedFy",
-                            headers = listOf("Enq. No.", "Enq. Date", "Customer Name", "Item Details", "Total Qty", "Feasibility", "Status", "Engineering Remark"),
-                            rows = rows
-                        ).onSuccess { viewModel.showMessage(it) }
                     },
-                    modifier = Modifier.heightIn(min = 40.dp).testTag("npd_csv_btn")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("npd_csv_btn")
                 ) {
                     Icon(GvplIcons.Download, contentDescription = "Export CSV", modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("CSV")
                 }
-                OutlinedButton(
-                    onClick = {
-                        val html = buildNpdFeasibilityPrintHtml(company, currentList, activeTab.label, selectedFy)
-                        PrintAndExportService.printHtmlDocument(context, "GVPL NPD Feasibility (${activeTab.label})", html)
-                    },
-                    modifier = Modifier.heightIn(min = 40.dp).testTag("npd_pdf_btn")
-                ) {
-                    Icon(GvplIcons.PrintDoc, contentDescription = "Print Feasibility Register", modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("PDF")
+                if (activeTab != NpdTab.NEW_ITEMS && activeTab != NpdTab.SAMPLE_PRCS) {
+                    OutlinedButton(
+                        onClick = {
+                            val html = buildNpdFeasibilityPrintHtml(
+                                company = company,
+                                list = filteredEnquiries,
+                                salesDocs = salesDocs,
+                                prcs = allPrcs,
+                                purchaseDocs = purchaseDocs,
+                                statusTitle = activeTab.label,
+                                fy = selectedFy
+                            )
+                            PrintAndExportService.printHtmlDocument(context, "GVPL NPD Feasibility (${activeTab.label})", html)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("npd_pdf_btn")
+                    ) {
+                        Icon(GvplIcons.PrintDoc, contentDescription = "Print Feasibility Register", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("PDF")
+                    }
                 }
+            }
+        }
+
+        if (!rbac.canDecideNpd) {
+            Surface(
+                color = t.warningBg,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, t.warningBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            ) {
+                Text(
+                    text = "Read-Only View: NPD Approve or Modify permission required for decisions. Admin required to reopen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.textPrimary,
+                    modifier = Modifier.padding(10.dp)
+                )
             }
         }
 
@@ -240,13 +321,14 @@ fun NpdScreen(viewModel: ErpViewModel) {
                 .padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            NpdKpiPill("Pending Review", "${pendingEnquiries.size}", BadgeTone.WARNING)
-            NpdKpiPill("Accepted (Feasible)", "${acceptedEnquiries.size}", BadgeTone.SUCCESS)
+            NpdKpiPill("Pending", "${pendingEnquiries.size}", BadgeTone.WARNING)
+            NpdKpiPill("Accepted", "${acceptedEnquiries.size}", BadgeTone.SUCCESS)
             NpdKpiPill("Rejected", "${rejectedEnquiries.size}", BadgeTone.DANGER)
-            NpdKpiPill("New Enquiry Items", "$newEnquiryItemCount", if (newEnquiryItemCount > 0) BadgeTone.INFO else BadgeTone.NEUTRAL)
+            NpdKpiPill("New Items", "${newEnquiryItems.size}", if (newEnquiryItems.isNotEmpty()) BadgeTone.INFO else BadgeTone.NEUTRAL)
+            NpdKpiPill("Sample PRCs", "${samplePrcs.size} ($activeSamplePrcCount open)", BadgeTone.INFO)
         }
 
-        // 3 Queue Tabs: Pending | Accepted | Rejected
+        // 6 Queue Tabs
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -258,6 +340,9 @@ fun NpdScreen(viewModel: ErpViewModel) {
                     NpdTab.PENDING -> pendingEnquiries.size
                     NpdTab.ACCEPTED -> acceptedEnquiries.size
                     NpdTab.REJECTED -> rejectedEnquiries.size
+                    NpdTab.NEW_ITEMS -> newEnquiryItems.size
+                    NpdTab.SAMPLE_PRCS -> samplePrcs.size
+                    NpdTab.ALL -> enquiries.size
                 }
                 FilterChip(
                     selected = activeTab == tab,
@@ -267,7 +352,7 @@ fun NpdScreen(viewModel: ErpViewModel) {
                         selectedContainerColor = t.accentPrimary,
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                     ),
-                    modifier = Modifier.testTag("npd_tab_${tab.name.lowercase()}")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("npd_tab_${tab.name.lowercase()}")
                 )
             }
         }
@@ -276,7 +361,7 @@ fun NpdScreen(viewModel: ErpViewModel) {
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Search enquiry no, customer, valve item, drawing, grade...") },
+            placeholder = { Text("Search enquiry, customer, item, drawing, PRC...") },
             singleLine = true,
             leadingIcon = { Icon(GvplIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
             modifier = Modifier
@@ -285,206 +370,262 @@ fun NpdScreen(viewModel: ErpViewModel) {
                 .testTag("npd_search_input")
         )
 
-        // List
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (currentList.isEmpty()) {
-                item {
-                    EmptyStateCard(
-                        title = "No ${activeTab.label} Sales Enquiries",
-                        subtitle = if (activeTab == NpdTab.PENDING) {
-                            "New customer enquiries logged in Sales will automatically queue here for NPD engineering feasibility."
-                        } else {
-                            "Review pending enquiries to accept feasible items or record non-feasibility reasons."
+            when (activeTab) {
+                NpdTab.NEW_ITEMS -> {
+                    if (filteredNewItems.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No New Enquiry Items",
+                                subtitle = "Items flagged NEW_ENQUIRY in Item Master appear here until promoted to EXISTING."
+                            )
                         }
-                    )
-                }
-            } else {
-                itemsIndexed(currentList, key = { _, it -> it.id.ifBlank { it.docNo } }) { idx, se ->
-                    val lines = GvplSalesCatalog.parseSalesLines(se.itemsJson)
-                    val totalQty = lines.sumOf { it.qty }
-                    val newItemsInEnq = lines.count { ln ->
-                        items.any {
-                            ((ln.itemId.isNotBlank() && it.id == ln.itemId) || it.itemName.equals(ln.itemName, true)) &&
-                                it.enquiryStatus.equals("NEW_ENQUIRY", true)
-                        }
-                    }
-                    GvplCard(
-                        modifier = Modifier.testTag("npd_card_$idx")
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${se.docNo} | ${se.docDate}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = t.textPrimary
-                                    )
-                                    Text(
-                                        text = se.customerName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = t.accentPrimary
-                                    )
-                                }
-                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    StatusBadge(
-                                        label = when {
-                                            se.feasibleStatus.equals("FEASIBLE", true) -> "FEASIBLE"
-                                            se.feasibleStatus.equals("NOT_FEASIBLE", true) || se.status.equals("REGRETTED", true) -> "NOT FEASIBLE"
-                                            else -> "PENDING REVIEW"
-                                        },
-                                        tone = when {
-                                            se.feasibleStatus.equals("FEASIBLE", true) -> BadgeTone.SUCCESS
-                                            se.feasibleStatus.equals("NOT_FEASIBLE", true) || se.status.equals("REGRETTED", true) -> BadgeTone.DANGER
-                                            else -> BadgeTone.WARNING
+                    } else {
+                        itemsIndexed(filteredNewItems, key = { _, it -> it.id.ifBlank { it.itemCode } }) { _, item ->
+                            val refs = remember(item, enquiries) { NpdValidation.extractEnquiryRefsForItem(item, enquiries) }
+                            GvplCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(item.itemName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = t.textPrimary)
+                                            Text(
+                                                "${item.itemCode.ifBlank { "NO-CODE" }} • ${item.category.ifBlank { "Valve" }} • Grade: ${item.materialGrade.ifBlank { "—" }}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = t.textMeta
+                                            )
                                         }
-                                    )
-                                    if (newItemsInEnq > 0) {
-                                        StatusBadge("$newItemsInEnq NEW ENQUIRY ITEM", BadgeTone.INFO)
+                                        StatusBadge("NEW_ENQUIRY", BadgeTone.INFO)
                                     }
-                                }
-                            }
-
-                            HorizontalDivider(color = t.border.copy(alpha = 0.6f))
-
-                            // Line items breakdown
-                            lines.forEach { ln ->
-                                val matched = items.firstOrNull {
-                                    (ln.itemId.isNotBlank() && it.id == ln.itemId) || it.itemName.equals(ln.itemName, true)
-                                }
-                                Surface(
-                                    color = t.headerSurface,
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, t.border),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = ln.itemName,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = t.textPrimary,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Text(
-                                                text = "${ErpFormatters.qty(ln.qty)} ${ln.uom}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = t.accentPrimary
-                                            )
-                                        }
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            if (ln.partDrgNo.isNotBlank()) StatusBadge("Drg: ${ln.partDrgNo}", BadgeTone.NEUTRAL)
-                                            if (ln.materialGrade.isNotBlank()) StatusBadge("Grade: ${ln.materialGrade}", BadgeTone.NEUTRAL)
-                                            StatusBadge("Drawing: ${ln.drawingReceipt}", if (ln.drawingReceipt == "YES") BadgeTone.SUCCESS else BadgeTone.WARNING)
-                                            if (ln.toolCost > 0.0) StatusBadge("Tool: ${ErpFormatters.inrCompact(ln.toolCost)}", BadgeTone.INFO)
-                                            if (matched != null) {
-                                                StatusBadge(
-                                                    label = "${matched.enquiryStatus} | Stk ${matched.stockQty.toInt()}",
-                                                    tone = if (matched.enquiryStatus == "NEW_ENQUIRY") BadgeTone.INFO else BadgeTone.NEUTRAL
-                                                )
+                                    if (refs.isNotEmpty()) {
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            refs.forEach { e ->
+                                                StatusBadge("${e.docNo} (${e.feasibleStatus})", BadgeTone.NEUTRAL)
                                             }
                                         }
                                     }
-                                }
-                            }
-
-                            if (se.remark.isNotBlank()) {
-                                Text(
-                                    text = "Remarks: ${se.remark}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = t.textSecondary
-                                )
-                            }
-
-                            Text(
-                                text = "Total Qty: ${ErpFormatters.qty(totalQty)} | Ref: ${se.refNo.ifBlank { "-" }} | Target: ${se.deliveryDate.ifBlank { "-" }}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = t.textMeta
-                            )
-
-                            // Actions row
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (canModifyNpd && !se.feasibleStatus.equals("FEASIBLE", true)) {
-                                    Button(
-                                        onClick = { approveTarget = se },
-                                        colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                                        modifier = Modifier.heightIn(min = 44.dp).testTag("npd_accept_btn_$idx")
-                                    ) {
-                                        Icon(GvplIcons.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Accept Feasible")
-                                    }
-                                }
-                                if (canModifyNpd && !se.feasibleStatus.equals("NOT_FEASIBLE", true)) {
-                                    OutlinedButton(
-                                        onClick = { rejectTarget = se },
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = t.dangerInk),
-                                        border = BorderStroke(1.dp, t.dangerInk),
-                                        modifier = Modifier.heightIn(min = 44.dp).testTag("npd_reject_btn_$idx")
-                                    ) {
-                                        Icon(GvplIcons.CloseX, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Reject")
-                                    }
-                                }
-                                if (se.feasibleStatus.equals("FEASIBLE", true) && canCreateSalesOrPrc) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.requestSalesQuotationFromEnquiry(se) },
-                                        modifier = Modifier.heightIn(min = 44.dp).testTag("npd_quote_btn_$idx")
-                                    ) {
-                                        Icon(GvplIcons.SalesOrder, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Create Quotation")
-                                    }
-                                    val firstLine = lines.firstOrNull()
-                                    if (firstLine != null) {
-                                        OutlinedButton(
-                                            onClick = { viewModel.requestSamplePrcFromEnquiry(se, firstLine.itemName, firstLine.qty) },
-                                            modifier = Modifier.heightIn(min = 44.dp).testTag("npd_sample_prc_btn_$idx")
-                                        ) {
-                                            Icon(GvplIcons.Production, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Sample PRC (NPD)")
-                                        }
-                                        OutlinedButton(
+                                    if (rbac.canPromoteItems) {
+                                        Button(
                                             onClick = {
-                                                viewModel.requestPurchaseIndent(
-                                                    IndentPrefillDraft(
-                                                        itemName = firstLine.itemName,
-                                                        itemType = "Raw Material",
-                                                        uom = firstLine.uom.ifBlank { "NOS" },
-                                                        qty = firstLine.qty.coerceAtLeast(1.0),
-                                                        remark = "NPD Tooling / Sample RM for ${se.docNo} (${se.customerName})",
-                                                        sourceLabel = "NPD Feasibility"
-                                                    )
-                                                )
+                                                if (promotingItemId != null) return@Button
+                                                promotingItemId = item.id
+                                                viewModel.promoteNewEnquiryItem(item) { promotingItemId = null }
                                             },
-                                            modifier = Modifier.heightIn(min = 44.dp).testTag("npd_indent_btn_$idx")
+                                            enabled = promotingItemId != item.id,
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("npd_promote_item_${item.id}")
                                         ) {
-                                            Icon(GvplIcons.Purchase, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Raise Purchase Indent")
+                                            Icon(GvplIcons.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(if (promotingItemId == item.id) "Promoting..." else "Promote to Existing")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                NpdTab.SAMPLE_PRCS -> {
+                    if (filteredSamplePrcs.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No NPD Sample PRCs Yet",
+                                subtitle = "Raise a Sample PRC from any Accepted enquiry to track prototype manufacturing here."
+                            )
+                        }
+                    } else {
+                        itemsIndexed(filteredSamplePrcs, key = { _, it -> it.id.ifBlank { it.prcNo } }) { _, prc ->
+                            GvplCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(prc.prcNo, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                                            Text("${prc.productName} • Enq: ${prc.soNo.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall, color = t.textPrimary)
+                                            Text(
+                                                "${prc.customerName} • Qty: ${NpdValidation.formatQty(prc.qty)} • Stage: ${prc.currentStage.ifBlank { "—" }}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = t.textMeta
+                                            )
+                                        }
+                                        StatusBadge(
+                                            prc.status.ifBlank { "PLANNING" },
+                                            when (prc.status.uppercase()) {
+                                                "COMPLETED" -> BadgeTone.SUCCESS
+                                                "CANCELLED", "SHORT_CLOSED" -> BadgeTone.DANGER
+                                                else -> BadgeTone.INFO
+                                            }
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.openProductionPrcDesk() },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Open in Production PRC Desk")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    if (filteredEnquiries.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No ${activeTab.label} Sales Enquiries",
+                                subtitle = if (activeTab == NpdTab.PENDING) {
+                                    "New customer enquiries logged in Sales will automatically queue here for NPD engineering feasibility."
+                                } else {
+                                    "Review pending enquiries to accept feasible items, record non-feasibility reasons, or reopen via Admin."
+                                }
+                            )
+                        }
+                    } else {
+                        itemsIndexed(filteredEnquiries, key = { _, it -> it.id.ifBlank { it.docNo } }) { _, se ->
+                            val lines = GvplSalesCatalog.parseSalesLines(se.itemsJson)
+                            val links = remember(se, salesDocs, allPrcs, purchaseDocs) {
+                                NpdValidation.findEnquiryLinkedDocs(se, salesDocs, allPrcs, purchaseDocs)
+                            }
+                            val isCancelled = NpdValidation.isCancelledEnquiry(se)
+                            val isLocked = NpdValidation.isClosedLockedEnquiry(se)
+                            val isFeasible = se.feasibleStatus.equals("FEASIBLE", true)
+                            val isNotFeasible = se.feasibleStatus.equals("NOT_FEASIBLE", true) || se.status.equals("REGRETTED", true)
+                            val canEditDecision = rbac.canDecideNpd && (!isLocked || rbac.canReopenOrOverride)
+                            val newItemsCount = remember(lines, items) {
+                                NpdValidation.findMatchingNewEnquiryItems(lines, items).size
+                            }
+                            val totalToolCost = lines.sumOf { it.toolCost }
+
+                            GvplCard(modifier = Modifier.fillMaxWidth().testTag("npd_card_${se.docNo}")) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(se.docNo, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                                            Text(se.customerName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = t.textPrimary)
+                                            Text(
+                                                "${se.docDate}${if (se.refNo.isNotBlank()) " • Ref: ${se.refNo}" else ""}${if (se.deliveryDate.isNotBlank()) " • Target: ${se.deliveryDate}" else ""}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = t.textMeta
+                                            )
+                                        }
+                                        StatusBadge(
+                                            label = if (isCancelled) "CANCELLED" else se.feasibleStatus.ifBlank { "PENDING" },
+                                            tone = when {
+                                                isCancelled -> BadgeTone.NEUTRAL
+                                                isFeasible -> BadgeTone.SUCCESS
+                                                isNotFeasible -> BadgeTone.DANGER
+                                                else -> BadgeTone.WARNING
+                                            }
+                                        )
+                                    }
+
+                                    // Linked Docs badges
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (newItemsCount > 0) StatusBadge("$newItemsCount NEW ITEM(S)", BadgeTone.INFO)
+                                        if (totalToolCost > 0.0) StatusBadge("Tool: ₹${NpdValidation.formatQty(totalToolCost)}", BadgeTone.NEUTRAL)
+                                        links.activeQuotation?.let { StatusBadge("QT: ${it.docNo}", BadgeTone.INFO) }
+                                        if (links.samplePrcs.isNotEmpty()) {
+                                            StatusBadge("PRC: ${links.samplePrcs.size} (${links.activeSamplePrcs.size} open)", BadgeTone.INFO)
+                                        }
+                                        if (links.indents.isNotEmpty()) {
+                                            StatusBadge("IND: ${links.indents.size} (${links.activeIndents.size} open)", BadgeTone.WARNING)
+                                        }
+                                    }
+
+                                    // Line items preview
+                                    lines.take(3).forEach { ln ->
+                                        Text(
+                                            "• ${ln.itemName} — ${NpdValidation.formatQty(ln.qty)} ${ln.uom} (Drg: ${ln.drawingReceipt}, ${ln.feasibilityStatus.ifBlank { "PENDING" }})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = t.textSecondary
+                                        )
+                                    }
+                                    if (lines.size > 3) {
+                                        Text("+${lines.size - 3} more line(s)", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                    }
+
+                                    if (se.remark.isNotBlank()) {
+                                        Text(se.remark, style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                    }
+
+                                    HorizontalDivider(color = t.border)
+
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (canEditDecision && (!isFeasible || isLocked)) {
+                                            Button(
+                                                onClick = { approveTarget = se },
+                                                colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("npd_approve_${se.docNo}")
+                                            ) {
+                                                Text(if (isFeasible) "Edit Review" else "Feasible")
+                                            }
+                                        }
+                                        if (canEditDecision && isFeasible && !isLocked) {
+                                            OutlinedButton(
+                                                onClick = { approveTarget = se },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Review Lines")
+                                            }
+                                        }
+                                        if (canEditDecision && !isNotFeasible && !isCancelled) {
+                                            Button(
+                                                onClick = { rejectTarget = se },
+                                                colors = ButtonDefaults.buttonColors(containerColor = t.dangerInk),
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("npd_reject_${se.docNo}")
+                                            ) {
+                                                Text("Reject")
+                                            }
+                                        }
+                                        if (!isCancelled && !isNotFeasible && isFeasible && rbac.canWriteSales && links.activeQuotation == null) {
+                                            Button(
+                                                onClick = { viewModel.requestSalesQuotationFromEnquiry(se) },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("npd_quote_${se.docNo}")
+                                            ) {
+                                                Text("Quotation")
+                                            }
+                                        }
+                                        if (!isCancelled && !isNotFeasible && isFeasible && lines.isNotEmpty() && rbac.canWriteProduction) {
+                                            OutlinedButton(
+                                                onClick = { handoffTarget = true to se },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("npd_sample_prc_${se.docNo}")
+                                            ) {
+                                                Text("Sample PRC")
+                                            }
+                                        }
+                                        if (!isCancelled && !isNotFeasible && isFeasible && lines.isNotEmpty() && rbac.canWritePurchase) {
+                                            OutlinedButton(
+                                                onClick = { handoffTarget = false to se },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("npd_indent_${se.docNo}")
+                                            ) {
+                                                Text("Indent")
+                                            }
+                                        }
+                                        if (rbac.canReopenOrOverride && (isFeasible || isNotFeasible || isLocked)) {
+                                            OutlinedButton(
+                                                onClick = { reopenTarget = se },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("npd_reopen_${se.docNo}")
+                                            ) {
+                                                Text("Reopen")
+                                            }
                                         }
                                     }
                                 }
@@ -497,12 +638,21 @@ fun NpdScreen(viewModel: ErpViewModel) {
     }
 
     approveTarget?.let { target ->
-        NpdAcceptDialog(
+        NpdApproveDialog(
             enquiry = target,
             items = items,
-            onConfirm = { note, promote ->
-                viewModel.approveNpdEnquiry(target, note, promote)
-                approveTarget = null
+            rbac = rbac,
+            onConfirm = { note, promote, updatedLines, targetDate, leadDays, overrideReason, onDone ->
+                viewModel.approveNpdEnquiry(
+                    enquiry = target,
+                    engineeringNote = note,
+                    promoteNewItems = promote,
+                    updatedLines = updatedLines,
+                    targetDate = targetDate,
+                    estLeadTimeDays = leadDays,
+                    overrideReason = overrideReason,
+                    onDone = onDone
+                )
             },
             onDismiss = { approveTarget = null }
         )
@@ -512,6 +662,10 @@ fun NpdScreen(viewModel: ErpViewModel) {
         NpdRejectDialog(
             enquiry = target,
             reasonOptions = nfReasonOptions,
+            configMasters = configMasters,
+            salesDocs = salesDocs,
+            prcs = allPrcs,
+            rbac = rbac,
             onQuickAddReason = { code, name ->
                 viewModel.saveConfigMaster(
                     ConfigMasterRecord(
@@ -523,11 +677,39 @@ fun NpdScreen(viewModel: ErpViewModel) {
                     )
                 )
             },
-            onConfirm = { reason, details ->
-                viewModel.rejectNpdEnquiry(target, reason, details)
-                rejectTarget = null
+            onConfirm = { reason, details, overrideReason, onDone ->
+                viewModel.rejectNpdEnquiry(target, reason, details, overrideReason, onDone)
             },
             onDismiss = { rejectTarget = null }
+        )
+    }
+
+    reopenTarget?.let { target ->
+        NpdReopenDialog(
+            enquiry = target,
+            rbac = rbac,
+            onConfirm = { reason, onDone ->
+                viewModel.reopenNpdEnquiry(target, reason, onDone)
+            },
+            onDismiss = { reopenTarget = null }
+        )
+    }
+
+    handoffTarget?.let { (isSamplePrc, target) ->
+        NpdHandoffLinePickerDialog(
+            isSamplePrc = isSamplePrc,
+            enquiry = target,
+            prcs = allPrcs,
+            purchaseDocs = purchaseDocs,
+            rbac = rbac,
+            onConfirm = { line, qty ->
+                if (isSamplePrc) {
+                    viewModel.requestSamplePrcFromEnquiry(target, line.itemName, qty, line.itemId)
+                } else {
+                    viewModel.requestPurchaseIndentFromEnquiry(target, line.itemName, qty, line.uom.ifBlank { "NOS" }, line.itemId)
+                }
+            },
+            onDismiss = { handoffTarget = null }
         )
     }
 }
@@ -548,181 +730,31 @@ private fun NpdKpiPill(label: String, value: String, tone: BadgeTone) {
     }
 }
 
-@Composable
-private fun NpdAcceptDialog(
-    enquiry: SalesDocRecord,
-    items: List<ItemRecord>,
-    onConfirm: (note: String, promoteNewItems: Boolean) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val t = LocalGvplTheme.current
-    val lines = remember(enquiry) { GvplSalesCatalog.parseSalesLines(enquiry.itemsJson) }
-    val newEnquiryMatches = remember(lines, items) {
-        lines.mapNotNull { ln ->
-            items.firstOrNull {
-                ((ln.itemId.isNotBlank() && it.id == ln.itemId) || it.itemName.equals(ln.itemName, true)) &&
-                    it.enquiryStatus.equals("NEW_ENQUIRY", true)
-            }
-        }.distinctBy { it.id }
-    }
-
-    var engineeringNote by remember { mutableStateOf("") }
-    var promoteNewItems by remember { mutableStateOf(true) }
-
-    ErpFormDialog(
-        title = "Approve NPD Feasibility — ${enquiry.docNo}",
-        confirmLabel = "Mark Feasible",
-        onDismiss = onDismiss,
-        onConfirm = { onConfirm(engineeringNote, promoteNewItems) }
-    ) {
-        Text(
-            text = "Customer: ${enquiry.customerName}",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = t.textPrimary
-        )
-        lines.forEach { ln ->
-            val matched = items.firstOrNull { it.itemName.equals(ln.itemName, true) }
-            Surface(
-                color = t.headerSurface,
-                shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(1.dp, t.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(8.dp)) {
-                    Text(
-                        "${ln.itemName} (${ln.qty.toInt()} ${ln.uom})",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = t.textPrimary
-                    )
-                    Text(
-                        "BOM: ${matched?.bomSummary?.ifBlank { "Standard route" } ?: "Not linked"} | Stock: ${matched?.stockQty?.toInt() ?: 0}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = t.textMeta
-                    )
-                }
-            }
-        }
-        if (newEnquiryMatches.isNotEmpty()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Checkbox(
-                    checked = promoteNewItems,
-                    onCheckedChange = { promoteNewItems = it }
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Promote ${newEnquiryMatches.size} NEW_ENQUIRY item(s) to EXISTING",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = t.textPrimary
-                    )
-                    Text(
-                        newEnquiryMatches.joinToString(", ") { it.itemName },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = t.textMeta
-                    )
-                }
-            }
-        }
-        ErpTextField(
-            value = engineeringNote,
-            onValueChange = { engineeringNote = it },
-            label = "Engineering Feasibility Notes / Tooling Remarks",
-            singleLine = false,
-            minLines = 2
-        )
-    }
-}
-
-@Composable
-private fun NpdRejectDialog(
-    enquiry: SalesDocRecord,
-    reasonOptions: List<SearchableOption>,
-    onQuickAddReason: (code: String, name: String) -> Unit,
-    onConfirm: (reason: String, details: String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var selectedReason by remember { mutableStateOf(reasonOptions.firstOrNull()?.value.orEmpty()) }
-    var details by remember { mutableStateOf("") }
-    var showAddReason by remember { mutableStateOf(false) }
-    var newReasonCode by remember { mutableStateOf("NF - ${reasonOptions.size + 1}".padEnd(6)) }
-    var newReasonName by remember { mutableStateOf("") }
-
-    ErpFormDialog(
-        title = "Reject Enquiry (Not Feasible) — ${enquiry.docNo}",
-        confirmLabel = "Confirm Rejection",
-        confirmEnabled = selectedReason.isNotBlank(),
-        onDismiss = onDismiss,
-        onConfirm = { onConfirm(selectedReason, details) }
-    ) {
-        ErpSearchableDropdownField(
-            label = "Non-Feasibility Reason *",
-            selectedValue = selectedReason,
-            options = reasonOptions,
-            onSelect = { selectedReason = it },
-            placeholder = "Search reason...",
-            onAddNewWithQuery = { query ->
-                newReasonName = query
-                showAddReason = true
-            },
-            addNewLabel = "+ Add Non-Feasibility Reason"
-        )
-        if (showAddReason) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(newReasonCode, { newReasonCode = it }, "Code", modifier = Modifier.weight(0.35f))
-                ErpTextField(newReasonName, { newReasonName = it }, "Reason Description", modifier = Modifier.weight(0.65f))
-            }
-            Button(
-                onClick = {
-                    val code = newReasonCode.trim().ifBlank { "NF" }
-                    val name = newReasonName.trim()
-                    if (name.isNotBlank()) {
-                        onQuickAddReason(code, name)
-                        selectedReason = "$code — $name"
-                        showAddReason = false
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
-            ) {
-                Text("Save Reason to Master")
-            }
-        }
-        ErpTextField(
-            value = details,
-            onValueChange = { details = it },
-            label = "Technical Justification / Customer Feedback",
-            singleLine = false,
-            minLines = 2
-        )
-    }
-}
-
 private fun buildNpdFeasibilityPrintHtml(
     company: CompanyInfo,
     list: List<SalesDocRecord>,
+    salesDocs: List<SalesDocRecord>,
+    prcs: List<PrcRecord>,
+    purchaseDocs: List<PurchaseDocRecord>,
     statusTitle: String,
     fy: String
 ): String {
-    fun esc(s: String): String = s
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-        .replace("'", "&#39;")
-
+    val esc = NpdValidation::escapeHtml
     val rowsHtml = if (list.isEmpty()) {
-        "<tr><td colspan='7' style='text-align:center;color:#64748b;padding:16px;'>No enquiries in ${esc(statusTitle)} queue.</td></tr>"
+        "<tr><td colspan='8' style='text-align:center;color:#64748b;padding:16px;'>No enquiries in ${esc(statusTitle)} queue.</td></tr>"
     } else {
         list.mapIndexed { idx, se ->
             val lines = GvplSalesCatalog.parseSalesLines(se.itemsJson)
+            val links = NpdValidation.findEnquiryLinkedDocs(se, salesDocs, prcs, purchaseDocs)
             val itemsSummary = lines.joinToString("<br/>") {
-                "${esc(it.itemName)} (${it.qty.toInt()} ${esc(it.uom)}, Drg: ${esc(it.drawingReceipt)})"
+                "${esc(it.itemName)} (${esc(NpdValidation.formatQty(it.qty))} ${esc(it.uom)}, Drg: ${esc(it.drawingReceipt)}, ${esc(it.feasibilityStatus.ifBlank { "PENDING" })})"
             }
-            val totalQty = lines.sumOf { it.qty }.toInt()
+            val totalQty = NpdValidation.formatQty(lines.sumOf { it.qty })
+            val linkSummary = listOfNotNull(
+                links.activeQuotation?.let { "QT: ${esc(it.docNo)}" },
+                links.samplePrcs.takeIf { it.isNotEmpty() }?.let { "PRC: ${esc(it.joinToString(", ") { p -> p.prcNo })}" },
+                links.indents.takeIf { it.isNotEmpty() }?.let { "IND: ${esc(it.joinToString(", ") { d -> d.docNo })}" }
+            ).joinToString("<br/>").ifBlank { "-" }
             """
             <tr>
               <td>${idx + 1}</td>
@@ -731,6 +763,7 @@ private fun buildNpdFeasibilityPrintHtml(
               <td>$itemsSummary</td>
               <td style="text-align:right;font-weight:bold;">$totalQty</td>
               <td><strong>${esc(se.feasibleStatus)}</strong><br/>${esc(se.status)}</td>
+              <td>$linkSummary</td>
               <td>${esc(se.remark.ifBlank { "-" })}</td>
             </tr>
             """.trimIndent()
@@ -763,11 +796,12 @@ private fun buildNpdFeasibilityPrintHtml(
               <thead>
                 <tr>
                   <th>#</th>
-                  <th>Enquiry No. & Date</th>
+                  <th>Enquiry No. &amp; Date</th>
                   <th>Customer Name</th>
-                  <th>Item Details & Drawing Status</th>
+                  <th>Item Details &amp; Feasibility</th>
                   <th style="text-align:right;">Total Qty</th>
-                  <th>Feasibility / Status</th>
+                  <th>Status</th>
+                  <th>Linked Docs</th>
                   <th>Engineering Remarks</th>
                 </tr>
               </thead>

@@ -6,6 +6,7 @@ import { Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBad
 import { SearchableSelect } from '../components/SearchableSelect';
 import { exportToCsv } from '../lib/csv';
 import { daysUntilDate, todayDisplayDate } from '../lib/phase4Engines';
+import { buildQualityRbacCapabilities, validateQaComplianceRecord } from '../lib/qualityValidation';
 import { FIRESTORE_COLLECTIONS, type QaComplianceRecord } from '../types/erp';
 
 type QaMode = 'CALIBRATION' | 'TPI_INSPECTION' | 'DOC_VAULT';
@@ -25,13 +26,26 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
     salesDocs,
     parties,
     valveSerials,
-    canWrite,
+    isAdmin,
+    canWriteModule,
+    canModifyModule,
     canDeleteModule,
     saveRecord,
     deleteRecord,
+    notify,
   } = useErp();
 
-  const canDelete = canDeleteModule('Quality & NDT');
+  const rbac = useMemo(
+    () =>
+      buildQualityRbacCapabilities({
+        isAdmin,
+        canWrite: canWriteModule('Quality & NDT'),
+        canModify: canModifyModule('Quality & NDT'),
+        canDelete: canDeleteModule('Quality & NDT'),
+      }),
+    [isAdmin, canWriteModule, canModifyModule, canDeleteModule]
+  );
+  const canDelete = rbac.canDeleteQuality;
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [modalOpen, setModalOpen] = useState(false);
@@ -111,21 +125,38 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
   );
 
   const handleSave = async () => {
-    if (!title.trim() && !gaugeCode.trim()) {
-      setErr('Name / Title or Gauge Code is required.');
+    const pref = mode === 'CALIBRATION' ? 'CAL' : mode === 'TPI_INSPECTION' ? 'TPI' : 'DOC';
+    const autoNo = docNo.trim() || `${pref}/${String(modeRecords.length + 1).padStart(3, '0')}`;
+    const resolvedTitle = (title.trim() || (mode === 'CALIBRATION' ? gaugeCode.trim() : '')).trim();
+    const check = validateQaComplianceRecord({
+      recordType: mode,
+      docNo: autoNo,
+      title: resolvedTitle,
+      gaugeCode,
+      nablCertNo,
+      lastDate,
+      dueDate,
+      agencyName,
+      releaseNoteNo,
+      drawingRev,
+      effectiveDate,
+      status,
+      existingRecords: qaComplianceRecords,
+      editingId: editing?.id,
+    });
+    if (!check.valid) {
+      setErr(check.errors[0]);
       return;
     }
     setSaving(true);
     try {
-      const pref = mode === 'CALIBRATION' ? 'CAL' : mode === 'TPI_INSPECTION' ? 'TPI' : 'DOC';
-      const autoNo = docNo.trim() || `${pref}/${String(modeRecords.length + 1).padStart(3, '0')}`;
       await saveRecord(
         FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS,
         editing?.id || null,
         {
           recordType: mode,
           docNo: autoNo,
-          title: title.trim() || gaugeCode.trim(),
+          title: resolvedTitle,
           category: category.trim(),
           gaugeCode: gaugeCode.trim(),
           nablCertNo: nablCertNo.trim(),
@@ -158,6 +189,15 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
   };
 
   const handleMarkTpiReleased = async (rec: QaComplianceRecord) => {
+    if (!rbac.canModifyQuality) {
+      notify('Permission denied: Quality & NDT Modify permission required.', 'error');
+      return;
+    }
+    if (!String(rec.releaseNoteNo || '').trim()) {
+      openModal({ ...rec, status: 'RELEASED' });
+      setErr('Enter Release Note / IRN No. before marking TPI Witness as RELEASED.');
+      return;
+    }
     await saveRecord(
       FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS,
       rec.id,
@@ -224,7 +264,7 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
           >
             Export CSV
           </button>
-          {canWrite && (
+          {rbac.canWriteQuality && (
             <button
               type="button"
               onClick={() => openModal()}
@@ -388,7 +428,7 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
                     </td>
                     <td className="px-3 py-2 text-right">
                       <div className="inline-flex items-center gap-1">
-                        {canWrite && mode === 'TPI_INSPECTION' && rec.status !== 'RELEASED' && (
+                        {rbac.canModifyQuality && mode === 'TPI_INSPECTION' && rec.status !== 'RELEASED' && (
                           <button
                             type="button"
                             onClick={() => void handleMarkTpiReleased(rec)}
@@ -397,7 +437,7 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
                             <CheckCircle2 className="w-3 h-3" /> Release
                           </button>
                         )}
-                        {canWrite && (
+                        {rbac.canModifyQuality && (
                           <button
                             type="button"
                             onClick={() => openModal(rec)}

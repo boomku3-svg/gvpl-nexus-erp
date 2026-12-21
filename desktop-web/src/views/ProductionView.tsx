@@ -33,10 +33,20 @@ import { SearchableSelect, type SearchableOption } from '../components/Searchabl
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
-import { roundQty, validateBreakdownWithinLimit } from '../lib/erpValidation';
 import { safeLower } from '../lib/cloudSanitizer';
 import { nextFyScopedDocNo } from '../lib/financialYear';
-import { nextPurchaseDocNo, parsePurchaseLineItems, serializePurchaseLineItems } from '../data/purchaseCatalog';
+import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
+import {
+  buildProductionRbacCapabilities,
+  computeNextPrcCountersAfterStageLog,
+  computeOpenPrcRemaining,
+  computeQrLogDeletionReversal,
+  validateJobWorkBillEligibility,
+  validateMrpCreatePrcEligibility,
+  validateMrpRaisePrEligibility,
+  validatePrcRecord,
+  validateQrStageLog,
+} from '../lib/productionValidation';
 import { openOfficialOutsourceChallanPrint, openOfficialPrcPrint } from '../lib/gvplPrintBrand';
 import { isPrcIbr, matchIbrForOrderLine } from '../lib/ibrEngine';
 import {
@@ -107,7 +117,9 @@ export const ProductionView: React.FC = () => {
     currentMember,
     user,
     isAdmin,
-    canWrite,
+    canWriteModule,
+    canModifyModule,
+    canDeleteModule,
     saveRecord,
     deleteRecord,
     syncItemOperationalCounters,
@@ -121,6 +133,17 @@ export const ProductionView: React.FC = () => {
     confirmAction,
     notify,
   } = useErp();
+
+  const prodRbac = useMemo(
+    () =>
+      buildProductionRbacCapabilities({
+        isAdmin,
+        canWrite: canWriteModule('Production'),
+        canModify: canModifyModule('Production'),
+        canDelete: canDeleteModule('Production'),
+      }),
+    [isAdmin, canWriteModule, canModifyModule, canDeleteModule]
+  );
 
   const [seeding, setSeeding] = useState(false);
 
@@ -336,36 +359,13 @@ export const ProductionView: React.FC = () => {
   };
 
   const handleRaisePurchaseIndent = async (row: MrpForecastRow) => {
-    if (!canWrite) {
+    if (!prodRbac.canWriteProduction) {
       notify('Write access required to raise a Purchase Indent.', 'error');
       return;
     }
-    if (row.itemType === 'FINISH_GOODS') {
-      notify(
-        `Cannot raise raw-material Purchase Indent for Finish Goods "${row.itemName}". Raise Indents on its BOM Raw Material / Semi-Finish rows in MRP or use Create PRC.`,
-        'info'
-      );
-      return;
-    }
-    if (row.netShortage <= 0) {
-      notify(
-        `No net shortage for ${row.itemName} (covered by Stock ${row.availableStock} + WIP ${row.wipStock} + PR ${row.prGenerated} + PO ${row.pendingPo}).`,
-        'info'
-      );
-      return;
-    }
-    const existingOpenIndent = allPurchaseDocs.find(
-      (d) =>
-        d.docType === 'INDENT' &&
-        d.status === 'PENDING' &&
-        (safeLower(d.itemName) === safeLower(row.itemName) ||
-          parsePurchaseLineItems(d).some((ln) => safeLower(ln.itemName) === safeLower(row.itemName)))
-    );
-    if (existingOpenIndent) {
-      notify(
-        `Open Purchase Indent ${existingOpenIndent.docNo} already exists for ${row.itemName}.`,
-        'info'
-      );
+    const eligErr = validateMrpRaisePrEligibility({ row, existingPurchaseDocs: allPurchaseDocs });
+    if (eligErr) {
+      notify(eligErr, 'info');
       return;
     }
     const indentNo = nextPurchaseDocNo(allPurchaseDocs, 'INDENT', financialYear);
@@ -446,19 +446,58 @@ export const ProductionView: React.FC = () => {
   };
 
   const handlePrcLifecycle = async (prc: PrcRecord, nextStatus: PrcRecord['status']) => {
-    if (!canWrite) return;
+    if (!prodRbac.canModifyProduction) {
+      notify('Modify permission in Production is required to change PRC status.', 'error');
+      return;
+    }
+    const nextCompleted =
+      nextStatus === 'COMPLETED'
+        ? Math.max(prc.completedQty, Math.max(0, Number(prc.qty || 0) - Number(prc.rejectedQty || 0)))
+        : prc.completedQty;
+    if (nextStatus === 'COMPLETED') {
+      const check = validatePrcRecord({
+        prcNo: prc.prcNo,
+        prcDate: prc.prcDate,
+        targetDate: prc.targetDate,
+        soDate: prc.soDate,
+        productName: prc.productName,
+        qty: prc.qty,
+        completedQty: nextCompleted,
+        orderValue: prc.orderValue,
+        status: 'COMPLETED',
+        existingPrcs: allPrcOrders,
+        editingId: prc.id,
+        qcRecords: allQcRecords,
+        outsourceChallans,
+      });
+      if (check.warnings.length > 0) {
+        const proceed = await confirmAction({
+          title: `Complete ${prc.prcNo} with Open Items?`,
+          message: `${check.warnings.join(' ')} Mark ${prc.prcNo} COMPLETED anyway?`,
+          confirmLabel: 'Yes, Mark Completed',
+          cancelLabel: 'Review',
+          tone: 'danger',
+        });
+        if (!proceed) return;
+      }
+    }
     try {
+      const updatedFields: Omit<PrcRecord, 'id'> = {
+        ...prc,
+        status: nextStatus,
+        completedQty: nextCompleted,
+        stageStockQty: nextStatus === 'COMPLETED' ? 0 : prc.stageStockQty,
+      };
       await saveRecord(
         FIRESTORE_COLLECTIONS.PRCS,
         prc.id,
-        {
-          ...prc,
-          status: nextStatus,
-          completedQty: nextStatus === 'COMPLETED' ? Math.max(prc.completedQty, prc.qty) : prc.completedQty,
-        },
+        updatedFields,
         'Production SOP',
         `${prc.prcNo} -> ${nextStatus}`
       );
+      await syncItemOperationalCounters({
+        prcOrders: allPrcOrders.map((p) => (p.id === prc.id ? { ...p, ...updatedFields } : p)),
+      });
     } catch {
       // handled by saveRecord
     }
@@ -469,26 +508,30 @@ export const ProductionView: React.FC = () => {
     setQrStage(prc.currentStage || 'Cutting');
     const idx = stageNames.findIndex((s) => s.toLowerCase() === (prc.currentStage || '').toLowerCase());
     setQrNextStage(idx >= 0 && idx < stageNames.length - 1 ? stageNames[idx + 1] : 'Final Inspection');
-    setQrAcceptedQty(String(Math.max(1, (prc.qty || 0) - (prc.completedQty || 0))));
+    const rem = computeOpenPrcRemaining(prc);
+    setQrAcceptedQty(String(rem > 0 ? rem : 0));
     setQrRejectedQty('0');
   };
 
   const handleSubmitQrAction = async () => {
-    if (!activeQrPrc || !canWrite || qrSaving) return;
+    if (!activeQrPrc || !prodRbac.canWriteProduction || qrSaving) return;
     const acc = Number(qrAcceptedQty) || 0;
-    const rej = Number(qrRejectedQty) || 0;
-    const remainingPrc = Math.max(0, roundQty((activeQrPrc.qty || 0) - (activeQrPrc.completedQty || 0) - (activeQrPrc.rejectedQty || 0)));
-    const check = validateBreakdownWithinLimit(
-      [
-        { label: 'Accepted Qty', value: acc },
-        { label: 'Rejected Qty', value: rej },
-      ],
-      remainingPrc > 0 ? remainingPrc : Number(activeQrPrc.qty || 0),
-      'Remaining PRC Qty'
-    );
+    const rej = qrTab === 'CHALLAN_REQUEST' ? 0 : Number(qrRejectedQty) || 0;
+    const check = validateQrStageLog({
+      prc: activeQrPrc,
+      actionType: qrTab,
+      stageName: qrStage,
+      nextStage: qrNextStage,
+      acceptedQty: acc,
+      rejectedQty: rej,
+      logDate: qrLogDate,
+    });
     if (!check.valid) {
       notify(check.error || 'Invalid quantity.', 'error');
       return;
+    }
+    if (check.warning) {
+      notify(check.warning, 'info');
     }
 
     if (qrTab === 'CHALLAN_REQUEST') {
@@ -510,7 +553,7 @@ export const ProductionView: React.FC = () => {
             logDate: qrLogDate || todayIsoDate(),
             acceptedQty: acc,
             rejectedQty: 0,
-            pendingQty: Math.max(0, activeQrPrc.qty - activeQrPrc.completedQty),
+            pendingQty: computeOpenPrcRemaining(activeQrPrc),
             operatorName: qrOperator || currentMember?.displayName || 'Operator',
             machineName: qrMachine || 'Outsource Request',
             shiftName: qrShift,
@@ -536,14 +579,15 @@ export const ProductionView: React.FC = () => {
       const rCode = reasonParts.length > 1 ? reasonParts[0].trim() : '';
       const rText = reasonParts.length > 1 ? reasonParts.slice(1).join(' - ').trim() : qrReason.trim();
 
-      const nextStageValue = qrTab === 'MOVEMENT' ? qrNextStage : activeQrPrc.currentStage;
-      const isMovingToFir = qrTab === 'MOVEMENT' && nextStageValue === 'Final Inspection';
-      const newCompleted = Number(activeQrPrc.completedQty || 0);
-      const newRejected = Number(((activeQrPrc.rejectedQty || 0) + rej).toFixed(3));
-      const nextPendingQc = isMovingToFir
-        ? Number(((activeQrPrc.pendingQcQty || 0) + acc).toFixed(3))
-        : Number(activeQrPrc.pendingQcQty || 0);
-      const pendingQty = Math.max(0, Number((activeQrPrc.qty - newCompleted - newRejected).toFixed(3)));
+      const counters = computeNextPrcCountersAfterStageLog({
+        prc: activeQrPrc,
+        actionType: qrTab,
+        acceptedQty: acc,
+        rejectedQty: rej,
+        nextStage: qrNextStage,
+      });
+      const nextStageValue = counters.currentStage;
+      const isMovingToFir = qrTab === 'MOVEMENT' && safeLower(nextStageValue) === 'final inspection' && acc > 0;
 
       await saveRecord(
         FIRESTORE_COLLECTIONS.PROCESS_LOGS,
@@ -560,7 +604,7 @@ export const ProductionView: React.FC = () => {
           logDate: qrLogDate || todayIsoDate(),
           acceptedQty: acc,
           rejectedQty: rej,
-          pendingQty,
+          pendingQty: counters.pendingAfter,
           operatorName: qrOperator || currentMember?.displayName || 'Operator',
           machineName: qrMachine || '',
           shiftName: qrShift,
@@ -574,14 +618,11 @@ export const ProductionView: React.FC = () => {
 
       const updatedPrcPayload: Omit<PrcRecord, 'id'> = {
         ...activeQrPrc,
-        currentStage: nextStageValue,
-        completedQty: newCompleted,
-        rejectedQty: newRejected,
-        pendingQcQty: nextPendingQc,
-        stageStockQty:
-          qrTab === 'ACCEPT' || isMovingToFir
-            ? Number(((activeQrPrc.stageStockQty || 0) + acc).toFixed(3))
-            : pendingQty,
+        currentStage: counters.currentStage,
+        completedQty: counters.completedQty,
+        rejectedQty: counters.rejectedQty,
+        pendingQcQty: counters.pendingQcQty,
+        stageStockQty: counters.stageStockQty,
         status: activeQrPrc.status === 'PLANNING' ? 'IN_PROGRESS' : activeQrPrc.status,
       };
       await saveRecord(
@@ -816,7 +857,7 @@ export const ProductionView: React.FC = () => {
           })}
         </div>
 
-        {canWrite && showSampleAndDefaultLoaders && (
+        {prodRbac.canLoadProductionDefaults && showSampleAndDefaultLoaders && (
           <button
             type="button"
             disabled={seeding}
@@ -850,8 +891,8 @@ export const ProductionView: React.FC = () => {
           <DataGrid
             rows={orderDemandRows}
             columns={demandCols}
-            addLabel={canWrite ? 'New PRC' : undefined}
-            onAdd={canWrite ? () => openCreatePrc() : undefined}
+            addLabel={prodRbac.canWriteProduction ? 'New PRC' : undefined}
+            onAdd={prodRbac.canWriteProduction ? () => openCreatePrc() : undefined}
             onExport={(f) =>
               exportToCsv(
                 'GVPL_Order_Demand.csv',
@@ -860,22 +901,17 @@ export const ProductionView: React.FC = () => {
               )
             }
             renderActions={(row) =>
-              canWrite ? (
+              prodRbac.canWriteProduction ? (
                 <button
                   type="button"
                   onClick={() => {
-                    if (row.shortageQty <= 0) {
-                      notify(
-                        `No shortage for ${row.itemName}: Demand (${row.totalDemand}) is already covered by RTD Stock (${row.rtdQty}) + Active WIP (${row.mrpQty}).`,
-                        'info'
-                      );
-                      return;
-                    }
-                    const existingPlanning = allPrcOrders.find(
-                      (p) => safeLower(p.productName) === safeLower(row.itemName) && p.status === 'PLANNING'
-                    );
-                    if (existingPlanning) {
-                      notify(`Planning PRC ${existingPlanning.prcNo} already exists for ${row.itemName}.`, 'info');
+                    const eligErr = validateMrpCreatePrcEligibility({
+                      itemName: row.itemName,
+                      shortageQty: row.shortageQty,
+                      existingPrcs: allPrcOrders,
+                    });
+                    if (eligErr) {
+                      notify(eligErr, 'info');
                       return;
                     }
                     openCreatePrc({ productName: row.itemName, qty: row.shortageQty });
@@ -922,21 +958,19 @@ export const ProductionView: React.FC = () => {
               )
             }
             renderActions={(row) =>
-              canWrite ? (
+              prodRbac.canWriteProduction ? (
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
                     title="Create PRC in Production"
                     onClick={() => {
-                      if (row.netShortage <= 0) {
-                        notify(`No net shortage for ${row.itemName}: already covered by Stock, WIP, PR, and PO.`, 'info');
-                        return;
-                      }
-                      const existingPlanning = allPrcOrders.find(
-                        (p) => safeLower(p.productName) === safeLower(row.itemName) && p.status === 'PLANNING'
-                      );
-                      if (existingPlanning) {
-                        notify(`Planning PRC ${existingPlanning.prcNo} already exists for ${row.itemName}.`, 'info');
+                      const eligErr = validateMrpCreatePrcEligibility({
+                        itemName: row.itemName,
+                        shortageQty: row.netShortage,
+                        existingPrcs: allPrcOrders,
+                      });
+                      if (eligErr) {
+                        notify(eligErr, 'info');
                         return;
                       }
                       openCreatePrc({ productName: row.itemName, qty: row.netShortage });
@@ -1006,8 +1040,8 @@ export const ProductionView: React.FC = () => {
           <DataGrid
             rows={filteredSopPrcs}
             columns={sopCols}
-            addLabel={canWrite ? 'New PRC' : undefined}
-            onAdd={canWrite ? () => openCreatePrc() : undefined}
+            addLabel={prodRbac.canWriteProduction ? 'New PRC' : undefined}
+            onAdd={prodRbac.canWriteProduction ? () => openCreatePrc() : undefined}
             onExport={(f) =>
               exportToCsv(
                 `GVPL_SOP_${sopTab}.csv`,
@@ -1017,7 +1051,7 @@ export const ProductionView: React.FC = () => {
             }
             renderActions={(row) => (
               <div className="flex items-center gap-1">
-                {canWrite && (row.status === 'PLANNING' || row.status === 'IN_PROGRESS' || row.status === 'ON_HOLD') && (
+                {prodRbac.canWriteProduction && (row.status === 'PLANNING' || row.status === 'IN_PROGRESS' || row.status === 'ON_HOLD') && (
                   <>
                     <button
                       type="button"
@@ -1037,7 +1071,7 @@ export const ProductionView: React.FC = () => {
                     </button>
                   </>
                 )}
-                {canWrite && row.status === 'PLANNING' && (
+                {prodRbac.canWriteProduction && row.status === 'PLANNING' && (
                   <button
                     type="button"
                     title="Start PRC Gate (Verify BOM & Initial Stage)"
@@ -1047,19 +1081,21 @@ export const ProductionView: React.FC = () => {
                     <PlayCircle className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {canWrite && row.status === 'IN_PROGRESS' && (
+                {prodRbac.canWriteProduction && row.status === 'IN_PROGRESS' && (
+                  <button
+                    type="button"
+                    title="Open in QR Log Workbench"
+                    onClick={() => {
+                      handleSelectQrPrc(row);
+                      setProductionSubSection('PRODUCTION_LOG_QR');
+                    }}
+                    className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {prodRbac.canModifyProduction && row.status === 'IN_PROGRESS' && (
                   <>
-                    <button
-                      type="button"
-                      title="Open in QR Log Workbench"
-                      onClick={() => {
-                        handleSelectQrPrc(row);
-                        setProductionSubSection('PRODUCTION_LOG_QR');
-                      }}
-                      className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
-                    >
-                      <QrCode className="w-3.5 h-3.5" />
-                    </button>
                     <button
                       type="button"
                       title="Put On Hold"
@@ -1078,7 +1114,7 @@ export const ProductionView: React.FC = () => {
                     </button>
                   </>
                 )}
-                {canWrite && row.status === 'ON_HOLD' && (
+                {prodRbac.canModifyProduction && row.status === 'ON_HOLD' && (
                   <button
                     type="button"
                     title="Resume PRC"
@@ -1088,7 +1124,7 @@ export const ProductionView: React.FC = () => {
                     <PlayCircle className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {canWrite && row.status !== 'SHORT_CLOSED' && row.status !== 'COMPLETED' && (
+                {prodRbac.canModifyProduction && row.status !== 'SHORT_CLOSED' && row.status !== 'COMPLETED' && (
                   <button
                     type="button"
                     title="Short Close PRC"
@@ -1158,7 +1194,7 @@ export const ProductionView: React.FC = () => {
                 >
                   <Printer className="w-3.5 h-3.5" />
                 </button>
-                {canWrite && (
+                {prodRbac.canModifyProduction && (
                   <button
                     type="button"
                     title={`Edit ${row.prcNo}`}
@@ -1172,7 +1208,7 @@ export const ProductionView: React.FC = () => {
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {isAdmin && (
+                {prodRbac.canDeleteProduction && (
                   <button
                     type="button"
                     title={`Delete ${row.prcNo}`}
@@ -1421,7 +1457,7 @@ export const ProductionView: React.FC = () => {
                       <Printer className="w-3.5 h-3.5" /> Print PRC
                     </button>
                   )}
-                  {canWrite && (
+                  {prodRbac.canWriteProduction && (
                     <SaveActionButton
                       saving={qrSaving}
                       label={
@@ -1459,13 +1495,13 @@ export const ProductionView: React.FC = () => {
                       <th className="text-right px-3 py-2">OK / Rej</th>
                       <th className="text-left px-3 py-2">Operator / Machine</th>
                       <th className="text-left px-3 py-2">Reason / Remark</th>
-                      {isAdmin && <th className="text-right px-3 py-2">Action</th>}
+                      {prodRbac.canDeleteProduction && <th className="text-right px-3 py-2">Action</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--gvpl-border)]">
                     {activePrcLogs.length === 0 ? (
                       <tr>
-                        <td colSpan={isAdmin ? 8 : 7} className="px-3 py-6 text-center text-[var(--gvpl-text-meta)]">
+                        <td colSpan={prodRbac.canDeleteProduction ? 8 : 7} className="px-3 py-6 text-center text-[var(--gvpl-text-meta)]">
                           No process transactions logged for this PRC yet.
                         </td>
                       </tr>
@@ -1489,7 +1525,7 @@ export const ProductionView: React.FC = () => {
                           <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">
                             {[log.reasonCode, log.reasonText, log.remark].filter(Boolean).join(' — ') || '-'}
                           </td>
-                          {isAdmin && (
+                          {prodRbac.canDeleteProduction && (
                             <td className="px-3 py-2 text-right">
                               <button
                                 type="button"
@@ -1499,7 +1535,32 @@ export const ProductionView: React.FC = () => {
                                     FIRESTORE_COLLECTIONS.PROCESS_LOGS,
                                     log.id,
                                     'Process Log',
-                                    `${log.prcNo} (${log.stageName})`
+                                    `${log.prcNo} (${log.stageName})`,
+                                    {
+                                      onCommit: async () => {
+                                        const linkedPrc = allPrcOrders.find(
+                                          (p) => p.id === log.prcId || safeLower(p.prcNo) === safeLower(log.prcNo)
+                                        );
+                                        if (!linkedPrc) return;
+                                        const reversal = computeQrLogDeletionReversal(linkedPrc, log);
+                                        const patchedPrc: Omit<PrcRecord, 'id'> = {
+                                          ...linkedPrc,
+                                          ...reversal,
+                                        };
+                                        await saveRecord(
+                                          FIRESTORE_COLLECTIONS.PRCS,
+                                          linkedPrc.id,
+                                          patchedPrc,
+                                          'Production',
+                                          linkedPrc.prcNo
+                                        );
+                                        await syncItemOperationalCounters({
+                                          prcOrders: allPrcOrders.map((p) =>
+                                            p.id === linkedPrc.id ? { ...p, ...patchedPrc } : p
+                                          ),
+                                        });
+                                      },
+                                    }
                                   )
                                 }
                                 className="p-1.5 rounded text-rose-600 hover:bg-rose-500/10"
@@ -1627,9 +1688,9 @@ export const ProductionView: React.FC = () => {
           <DataGrid
             rows={filteredOutsource}
             columns={outsourceCols}
-            addLabel={canWrite ? 'Add Challan' : undefined}
+            addLabel={prodRbac.canWriteProduction ? 'Add Challan' : undefined}
             onAdd={
-              canWrite
+              prodRbac.canWriteProduction
                 ? () => {
                     setEditingChallan(null);
                     setChallanPrefillPrc(null);
@@ -1646,7 +1707,7 @@ export const ProductionView: React.FC = () => {
             }
             renderActions={(row) => (
               <div className="flex items-center gap-1">
-                {canWrite && row.status !== 'COMPLETED' && (
+                {prodRbac.canWriteProduction && row.status !== 'COMPLETED' && (
                   <button
                     type="button"
                     title={`Receive / Inward ${row.challanNo}`}
@@ -1656,20 +1717,21 @@ export const ProductionView: React.FC = () => {
                     <ClipboardCheck className="w-3 h-3" /> Inward
                   </button>
                 )}
-                {canWrite && (
+                {prodRbac.canWriteProduction && (
                   <button
                     type="button"
                     title={`Generate Job-Work Purchase Bill for ${row.challanNo}`}
                     onClick={async () => {
-                      const matchedRate = vendorRates.find(
-                        (r) =>
-                          r.status === 'ACTIVE' &&
-                          safeLower(r.vendorName) === safeLower(row.vendorName) &&
-                          safeLower(r.processName) === safeLower(row.processName) &&
-                          (!safeLower(r.itemName) || safeLower(r.itemName) === safeLower(row.productName))
-                      );
-                      const qty = Number(row.okQty || 0) > 0 ? Number(row.okQty) : Number(row.challanQty || 1);
-                      const rate = matchedRate ? Number(matchedRate.contractRate) : Number(row.rate || row.approxRate || 0);
+                      const billCheck = validateJobWorkBillEligibility({
+                        challan: row,
+                        existingVouchers: allFinanceVouchers,
+                        vendorRates,
+                      });
+                      if (!billCheck.valid) {
+                        notify(billCheck.error || 'Cannot generate Job-Work Bill.', 'error');
+                        return;
+                      }
+                      const { billQty: qty, unitRate: rate, matchedRate } = billCheck;
                       const taxable = Number((qty * rate).toFixed(2));
                       const gstAmt = Number((taxable * 0.12).toFixed(2));
                       const total = Number((taxable + gstAmt).toFixed(2));
@@ -1762,7 +1824,7 @@ export const ProductionView: React.FC = () => {
                 >
                   <Printer className="w-3.5 h-3.5" />
                 </button>
-                {canWrite && (
+                {prodRbac.canModifyProduction && (
                   <button
                     type="button"
                     title={`Edit ${row.challanNo}`}
@@ -1776,7 +1838,7 @@ export const ProductionView: React.FC = () => {
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {isAdmin && (
+                {prodRbac.canDeleteProduction && (
                   <button
                     type="button"
                     title={`Delete ${row.challanNo}`}
@@ -1799,9 +1861,9 @@ export const ProductionView: React.FC = () => {
         <DataGrid
           rows={processList}
           columns={processCols}
-          addLabel={canWrite ? 'Add Process' : undefined}
+          addLabel={prodRbac.canWriteProduction ? 'Add Process' : undefined}
           onAdd={
-            canWrite
+            prodRbac.canWriteProduction
               ? () => {
                   setEditingProcess(null);
                   setProcessModalOpen(true);
@@ -1817,7 +1879,7 @@ export const ProductionView: React.FC = () => {
           }
           renderActions={(row) => (
             <div className="flex gap-1">
-              {canWrite && (
+              {prodRbac.canModifyProduction && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1829,7 +1891,7 @@ export const ProductionView: React.FC = () => {
                   <Edit2 className="w-3.5 h-3.5" />
                 </button>
               )}
-              {isAdmin && (
+              {prodRbac.canDeleteProduction && (
                 <button
                   type="button"
                   onClick={() =>
@@ -1878,9 +1940,9 @@ export const ProductionView: React.FC = () => {
           <DataGrid
             rows={reasonRows}
             columns={reasonCols}
-            addLabel={canWrite ? 'Add Reason' : undefined}
+            addLabel={prodRbac.canWriteProduction ? 'Add Reason' : undefined}
             onAdd={
-              canWrite
+              prodRbac.canWriteProduction
                 ? () => {
                     setEditingReason(null);
                     setReasonModalOpen(true);
@@ -1896,7 +1958,7 @@ export const ProductionView: React.FC = () => {
             }
             renderActions={(row) => (
               <div className="flex gap-1">
-                {canWrite && (
+                {prodRbac.canModifyProduction && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1908,7 +1970,7 @@ export const ProductionView: React.FC = () => {
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {isAdmin && (
+                {prodRbac.canDeleteProduction && (
                   <button
                     type="button"
                     onClick={() =>

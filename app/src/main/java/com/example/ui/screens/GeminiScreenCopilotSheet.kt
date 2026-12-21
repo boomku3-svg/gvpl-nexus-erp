@@ -1017,6 +1017,7 @@ private fun GeminiScreenCopilotContent(
                     fallbackScreenTitle = snapshot.screenTitle,
                     fallbackModel = resolvedCreds.model,
                     canWrite = canWrite,
+                    actionPermissionCheck = { actionType -> AiActionExecutor.canExecuteAction(actionType, session) },
                     isSpeaking = speakingMessageId == msg.id && ttsPlaybackState == TtsPlaybackState.SPEAKING,
                     isPaused = speakingMessageId == msg.id && ttsPlaybackState == TtsPlaybackState.PAUSED,
                     onToggleSpeak = { speakMessage(msg.id, msg.content) },
@@ -1414,6 +1415,7 @@ private fun ScreenCopilotMessageCard(
     fallbackScreenTitle: String,
     fallbackModel: String,
     canWrite: Boolean,
+    actionPermissionCheck: (String) -> Pair<Boolean, String> = { true to "" },
     isSpeaking: Boolean,
     isPaused: Boolean,
     onToggleSpeak: () -> Unit,
@@ -1540,9 +1542,11 @@ private fun ScreenCopilotMessageCard(
                 HorizontalDivider(color = t.border)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     msg.actions.forEach { act ->
+                        val (actionAllowed, actionDenyReason) = actionPermissionCheck(act.type)
                         AiActionPreviewCard(
                             action = act,
-                            canWrite = canWrite,
+                            canWrite = canWrite && actionAllowed,
+                            denyReason = actionDenyReason.ifBlank { null },
                             onExecute = { edited -> onExecuteAction(act, edited) },
                             onJumpToRecord = onJumpToRecord
                         )

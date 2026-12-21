@@ -19,11 +19,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
@@ -500,7 +503,236 @@ class ErpRepository(
     fun observeShiftAttendance(): Flow<List<ShiftAttendanceRecord>> = observeScopedCollection("shift_attendance", ShiftAttendanceRecord::class.java)
     fun observeMachineDowntime(): Flow<List<MachineDowntimeRecord>> = observeScopedCollection("machine_downtime", MachineDowntimeRecord::class.java)
     fun observeAuditLogs(): Flow<List<AuditLogRecord>> = observeScopedCollection("audit_logs", AuditLogRecord::class.java)
-    fun observeTeamMessages(): Flow<List<TeamMessageRecord>> = observeScopedCollection("team_messages", TeamMessageRecord::class.java)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeTeamMessages(isAdmin: Boolean = false, myUid: String? = null): Flow<List<TeamMessageRecord>> =
+        when {
+            isAdmin -> observeScopedCollection("team_messages", TeamMessageRecord::class.java)
+            myUid.isNullOrBlank() -> emptyFlow()
+            else -> activeDbFlow.flatMapLatest { currentDb ->
+                if (currentDb == null) return@flatMapLatest emptyFlow()
+                flow {
+                    val uid = requireUserId()
+                    val targetUid = myUid.trim()
+                    val colRef = currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                        .collection("team_messages")
+
+                    fun observeBranch(query: com.google.firebase.firestore.Query): Flow<Pair<List<TeamMessageRecord>, Boolean>> =
+                        query.snapshots(MetadataChanges.INCLUDE)
+                            .map { snap ->
+                                val list = snap.documents.mapNotNull { doc ->
+                                    try {
+                                        doc.toObject(TeamMessageRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                    } catch (_: RuntimeException) {
+                                        null
+                                    }
+                                }
+                                list to snap.metadata.isFromCache
+                            }
+                            .catch { error ->
+                                val fsError = generateSequence(error) { it.cause }
+                                    .filterIsInstance<FirebaseFirestoreException>()
+                                    .firstOrNull()
+                                if (fsError == null && error is CancellationException) throw error
+                                if (fsError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED && auth.currentUser?.uid == uid) {
+                                    _syncErrorDetails.value = _syncErrorDetails.value + (
+                                        "team_messages" to formatCloudError(
+                                            fsError,
+                                            "Team Chat access denied. Ask Admin to check your access.",
+                                            collectionName = "team_messages"
+                                        )
+                                        )
+                                    emit(emptyList<TeamMessageRecord>() to false)
+                                } else {
+                                    val toLog = fsError ?: (error as? Exception)
+                                    if (toLog != null && auth.currentUser?.uid == uid) {
+                                        _syncErrorDetails.value = _syncErrorDetails.value + (
+                                            "team_messages" to formatCloudError(
+                                                toLog,
+                                                toLog.localizedMessage ?: "Chat stream error",
+                                                collectionName = "team_messages"
+                                            )
+                                            )
+                                        handleFirestoreError(toLog, OperationType.LIST, "workspaces/${ErpConstants.WORKSPACE_ID}/team_messages")
+                                    }
+                                    emit(emptyList<TeamMessageRecord>() to false)
+                                }
+                            }
+
+                    val groupFlow = observeBranch(colRef.whereIn("channel", TeamChatEngine.GROUP_CHANNEL_CODES))
+                    val sentFlow = observeBranch(colRef.whereEqualTo("senderUid", targetUid))
+                    val receivedFlow = observeBranch(colRef.whereEqualTo("recipientUid", targetUid))
+
+                    emitAll(
+                        combine(groupFlow, sentFlow, receivedFlow) { grp, snt, rcv ->
+                            val anyFromCache = grp.second || snt.second || rcv.second
+                            val currCache = _fromCacheCollections.value
+                            if (anyFromCache && "team_messages" !in currCache) {
+                                _fromCacheCollections.value = currCache + "team_messages"
+                            } else if (!anyFromCache && "team_messages" in currCache) {
+                                _fromCacheCollections.value = currCache - "team_messages"
+                            }
+                            if (!anyFromCache && "team_messages" in _syncErrorDetails.value) {
+                                _syncErrorDetails.value = _syncErrorDetails.value - "team_messages"
+                            }
+                            val merged = LinkedHashMap<String, TeamMessageRecord>()
+                            (grp.first + snt.first + rcv.first).forEach { msg ->
+                                val key = msg.id.ifBlank { "${msg.senderUid}_${msg.recipientUid}_${msg.sentTimeText}_${msg.messageText.hashCode()}" }
+                                merged[key] = msg
+                            }
+                            TeamChatEngine.sortMessages(merged.values.toList())
+                        }
+                    )
+                }
+            }
+        }
+
+    private fun chatReadPrefs() = runCatching {
+        defaultDb.app.applicationContext.getSharedPreferences("gvpl_chat_read_prefs_v1", Context.MODE_PRIVATE)
+    }.getOrNull()
+
+    fun loadChatReadMap(uid: String): Map<String, Long> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return emptyMap()
+        val raw = chatReadPrefs()?.getString("read_$cleanUid", null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = linkedMapOf<String, Long>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optLong(k, 0L)
+                if (v > 0L) result[k] = v
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveChatReadMap(uid: String, readMap: Map<String, Long>) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return
+        runCatching {
+            val obj = JSONObject()
+            readMap.forEach { (k, v) -> if (v > 0L) obj.put(k, v) }
+            chatReadPrefs()?.edit()?.putString("read_$cleanUid", obj.toString())?.apply()
+        }
+    }
+
+    private fun alertTriagePrefs() = runCatching {
+        defaultDb.app.applicationContext.getSharedPreferences("gvpl_alert_triage_prefs_v1", Context.MODE_PRIVATE)
+    }.getOrNull()
+
+    fun loadAlertTriageMap(uid: String): Map<String, AlertTriageEntry> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return emptyMap()
+        val raw = alertTriagePrefs()?.getString("triage_$cleanUid", null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = linkedMapOf<String, AlertTriageEntry>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val entry = obj.optJSONObject(k) ?: continue
+                val mode = entry.optString("mode", "ACK")
+                val until = entry.optLong("untilMillis", Long.MAX_VALUE)
+                result[k] = AlertTriageEntry(mode = mode, untilMillis = until)
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveAlertTriageMap(uid: String, triageMap: Map<String, AlertTriageEntry>) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return
+        runCatching {
+            val obj = JSONObject()
+            triageMap.forEach { (k, v) ->
+                val inner = JSONObject()
+                    .put("mode", v.mode)
+                    .put("untilMillis", v.untilMillis)
+                obj.put(k, inner)
+            }
+            alertTriagePrefs()?.edit()?.putString("triage_$cleanUid", obj.toString())?.apply()
+        }
+    }
+
+    private fun autoFixUndoPrefs() = runCatching {
+        defaultDb.app.applicationContext.getSharedPreferences("gvpl_autofix_undo_v1", Context.MODE_PRIVATE)
+    }.getOrNull()
+
+    private fun jsonToValue(raw: Any?): Any? = when (raw) {
+        null, JSONObject.NULL -> null
+        is Number, is Boolean, is String -> raw
+        else -> raw.toString()
+    }
+
+    fun loadLastAutoFixUndo(uid: String): AutoFixUndoEntry? {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return null
+        return runCatching {
+            val raw = autoFixUndoPrefs()?.getString("undo_$cleanUid", null) ?: return null
+            if (raw.isBlank()) return null
+            val root = JSONObject(raw)
+            val appliedAt = root.optString("appliedAt", "")
+            val summary = root.optString("summary", "")
+            val arr = root.optJSONArray("patches") ?: return null
+            val patches = mutableListOf<DiagnosticPatch>()
+            for (i in 0 until arr.length()) {
+                val pObj = arr.optJSONObject(i) ?: continue
+                val col = pObj.optString("collectionName", "")
+                val docId = pObj.optString("docId", "")
+                if (col.isBlank() || docId.isBlank()) continue
+                val docRef = pObj.optString("docRef", docId)
+                val fObj = pObj.optJSONObject("fields") ?: JSONObject()
+                val prevObj = pObj.optJSONObject("previousFields") ?: JSONObject()
+                val fields = mutableMapOf<String, Any>()
+                fObj.keys().forEach { k -> jsonToValue(fObj.opt(k))?.let { fields[k] = it } }
+                val previousFields = mutableMapOf<String, Any>()
+                prevObj.keys().forEach { k -> jsonToValue(prevObj.opt(k))?.let { previousFields[k] = it } }
+                patches += DiagnosticPatch(
+                    collectionName = col,
+                    docId = docId,
+                    docRef = docRef,
+                    fields = ErpDiagnostics.sanitizePatchFields(fields),
+                    previousFields = ErpDiagnostics.sanitizePatchFields(previousFields)
+                )
+            }
+            if (patches.isEmpty()) null else AutoFixUndoEntry(appliedAt = appliedAt, patches = patches, summary = summary)
+        }.getOrNull()
+    }
+
+    fun saveLastAutoFixUndo(uid: String, entry: AutoFixUndoEntry?) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return
+        runCatching {
+            val editor = autoFixUndoPrefs()?.edit() ?: return
+            if (entry == null || entry.patches.isEmpty()) {
+                editor.remove("undo_$cleanUid").apply()
+                return
+            }
+            val arr = JSONArray()
+            entry.patches.forEach { p ->
+                val fObj = JSONObject()
+                ErpDiagnostics.sanitizePatchFields(p.fields).forEach { (k, v) -> fObj.put(k, v) }
+                val prevObj = JSONObject()
+                ErpDiagnostics.sanitizePatchFields(p.previousFields).forEach { (k, v) -> prevObj.put(k, v) }
+                arr.put(
+                    JSONObject()
+                        .put("collectionName", p.collectionName)
+                        .put("docId", p.docId)
+                        .put("docRef", p.docRef)
+                        .put("fields", fObj)
+                        .put("previousFields", prevObj)
+                )
+            }
+            val root = JSONObject()
+                .put("appliedAt", entry.appliedAt)
+                .put("summary", entry.summary)
+                .put("patches", arr)
+            editor.putString("undo_$cleanUid", root.toString()).apply()
+        }
+    }
     fun observeFinanceVouchers(): Flow<List<FinanceVoucherRecord>> = observeScopedCollection("finance_vouchers", FinanceVoucherRecord::class.java)
     fun observeValveSerials(): Flow<List<ValveSerialRecord>> = observeScopedCollection("valve_serials", ValveSerialRecord::class.java)
     fun observeBomDefinitions(): Flow<List<BomDefinitionRecord>> = observeScopedCollection("bom_definitions", BomDefinitionRecord::class.java)
@@ -649,10 +881,7 @@ class ErpRepository(
                 val batch = db.batch()
                 chunk.forEach { patch ->
                     val ref = workspaceRef.collection(patch.collectionName).document(patch.docId)
-                    val safeFields = patch.fields.toMutableMap().apply {
-                        remove("id")
-                        remove("createdAt")
-                        remove("createdBy")
+                    val safeFields = ErpDiagnostics.sanitizePatchFields(patch.fields).toMutableMap().apply {
                         put("memberUids", members)
                         put("updatedAt", FieldValue.serverTimestamp())
                     }
@@ -697,21 +926,29 @@ class ErpRepository(
         return try {
             val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not authenticated"))
             val uid = user.uid
+            val normalized = TeamChatEngine.normalizeOutgoingMessage(
+                channel = channel,
+                recipientUid = recipientUid,
+                recipientName = recipientName,
+                messageText = messageText,
+                priority = priority,
+                senderUid = uid
+            ).getOrElse { return Result.failure(it) }
             val email = user.email.orEmpty().ifBlank { "$uid@gvpl.local" }
             val name = user.displayName.orEmpty().ifBlank { email.substringBefore("@") }
             val members = getActiveMemberUids()
-            val timeStr = java.text.SimpleDateFormat("dd-MM HH:mm", java.util.Locale.US).format(java.util.Date())
+            val timeStr = TeamChatEngine.formatChatTimestamp()
             val record = TeamMessageRecord(
                 senderUid = uid,
                 senderName = name,
                 senderEmail = email,
                 senderRole = senderRole.ifBlank { "staff" },
-                recipientUid = recipientUid.ifBlank { "ALL" },
-                recipientName = recipientName.ifBlank { "All Staff" },
-                channel = channel,
-                messageText = messageText.trim().take(1950),
+                recipientUid = normalized.recipientUid,
+                recipientName = normalized.recipientName,
+                channel = normalized.channel,
+                messageText = normalized.messageText,
                 sentTimeText = timeStr,
-                priority = priority
+                priority = normalized.priority
             )
             val docRef = workspaceRef.collection("team_messages").document()
             docRef.set(record.toCreateMap(uid, members)).await()
@@ -773,10 +1010,10 @@ class ErpRepository(
         }
     }
 
-    suspend fun forceServerResync(): Result<ServerResyncReport> {
+    suspend fun forceServerResync(isAdmin: Boolean = true, myUid: String? = null): Result<ServerResyncReport> {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}/force_resync"
         return try {
-            requireUserId()
+            val currentUid = requireUserId()
             val activeDb = activeDbFlow.value
                 ?: return Result.failure(IllegalStateException("Cloud database is resetting. Try again in a moment."))
             _isForceSyncing.value = true
@@ -823,12 +1060,27 @@ class ErpRepository(
             var refreshedCount = 0
             var succeededCollections = 0
             val failedCollections = linkedMapOf<String, String>()
+            val effectiveUid = myUid?.takeIf { it.isNotBlank() } ?: currentUid
             keyCollections.forEach { col ->
                 try {
-                    val res = wsRef.collection(col).get(Source.SERVER).await()
-                    succeededCollections += 1
-                    refreshedCount += res.size()
-                    _fromCacheCollections.value = _fromCacheCollections.value - col
+                    if (col == "team_messages" && !isAdmin) {
+                        val colRef = wsRef.collection(col)
+                        val seenIds = mutableSetOf<String>()
+                        val groupRes = colRef.whereIn("channel", TeamChatEngine.GROUP_CHANNEL_CODES).get(Source.SERVER).await()
+                        val sentRes = colRef.whereEqualTo("senderUid", effectiveUid).get(Source.SERVER).await()
+                        val recvRes = colRef.whereEqualTo("recipientUid", effectiveUid).get(Source.SERVER).await()
+                        groupRes.documents.forEach { seenIds.add(it.id) }
+                        sentRes.documents.forEach { seenIds.add(it.id) }
+                        recvRes.documents.forEach { seenIds.add(it.id) }
+                        succeededCollections += 1
+                        refreshedCount += seenIds.size
+                        _fromCacheCollections.value = _fromCacheCollections.value - col
+                    } else {
+                        val res = wsRef.collection(col).get(Source.SERVER).await()
+                        succeededCollections += 1
+                        refreshedCount += res.size()
+                        _fromCacheCollections.value = _fromCacheCollections.value - col
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1395,7 +1647,8 @@ class ErpRepository(
             toWrite.chunked(350).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach { rec ->
-                    val ref = workspaceRef.collection("purchase_orders").document()
+                    val ref = workspaceRef.collection("purchase_orders")
+                        .document(PurchaseValidation.deterministicPurchaseSampleId(rec.docNo))
                     batch.set(ref, rec.toCreateMap(uid, members))
                 }
                 batch.commit().await()

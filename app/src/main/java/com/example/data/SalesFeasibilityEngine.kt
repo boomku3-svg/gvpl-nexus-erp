@@ -168,11 +168,12 @@ object SalesFeasibilityEngine {
         allPurchaseDocs: List<PurchaseDocRecord>,
         downtimeRecords: List<MachineDowntimeRecord>,
         currentOrderId: String,
-        meta: SalesOrderEngineeringMeta
+        meta: SalesOrderEngineeringMeta,
+        allDispatches: List<DispatchRecord> = emptyList()
     ): SalesFeasibilityReport {
         val itemByName = allItems.associateBy { it.itemName.trim().lowercase() }
 
-        // Compute existing reservations from OTHER open Sales Orders
+        // Compute existing reservations from OTHER open Sales Orders (undispatched balance only)
         val reservedByName = mutableMapOf<String, Double>()
         allSalesDocs
             .filter {
@@ -181,10 +182,16 @@ object SalesFeasibilityEngine {
                     it.status !in listOf("COMPLETED", "SHORT_CLOSED", "CANCELLED")
             }
             .forEach { otherSo ->
+                val dispatchedForOther = if (allDispatches.isNotEmpty() && otherSo.docNo.isNotBlank()) {
+                    ErpValidation.computeAlreadyDispatchedForSo(otherSo.docNo, allDispatches)
+                } else emptyMap()
                 GvplSalesCatalog.parseSalesLines(otherSo.itemsJson).forEach { sl ->
                     val k = sl.itemName.trim().lowercase()
                     if (k.isNotBlank() && sl.qty > 0.0) {
-                        reservedByName[k] = (reservedByName[k] ?: 0.0) + sl.qty
+                        val rem = (sl.qty - (dispatchedForOther[k] ?: 0.0)).coerceAtLeast(0.0)
+                        if (rem > 0.0) {
+                            reservedByName[k] = (reservedByName[k] ?: 0.0) + rem
+                        }
                     }
                 }
             }

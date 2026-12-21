@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +49,7 @@ import com.example.data.PrcRecord
 import com.example.data.PurchaseDocRecord
 import com.example.data.StoreCatalog
 import com.example.data.StoreTxnRecord
+import com.example.data.StoreValidation
 import com.example.services.PrintAndExportService
 import com.example.services.ShareAndLabelService
 import com.example.services.ThermalLabelPayload
@@ -104,7 +107,11 @@ fun StoreModuleScreen(
     var search by remember { mutableStateOf("") }
     var grnSubTab by remember { mutableStateOf("COMPLETED") }
     var rmSubTab by remember { mutableStateOf("ISSUED") }
+    var toolSubTab by remember { mutableStateOf("ALL") }
     var inspSubTab by remember { mutableStateOf("PENDING") }
+    var prSubTab by remember { mutableStateOf("PENDING") }
+    var itemTypeFilter by remember { mutableStateOf("ALL") }
+    var stockBalanceFilter by remember { mutableStateOf("ALL") }
     var phase4AddTrigger by remember { mutableStateOf(0) }
 
     LaunchedEffect(pendingSubSection) {
@@ -143,6 +150,7 @@ fun StoreModuleScreen(
     var showPrDialog by remember { mutableStateOf(false) }
     var verifyItem by remember { mutableStateOf<ItemRecord?>(null) }
     var simpleEntryType by remember { mutableStateOf<String?>(null) }
+    var editingSimple by remember { mutableStateOf<StoreTxnRecord?>(null) }
     var thermalLabels by remember { mutableStateOf<List<ThermalLabelPayload>?>(null) }
 
     val clientForgingRows = remember(txns, prcs, dispatches, search) {
@@ -156,16 +164,13 @@ fun StoreModuleScreen(
     val rmIssues = remember(txns) { txns.filter { it.txnType == "RM_ISSUE" } }
     val toolIssues = remember(txns) { txns.filter { it.txnType == "TOOL_ISSUE" } }
     val inspections = remember(txns) { txns.filter { it.txnType == "INSPECTION" } }
+    val verifications = remember(txns) { txns.filter { it.txnType == "STOCK_VERIFICATION" } }
     val rejections = remember(txns) { txns.filter { it.txnType == "MANUAL_REJECTION" } }
     val openings = remember(txns) { txns.filter { it.txnType == "OPENING_STOCK" } }
     val outChallans = remember(txns) { txns.filter { it.txnType == "OUT_CHALLAN" } }
 
     val pendingPos = remember(purchaseDocs, search) {
-        purchaseDocs.filter { it.docType == "PO" && it.status in listOf("APPROVED", "PENDING") }
-            .filter { po ->
-                val lines = GvplPurchaseCatalog.parsePurchaseLineItems(po)
-                lines.sumOf { (it.qty - it.receiveQty).coerceAtLeast(0.0) } > 0.0
-            }
+        purchaseDocs.filter { StoreValidation.isPoEligibleForGrn(it) }
             .filter { search.isBlank() || it.docNo.contains(search, true) || it.partyName.contains(search, true) || it.itemName.contains(search, true) }
     }
     val purchaseRequests = remember(purchaseDocs, search) {
@@ -176,9 +181,27 @@ fun StoreModuleScreen(
         prcs.filter { it.status !in listOf("COMPLETED", "CLOSED") }
             .filter { search.isBlank() || it.prcNo.contains(search, true) || it.productName.contains(search, true) }
     }
-    val filteredItems = remember(itemsList, search) {
-        itemsList.filter {
-            search.isBlank() || it.itemName.contains(search, true) || it.itemCode.contains(search, true) || it.materialGrade.contains(search, true)
+    val filteredItems = remember(itemsList, search, itemTypeFilter, stockBalanceFilter, section) {
+        itemsList.filter { item ->
+            val matchesSearch = search.isBlank() ||
+                item.itemName.contains(search, true) ||
+                item.itemCode.contains(search, true) ||
+                item.materialGrade.contains(search, true)
+            val matchesType = if (section != "STOCK_REGISTER" || itemTypeFilter == "ALL") {
+                true
+            } else {
+                item.itemType.equals(itemTypeFilter, true)
+            }
+            val matchesBal = if (section != "STOCK_REGISTER") {
+                true
+            } else {
+                when (stockBalanceFilter) {
+                    "WITH_STOCK" -> item.stockQty > StoreValidation.EPS
+                    "ZERO_STOCK" -> item.stockQty <= StoreValidation.EPS
+                    else -> true
+                }
+            }
+            matchesSearch && matchesType && matchesBal
         }
     }
 
@@ -214,28 +237,31 @@ fun StoreModuleScreen(
                 subtitle = "Live connected with Item Master, Purchase POs & Production PRCs",
                 searchQuery = search,
                 onSearchChange = { search = it },
-                addButtonLabel = if (canWriteStore) when (section) {
+                addButtonLabel = if (section == "OPENING_STOCK") {
+                    if (session.isAdmin) "Add Opening" else null
+                } else if (canWriteStore) when (section) {
                     "STORE_LOCATION" -> "Add Location"
                     "GRN" -> "Add GRN"
                     "RM_SF_ISSUE" -> "Issue RM/SF"
                     "TOOL_ISSUE" -> "Issue Tool"
                     "PURCHASE_REQUEST" -> "Add Request"
                     "MANUAL_REJECTION" -> "Add Rejection"
-                    "OPENING_STOCK" -> "Add Opening"
                     "OUT_CHALLAN" -> "Out Challan"
                     "GATE_CONTROL" -> "Gate / RGP"
                     "PHYSICAL_AUDIT" -> "New Audit"
                     "SCRAP_REGISTER" -> "Log Scrap"
                     else -> "Add GRN"
                 } else null,
-                onAddClick = if (canWriteStore) { {
+                onAddClick = if (section == "OPENING_STOCK") {
+                    if (session.isAdmin) ({ editingSimple = null; simpleEntryType = "OPENING_STOCK" }) else null
+                } else if (canWriteStore) { {
                     when (section) {
                         "STORE_LOCATION" -> { editingLoc = null; showLocDialog = true }
                         "GRN" -> { editingGrn = null; grnFromPo = null; showGrnDialog = true }
                         "RM_SF_ISSUE" -> { issueForPrc = null; showIssueMode = "RM_ISSUE" }
                         "TOOL_ISSUE" -> { issueForPrc = null; showIssueMode = "TOOL_ISSUE" }
                         "PURCHASE_REQUEST" -> showPrDialog = true
-                        "MANUAL_REJECTION", "OPENING_STOCK", "OUT_CHALLAN" -> simpleEntryType = section
+                        "MANUAL_REJECTION", "OUT_CHALLAN" -> { editingSimple = null; simpleEntryType = section }
                         "GATE_CONTROL", "PHYSICAL_AUDIT", "SCRAP_REGISTER" -> phase4AddTrigger++
                         else -> { editingGrn = null; grnFromPo = null; showGrnDialog = true }
                     }
@@ -259,7 +285,7 @@ fun StoreModuleScreen(
                 testTagPrefix = "store_main"
             )
         }
-        if (showSampleLoaders) {
+        if (showSampleLoaders && session.isAdmin) {
             item {
                 OutlinedButton(
                     onClick = { viewModel.seedStoreDefaults() },
@@ -280,12 +306,13 @@ fun StoreModuleScreen(
                     item {
                         EmptyStateCard(
                             "No Store Locations",
-                            if (showSampleLoaders) "Add racks/bins or tap Load GVPL Store Defaults." else "Add racks/bins to organize store locations.",
-                            "Add Location"
-                        ) { showLocDialog = true }
+                            if (showSampleLoaders && session.isAdmin) "Add racks/bins or tap Load GVPL Store Defaults." else "Add racks/bins to organize store locations.",
+                            if (canWriteStore) "Add Location" else null,
+                            if (canWriteStore) ({ editingLoc = null; showLocDialog = true }) else null
+                        )
                     }
                 } else {
-                    items(locations.filter { search.isBlank() || it.itemName.contains(search, true) || it.rack.contains(search, true) }, key = { it.id }) { loc ->
+                    items(locations.filter { search.isBlank() || it.itemName.contains(search, true) || it.rack.contains(search, true) || it.location.contains(search, true) }, key = { it.id }) { loc ->
                         GvplCard(contentPadding = PaddingValues(14.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
@@ -312,6 +339,11 @@ fun StoreModuleScreen(
                                             Icon(GvplIcons.EditPen, contentDescription = "Edit location", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
                                         }
                                     }
+                                    if (canDeleteStore) {
+                                        IconButton(onClick = { viewModel.deleteStoreTxnWithReversal(loc) }) {
+                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete location ${loc.rack}", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -319,7 +351,34 @@ fun StoreModuleScreen(
                 }
             }
 
-            "STOCK_REGISTER", "STOCK_VERIFICATION" -> {
+            "STOCK_REGISTER" -> {
+                item {
+                    FilterChipStrip(
+                        options = listOf(
+                            "ALL" to "All Types",
+                            "RAW_MATERIAL" to "Raw Material",
+                            "SEMI_FINISH" to "Semi-Finish",
+                            "FINISH_GOODS" to "Finish Goods",
+                            "CONSUMABLE" to "Consumable",
+                            "PACKING_MATERIAL" to "Packing"
+                        ),
+                        selectedKey = itemTypeFilter,
+                        onSelect = { itemTypeFilter = it },
+                        testTagPrefix = "stock_type"
+                    )
+                }
+                item {
+                    FilterChipStrip(
+                        options = listOf(
+                            "ALL" to "All Balances (${itemsList.size})",
+                            "WITH_STOCK" to "In Stock (${itemsList.count { it.stockQty > StoreValidation.EPS }})",
+                            "ZERO_STOCK" to "Zero Stock (${itemsList.count { it.stockQty <= StoreValidation.EPS }})"
+                        ),
+                        selectedKey = stockBalanceFilter,
+                        onSelect = { stockBalanceFilter = it },
+                        testTagPrefix = "stock_bal"
+                    )
+                }
                 items(filteredItems, key = { it.id }) { item ->
                     GvplCard(contentPadding = PaddingValues(14.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -330,6 +389,101 @@ fun StoreModuleScreen(
                                 }
                                 Text(item.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                 Text("Balance: ${ErpFormatters.qty(item.stockQty)} ${item.uom}", style = MaterialTheme.typography.labelLarge, color = ForestGreen)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = { historyItem = item },
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("History", style = MaterialTheme.typography.labelMedium) }
+                                if (canModifyStore) {
+                                    Button(
+                                        onClick = { verifyItem = item },
+                                        modifier = Modifier.heightIn(min = 44.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) { Text("Verify", style = MaterialTheme.typography.labelMedium) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            "STOCK_VERIFICATION" -> {
+                if (verifications.isNotEmpty()) {
+                    item {
+                        Text(
+                            "Verification History & Admin Approvals (${verifications.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = t.textPrimary
+                        )
+                    }
+                    val filteredVerifications = verifications.filter {
+                        search.isBlank() || it.docNo.contains(search, true) || it.itemName.contains(search, true) || it.status.contains(search, true)
+                    }
+                    items(filteredVerifications, key = { it.id }) { v ->
+                        val curStatus = v.status.trim().uppercase().ifBlank { "APPROVED" }
+                        val variance = StoreValidation.roundQty(v.qty - v.stockBefore)
+                        val isPosted = StoreValidation.isStockVerificationPosted(v)
+                        GvplCard(contentPadding = PaddingValues(14.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("${v.docNo} • ${v.txnDate}", style = MonoCodeStyle, color = GvplRoyalBlue)
+                                        StatusBadge(
+                                            curStatus,
+                                            when (curStatus) {
+                                                "PENDING_APPROVAL", "PENDING" -> BadgeTone.WARNING
+                                                "REJECTED" -> BadgeTone.DANGER
+                                                else -> BadgeTone.SUCCESS
+                                            }
+                                        )
+                                    }
+                                    Text(v.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                    Text(
+                                        "System: ${ErpFormatters.qty(v.stockBefore)} -> Physical: ${ErpFormatters.qty(v.qty)} ${v.uom} (Var: ${if (variance >= 0) "+" else ""}$variance)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = t.textSecondary
+                                    )
+                                }
+                                if (session.isAdmin || (!isPosted && canDeleteStore)) {
+                                    IconButton(onClick = { viewModel.deleteStoreTxnWithReversal(v) }) {
+                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete verification ${v.docNo}", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                            if (session.isAdmin && curStatus in listOf("PENDING_APPROVAL", "PENDING")) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = { viewModel.approveStockVerification(v, true) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("approve_sv_${v.docNo}"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                                    ) { Text("Approve Variance") }
+                                    OutlinedButton(
+                                        onClick = { viewModel.approveStockVerification(v, false) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reject_sv_${v.docNo}")
+                                    ) { Text("Reject", color = MutedCrimson) }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Items Available for Physical Verification", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                    }
+                }
+                items(filteredItems, key = { "sv_item_${it.id}" }) { item ->
+                    GvplCard(contentPadding = PaddingValues(14.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(item.itemCode.ifBlank { item.itemType }, style = MonoCodeStyle, color = GvplRoyalBlue)
+                                    if (item.stockQty <= item.minStockQty) StatusBadge("LOW", BadgeTone.WARNING)
+                                }
+                                Text(item.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
+                                Text("System Balance: ${ErpFormatters.qty(item.stockQty)} ${item.uom}", style = MaterialTheme.typography.labelLarge, color = ForestGreen)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(
@@ -366,7 +520,14 @@ fun StoreModuleScreen(
                 }
                 if (grnSubTab == "PENDING_PO") {
                     if (pendingPos.isEmpty()) {
-                        item { EmptyStateCard("No Pending POs", "Approved POs from Purchase appear here for 1-click GRN.", "Direct GRN") { showGrnDialog = true } }
+                        item {
+                            EmptyStateCard(
+                                "No Approved Pending POs",
+                                "Only Approved Purchase Orders from Purchase appear here for 1-click GRN.",
+                                if (canWriteStore) "Direct GRN" else null,
+                                if (canWriteStore) ({ editingGrn = null; grnFromPo = null; showGrnDialog = true }) else null
+                            )
+                        }
                     } else {
                         items(pendingPos, key = { it.id }) { po ->
                             GvplCard(contentPadding = PaddingValues(14.dp)) {
@@ -398,9 +559,16 @@ fun StoreModuleScreen(
                                     Text(g.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                     Text("${g.partyName} • Batch: ${g.heatBatchNo.ifBlank { "-" }} • Qty: ${ErpFormatters.qty(g.qty)} ${g.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                 }
-                                if (canDeleteStore) {
-                                    IconButton(onClick = { viewModel.deleteStoreTxnWithReversal(g) }) {
-                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete GRN & Reverse Stock", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (canModifyStore) {
+                                        IconButton(onClick = { editingGrn = g; grnFromPo = null; showGrnDialog = true }) {
+                                            Icon(GvplIcons.EditPen, contentDescription = "Edit GRN ${g.docNo}", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    if (canDeleteStore) {
+                                        IconButton(onClick = { viewModel.deleteStoreTxnWithReversal(g) }) {
+                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete GRN & Reverse Stock", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
@@ -491,19 +659,22 @@ fun StoreModuleScreen(
                                     Text(prc.productName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                     Text("Qty: ${ErpFormatters.qty(prc.qty)} • Stage: ${prc.currentStage}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                 }
-                                Button(
-                                    onClick = { issueForPrc = prc; showIssueMode = "RM_ISSUE" },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) { Text("Issue RM") }
+                                if (canWriteStore) {
+                                    Button(
+                                        onClick = { issueForPrc = prc; showIssueMode = "RM_ISSUE" },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text("Issue RM") }
+                                }
                             }
                         }
                     }
                 } else {
                     val list = rmIssues.filter { if (rmSubTab == "PENDING_RETURN") it.returnable && it.qty > it.returnQty else true }
+                        .filter { search.isBlank() || it.docNo.contains(search, true) || it.itemName.contains(search, true) || it.issuedTo.contains(search, true) || it.heatBatchNo.contains(search, true) }
                     items(list, key = { it.id }) { issue ->
                         StoreTxnSummaryCard(
                             txn = issue,
-                            actionLabel = if (issue.returnable && issue.qty > issue.returnQty) "Return" else null,
+                            actionLabel = if (canModifyStore && issue.returnable && issue.qty > issue.returnQty) "Return" else null,
                             onAction = { returnTarget = issue },
                             onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(issue) }) else null
                         )
@@ -512,10 +683,31 @@ fun StoreModuleScreen(
             }
 
             "TOOL_ISSUE" -> {
-                items(toolIssues, key = { it.id }) { issue ->
+                item {
+                    FilterChipStrip(
+                        options = listOf(
+                            "ALL" to "All Tools (${toolIssues.size})",
+                            "ISSUED" to "Issued (${toolIssues.count { !it.returnable || it.qty <= it.returnQty }})",
+                            "PENDING_RETURN" to "Pend Return (${toolIssues.count { it.returnable && it.qty > it.returnQty }})"
+                        ),
+                        selectedKey = toolSubTab,
+                        onSelect = { toolSubTab = it },
+                        testTagPrefix = "tool_tab"
+                    )
+                }
+                val filteredTools = toolIssues.filter {
+                    when (toolSubTab) {
+                        "PENDING_RETURN" -> it.returnable && it.qty > it.returnQty
+                        "ISSUED" -> !it.returnable || it.qty <= it.returnQty
+                        else -> true
+                    }
+                }.filter {
+                    search.isBlank() || it.docNo.contains(search, true) || it.itemName.contains(search, true) || it.issuedTo.contains(search, true)
+                }
+                items(filteredTools, key = { it.id }) { issue ->
                     StoreTxnSummaryCard(
                         txn = issue,
-                        actionLabel = if (issue.returnable && issue.qty > issue.returnQty) "Return" else null,
+                        actionLabel = if (canModifyStore && issue.returnable && issue.qty > issue.returnQty) "Return" else null,
                         onAction = { returnTarget = issue },
                         onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(issue) }) else null
                     )
@@ -535,10 +727,15 @@ fun StoreModuleScreen(
                     )
                 }
                 val list = inspections.filter { if (inspSubTab == "PENDING") it.status != "COMPLETED" else it.status == "COMPLETED" }
+                    .filter { search.isBlank() || it.docNo.contains(search, true) || it.itemName.contains(search, true) || it.partyName.contains(search, true) }
                 items(list, key = { it.id }) { ins ->
                     StoreTxnSummaryCard(
                         txn = ins,
-                        actionLabel = if (ins.status != "COMPLETED") "Inspect" else "QC QR Tag",
+                        actionLabel = when {
+                            ins.status != "COMPLETED" && canModifyStore -> "Inspect"
+                            ins.status == "COMPLETED" -> "QC QR Tag"
+                            else -> null
+                        },
                         onAction = {
                             if (ins.status != "COMPLETED") inspectTarget = ins
                             else PrintAndExportService.printHtmlDocument(context, "IIR_TAG_${ins.docNo}", PrintAndExportService.buildOfficialIirQrTagHtml(company, ins))
@@ -551,7 +748,28 @@ fun StoreModuleScreen(
             }
 
             "PURCHASE_REQUEST" -> {
-                items(purchaseRequests, key = { it.id }) { pr ->
+                item {
+                    FilterChipStrip(
+                        options = listOf(
+                            "PENDING" to "Pending (${purchaseRequests.count { it.status == "PENDING" }})",
+                            "COMPLETED" to "Completed (${purchaseRequests.count { it.status == "COMPLETED" || it.status == "APPROVED" }})",
+                            "CLOSED" to "Closed (${purchaseRequests.count { it.status == "CLOSED" }})",
+                            "ALL" to "All (${purchaseRequests.size})"
+                        ),
+                        selectedKey = prSubTab,
+                        onSelect = { prSubTab = it },
+                        testTagPrefix = "pr_tab"
+                    )
+                }
+                val filteredPrs = purchaseRequests.filter { pr ->
+                    when (prSubTab) {
+                        "PENDING" -> pr.status == "PENDING"
+                        "COMPLETED" -> pr.status == "COMPLETED" || pr.status == "APPROVED"
+                        "CLOSED" -> pr.status == "CLOSED"
+                        else -> true
+                    }
+                }
+                items(filteredPrs, key = { it.id }) { pr ->
                     GvplCard(contentPadding = PaddingValues(14.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -563,8 +781,15 @@ fun StoreModuleScreen(
                                 Text(pr.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                 Text("Req Qty: ${ErpFormatters.qty(pr.orderQty)} ${pr.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 StatusBadge(pr.status, if (pr.status == "PENDING") BadgeTone.WARNING else BadgeTone.SUCCESS)
+                                if (canModifyStore && pr.status == "PENDING") {
+                                    OutlinedButton(
+                                        onClick = { viewModel.savePurchaseDoc(pr.copy(status = "CLOSED")) },
+                                        modifier = Modifier.heightIn(min = 44.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) { Text("Close", style = MaterialTheme.typography.labelMedium) }
+                                }
                                 if (canDeleteStore) {
                                     IconButton(onClick = { viewModel.deleteRecord("purchase_orders", pr.id, pr.docNo) }) {
                                         Icon(
@@ -581,21 +806,40 @@ fun StoreModuleScreen(
                 }
             }
 
-            "MANUAL_REJECTION" -> items(rejections, key = { it.id }) {
+            "MANUAL_REJECTION" -> items(rejections, key = { it.id }) { rej ->
                 StoreTxnSummaryCard(
-                    txn = it,
-                    actionLabel = null,
-                    onAction = {},
-                    onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(it) }) else null
+                    txn = rej,
+                    actionLabel = if (canModifyStore) "Edit" else null,
+                    onAction = { editingSimple = rej; simpleEntryType = "MANUAL_REJECTION" },
+                    onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(rej) }) else null
                 )
             }
-            "OPENING_STOCK" -> items(openings, key = { it.id }) {
-                StoreTxnSummaryCard(
-                    txn = it,
-                    actionLabel = null,
-                    onAction = {},
-                    onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(it) }) else null
-                )
+            "OPENING_STOCK" -> {
+                if (!session.isAdmin) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = t.warningBg,
+                            border = BorderStroke(1.dp, t.warningInk.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Read-Only View: Creating, editing, or deleting Opening Stock entries is restricted to GVPL Admin.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = t.warningInk,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+                items(openings, key = { it.id }) { op ->
+                    StoreTxnSummaryCard(
+                        txn = op,
+                        actionLabel = if (session.isAdmin && canModifyStore) "Edit" else null,
+                        onAction = { editingSimple = op; simpleEntryType = "OPENING_STOCK" },
+                        onDelete = if (session.isAdmin) ({ viewModel.deleteStoreTxnWithReversal(op) }) else null
+                    )
+                }
             }
             "OUT_CHALLAN" -> {
                 items(outChallans, key = { it.id }) { ch ->
@@ -606,8 +850,16 @@ fun StoreModuleScreen(
                         onAction = {
                             PrintAndExportService.printHtmlDocument(context, "OUT_CHALLAN_${ch.docNo}", PrintAndExportService.buildStoreOutChallanHtml(company, ch))
                         },
-                        secondaryActionLabel = if (canRet) "Return" else null,
-                        onSecondaryAction = { returnTarget = ch },
+                        secondaryActionLabel = when {
+                            canRet -> "Return"
+                            canModifyStore -> "Edit"
+                            else -> null
+                        },
+                        onSecondaryAction = {
+                            if (canRet) returnTarget = ch
+                            else { editingSimple = ch; simpleEntryType = "OUT_CHALLAN" }
+                        },
+                        onEdit = if (canRet && canModifyStore) ({ editingSimple = ch; simpleEntryType = "OUT_CHALLAN" }) else null,
                         onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(ch) }) else null
                     )
                 }
@@ -683,6 +935,7 @@ fun StoreModuleScreen(
                         searchQuery = search,
                         isAdmin = session.isAdmin,
                         canWrite = canWriteStore,
+                        canModify = canModifyStore,
                         canDelete = canDeleteStore,
                         externalAddRequestCounter = phase4AddTrigger,
                         onSaveRecord = { viewModel.saveGateAuditRecord(it) },
@@ -700,6 +953,7 @@ fun StoreModuleScreen(
             initial = editingLoc,
             nextDocNo = StoreCatalog.nextStoreDocNo(allTxns, "STORE_LOCATION"),
             today = viewModel.todayStr(),
+            txns = allTxns,
             onDismiss = { showLocDialog = false },
             onSave = { viewModel.saveStoreTxn(it); showLocDialog = false }
         )
@@ -717,6 +971,7 @@ fun StoreModuleScreen(
             itemsList = itemsList,
             locations = locations,
             purchaseDocs = allPurchaseDocs,
+            txns = allTxns,
             configMasters = configMasters,
             onQuickAddItem = { viewModel.saveItem(it) },
             onQuickAddParty = { viewModel.saveParty(it) },
@@ -810,6 +1065,7 @@ fun StoreModuleScreen(
             nextIndentNo = GvplPurchaseCatalog.nextPurchaseDocNo(allPurchaseDocs, "INDENT", selectedFy),
             today = viewModel.todayStr(),
             itemsList = itemsList,
+            existingPurchaseDocs = allPurchaseDocs,
             parties = parties,
             configMasters = configMasters,
             onQuickAddItem = { viewModel.saveItem(it) },
@@ -828,6 +1084,7 @@ fun StoreModuleScreen(
             item = item,
             nextDocNo = StoreCatalog.nextStoreDocNo(allTxns, "STOCK_VERIFICATION"),
             today = viewModel.todayStr(),
+            txns = allTxns,
             onDismiss = { verifyItem = null },
             onConfirm = { viewModel.saveStoreTxn(it); verifyItem = null }
         )
@@ -835,7 +1092,9 @@ fun StoreModuleScreen(
     simpleEntryType?.let { type ->
         StoreSimpleEntryDialog(
             txnType = type,
-            nextDocNo = StoreCatalog.nextStoreDocNo(allTxns, type),
+            editing = editingSimple,
+            isAdmin = session.isAdmin,
+            nextDocNo = editingSimple?.docNo ?: StoreCatalog.nextStoreDocNo(allTxns, type),
             today = viewModel.todayStr(),
             itemsList = itemsList,
             parties = parties,
@@ -846,10 +1105,11 @@ fun StoreModuleScreen(
             onQuickAddConfig = { viewModel.saveConfigMaster(it) },
             onNavigateToCreator = { label, dest, sub ->
                 simpleEntryType = null
+                editingSimple = null
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
             },
-            onDismiss = { simpleEntryType = null },
-            onSave = { viewModel.saveStoreTxn(it); simpleEntryType = null }
+            onDismiss = { simpleEntryType = null; editingSimple = null },
+            onSave = { viewModel.saveStoreTxn(it); simpleEntryType = null; editingSimple = null }
         )
     }
     thermalLabels?.let { payloads ->
@@ -868,6 +1128,7 @@ private fun StoreTxnSummaryCard(
     onAction: () -> Unit,
     secondaryActionLabel: String? = null,
     onSecondaryAction: () -> Unit = {},
+    onEdit: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null
 ) {
     val t = LocalGvplTheme.current
@@ -879,8 +1140,9 @@ private fun StoreTxnSummaryCard(
                     StatusBadge(
                         txn.status,
                         when (txn.status.uppercase()) {
-                            "PENDING_RETURN", "PENDING" -> BadgeTone.WARNING
-                            "COMPLETED", "VERIFIED" -> BadgeTone.SUCCESS
+                            "PENDING_RETURN", "PENDING", "PENDING_APPROVAL" -> BadgeTone.WARNING
+                            "REJECTED" -> BadgeTone.DANGER
+                            "COMPLETED", "VERIFIED", "APPROVED" -> BadgeTone.SUCCESS
                             else -> BadgeTone.INFO
                         }
                     )
@@ -895,6 +1157,16 @@ private fun StoreTxnSummaryCard(
                 }
                 if (actionLabel != null) {
                     Button(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) { Text(actionLabel) }
+                }
+                if (onEdit != null) {
+                    IconButton(onClick = onEdit) {
+                        Icon(
+                            GvplIcons.EditPen,
+                            contentDescription = "Edit ${txn.docNo}",
+                            tint = GvplRoyalBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
                 if (onDelete != null) {
                     IconButton(onClick = onDelete) {

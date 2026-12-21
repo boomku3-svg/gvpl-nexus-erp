@@ -11,9 +11,20 @@ import {
 } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import {
-  computeShiftMetrics,
   countGrantedPermissions,
+  TOTAL_GENERAL_PAGES,
+  TOTAL_REPORT_PAGES,
 } from '../data/userMasterCatalog';
+import {
+  evaluateSyncDrift,
+  findLinkedMember,
+  hasMeaningfulPermissions,
+  nextEmpCode,
+  nextHrConfigCode,
+  validateAndNormalizeEmployee,
+  validateHrConfigMaster,
+  validateShiftWindow,
+} from '../lib/userValidation';
 import { todayIsoDate } from '../lib/csv';
 import {
   clearLocalDraft,
@@ -61,6 +72,12 @@ export const EmployeeFormModal: React.FC<{
   const [address, setAddress] = useState('');
   const [linkedUid, setLinkedUid] = useState('');
   const [role, setRole] = useState('staff');
+  const [active, setActive] = useState(true);
+  const [pendingSyncChoice, setPendingSyncChoice] = useState<{
+    normalized: ReturnType<typeof validateAndNormalizeEmployee>['normalized'];
+    matchedMember: WorkspaceMember;
+    driftSummary: string;
+  } | null>(null);
   const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
   const initSessionRef = useRef<string | null>(null);
   const baselineRef = useRef<string | null>(null);
@@ -109,7 +126,7 @@ export const EmployeeFormModal: React.FC<{
 
   const resetCleanEmpForm = useCallback(() => {
     const init = {
-      empCode: editing?.empCode || `EMP-${String(employees.length + 1).padStart(3, '0')}`,
+      empCode: editing?.empCode || nextEmpCode(employees.map((e) => e.empCode)),
       name: editing?.name || '',
       category: editing?.category || '',
       department: editing?.department || '',
@@ -119,10 +136,11 @@ export const EmployeeFormModal: React.FC<{
       email: editing?.email || '',
       joiningDate: editing?.joiningDate || todayIsoDate(),
       gender: editing?.gender || 'Male',
-      shift: editing?.shift || 'Day Shift',
+      shift: editing?.shift || '',
       address: editing?.address || '',
       linkedUid: editing?.linkedUid || '',
       role: editing?.role || 'staff',
+      active: editing?.active !== false,
     };
     setEmpCode(init.empCode);
     setName(init.name);
@@ -138,9 +156,11 @@ export const EmployeeFormModal: React.FC<{
     setAddress(init.address);
     setLinkedUid(init.linkedUid);
     setRole(init.role);
+    setActive(init.active);
+    setPendingSyncChoice(null);
     setDraftRestoredAt(null);
     baselineRef.current = JSON.stringify(init);
-  }, [editing, employees.length]);
+  }, [editing, employees]);
 
   useEffect(() => {
     if (!open) {
@@ -168,6 +188,7 @@ export const EmployeeFormModal: React.FC<{
       if (typeof d.address === 'string') setAddress(d.address);
       if (typeof d.linkedUid === 'string') setLinkedUid(d.linkedUid);
       if (typeof d.role === 'string') setRole(d.role);
+      if (typeof d.active === 'boolean') setActive(d.active);
       setDraftRestoredAt(stored.updatedAt);
     }
   }, [open, empSessionKey, resetCleanEmpForm]);
@@ -175,12 +196,40 @@ export const EmployeeFormModal: React.FC<{
   const empSnapshot = useMemo(
     () => ({
       empCode, name, category, department, designation, phone,
-      emergencyContact, email, joiningDate, gender, shift, address, linkedUid, role,
+      emergencyContact, email, joiningDate, gender, shift, address, linkedUid, role, active,
     }),
     [
       empCode, name, category, department, designation, phone,
-      emergencyContact, email, joiningDate, gender, shift, address, linkedUid, role,
+      emergencyContact, email, joiningDate, gender, shift, address, linkedUid, role, active,
     ]
+  );
+
+  const liveCheck = useMemo(
+    () =>
+      validateAndNormalizeEmployee({
+        raw: {
+          empCode,
+          name,
+          category,
+          department,
+          designation,
+          shift,
+          phone,
+          emergencyContact,
+          email,
+          joiningDate,
+          gender,
+          address,
+          active,
+          linkedUid,
+          role,
+          permissions: editing?.permissions || {},
+        },
+        editingId: editing?.id || null,
+        existingEmployees: employees,
+        members,
+      }),
+    [empCode, name, category, department, designation, shift, phone, emergencyContact, email, joiningDate, gender, address, active, linkedUid, role, editing, employees, members]
   );
 
   useDraftAutoSave({
@@ -191,62 +240,23 @@ export const EmployeeFormModal: React.FC<{
     baselineRef,
   });
 
-  const handleSave = async () => {
-    if (saving) return;
-    if (!empCode.trim()) {
-      setError('Emp. Code is required.');
-      return;
-    }
-    if (!name.trim()) {
-      setError('Employee Name is required.');
-      return;
-    }
-    if (!department.trim()) {
-      setError('Department is required.');
-      return;
-    }
-    if (!designation.trim()) {
-      setError('Designation is required.');
-      return;
-    }
-    if (!phone.trim()) {
-      setError('Phone No. (Login ID) is required.');
-      return;
-    }
+  const commitEmployee = async (
+    payload: ReturnType<typeof validateAndNormalizeEmployee>['normalized'],
+    skipMemberSync: boolean
+  ) => {
     setError(null);
     setSaving(true);
     try {
-      const matchedMember = linkedUid
-        ? members.find((m) => m.uid === linkedUid)
-        : email.trim()
-        ? members.find((m) => m.email?.toLowerCase() === email.trim().toLowerCase())
-        : undefined;
-
       await saveRecord(
         FIRESTORE_COLLECTIONS.EMPLOYEES,
         editing?.id || null,
-        {
-          empCode: empCode.trim(),
-          name: name.trim(),
-          category: category.trim(),
-          department: department.trim(),
-          designation: designation.trim(),
-          shift: shift.trim(),
-          phone: phone.trim(),
-          emergencyContact: emergencyContact.trim(),
-          email: email.trim(),
-          joiningDate: joiningDate.trim(),
-          gender: gender.trim() || 'Male',
-          address: address.trim(),
-          active: editing?.active ?? true,
-          linkedUid: linkedUid || matchedMember?.uid || '',
-          role: role || 'staff',
-          permissions: editing?.permissions || {},
-        },
+        payload,
         'User Master',
-        `${empCode.trim()} - ${name.trim()}`
+        `${payload.empCode} - ${payload.name}`,
+        { skipMemberSync }
       );
       clearLocalDraft(empSessionKey);
+      setPendingSyncChoice(null);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save employee.';
@@ -255,6 +265,38 @@ export const EmployeeFormModal: React.FC<{
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!liveCheck.isValid) {
+      setError(liveCheck.hardErrors[0]);
+      return;
+    }
+    const matchedMember = findLinkedMember(liveCheck.normalized, members);
+    if (matchedMember) {
+      const drift = evaluateSyncDrift({
+        emp: editing || ({
+          ...liveCheck.normalized,
+          id: '',
+          memberUids: [],
+          createdBy: '',
+        } as EmployeeRecord),
+        member: matchedMember,
+        overrideEmpRole: liveCheck.normalized.role,
+        overrideEmpActive: liveCheck.normalized.active,
+        overrideEmpPerms: liveCheck.normalized.permissions,
+      });
+      if (drift.hasDrift) {
+        setPendingSyncChoice({
+          normalized: liveCheck.normalized,
+          matchedMember,
+          driftSummary: drift.summary,
+        });
+        return;
+      }
+    }
+    await commitEmployee(liveCheck.normalized, false);
   };
 
   return (
@@ -285,7 +327,46 @@ export const EmployeeFormModal: React.FC<{
           resetCleanEmpForm();
         }}
       />
-      <InlineFormError message={error} />
+      <InlineFormError message={error || (!liveCheck.isValid ? liveCheck.hardErrors[0] : null)} />
+      {liveCheck.softWarnings.length > 0 && (
+        <div className="mb-2 px-3 py-2 rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
+          <strong>Warnings:</strong> {liveCheck.softWarnings.join(' • ')}
+        </div>
+      )}
+      {pendingSyncChoice && (
+        <div className="mb-2 p-3 rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950/40 space-y-2 text-xs text-amber-900 dark:text-amber-100">
+          <div className="font-bold">
+            Overwrite Warning: Linked Google Account ({pendingSyncChoice.matchedMember.email}) differs
+          </div>
+          <div className="text-[11px]">{pendingSyncChoice.driftSummary}</div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void commitEmployee(pendingSyncChoice.normalized, false)}
+              className="px-3 py-1 rounded bg-amber-600 text-white font-semibold"
+            >
+              Sync to Cloud
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void commitEmployee(pendingSyncChoice.normalized, true)}
+              className="px-3 py-1 rounded border border-amber-500 text-amber-800 dark:text-amber-200 font-semibold"
+            >
+              Keep Cloud Rules
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => setPendingSyncChoice(null)}
+              className="px-3 py-1 rounded border border-[var(--gvpl-border)] text-[var(--gvpl-text)]"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         <Field label="Emp. Code *" value={empCode} onChange={setEmpCode} placeholder="e.g. EMP-001" mono />
         <div className="sm:col-span-2">
@@ -388,6 +469,15 @@ export const EmployeeFormModal: React.FC<{
             onChange={setRole}
           />
         </div>
+        <label className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--gvpl-text)] cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={active}
+            onChange={(e) => setActive(e.target.checked)}
+            className="w-4 h-4 rounded accent-[var(--gvpl-accent)]"
+          />
+          Employee Active
+        </label>
       </div>
     </Modal>
   );
@@ -400,7 +490,7 @@ export const HrConfigMasterModal: React.FC<{
   editing: ConfigMasterRecord | null;
   onClose: () => void;
 }> = ({ open, masterType, editing, onClose }) => {
-  const { saveRecord, notify } = useErp();
+  const { configMasters, saveRecord, notify } = useErp();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -431,10 +521,11 @@ export const HrConfigMasterModal: React.FC<{
     setLunchEnd(editing?.amountEffect || '14:00');
   }, [open, editing, masterType]);
 
-  const shiftMetrics = useMemo(
-    () => computeShiftMetrics(startTime, endTime, lunchStart, lunchEnd),
+  const shiftCheck = useMemo(
+    () => validateShiftWindow(startTime, endTime, lunchStart, lunchEnd),
     [startTime, endTime, lunchStart, lunchEnd]
   );
+  const shiftMetrics = shiftCheck.metrics;
 
   const titleLabel =
     masterType === 'USER_CATEGORY'
@@ -445,53 +536,66 @@ export const HrConfigMasterModal: React.FC<{
       ? 'Designation'
       : 'Shift';
 
+  const sameTypeCodes = useMemo(
+    () => configMasters.filter((c) => c.masterType === masterType).map((c) => c.code),
+    [configMasters, masterType]
+  );
+
+  const hrValidation = useMemo(
+    () =>
+      validateHrConfigMaster({
+        raw: {
+          masterType,
+          code: editing?.code || nextHrConfigCode(masterType, sameTypeCodes),
+          name,
+          subtitle: masterType === 'SHIFT' ? shiftMetrics.shiftHourText : '',
+          category: '',
+          status: 'ACTIVE',
+          numericA: masterType === 'SHIFT' ? shiftMetrics.shiftMinutes : 0,
+          numericB: masterType === 'SHIFT' ? shiftMetrics.lunchMinutes : 0,
+          numericC: masterType === 'SHIFT' ? shiftMetrics.productionMinutes : 0,
+          flagA: masterType === 'USER_CATEGORY' ? overTime === 'Yes' : false,
+          flagB: false,
+          colorCode: '',
+          refCode: masterType === 'SHIFT' ? shiftMetrics.productionTimeText : '',
+          details: remark,
+          entryType: masterType === 'SHIFT' ? startTime : '',
+          calcType: masterType === 'SHIFT' ? endTime : '',
+          calcOn: masterType === 'SHIFT' ? lunchStart : '',
+          amountEffect: masterType === 'SHIFT' ? lunchEnd : '',
+          position: '',
+          ledgerName: masterType === 'SHIFT' ? shiftMetrics.lunchTimeText : '',
+          parentGroup: '',
+          nature: '',
+          effectIn: '',
+          taxNames: '',
+          expenseNames: '',
+          symbol: '',
+        },
+        editingId: editing?.id || null,
+        existingConfigs: configMasters,
+        lunchStart,
+        lunchEnd,
+      }),
+    [masterType, editing, sameTypeCodes, name, overTime, remark, startTime, endTime, lunchStart, lunchEnd, shiftMetrics, configMasters]
+  );
+
   const handleSave = async () => {
     if (saving) return;
-    if (!name.trim()) {
-      setError(`${titleLabel} Name is required.`);
-      return;
-    }
-    if (masterType === 'SHIFT' && !shiftMetrics.isValid) {
-      setError(shiftMetrics.error || 'Please check Shift & Lunch times.');
+    if (!hrValidation.isValid) {
+      setError(hrValidation.hardErrors[0]);
       return;
     }
     setError(null);
     setSaving(true);
     try {
-      const base = {
-        masterType,
-        code: editing?.code || `${masterType.slice(0, 4)}-${Date.now().toString().slice(-4)}`,
-        name: name.trim(),
-        subtitle: masterType === 'SHIFT' ? shiftMetrics.shiftHourText : '',
-        category: '',
-        status: 'ACTIVE',
-        numericA: masterType === 'SHIFT' ? shiftMetrics.shiftMinutes : 0,
-        numericB: masterType === 'SHIFT' ? shiftMetrics.lunchMinutes : 0,
-        numericC: masterType === 'SHIFT' ? shiftMetrics.productionMinutes : 0,
-        flagA: masterType === 'USER_CATEGORY' ? overTime === 'Yes' : false,
-        flagB: false,
-        colorCode: '',
-        refCode: masterType === 'SHIFT' ? shiftMetrics.productionTimeText : '',
-        details:
-          masterType === 'USER_CATEGORY'
-            ? `Overtime: ${overTime}`
-            : masterType === 'SHIFT'
-            ? `${startTime} to ${endTime} (Lunch ${lunchStart}-${lunchEnd})`
-            : remark.trim(),
-        entryType: masterType === 'SHIFT' ? startTime : '',
-        calcType: masterType === 'SHIFT' ? endTime : '',
-        calcOn: masterType === 'SHIFT' ? lunchStart : '',
-        amountEffect: masterType === 'SHIFT' ? lunchEnd : '',
-        position: '',
-        ledgerName: masterType === 'SHIFT' ? shiftMetrics.lunchTimeText : '',
-        parentGroup: '',
-        nature: '',
-        effectIn: '',
-        taxNames: '',
-        expenseNames: '',
-        symbol: '',
-      };
-      await saveRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, editing?.id || null, base, titleLabel, name.trim());
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+        editing?.id || null,
+        hrValidation.normalized,
+        titleLabel,
+        hrValidation.normalized.name
+      );
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : `Failed to save ${titleLabel}.`;
@@ -522,7 +626,12 @@ export const HrConfigMasterModal: React.FC<{
         </>
       }
     >
-      <InlineFormError message={error} />
+      <InlineFormError message={error || (!hrValidation.isValid ? hrValidation.hardErrors[0] : null)} />
+      {hrValidation.softWarnings.length > 0 && (
+        <div className="mb-2 px-3 py-2 rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
+          <strong>Warnings:</strong> {hrValidation.softWarnings.join(' • ')}
+        </div>
+      )}
 
       {masterType === 'USER_CATEGORY' && (
         <div className="space-y-3">
@@ -572,8 +681,8 @@ export const HrConfigMasterModal: React.FC<{
                 <div className="font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400">{shiftMetrics.productionTimeText}</div>
               </div>
             </div>
-            {!shiftMetrics.isValid && shiftMetrics.error && (
-              <div className="text-[11px] text-rose-600 dark:text-rose-400">{shiftMetrics.error}</div>
+            {!shiftCheck.isValid && shiftCheck.hardError && (
+              <div className="text-[11px] text-rose-600 dark:text-rose-400">{shiftCheck.hardError}</div>
             )}
           </div>
         </div>
@@ -593,6 +702,7 @@ export const CopyPermissionModal: React.FC<{
   const { saveUserPermissions } = useErp();
   const [fromKey, setFromKey] = useState('');
   const [toKey, setToKey] = useState('');
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -608,11 +718,14 @@ export const CopyPermissionModal: React.FC<{
     setError(null);
     setFromKey(defaultFromKey || subjects[0]?.key || '');
     setToKey('');
+    setConfirmOverwrite(false);
   }, [open, defaultFromKey, subjects]);
 
   const fromSubject = subjects.find((s) => s.key === fromKey) || null;
   const toSubject = subjects.find((s) => s.key === toKey) || null;
   const fromCounts = countGrantedPermissions(fromSubject?.permissions);
+  const toCounts = countGrantedPermissions(toSubject?.permissions);
+  const targetHasExisting = Boolean(toSubject && hasMeaningfulPermissions(toSubject.permissions));
 
   const options = subjects.map((s) => ({ value: s.key, label: s.label, sublabel: s.subtitle }));
 
@@ -624,6 +737,10 @@ export const CopyPermissionModal: React.FC<{
     }
     if (fromSubject.key === toSubject.key) {
       setError('From User and To User must be different.');
+      return;
+    }
+    if (targetHasExisting && !confirmOverwrite) {
+      setError(`Confirm overwriting ${toSubject.label}'s existing permissions first.`);
       return;
     }
     setError(null);
@@ -647,7 +764,7 @@ export const CopyPermissionModal: React.FC<{
       open={open}
       onClose={() => !saving && onClose()}
       title="Copy Permission"
-      subtitle="Clone General (71 pages) and Report (26 reports) permissions to another user"
+      subtitle={`Clone General (${TOTAL_GENERAL_PAGES} pages) and Report (${TOTAL_REPORT_PAGES} reports) permissions to another user`}
       maxWidthClass="max-w-lg"
       footer={
         <>
@@ -659,14 +776,27 @@ export const CopyPermissionModal: React.FC<{
           >
             Close
           </button>
-          <SaveActionButton saving={saving} label="Copy & Save" onClick={() => void handleCopy()} />
+          <SaveActionButton
+            saving={saving}
+            label={targetHasExisting ? 'Confirm Overwrite' : 'Copy & Save'}
+            onClick={() => void handleCopy()}
+          />
         </>
       }
     >
       <InlineFormError message={error} />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <SearchableSelect label="From User *" value={fromKey} options={options} onChange={setFromKey} placeholder="Search source user..." />
-        <SearchableSelect label="To User *" value={toKey} options={options} onChange={setToKey} placeholder="Search target user..." />
+        <SearchableSelect
+          label="To User *"
+          value={toKey}
+          options={options}
+          onChange={(val) => {
+            setToKey(val);
+            setConfirmOverwrite(false);
+          }}
+          placeholder="Search target user..."
+        />
       </div>
 
       {fromSubject && (
@@ -677,6 +807,23 @@ export const CopyPermissionModal: React.FC<{
             <strong>{fromCounts.general}</strong> General page permissions and{' '}
             <strong>{fromCounts.reports}</strong> Report permissions configured.
           </span>
+        </div>
+      )}
+      {targetHasExisting && toSubject && (
+        <div className="p-3 rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950/40 space-y-2 text-xs text-amber-900 dark:text-amber-100">
+          <div>
+            <strong>Overwrite Warning:</strong> {toSubject.label} already has{' '}
+            <strong>{toCounts.general}P / {toCounts.reports}R</strong> configured. Copying will replace them.
+          </div>
+          <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={confirmOverwrite}
+              onChange={(e) => setConfirmOverwrite(e.target.checked)}
+              className="w-4 h-4 rounded accent-amber-600"
+            />
+            Yes, overwrite {toSubject.label}&apos;s existing permissions
+          </label>
         </div>
       )}
     </Modal>

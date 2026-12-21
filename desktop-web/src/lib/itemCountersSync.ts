@@ -273,7 +273,10 @@ export function computeExpectedStockByItem(
             } else if (txn.txnType === 'MANUAL_REJECTION') {
               add(ln.itemName, -q);
             } else if (txn.txnType === 'STOCK_VERIFICATION') {
-              add(ln.itemName, q - (Number(txn.stockBefore) || 0));
+              const stUpper = (txn.status || '').toUpperCase();
+              if (stUpper === 'APPROVED' || stUpper === 'VERIFIED' || stUpper === 'COMPLETED') {
+                add(ln.itemName, q - (Number(txn.stockBefore) || 0));
+              }
             } else if (txn.txnType === 'STOCK_ADJUSTMENT') {
               add(ln.itemName, q);
             }
@@ -299,8 +302,11 @@ export function computeExpectedStockByItem(
       } else if (txn.txnType === 'MANUAL_REJECTION') {
         add(txn.itemName, -q);
       } else if (txn.txnType === 'STOCK_VERIFICATION') {
-        const physical = Number(txn.acceptedQty || 0) > 0 ? Number(txn.acceptedQty) : q;
-        add(txn.itemName, physical - (Number(txn.stockBefore) || 0));
+        const stUpper = (txn.status || '').toUpperCase();
+        if (stUpper === 'APPROVED' || stUpper === 'VERIFIED' || stUpper === 'COMPLETED') {
+          const physical = Number(txn.acceptedQty || 0) > 0 ? Number(txn.acceptedQty) : q;
+          add(txn.itemName, physical - (Number(txn.stockBefore) || 0));
+        }
       } else if (txn.txnType === 'STOCK_ADJUSTMENT') {
         add(txn.itemName, q);
       }

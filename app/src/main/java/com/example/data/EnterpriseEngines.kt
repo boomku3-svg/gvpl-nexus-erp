@@ -86,22 +86,8 @@ object EnterpriseEngines {
         return arr.toString()
     }
 
-    fun nextVoucherNo(vouchers: List<FinanceVoucherRecord>, voucherType: String, fy: String): String {
-        val prefix = when (voucherType) {
-            "SALES_INVOICE" -> "INV/$fy/"
-            "PURCHASE_BILL" -> "PB/$fy/"
-            "RECEIPT" -> "RCP/$fy/"
-            "PAYMENT" -> "PAY/$fy/"
-            "CREDIT_NOTE" -> "CN/$fy/"
-            "DEBIT_NOTE" -> "DN/$fy/"
-            else -> "VCH/$fy/"
-        }
-        val maxNum = vouchers
-            .filter { it.voucherType == voucherType && it.voucherNo.startsWith(prefix, ignoreCase = true) }
-            .mapNotNull { it.voucherNo.substringAfterLast("/").toIntOrNull() }
-            .maxOrNull() ?: 0
-        return "$prefix${String.format(Locale.US, "%03d", maxNum + 1)}"
-    }
+    fun nextVoucherNo(vouchers: List<FinanceVoucherRecord>, voucherType: String, fy: String): String =
+        AccountsGstValidation.nextVoucherDocNo(voucherType, fy, vouchers)
 
     data class PartyAgeingRow(
         val partyName: String,
@@ -174,27 +160,14 @@ object EnterpriseEngines {
             var openCount = 0
 
             list.forEach { v ->
+                val fx = if ((v.isExport || v.voucherType == "EXPORT_INVOICE") && v.exchangeRate > 0.0) v.exchangeRate else 1.0
+                val netInr = v.netAmount * fx
+                val paidInr = v.paidAmount * fx
                 when (v.voucherType) {
-                    "SALES_INVOICE" -> {
-                        invoiced += v.netAmount
-                        settled += v.paidAmount
-                        val bal = (v.netAmount - v.paidAmount).coerceAtLeast(0.0)
-                        if (bal > 0.5) {
-                            openCount++
-                            val age = daysSince(v.dueDate.ifBlank { v.voucherDate })
-                            maxOverdue = max(maxOverdue, age)
-                            when {
-                                age <= 30 -> b0 += bal
-                                age <= 60 -> b31 += bal
-                                age <= 90 -> b61 += bal
-                                else -> b90 += bal
-                            }
-                        }
-                    }
-                    "PURCHASE_BILL" -> {
-                        invoiced += v.netAmount
-                        settled += v.paidAmount
-                        val bal = (v.netAmount - v.paidAmount).coerceAtLeast(0.0)
+                    "SALES_INVOICE", "EXPORT_INVOICE", "PURCHASE_BILL" -> {
+                        invoiced += netInr
+                        settled += paidInr
+                        val bal = (netInr - paidInr).coerceAtLeast(0.0)
                         if (bal > 0.5) {
                             openCount++
                             val age = daysSince(v.dueDate.ifBlank { v.voucherDate })
@@ -208,13 +181,13 @@ object EnterpriseEngines {
                         }
                     }
                     "RECEIPT" -> {
-                        if (!isSupplier && v.refDocNo.isBlank()) settled += v.netAmount
+                        if (!isSupplier && v.refDocNo.isBlank()) settled += netInr
                     }
                     "PAYMENT" -> {
-                        if (isSupplier && v.refDocNo.isBlank()) settled += v.netAmount
+                        if (isSupplier && v.refDocNo.isBlank()) settled += netInr
                     }
-                    "CREDIT_NOTE" -> settled += v.netAmount
-                    "DEBIT_NOTE" -> invoiced += v.netAmount
+                    "CREDIT_NOTE" -> settled += netInr
+                    "DEBIT_NOTE" -> invoiced += netInr
                 }
             }
             val netBal = (invoiced - settled).coerceAtLeast(0.0)
@@ -266,8 +239,10 @@ object EnterpriseEngines {
         sb.appendLine("      </REQUESTDESC>")
         sb.appendLine("      <REQUESTDATA>")
         vouchers.filter { it.status != "CANCELLED" }.forEach { v ->
+            val isExportDoc = v.isExport || v.voucherType == "EXPORT_INVOICE"
+            val fx = if (isExportDoc && v.exchangeRate > 0.0) v.exchangeRate else 1.0
             val vchType = when (v.voucherType) {
-                "SALES_INVOICE" -> "Sales"
+                "SALES_INVOICE", "EXPORT_INVOICE" -> "Sales"
                 "PURCHASE_BILL" -> "Purchase"
                 "RECEIPT" -> "Receipt"
                 "PAYMENT" -> "Payment"
@@ -278,9 +253,13 @@ object EnterpriseEngines {
             val tallyDate = toTallyDate(v.voucherDate)
             val party = xmlEscape(v.partyName)
             val vNo = xmlEscape(v.voucherNo)
-            val narration = xmlEscape("${v.refDocNo} ${v.soOrPoNo} ${v.remark}".trim())
-            val isDebitParty = v.voucherType == "SALES_INVOICE" || v.voucherType == "PAYMENT" || v.voucherType == "DEBIT_NOTE"
-            val partyAmt = if (isDebitParty) -v.netAmount else v.netAmount
+            val fxNote = if (isExportDoc && v.currency.isNotBlank() && !v.currency.equals("INR", true)) {
+                " [${v.currency} ${fmt2(v.netAmount)} @ ${fmt2(fx)}]"
+            } else ""
+            val narration = xmlEscape("${v.refDocNo} ${v.soOrPoNo} ${v.remark}$fxNote".trim())
+            val isDebitParty = v.voucherType in setOf("SALES_INVOICE", "EXPORT_INVOICE", "PAYMENT", "DEBIT_NOTE")
+            val netInr = v.netAmount * fx
+            val partyAmt = if (isDebitParty) -netInr else netInr
             sb.appendLine("        <TALLYMESSAGE xmlns:UDF=\"TallyUDF\">")
             sb.appendLine("          <VOUCHER VCHTYPE=\"$vchType\" ACTION=\"Create\">")
             sb.appendLine("            <DATE>$tallyDate</DATE>")
@@ -297,49 +276,36 @@ object EnterpriseEngines {
             sb.appendLine("              <AMOUNT>${String.format(Locale.US, "%.2f", partyAmt)}</AMOUNT>")
             sb.appendLine("            </ALLLEDGERENTRIES.LIST>")
 
+            fun appendEntry(ledgerName: String, amt: Double) {
+                if (kotlin.math.abs(amt) < 0.005) return
+                sb.appendLine("            <ALLLEDGERENTRIES.LIST><LEDGERNAME>$ledgerName</LEDGERNAME><ISDEEMEDPOSITIVE>${if (amt < 0.0) "Yes" else "No"}</ISDEEMEDPOSITIVE><AMOUNT>${String.format(Locale.US, "%.2f", amt)}</AMOUNT></ALLLEDGERENTRIES.LIST>")
+            }
+
             when (v.voucherType) {
-                "SALES_INVOICE", "CREDIT_NOTE" -> {
-                    val sign = if (v.voucherType == "SALES_INVOICE") 1.0 else -1.0
-                    sb.appendLine("            <ALLLEDGERENTRIES.LIST>")
-                    sb.appendLine("              <LEDGERNAME>Sales GST Account</LEDGERNAME>")
-                    sb.appendLine("              <ISDEEMEDPOSITIVE>${if (sign < 0) "Yes" else "No"}</ISDEEMEDPOSITIVE>")
-                    sb.appendLine("              <AMOUNT>${String.format(Locale.US, "%.2f", (v.subTotal + v.freightAmount + v.packingAmount) * sign)}</AMOUNT>")
-                    sb.appendLine("            </ALLLEDGERENTRIES.LIST>")
-                    if (v.cgstAmount > 0.0) {
-                        sb.appendLine("            <ALLLEDGERENTRIES.LIST><LEDGERNAME>Output CGST</LEDGERNAME><ISDEEMEDPOSITIVE>${if (sign < 0) "Yes" else "No"}</ISDEEMEDPOSITIVE><AMOUNT>${String.format(Locale.US, "%.2f", v.cgstAmount * sign)}</AMOUNT></ALLLEDGERENTRIES.LIST>")
-                    }
-                    if (v.sgstAmount > 0.0) {
-                        sb.appendLine("            <ALLLEDGERENTRIES.LIST><LEDGERNAME>Output SGST</LEDGERNAME><ISDEEMEDPOSITIVE>${if (sign < 0) "Yes" else "No"}</ISDEEMEDPOSITIVE><AMOUNT>${String.format(Locale.US, "%.2f", v.sgstAmount * sign)}</AMOUNT></ALLLEDGERENTRIES.LIST>")
-                    }
-                    if (v.igstAmount > 0.0) {
-                        sb.appendLine("            <ALLLEDGERENTRIES.LIST><LEDGERNAME>Output IGST</LEDGERNAME><ISDEEMEDPOSITIVE>${if (sign < 0) "Yes" else "No"}</ISDEEMEDPOSITIVE><AMOUNT>${String.format(Locale.US, "%.2f", v.igstAmount * sign)}</AMOUNT></ALLLEDGERENTRIES.LIST>")
-                    }
+                "SALES_INVOICE", "EXPORT_INVOICE", "CREDIT_NOTE" -> {
+                    val sign = if (v.voucherType == "CREDIT_NOTE") -1.0 else 1.0
+                    val salesLedger = if (isExportDoc) "Export Sales Account" else "Sales GST Account"
+                    appendEntry(salesLedger, (v.subTotal + v.freightAmount + v.packingAmount) * fx * sign)
+                    appendEntry("Output CGST", v.cgstAmount * fx * sign)
+                    appendEntry("Output SGST", v.sgstAmount * fx * sign)
+                    appendEntry("Output IGST", v.igstAmount * fx * sign)
+                    appendEntry("TCS Payable", v.tcsAmount * fx * sign)
+                    appendEntry("TDS Receivable", -v.tdsAmount * fx * sign)
+                    appendEntry("Round Off", v.roundOffAmount * fx * sign)
                 }
                 "PURCHASE_BILL", "DEBIT_NOTE" -> {
                     val sign = if (v.voucherType == "PURCHASE_BILL") -1.0 else 1.0
-                    sb.appendLine("            <ALLLEDGERENTRIES.LIST>")
-                    sb.appendLine("              <LEDGERNAME>Purchase GST Account</LEDGERNAME>")
-                    sb.appendLine("              <ISDEEMEDPOSITIVE>${if (sign < 0) "Yes" else "No"}</ISDEEMEDPOSITIVE>")
-                    sb.appendLine("              <AMOUNT>${String.format(Locale.US, "%.2f", (v.subTotal + v.freightAmount + v.packingAmount) * sign)}</AMOUNT>")
-                    sb.appendLine("            </ALLLEDGERENTRIES.LIST>")
-                    if (v.cgstAmount > 0.0) {
-                        sb.appendLine("            <ALLLEDGERENTRIES.LIST><LEDGERNAME>Input CGST</LEDGERNAME><ISDEEMEDPOSITIVE>${if (sign < 0) "Yes" else "No"}</ISDEEMEDPOSITIVE><AMOUNT>${String.format(Locale.US, "%.2f", v.cgstAmount * sign)}</AMOUNT></ALLLEDGERENTRIES.LIST>")
-                    }
-                    if (v.sgstAmount > 0.0) {
-                        sb.appendLine("            <ALLLEDGERENTRIES.LIST><LEDGERNAME>Input SGST</LEDGERNAME><ISDEEMEDPOSITIVE>${if (sign < 0) "Yes" else "No"}</ISDEEMEDPOSITIVE><AMOUNT>${String.format(Locale.US, "%.2f", v.sgstAmount * sign)}</AMOUNT></ALLLEDGERENTRIES.LIST>")
-                    }
-                    if (v.igstAmount > 0.0) {
-                        sb.appendLine("            <ALLLEDGERENTRIES.LIST><LEDGERNAME>Input IGST</LEDGERNAME><ISDEEMEDPOSITIVE>${if (sign < 0) "Yes" else "No"}</ISDEEMEDPOSITIVE><AMOUNT>${String.format(Locale.US, "%.2f", v.igstAmount * sign)}</AMOUNT></ALLLEDGERENTRIES.LIST>")
-                    }
+                    appendEntry("Purchase GST Account", (v.subTotal + v.freightAmount + v.packingAmount) * fx * sign)
+                    appendEntry("Input CGST", v.cgstAmount * fx * sign)
+                    appendEntry("Input SGST", v.sgstAmount * fx * sign)
+                    appendEntry("Input IGST", v.igstAmount * fx * sign)
+                    appendEntry("TCS Receivable", v.tcsAmount * fx * sign)
+                    appendEntry("TDS Payable", -v.tdsAmount * fx * sign)
+                    appendEntry("Round Off", v.roundOffAmount * fx * sign)
                 }
                 else -> {
                     val bankLedger = xmlEscape(v.paymentMode.ifBlank { "Bank Account" })
-                    val contraAmt = -partyAmt
-                    sb.appendLine("            <ALLLEDGERENTRIES.LIST>")
-                    sb.appendLine("              <LEDGERNAME>$bankLedger</LEDGERNAME>")
-                    sb.appendLine("              <ISDEEMEDPOSITIVE>${if (contraAmt < 0) "Yes" else "No"}</ISDEEMEDPOSITIVE>")
-                    sb.appendLine("              <AMOUNT>${String.format(Locale.US, "%.2f", contraAmt)}</AMOUNT>")
-                    sb.appendLine("            </ALLLEDGERENTRIES.LIST>")
+                    appendEntry(bankLedger, -partyAmt)
                 }
             }
             sb.appendLine("          </VOUCHER>")
@@ -355,50 +321,84 @@ object EnterpriseEngines {
     private fun csvCell(s: String): String = "\"${s.replace("\"", "\"\"")}\""
 
     /**
-     * GSTR-1 Outward Supplies B2B + HSN Summary CSV.
+     * GSTR-1 Outward Supplies (B2B, B2CS/B2CL, Exports EXPWP/EXPWOP, Credit/Debit Notes) + HSN Summary CSV.
      */
-    fun generateGstr1Csv(vouchers: List<FinanceVoucherRecord>): String {
+    fun generateGstr1Csv(vouchers: List<FinanceVoucherRecord>, companyGstin: String = "24"): String {
         val sb = StringBuilder()
+        val companyStateCode = companyGstin.trim().take(2).takeIf { it.length == 2 && it.all(Char::isDigit) } ?: "24"
+        val companyStateName = GvplAccountCatalog.GST_STATE_CODES[companyStateCode] ?: "Gujarat"
         sb.appendLine("GSTIN/UIN of Recipient,Receiver Name,Invoice Number,Invoice Date,Invoice Value,Place Of Supply,Reverse Charge,Invoice Type,Rate,Taxable Value,CGST Amount,SGST Amount,IGST Amount,Cess Amount")
-        val sales = vouchers.filter { it.voucherType == "SALES_INVOICE" && it.status != "CANCELLED" }
+        val outward = vouchers.filter {
+            it.voucherType in setOf("SALES_INVOICE", "EXPORT_INVOICE", "CREDIT_NOTE", "DEBIT_NOTE") &&
+                it.status != "CANCELLED"
+        }
         val hsnAgg = mutableMapOf<String, DoubleArray>() // hsn -> [qty, taxable, cgst, sgst, igst]
 
-        sales.forEach { v ->
-            val pos = if (v.partyGstin.length >= 2) "${v.partyGstin.take(2)}-State" else "24-Gujarat"
+        outward.forEach { v ->
+            val isExport = v.isExport || v.voucherType == "EXPORT_INVOICE"
+            val fx = if (isExport && v.exchangeRate > 0.0) v.exchangeRate else 1.0
+            val sign = if (v.voucherType == "CREDIT_NOTE") -1.0 else 1.0
+            val cleanGstin = v.partyGstin.trim().uppercase()
+            val hasValidGstin = cleanGstin.length == 15 && !cleanGstin.equals("URP", true)
+            val pos = when {
+                isExport -> "96-Foreign Country"
+                cleanGstin.length >= 2 && cleanGstin.take(2).all(Char::isDigit) -> {
+                    val code = cleanGstin.take(2)
+                    "$code-${GvplAccountCatalog.GST_STATE_CODES[code] ?: "State"}"
+                }
+                else -> "$companyStateCode-$companyStateName"
+            }
+            val invoiceType = when {
+                isExport && (v.igstAmount > 0.0 || v.lutOrIgstType.equals("IGST", true)) -> "EXPWP"
+                isExport -> "EXPWOP"
+                v.voucherType == "CREDIT_NOTE" || v.voucherType == "DEBIT_NOTE" -> if (hasValidGstin) "CDNR" else "CDNUR"
+                hasValidGstin -> "Regular B2B"
+                v.gstType.equals("IGST", true) && (v.netAmount * fx) > 250000.0 -> "B2CL"
+                else -> "B2CS"
+            }
+            val taxableInr = (v.subTotal + v.freightAmount + v.packingAmount) * fx * sign
+            val cgstInr = v.cgstAmount * fx * sign
+            val sgstInr = v.sgstAmount * fx * sign
+            val igstInr = v.igstAmount * fx * sign
+            val netInr = v.netAmount * fx * sign
             val lines = parseVoucherLines(v.itemsJson)
-            val avgRate = lines.firstOrNull()?.gstPercent ?: if (v.subTotal > 0) ((v.cgstAmount + v.sgstAmount + v.igstAmount) / v.subTotal * 100.0).roundToInt().toDouble() else 18.0
+            val avgRate = lines.firstOrNull()?.gstPercent ?: if (v.subTotal > 0) {
+                ((v.cgstAmount + v.sgstAmount + v.igstAmount) / v.subTotal * 100.0).roundToInt().toDouble()
+            } else if (isExport && invoiceType == "EXPWOP") 0.0 else 18.0
             sb.appendLine(
                 listOf(
-                    csvCell(v.partyGstin),
+                    csvCell(if (isExport) "URP" else v.partyGstin),
                     csvCell(v.partyName),
                     csvCell(v.voucherNo),
                     csvCell(v.voucherDate),
-                    String.format(Locale.US, "%.2f", v.netAmount),
+                    String.format(Locale.US, "%.2f", netInr),
                     csvCell(pos),
                     "N",
-                    "Regular B2B",
+                    csvCell(invoiceType),
                     String.format(Locale.US, "%.1f", avgRate),
-                    String.format(Locale.US, "%.2f", v.subTotal + v.freightAmount + v.packingAmount),
-                    String.format(Locale.US, "%.2f", v.cgstAmount),
-                    String.format(Locale.US, "%.2f", v.sgstAmount),
-                    String.format(Locale.US, "%.2f", v.igstAmount),
+                    String.format(Locale.US, "%.2f", taxableInr),
+                    String.format(Locale.US, "%.2f", cgstInr),
+                    String.format(Locale.US, "%.2f", sgstInr),
+                    String.format(Locale.US, "%.2f", igstInr),
                     "0.00"
                 ).joinToString(",")
             )
             if (lines.isEmpty()) {
                 val arr = hsnAgg.getOrPut("84818030") { DoubleArray(5) }
-                arr[0] += 1.0
-                arr[1] += v.subTotal
-                arr[2] += v.cgstAmount
-                arr[3] += v.sgstAmount
-                arr[4] += v.igstAmount
+                arr[0] += 1.0 * sign
+                arr[1] += taxableInr
+                arr[2] += cgstInr
+                arr[3] += sgstInr
+                arr[4] += igstInr
             } else {
-                val isInter = v.gstType.equals("IGST", true) || v.igstAmount > 0.0
+                val isInter = v.gstType.equals("IGST", true) || v.igstAmount > 0.0 || (isExport && invoiceType == "EXPWP")
+                val isZeroTax = invoiceType == "EXPWOP" || v.gstType.equals("EXEMPT", true)
                 lines.forEach { l ->
                     val arr = hsnAgg.getOrPut(l.hsnCode.ifBlank { "84818030" }) { DoubleArray(5) }
-                    val tax = l.taxAmount
-                    arr[0] += l.qty
-                    arr[1] += l.taxableValue
+                    val tv = l.taxableValue * fx * sign
+                    val tax = if (isZeroTax) 0.0 else l.taxAmount * fx * sign
+                    arr[0] += l.qty * sign
+                    arr[1] += tv
                     if (isInter) arr[4] += tax else { arr[2] += tax / 2.0; arr[3] += tax / 2.0 }
                 }
             }
@@ -421,27 +421,42 @@ object EnterpriseEngines {
     }
 
     /**
-     * GSTR-3B Monthly Summary CSV (3.1 Outward + 4 Eligible ITC + Net Payable).
+     * GSTR-3B Monthly Summary CSV (3.1(a) Outward + 3.1(b) Zero-Rated Exports + CN/DN Net + 4 Eligible ITC + Net Payable).
      */
     fun generateGstr3bCsv(vouchers: List<FinanceVoucherRecord>): String {
         val active = vouchers.filter { it.status != "CANCELLED" }
         val sales = active.filter { it.voucherType == "SALES_INVOICE" }
+        val exports = active.filter { it.voucherType == "EXPORT_INVOICE" || it.isExport }
+        val creditNotes = active.filter { it.voucherType == "CREDIT_NOTE" }
+        val debitNotes = active.filter { it.voucherType == "DEBIT_NOTE" }
         val purchases = active.filter { it.voucherType == "PURCHASE_BILL" }
-        val outTaxable = sales.sumOf { it.subTotal + it.freightAmount + it.packingAmount }
-        val outCgst = sales.sumOf { it.cgstAmount }
-        val outSgst = sales.sumOf { it.sgstAmount }
-        val outIgst = sales.sumOf { it.igstAmount }
+
+        fun fxOf(v: FinanceVoucherRecord): Double =
+            if ((v.isExport || v.voucherType == "EXPORT_INVOICE") && v.exchangeRate > 0.0) v.exchangeRate else 1.0
+
+        val outTaxable = sales.sumOf { it.subTotal + it.freightAmount + it.packingAmount } +
+            debitNotes.sumOf { it.subTotal + it.freightAmount + it.packingAmount } -
+            creditNotes.sumOf { it.subTotal + it.freightAmount + it.packingAmount }
+        val outCgst = sales.sumOf { it.cgstAmount } + debitNotes.sumOf { it.cgstAmount } - creditNotes.sumOf { it.cgstAmount }
+        val outSgst = sales.sumOf { it.sgstAmount } + debitNotes.sumOf { it.sgstAmount } - creditNotes.sumOf { it.sgstAmount }
+        val outIgst = sales.sumOf { it.igstAmount } + debitNotes.sumOf { it.igstAmount } - creditNotes.sumOf { it.igstAmount }
+
+        val expTaxable = exports.sumOf { (it.subTotal + it.freightAmount + it.packingAmount) * fxOf(it) }
+        val expIgst = exports.sumOf { it.igstAmount * fxOf(it) }
 
         val inTaxable = purchases.sumOf { it.subTotal + it.freightAmount + it.packingAmount }
         val inCgst = purchases.sumOf { it.cgstAmount }
         val inSgst = purchases.sumOf { it.sgstAmount }
         val inIgst = purchases.sumOf { it.igstAmount }
 
+        val totalOutIgst = outIgst + expIgst
+
         val sb = StringBuilder()
         sb.appendLine("Table,Nature of Supplies,Taxable Value,Integrated Tax (IGST),Central Tax (CGST),State/UT Tax (SGST),Total Tax")
-        sb.appendLine("3.1(a),Outward taxable supplies (Sales Invoices),${fmt2(outTaxable)},${fmt2(outIgst)},${fmt2(outCgst)},${fmt2(outSgst)},${fmt2(outIgst + outCgst + outSgst)}")
+        sb.appendLine("3.1(a),Outward taxable supplies (Sales net of CN/DN),${fmt2(outTaxable)},${fmt2(outIgst)},${fmt2(outCgst)},${fmt2(outSgst)},${fmt2(outIgst + outCgst + outSgst)}")
+        sb.appendLine("3.1(b),Outward taxable supplies (Zero-rated Exports in INR),${fmt2(expTaxable)},${fmt2(expIgst)},0.00,0.00,${fmt2(expIgst)}")
         sb.appendLine("4(A)(5),All other Eligible ITC (Purchase Bills),${fmt2(inTaxable)},${fmt2(inIgst)},${fmt2(inCgst)},${fmt2(inSgst)},${fmt2(inIgst + inCgst + inSgst)}")
-        sb.appendLine("6.1,Net GST Payable / (Credit Balance),${fmt2(outTaxable - inTaxable)},${fmt2(outIgst - inIgst)},${fmt2(outCgst - inCgst)},${fmt2(outSgst - inSgst)},${fmt2((outIgst + outCgst + outSgst) - (inIgst + inCgst + inSgst))}")
+        sb.appendLine("6.1,Net GST Payable / (Credit Balance),${fmt2(outTaxable + expTaxable - inTaxable)},${fmt2(totalOutIgst - inIgst)},${fmt2(outCgst - inCgst)},${fmt2(outSgst - inSgst)},${fmt2((totalOutIgst + outCgst + outSgst) - (inIgst + inCgst + inSgst))}")
         return sb.toString()
     }
 

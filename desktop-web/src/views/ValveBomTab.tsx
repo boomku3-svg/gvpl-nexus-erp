@@ -3,6 +3,7 @@ import { Edit2, GitBranch, Play, Plus, Trash2, Wrench } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { FIRESTORE_COLLECTIONS, type BomDefinitionRecord, type PrcRecord } from '../types/erp';
 import { explodeBomForPrc, parseBomLines, serializeBomLines, type BomLine } from '../lib/phase3Engines';
+import { evaluateBomPrcIssue, nextSequentialCode, validateValveBom } from '../lib/itemValidation';
 import { formatDmy } from '../lib/enterpriseEngines';
 import { Modal } from '../components/UiPrimitives';
 import { ItemDetailWorkbenchModal } from './ItemDetailWorkbenchModal';
@@ -10,7 +11,23 @@ import { ItemDetailWorkbenchModal } from './ItemDetailWorkbenchModal';
 const fmt = (n: number) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export const ValveBomTab: React.FC = () => {
-  const { bomDefinitions, items, prcOrders, allStoreTxns, canWrite, isAdmin, saveRecord, deleteRecord, syncItemOperationalCounters, notify } = useErp();
+  const {
+    bomDefinitions,
+    items,
+    prcOrders,
+    allStoreTxns,
+    canWriteModule,
+    canModifyModule,
+    canDeleteModule,
+    saveRecord,
+    deleteRecord,
+    syncItemOperationalCounters,
+    notify,
+  } = useErp();
+  const canWriteItem = canWriteModule('Item Master');
+  const canModifyItem = canModifyModule('Item Master');
+  const canDeleteItem = canDeleteModule('Item Master');
+  const canWriteStore = canWriteModule('Store');
   const [search, setSearch] = useState('');
   const [editBom, setEditBom] = useState<BomDefinitionRecord | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -29,9 +46,10 @@ export const ValveBomTab: React.FC = () => {
   const [remark, setRemark] = useState('');
   const [lines, setLines] = useState<BomLine[]>([]);
   const [newPart, setNewPart] = useState('');
-  const [newGrade, setNewGrade] = useState('SS 316');
+  const [editorError, setEditorError] = useState<string | null>(null);
+  const [newGrade, setNewGrade] = useState('');
   const [newQty, setNewQty] = useState('1');
-  const [newCost, setNewCost] = useState('120');
+  const [newCost, setNewCost] = useState('');
 
   const q = search.trim().toLowerCase();
   const filtered = useMemo(
@@ -48,55 +66,77 @@ export const ValveBomTab: React.FC = () => {
   );
 
   const openEditor = (bom: BomDefinitionRecord | null) => {
+    setEditorError(null);
     setEditBom(bom);
-    setProductName(bom?.parentItemName || items.find((i) => i.itemType === 'FINISH_GOODS')?.itemName || '');
+    setProductName(bom?.parentItemName || '');
     setProductCode(bom?.parentItemCode || '');
-    setValveType('Gate Valve');
-    setSizeRating('');
-    setDrawingNo(bom?.drawingNo || `GVPL-DWG-${String(bomDefinitions.length + 1).padStart(3, '0')}`);
+    const remarkParts = (bom?.remark || '').split('|').map((s) => s.trim());
+    setValveType(bom ? remarkParts[0] || '' : '');
+    setSizeRating(bom ? remarkParts[1] || '' : '');
+    setRemark(bom ? remarkParts.slice(2).join(' | ') : '');
+    setDrawingNo(
+      bom?.drawingNo ||
+        nextSequentialCode(
+          'GVPL-DWG',
+          bomDefinitions.map((b) => b.drawingNo),
+          1
+        )
+    );
     setDrawingRev(bom?.drawingRev || 'Rev 00');
     setStatus((bom?.status as 'ACTIVE' | 'DRAFT' | 'OBSOLETE') || 'ACTIVE');
-    setRemark(bom?.remark || '');
-    const parsed = parseBomLines(bom?.bomLinesJson);
-    setLines(
-      parsed.length > 0
-        ? parsed
-        : [
-            { partCode: 'RM-BODY', partName: 'Forged A105 Valve Body', componentType: 'RAW_MATERIAL', materialGrade: 'ASTM A105', qtyPerValve: 1, uom: 'NOS', unitCost: 480, stageUsed: 'Cutting', remark: '' },
-            { partCode: 'RM-BONNET', partName: 'Forged A105 Bonnet', componentType: 'RAW_MATERIAL', materialGrade: 'ASTM A105', qtyPerValve: 1, uom: 'NOS', unitCost: 260, stageUsed: 'Machining', remark: '' },
-            { partCode: 'TR-STEM', partName: 'SS 410 Valve Stem & Trim Kit', componentType: 'CONSUMABLE', materialGrade: 'SS 410', qtyPerValve: 1, uom: 'SET', unitCost: 190, stageUsed: 'Assembly', remark: '' },
-          ]
-    );
+    setLines(bom ? parseBomLines(bom.bomLinesJson) : []);
+    setNewPart('');
+    setNewGrade('');
+    setNewQty('1');
+    setNewCost('');
     setEditorOpen(true);
   };
 
+  const bomValidation = useMemo(
+    () =>
+      validateValveBom({
+        parentItemName: productName,
+        parentItemCode: productCode,
+        drawingNo,
+        drawingRev,
+        status,
+        remark: [valveType.trim(), sizeRating.trim(), remark.trim()].filter(Boolean).join(' | '),
+        lines,
+        editingId: editBom?.id || null,
+        existingBoms: bomDefinitions,
+      }),
+    [productName, productCode, drawingNo, drawingRev, status, valveType, sizeRating, remark, lines, editBom, bomDefinitions]
+  );
+
   const handleSaveBom = async () => {
-    if (!productName.trim() || lines.length === 0) {
-      notify('Enter Valve Product Name and at least one BOM component.', 'error');
+    if (!bomValidation.isValid) {
+      setEditorError(bomValidation.hardErrors.join(' '));
+      notify(bomValidation.hardErrors[0], 'error');
       return;
     }
-    const estCost = lines.reduce((s, l) => s + l.qtyPerValve * l.unitCost, 0);
-    const matchedParent = items.find((i) => i.itemName.trim().toLowerCase() === productName.trim().toLowerCase());
+    const norm = bomValidation.normalized;
+    const matchedParent = items.find((i) => i.itemName.trim().toLowerCase() === norm.parentItemName.toLowerCase());
     await saveRecord(
       FIRESTORE_COLLECTIONS.BOM_DEFINITIONS,
       editBom?.id || null,
       {
         parentItemId: matchedParent?.id || editBom?.parentItemId || '',
-        parentItemCode: (productCode.trim() || matchedParent?.itemCode || '').toUpperCase(),
-        parentItemName: productName.trim(),
-        drawingNo: drawingNo.trim().toUpperCase(),
-        drawingRev: drawingRev.trim(),
+        parentItemCode: norm.parentItemCode || matchedParent?.itemCode || '',
+        parentItemName: norm.parentItemName,
+        drawingNo: norm.drawingNo,
+        drawingRev: norm.drawingRev,
         revisionDate: editBom?.revisionDate || formatDmy(new Date()),
         bomLinesJson: serializeBomLines(lines),
-        totalEstCost: estCost,
-        status,
-        remark: [valveType.trim(), sizeRating.trim(), remark.trim()].filter(Boolean).join(' | '),
+        totalEstCost: norm.totalEstCost,
+        status: norm.status,
+        remark: norm.remark,
       },
       'Item Master (Valve BOM)',
-      `${productName.trim()} (${drawingNo.trim()})`
+      `${norm.parentItemName} (${norm.drawingNo})`
     );
+    setEditorError(null);
     setEditorOpen(false);
-    notify(`Saved Valve BOM ${drawingNo.trim()} (${drawingRev.trim()}).`, 'success');
+    notify(`Saved Valve BOM ${norm.drawingNo} (${norm.drawingRev}).`, 'success');
   };
 
   const activePrcs = useMemo(
@@ -109,13 +149,27 @@ export const ValveBomTab: React.FC = () => {
     [activePrcs, selectedPrcId]
   );
 
-  const exploded = useMemo(
-    () => (explodeBom && targetPrc ? explodeBomForPrc(explodeBom, targetPrc.qty, items) : []),
-    [explodeBom, targetPrc, items]
+  const issueEval = useMemo(
+    () =>
+      explodeBom
+        ? evaluateBomPrcIssue({
+            bom: explodeBom,
+            prc: targetPrc,
+            items,
+            storeTxns: allStoreTxns,
+            hasStoreWrite: canWriteStore,
+          })
+        : null,
+    [explodeBom, targetPrc, items, allStoreTxns, canWriteStore]
   );
 
+  const exploded = issueEval?.exploded || [];
+
   const handleIssueBomForPrc = async () => {
-    if (!explodeBom || !targetPrc || exploded.length === 0) return;
+    if (!explodeBom || !targetPrc || !issueEval?.canIssue) {
+      if (issueEval?.hardError) notify(issueEval.hardError, 'error');
+      return;
+    }
     const today = formatDmy(new Date());
     let issued = 0;
     const createdTxns: Array<Record<string, unknown> & { id: string }> = [];
@@ -184,7 +238,7 @@ export const ValveBomTab: React.FC = () => {
             placeholder="Search valve, drawing no, size..."
             className="px-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] w-56"
           />
-          {canWrite && (
+          {canWriteItem && (
             <button
               type="button"
               onClick={() => openEditor(null)}
@@ -244,10 +298,10 @@ export const ValveBomTab: React.FC = () => {
                   >
                     <Wrench className="w-3.5 h-3.5" /> Workbench
                   </button>
-                  {canWrite && (
+                  {canModifyItem && (
                     <button type="button" onClick={() => openEditor(bom)} className="p-1.5 rounded bg-amber-500/15 text-amber-600"><Edit2 className="w-3.5 h-3.5" /></button>
                   )}
-                  {isAdmin && (
+                  {canDeleteItem && (
                     <button
                       type="button"
                       onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.BOM_DEFINITIONS, bom.id, 'Item Master (Valve BOM)', bom.drawingNo)}
@@ -268,10 +322,20 @@ export const ValveBomTab: React.FC = () => {
 
       <Modal open={editorOpen} onClose={() => setEditorOpen(false)} title={editBom ? 'Edit Valve BOM' : 'Create Structured Valve BOM'} maxWidthClass="max-w-2xl">
         <div className="space-y-3 text-xs">
+          {editorError && (
+            <div className="px-3 py-2 rounded border border-rose-400/50 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-200 font-medium">
+              {editorError}
+            </div>
+          )}
+          {!editorError && bomValidation.softWarnings.length > 0 && (
+            <div className="px-3 py-2 rounded border border-amber-400/50 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200">
+              {bomValidation.softWarnings.join(' • ')}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="font-semibold">Finish Good Valve Name *</label>
-              <input list="bom-fg-list" value={productName} onChange={(e) => setProductName(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              <input list="bom-fg-list" value={productName} onChange={(e) => { setProductName(e.target.value); setEditorError(null); }} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
               <datalist id="bom-fg-list">{items.filter((i) => i.itemType === 'FINISH_GOODS').map((i) => <option key={i.id} value={i.itemName} />)}</datalist>
             </div>
             <div><label className="font-semibold">Valve Item Code</label><input value={productCode} onChange={(e) => setProductCode(e.target.value.toUpperCase())} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
@@ -279,46 +343,97 @@ export const ValveBomTab: React.FC = () => {
           <div className="grid grid-cols-4 gap-2">
             <div><label className="font-semibold">Valve Type</label><input value={valveType} onChange={(e) => setValveType(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
             <div><label className="font-semibold">Size & Rating</label><input value={sizeRating} onChange={(e) => setSizeRating(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
-            <div><label className="font-semibold">Drawing No *</label><input value={drawingNo} onChange={(e) => setDrawingNo(e.target.value.toUpperCase())} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
-            <div><label className="font-semibold">Revision</label><input value={drawingRev} onChange={(e) => setDrawingRev(e.target.value)} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+            <div><label className="font-semibold">Drawing No *</label><input value={drawingNo} onChange={(e) => { setDrawingNo(e.target.value.toUpperCase()); setEditorError(null); }} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+            <div><label className="font-semibold">Revision</label><input value={drawingRev} onChange={(e) => { setDrawingRev(e.target.value); setEditorError(null); }} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
           </div>
           <div className="space-y-1.5">
             <div className="font-bold">BOM Component Lines ({lines.length}) — Est. Cost: INR {fmt(lines.reduce((s, l) => s + l.qtyPerValve * l.unitCost, 0))}</div>
             <div className="border rounded divide-y">
+              {lines.length === 0 && (
+                <div className="px-3 py-3 text-[11px] text-slate-400">No components added yet. Pick from Item Master below or type a part name.</div>
+              )}
               {lines.map((ln, idx) => (
                 <div key={idx} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
-                  <span>{idx + 1}. <b>{ln.partName}</b> ({ln.materialGrade}) — {ln.qtyPerValve} {ln.uom} @ INR {fmt(ln.unitCost)}</span>
+                  <span>{idx + 1}. <b>{ln.partName}</b> ({ln.materialGrade || ln.componentType}) — {ln.qtyPerValve} {ln.uom} @ INR {fmt(ln.unitCost)}</span>
                   <button type="button" onClick={() => setLines(lines.filter((_, i) => i !== idx))} className="text-rose-600"><Trash2 className="w-3.5 h-3.5" /></button>
                 </div>
               ))}
             </div>
+            <datalist id="bom-part-list">
+              {items.filter((i) => i.itemType !== 'PRODUCT_GROUP' && i.itemType !== 'FINISH_GOODS').map((i) => (
+                <option key={i.id} value={i.itemName} />
+              ))}
+            </datalist>
             <div className="grid grid-cols-5 gap-2 pt-1">
-              <input placeholder="Part Name" value={newPart} onChange={(e) => setNewPart(e.target.value)} className="col-span-2 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              <input
+                list="bom-part-list"
+                placeholder="Part Name (pick or type)"
+                value={newPart}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setNewPart(val);
+                  const matched = items.find((i) => i.itemName.toLowerCase() === val.trim().toLowerCase());
+                  if (matched) {
+                    setNewGrade(matched.materialGrade || '');
+                    setNewCost(matched.price > 0 ? String(matched.price) : '');
+                  }
+                  setEditorError(null);
+                }}
+                className="col-span-2 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
               <input placeholder="Grade" value={newGrade} onChange={(e) => setNewGrade(e.target.value)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
-              <input placeholder="Qty" value={newQty} onChange={(e) => setNewQty(e.target.value)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
-              <input placeholder="Rate INR" value={newCost} onChange={(e) => setNewCost(e.target.value)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              <input placeholder="Qty" value={newQty} onChange={(e) => { setNewQty(e.target.value); setEditorError(null); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              <input placeholder="Rate INR" value={newCost} onChange={(e) => { setNewCost(e.target.value); setEditorError(null); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
             </div>
             <button
               type="button"
-              disabled={!newPart.trim()}
               onClick={() => {
+                const part = newPart.trim();
+                const qty = Number(newQty.trim());
+                const cost = newCost.trim() === '' ? 0 : Number(newCost.trim());
+                if (!part) {
+                  setEditorError('Enter a Part Name before adding.');
+                  return;
+                }
+                if (lines.some((l) => l.partName.trim().toLowerCase() === part.toLowerCase())) {
+                  setEditorError(`"${part}" is already added to this BOM.`);
+                  return;
+                }
+                if (!Number.isFinite(qty) || qty <= 0) {
+                  setEditorError('Qty per Valve must be a positive number.');
+                  return;
+                }
+                if (!Number.isFinite(cost) || cost < 0) {
+                  setEditorError('Rate cannot be negative.');
+                  return;
+                }
+                const matched = items.find((i) => i.itemName.trim().toLowerCase() === part.toLowerCase());
                 setLines([
                   ...lines,
                   {
-                    partCode: `PRT-${lines.length + 1}`,
-                    partName: newPart.trim(),
-                    componentType: 'RAW_MATERIAL',
-                    materialGrade: newGrade.trim(),
-                    qtyPerValve: Math.max(0.01, Number(newQty) || 1),
-                    uom: 'NOS',
-                    unitCost: Math.max(0, Number(newCost) || 0),
+                    partCode: matched?.itemCode || `PRT-${lines.length + 1}`,
+                    partName: part,
+                    componentType:
+                      matched?.itemType === 'SEMI_FINISH' ||
+                      matched?.itemType === 'CONSUMABLE' ||
+                      matched?.itemType === 'PACKING_MATERIAL'
+                        ? matched.itemType
+                        : 'RAW_MATERIAL',
+                    materialGrade: newGrade.trim() || matched?.materialGrade || '',
+                    qtyPerValve: qty,
+                    uom: matched?.uom || 'NOS',
+                    unitCost: cost,
                     stageUsed: 'Assembly',
                     remark: '',
                   },
                 ]);
                 setNewPart('');
+                setNewGrade('');
+                setNewQty('1');
+                setNewCost('');
+                setEditorError(null);
               }}
-              className="px-2.5 py-1 rounded border border-blue-400 text-blue-700 font-semibold disabled:opacity-50"
+              className="px-2.5 py-1 rounded border border-blue-400 text-blue-700 font-semibold"
             >
               + Add Component Line
             </button>
@@ -343,6 +458,18 @@ export const ValveBomTab: React.FC = () => {
 
       <Modal open={explodeBom !== null} onClose={() => setExplodeBom(null)} title={`BOM Explosion — ${explodeBom?.drawingNo || ''}`} maxWidthClass="max-w-xl">
         <div className="space-y-3 text-xs">
+          {issueEval?.hardError && (
+            <div className="px-3 py-2 rounded border border-rose-400/50 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-200 font-medium">
+              {issueEval.hardError}
+            </div>
+          )}
+          {issueEval && issueEval.warnings.length > 0 && (
+            <div className="px-3 py-2 rounded border border-amber-400/50 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 space-y-0.5">
+              {issueEval.warnings.map((w, idx) => (
+                <div key={idx}>{w}</div>
+              ))}
+            </div>
+          )}
           <div>
             <label className="font-semibold">Target Active PRC Batch</label>
             <select value={targetPrc?.id || ''} onChange={(e) => setSelectedPrcId(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
@@ -371,8 +498,8 @@ export const ValveBomTab: React.FC = () => {
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setExplodeBom(null)} className="px-3 py-1.5 rounded border border-slate-300">Close</button>
-            <button type="button" disabled={!targetPrc || exploded.length === 0} onClick={() => void handleIssueBomForPrc()} className="px-4 py-1.5 rounded bg-emerald-600 text-white font-semibold disabled:opacity-50">
-              Auto-Issue Store RM for PRC
+            <button type="button" disabled={!issueEval?.canIssue} onClick={() => void handleIssueBomForPrc()} className="px-4 py-1.5 rounded bg-emerald-600 text-white font-semibold disabled:opacity-50">
+              {issueEval && issueEval.alreadyIssuedCount > 0 ? 'Re-Issue RM Anyway' : 'Confirm & Issue RM'}
             </button>
           </div>
         </div>

@@ -11,26 +11,14 @@ import {
 } from 'lucide-react';
 import type { AgentAction } from '../lib/geminiAi';
 import {
+  canExecuteAgentAction,
   executeConfirmedAgentAction,
+  isWriteActionType,
+  moduleDisplayName,
   type ActionExecutionOutcome,
   type AiActionContextBridge,
 } from '../lib/aiActionExecutor';
 import type { ErpDestination } from '../types/erp';
-
-const READ_ONLY_ACTION_TYPES = new Set([
-  'NAVIGATE',
-  'OPEN_EXPLAIN',
-  'OPEN_QR_LOOKUP',
-  'SWITCH_FY',
-  'SWITCH_THEME',
-  'OPEN_AUTOFIX',
-  'OPEN_PR',
-  'OPEN_PRC',
-  'OPEN_OUTSOURCE',
-  'OPEN_QC',
-  'OPEN_MAINTENANCE',
-  'OPEN_SALES',
-]);
 
 function humanizeFieldKey(key: string): string {
   return key
@@ -58,7 +46,7 @@ export const AiActionPreviewCard: React.FC<AiActionPreviewCardProps> = ({
         out[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
       }
     });
-    if (Object.keys(out).length === 0 && !READ_ONLY_ACTION_TYPES.has(action.type.toUpperCase())) {
+    if (Object.keys(out).length === 0 && isWriteActionType(action.type)) {
       out.remark = 'Confirmed via GVPL Dost AI';
     }
     return out;
@@ -69,8 +57,10 @@ export const AiActionPreviewCard: React.FC<AiActionPreviewCardProps> = ({
   const [executing, setExecuting] = useState(false);
   const [outcome, setOutcome] = useState<ActionExecutionOutcome | null>(null);
 
-  const isMutating = !READ_ONLY_ACTION_TYPES.has(action.type.toUpperCase());
-  const blockedByReadOnly = isMutating && !bridge.canWrite;
+  const isMutating = isWriteActionType(action.type);
+  const perm = canExecuteAgentAction(action.type, bridge);
+  const blockedByReadOnly = isMutating && !perm.allowed;
+  const moduleBadgeLabel = perm.moduleKey ? moduleDisplayName(perm.moduleKey) : null;
 
   if (!isMutating) {
     return (
@@ -133,6 +123,17 @@ export const AiActionPreviewCard: React.FC<AiActionPreviewCardProps> = ({
             <span className="rounded bg-[var(--gvpl-accent-soft)] px-1.5 py-0.5 font-mono text-[9px] font-extrabold uppercase text-[var(--gvpl-accent)]">
               {action.type.replace(/_/g, ' ')}
             </span>
+            {moduleBadgeLabel && (
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                  blockedByReadOnly
+                    ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                    : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                }`}
+              >
+                {moduleBadgeLabel}
+              </span>
+            )}
             {outcome?.ok && (
               <span className="inline-flex items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
                 <CheckCircle2 className="h-2.5 w-2.5" />
@@ -182,7 +183,7 @@ export const AiActionPreviewCard: React.FC<AiActionPreviewCardProps> = ({
       {blockedByReadOnly && (
         <div className="flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
           <Lock className="h-3.5 w-3.5 shrink-0" />
-          <span>Read-Only User: Ask GVPL Admin for Write permission before saving records.</span>
+          <span>{perm.reason || 'Read-Only User: Ask GVPL Admin for Write permission before saving records.'}</span>
         </div>
       )}
 

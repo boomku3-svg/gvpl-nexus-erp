@@ -44,12 +44,108 @@ object AiActionExecutor {
 
     fun isWriteAction(type: String): Boolean = type.trim().uppercase() in WRITE_ACTION_TYPES
 
-    fun canUserWrite(session: WorkspaceSession): Boolean {
-        if (session.isAdmin) return true
-        val m = session.member ?: return false
-        if (!m.active || m.role == "pending" || m.role == "viewer") return false
-        val mode = m.permissions["_mode"]
-        return mode != "NONE" && mode != "READ_ONLY"
+    fun requiredModuleForAction(type: String): String? = when (type.trim().uppercase()) {
+        "CREATE_PURCHASE_INDENT", "CREATE_RFQ_DRAFT", "CREATE_PO_DRAFT" -> "purchase"
+        "CREATE_ITEM_DRAFT", "UPDATE_ITEM_MIN_STOCK" -> "item_master"
+        "CREATE_PARTY_DRAFT" -> "account_master"
+        "LOG_STORE_GRN", "LOG_RM_ISSUE", "LOG_MANUAL_REJECTION", "LOG_OUT_CHALLAN" -> "store"
+        "PLAN_PRC_ORDER", "LOG_PRODUCTION_STAGE", "CREATE_OUTSOURCE_CHALLAN" -> "production"
+        "LOG_QC_INSPECTION", "LOG_HYDRO_TEST" -> "quality"
+        "LOG_MACHINE_BREAKDOWN", "SCHEDULE_PM_TASK" -> "maintenance"
+        "CREATE_SALES_ENQUIRY", "CREATE_QUOTATION_DRAFT", "LOG_CRM_FOLLOWUP", "LOG_WARRANTY_TICKET" -> "sales"
+        "LOG_SHIFT_ATTENDANCE", "CREATE_FINANCE_VOUCHER_DRAFT" -> "finance_payroll"
+        "SEND_TEAM_CHAT_MESSAGE" -> null
+        else -> null
+    }
+
+    fun moduleDisplayName(moduleKey: String?): String = when (moduleKey?.lowercase(Locale.US)) {
+        "purchase" -> "Purchase"
+        "item_master" -> "Item Master"
+        "account_master" -> "Account Master"
+        "store" -> "Store"
+        "production" -> "Production"
+        "quality" -> "Quality & NDT"
+        "maintenance" -> "Maintenance"
+        "sales" -> "Sales & Dispatch"
+        "finance_payroll" -> "Finance & Payroll"
+        else -> "Team Workspace"
+    }
+
+    fun canUserWrite(session: WorkspaceSession): Boolean =
+        GvplUserCatalog.hasAnyWriteAccess(session.member, session.isAdmin)
+
+    fun canExecuteAction(actionType: String, session: WorkspaceSession): Pair<Boolean, String> {
+        val type = actionType.trim().uppercase(Locale.US)
+        if (!isWriteAction(type)) return true to ""
+        if (!canUserWrite(session)) {
+            return false to "Read-Only Access: Your account cannot save new records. Ask GVPL Admin for write access."
+        }
+        val moduleKey = requiredModuleForAction(type) ?: return true to ""
+        val allowed = GvplUserCatalog.canPerformModuleAction(session.member, session.isAdmin, moduleKey, 'W')
+        return if (allowed) {
+            true to ""
+        } else {
+            false to "Module Locked (${moduleDisplayName(moduleKey)}): You need Write permission in ${moduleDisplayName(moduleKey)} to run this AI action."
+        }
+    }
+
+    fun validatePayload(actionType: String, payload: Map<String, String>): String? {
+        val type = actionType.trim().uppercase(Locale.US)
+        fun raw(k: String): String = payload[k]?.trim().orEmpty()
+        fun checkPositiveQty(k: String = "qty", label: String = "Quantity"): String? {
+            if (raw(k).isEmpty()) return null // allow action default when omitted
+            val n = raw(k).toDoubleOrNull()
+            return if (n == null || !n.isFinite() || n <= 0.0) "$label must be a positive number." else null
+        }
+        return when (type) {
+            "CREATE_PURCHASE_INDENT", "CREATE_RFQ_DRAFT", "CREATE_PO_DRAFT" -> {
+                if ("itemName" in payload && raw("itemName").isEmpty()) "Item Name cannot be blank."
+                else checkPositiveQty("qty", "Order Qty")
+            }
+            "CREATE_ITEM_DRAFT" -> {
+                if ("itemName" in payload && raw("itemName").isEmpty()) "Item Name cannot be blank."
+                else null
+            }
+            "UPDATE_ITEM_MIN_STOCK" -> {
+                if (raw("itemName").isEmpty()) "Item Name is required to update Min Stock."
+                else {
+                    val n = raw("minStockQty").toDoubleOrNull()
+                    if (raw("minStockQty").isNotEmpty() && (n == null || !n.isFinite() || n < 0.0)) "Min Stock must be 0 or greater."
+                    else null
+                }
+            }
+            "CREATE_PARTY_DRAFT" -> {
+                if ("companyName" in payload && raw("companyName").isEmpty()) "Company Name cannot be blank."
+                else null
+            }
+            "LOG_STORE_GRN", "LOG_RM_ISSUE", "LOG_MANUAL_REJECTION", "LOG_OUT_CHALLAN" -> {
+                if ("itemName" in payload && raw("itemName").isEmpty()) "Item Name cannot be blank."
+                else checkPositiveQty("qty", "Quantity")
+            }
+            "PLAN_PRC_ORDER" -> {
+                if ("productName" in payload && raw("productName").isEmpty()) "Product Name cannot be blank."
+                else checkPositiveQty("qty", "PRC Qty")
+            }
+            "CREATE_OUTSOURCE_CHALLAN" -> {
+                if ("vendorName" in payload && raw("vendorName").isEmpty()) "Vendor Name cannot be blank."
+                else checkPositiveQty("challanQty", "Challan Qty")
+            }
+            "CREATE_FINANCE_VOUCHER_DRAFT" -> {
+                if (raw("amount").isNotEmpty()) {
+                    val n = raw("amount").toDoubleOrNull()
+                    if (n == null || !n.isFinite() || n <= 0.0) "Amount must be a positive number." else null
+                } else null
+            }
+            "SEND_TEAM_CHAT_MESSAGE" -> {
+                val ch = raw("channel").uppercase(Locale.US)
+                when {
+                    ch == "DIRECT" -> "AI Action Cards can only post to group channels (#GENERAL, #PRODUCTION, #QUALITY, #DISPATCH)."
+                    raw("messageText").isEmpty() -> "Message text cannot be blank."
+                    else -> null
+                }
+            }
+            else -> null
+        }
     }
 
     private fun todayIso(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -115,13 +211,17 @@ object AiActionExecutor {
             }
         }
 
-        // Write guard
+        // Strict global + per-module RBAC guard
         val session = viewModel.session.value
-        if (!canUserWrite(session)) {
-            return AiActionExecutionOutcome(
-                ok = false,
-                message = "Read-Only Access: Your account cannot save new records. Ask GVPL Admin for write access."
-            )
+        val (allowed, denyReason) = canExecuteAction(type, session)
+        if (!allowed) {
+            return AiActionExecutionOutcome(ok = false, message = denyReason)
+        }
+
+        // Required-field validation before submitting to Firestore
+        val validationError = validatePayload(type, p)
+        if (validationError != null) {
+            return AiActionExecutionOutcome(ok = false, message = validationError)
         }
 
         return when (type) {

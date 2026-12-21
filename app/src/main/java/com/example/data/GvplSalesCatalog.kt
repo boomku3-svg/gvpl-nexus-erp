@@ -28,7 +28,10 @@ data class SalesLineItem(
     val revisionNo: String = "",
     val drawingReceipt: String = "NO", // YES | NO
     val deliveryDate: String = "",
-    val remark: String = ""
+    val remark: String = "",
+    val feasibilityStatus: String = "PENDING", // PENDING | FEASIBLE | NOT_FEASIBLE
+    val estLeadTimeDays: Double = 0.0,
+    val feasibilityNote: String = ""
 ) {
     val taxableAmount: Double
         get() {
@@ -130,15 +133,20 @@ object GvplSalesCatalog {
                             fgWeightKg = o.optDouble("fgWeightKg", 0.0).takeIf { !it.isNaN() } ?: 0.0,
                             annualVol = o.optDouble("annualVol", 0.0).takeIf { !it.isNaN() } ?: 0.0,
                             moqQty = o.optDouble("moqQty", 1.0).takeIf { !it.isNaN() } ?: 1.0,
-                            qty = o.optDouble("qty", o.optDouble("moqQty", 1.0)).takeIf { !it.isNaN() } ?: 1.0,
-                            price = o.optDouble("price", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-                            toolCost = o.optDouble("toolCost", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-                            discPercent = o.optDouble("discPercent", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-                            gstPercent = o.optDouble("gstPercent", 18.0).takeIf { !it.isNaN() } ?: 18.0,
+                            qty = (if (o.has("qty")) o.optDouble("qty", 0.0) else o.optDouble("moqQty", 1.0)).takeIf { !it.isNaN() && it.isFinite() } ?: 0.0,
+                            price = o.optDouble("price", 0.0).takeIf { !it.isNaN() && it.isFinite() } ?: 0.0,
+                            toolCost = o.optDouble("toolCost", 0.0).takeIf { !it.isNaN() && it.isFinite() } ?: 0.0,
+                            discPercent = o.optDouble("discPercent", 0.0).takeIf { !it.isNaN() && it.isFinite() } ?: 0.0,
+                            gstPercent = o.optDouble("gstPercent", 18.0).takeIf { !it.isNaN() && it.isFinite() } ?: 18.0,
                             revisionNo = o.optString("revisionNo", ""),
                             drawingReceipt = o.optString("drawingReceipt", "NO").ifBlank { "NO" },
                             deliveryDate = o.optString("deliveryDate", ""),
-                            remark = o.optString("remark", "")
+                            remark = o.optString("remark", ""),
+                            feasibilityStatus = o.optString("feasibilityStatus", "PENDING")
+                                .trim().uppercase(Locale.US)
+                                .takeIf { it in setOf("PENDING", "FEASIBLE", "NOT_FEASIBLE") } ?: "PENDING",
+                            estLeadTimeDays = o.optDouble("estLeadTimeDays", 0.0).takeIf { !it.isNaN() && it.isFinite() && it >= 0.0 } ?: 0.0,
+                            feasibilityNote = o.optString("feasibilityNote", "")
                         )
                     )
                 }
@@ -170,6 +178,9 @@ object GvplSalesCatalog {
                     put("drawingReceipt", l.drawingReceipt.ifBlank { "NO" })
                     put("deliveryDate", l.deliveryDate.trim())
                     put("remark", l.remark.trim())
+                    put("feasibilityStatus", l.feasibilityStatus.trim().ifBlank { "PENDING" }.uppercase(Locale.US))
+                    put("estLeadTimeDays", if (l.estLeadTimeDays.isFinite() && l.estLeadTimeDays >= 0.0) l.estLeadTimeDays else 0.0)
+                    put("feasibilityNote", l.feasibilityNote.trim())
                 }
             )
         }
@@ -256,13 +267,15 @@ object GvplSalesCatalog {
     ): SalesTaxSummary {
         val subTotal = lines.sumOf { it.taxableAmount }
         val normalizedType = gstType.trim().uppercase()
+        val safeFreight = freightAmount.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+        val safePacking = packingAmount.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+        val extraCharges = safeFreight + safePacking
         var totalTax = 0.0
         if (normalizedType != "WITHOUT_GST") {
             lines.forEach { l ->
                 val rate = l.gstPercent.coerceAtLeast(0.0)
                 totalTax += l.taxableAmount * (rate / 100.0)
             }
-            val extraCharges = (freightAmount + packingAmount).coerceAtLeast(0.0)
             if (extraCharges > 0.0) {
                 val maxRate = lines.maxOfOrNull { it.gstPercent }?.takeIf { it > 0.0 } ?: 18.0
                 totalTax += extraCharges * (maxRate / 100.0)
@@ -271,13 +284,13 @@ object GvplSalesCatalog {
         val cgst = if (normalizedType == "LOCAL") round2(totalTax / 2.0) else 0.0
         val sgst = if (normalizedType == "LOCAL") round2(totalTax / 2.0) else 0.0
         val igst = if (normalizedType == "INTERSTATE") round2(totalTax) else 0.0
-        val rawNet = subTotal + freightAmount + packingAmount + cgst + sgst + igst
+        val rawNet = subTotal + safeFreight + safePacking + cgst + sgst + igst
         val roundedNet = round(rawNet)
         val roundOff = round2(roundedNet - rawNet)
         return SalesTaxSummary(
             subTotal = round2(subTotal),
-            freightAmount = round2(freightAmount),
-            packingAmount = round2(packingAmount),
+            freightAmount = round2(safeFreight),
+            packingAmount = round2(safePacking),
             cgstAmount = cgst,
             sgstAmount = sgst,
             igstAmount = igst,
@@ -329,8 +342,17 @@ object GvplSalesCatalog {
     fun computeDueDays(deliveryDate: String?): Int? {
         val target = parseAnyDate(deliveryDate) ?: return null
         val today = parseAnyDate(todayIso()) ?: Date()
-        val diffMs = target.time - today.time
-        return (diffMs / 86_400_000L).toInt()
+        val calTarget = java.util.Calendar.getInstance().apply { time = target }
+        val calToday = java.util.Calendar.getInstance().apply { time = today }
+        val utcTarget = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(calTarget.get(java.util.Calendar.YEAR), calTarget.get(java.util.Calendar.MONTH), calTarget.get(java.util.Calendar.DAY_OF_MONTH))
+        }
+        val utcToday = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(calToday.get(java.util.Calendar.YEAR), calToday.get(java.util.Calendar.MONTH), calToday.get(java.util.Calendar.DAY_OF_MONTH))
+        }
+        return ((utcTarget.timeInMillis - utcToday.timeInMillis) / 86_400_000L).toInt()
     }
 
     fun buildOrderMonitorLines(
@@ -339,7 +361,9 @@ object GvplSalesCatalog {
         prcs: List<PrcRecord>,
         dispatches: List<DispatchRecord>
     ): List<OrderMonitorLine> {
-        val challans = dispatches.filter { effectiveDispatchType(it) == "DELIVERY_CHALLAN" }
+        val challans = dispatches.filter {
+            effectiveDispatchType(it) == "DELIVERY_CHALLAN" && !it.status.equals("CANCELLED", true)
+        }
         val result = mutableListOf<OrderMonitorLine>()
         salesOrders.forEach { order ->
             val lines = parseSalesLines(order.itemsJson)
@@ -367,20 +391,20 @@ object GvplSalesCatalog {
                     val stockQty = matchedItem?.stockQty ?: 0.0
                     val wipQty = prcs
                         .filter { p ->
-                            p.status !in listOf("COMPLETED", "SHORT_CLOSED") &&
-                                (
-                                    (p.soNo.isNotBlank() && p.soNo.equals(order.docNo, true) && p.productName.equals(line.itemName, true)) ||
-                                        (p.soNo.isBlank() && p.productName.equals(line.itemName, true))
-                                )
+                            p.status !in listOf("COMPLETED", "SHORT_CLOSED", "CANCELLED") &&
+                                order.docNo.isNotBlank() &&
+                                p.soNo.isNotBlank() &&
+                                p.soNo.equals(order.docNo, true) &&
+                                p.productName.equals(line.itemName, true)
                         }
                         .sumOf { max(0.0, it.qty - it.completedQty) }
                     val dispatchQty = challans
-                        .filter { dc -> dc.soNo.equals(order.docNo, true) }
+                        .filter { dc -> order.docNo.isNotBlank() && dc.soNo.equals(order.docNo, true) }
                         .sumOf { dc ->
                             val dcLines = parseSalesLines(dc.itemsJson)
                             if (dcLines.isNotEmpty()) {
                                 dcLines.filter { it.itemName.equals(line.itemName, true) }.sumOf { it.qty }
-                            } else if (dc.productName.equals(line.itemName, true) || lines.size == 1) {
+                            } else if (dc.productName.equals(line.itemName, true)) {
                                 dc.totalQty
                             } else 0.0
                         }

@@ -31,6 +31,7 @@ import { todayIsoDate } from '../lib/csv';
 import { nextFyScopedDocNo } from '../lib/financialYear';
 import { computeNextDueDate as computePmDueDate, MAINTENANCE_FREQUENCIES, todayDmy } from '../lib/maintenanceHelpers';
 import { effectiveQcModule, serializeQualityDetails } from '../lib/qualityHelpers';
+import { validateAndNormalizeItem, validateItemConfigMaster } from '../lib/itemValidation';
 import { GroupKitEditorModal, ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   ERP_CONSTANTS,
@@ -447,43 +448,62 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
     PACKING_MATERIAL: 'Packing Material',
   };
 
+  const isEditingExisting = Boolean(editing?.id);
+
+  const liveItemValidation = useMemo(() => {
+    return validateAndNormalizeItem({
+      raw: {
+        itemType: editing?.itemType || section,
+        itemCode,
+        itemName,
+        category: section === 'PRODUCT_GROUP' ? 'Product Group' : category,
+        groupName: section === 'FINISH_GOODS' ? serializeGroupNames(attachedGroups) : '',
+        materialGrade,
+        uom,
+        hsnCode,
+        gstPercent: 0,
+        price: 0,
+        weightKg: 0,
+        minStockQty: 0,
+        stockQty: editing?.stockQty ?? 0,
+        wipQty: editing?.wipQty ?? 0,
+        demandQty: editing?.demandQty ?? 0,
+        poQty: editing?.poQty ?? 0,
+        pendingQcQty: editing?.pendingQcQty ?? 0,
+        mfgStatus,
+        makeBrand,
+        packingType,
+        customerName,
+        enquiryStatus: section === 'FINISH_GOODS' ? enquiryStatus : 'EXISTING',
+        imageThumb,
+        bomSummary: serializeBomLines(bomLines),
+        remark,
+      },
+      editingId: editing?.id || null,
+      existingItems: items,
+      gstPercentText: gstPercent,
+      priceText: price,
+      weightKgText: weightKg,
+      minStockQtyText: minStockQty,
+      stockQtyText: isEditingExisting ? undefined : stockQty,
+      lockStockOnEdit: true,
+    });
+  }, [
+    editing, section, itemCode, itemName, category, attachedGroups, materialGrade, uom,
+    hsnCode, gstPercent, price, weightKg, minStockQty, stockQty, mfgStatus, makeBrand,
+    packingType, customerName, enquiryStatus, imageThumb, bomLines, remark, items, isEditingExisting,
+  ]);
+
   const handleSave = async () => {
     if (saving) return;
-    const cleanName = itemName.trim();
-    const cleanCode = itemCode.trim().toUpperCase();
-    if (!cleanName) {
-      const msg = section === 'PRODUCT_GROUP' ? 'Group Name is required.' : 'Item Name is required.';
+    if (!liveItemValidation.isValid) {
+      const msg = liveItemValidation.hardErrors.join(' ');
       setFormError(msg);
-      notify(msg, 'error');
+      notify(liveItemValidation.hardErrors[0], 'error');
       return;
-    }
-    if (section !== 'PRODUCT_GROUP' && !category.trim()) {
-      const msg = 'Category is required. Select one or click + Add next to Category.';
-      setFormError(msg);
-      notify(msg, 'error');
-      return;
-    }
-    const dupName = items.find(
-      (i) => i.id !== editing?.id && i.itemName.trim().toLowerCase() === cleanName.toLowerCase()
-    );
-    if (dupName) {
-      const msg = `An item named "${dupName.itemName}" already exists (${dupName.itemType}).`;
-      setFormError(msg);
-      notify(msg, 'error');
-      return;
-    }
-    if (cleanCode) {
-      const dupCode = items.find(
-        (i) => i.id !== editing?.id && i.itemCode.trim().toUpperCase() === cleanCode
-      );
-      if (dupCode) {
-        const msg = `Item Code "${cleanCode}" is already used by "${dupCode.itemName}".`;
-        setFormError(msg);
-        notify(msg, 'error');
-        return;
-      }
     }
 
+    const norm = liveItemValidation.normalized;
     // If the user picked a group in the selector and forgot to hit +, include it cleanly
     const finalGroups =
       section === 'FINISH_GOODS'
@@ -521,6 +541,27 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
       }
     }
 
+    let parsedRmWeight = 0;
+    let parsedRoutingDays = 0;
+    if (section === 'FINISH_GOODS' || section === 'SEMI_FINISH') {
+      if (rmWeightKgPerPc.trim()) {
+        const v = Number(rmWeightKgPerPc.trim());
+        if (!Number.isFinite(v) || v < 0) {
+          setFormError('RM Weight / Pc must be a valid non-negative number.');
+          return;
+        }
+        parsedRmWeight = v;
+      }
+      if (routingDays.trim()) {
+        const v = Number(routingDays.trim());
+        if (!Number.isFinite(v) || v < 0) {
+          setFormError('Total Routing Days must be a valid non-negative number.');
+          return;
+        }
+        parsedRoutingDays = v;
+      }
+    }
+
     const builtMeta =
       section === 'FINISH_GOODS' || section === 'SEMI_FINISH'
         ? {
@@ -528,14 +569,15 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
             size: valveType.trim() ? valveSize.trim() : '',
             pressureClass: valveType.trim() ? pressureClass.trim() : '',
             endConnection: valveType.trim() ? endConnection.trim() : '',
-            rmWeightKgPerPc: Math.max(0, Number(rmWeightKgPerPc) || 0),
-            totalRoutingDays: Math.max(
-              0,
-              Number(routingDays) || routingSteps.reduce((acc, s) => acc + s.days, 0)
-            ),
+            rmWeightKgPerPc: parsedRmWeight,
+            totalRoutingDays:
+              parsedRoutingDays || routingSteps.reduce((acc, s) => acc + s.days, 0),
             routingSteps,
           }
         : null;
+
+    const cleanName = norm.itemName;
+    const cleanCode = norm.itemCode;
 
     setFormError(null);
     setSaving(true);
@@ -544,33 +586,12 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
         FIRESTORE_COLLECTIONS.ITEMS,
         editing?.id || null,
         {
-          itemType: editing?.itemType || section,
-          itemCode: cleanCode,
-          itemName: cleanName,
-          category: section === 'PRODUCT_GROUP' ? 'Product Group' : category.trim(),
+          ...norm,
           groupName: section === 'FINISH_GOODS' ? serializeGroupNames(finalGroups) : '',
-          materialGrade: materialGrade.trim(),
-          uom: uom.trim() || 'NOS',
-          hsnCode: hsnCode.trim(),
-          gstPercent: Number(gstPercent) || 0,
-          price: Number(price) || 0,
-          weightKg: Number(weightKg) || 0,
-          minStockQty: Number(minStockQty) || 0,
-          stockQty: Number(stockQty) || 0,
-          wipQty: editing?.wipQty ?? 0,
-          demandQty: editing?.demandQty ?? 0,
-          poQty: editing?.poQty ?? 0,
-          pendingQcQty: editing?.pendingQcQty ?? 0,
-          mfgStatus: mfgStatus.trim(),
-          makeBrand: makeBrand.trim(),
-          packingType: packingType.trim() || 'No',
-          customerName: customerName.trim(),
-          enquiryStatus: section === 'FINISH_GOODS' ? enquiryStatus : 'EXISTING',
           imageThumb: section === 'FINISH_GOODS' || section === 'SEMI_FINISH' ? imageThumb : '',
           bomSummary: supportsBom
             ? serializeBomWithMeta(finalBomLines, builtMeta)
             : (editing?.bomSummary || ''),
-          remark: remark.trim(),
         },
         `Item Master (${titleLabel[section]})`,
         cleanName
@@ -770,6 +791,11 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
           }}
         />
         <InlineFormError message={formError} />
+        {!formError && liveItemValidation.softWarnings.length > 0 && (
+          <div className="mb-3 px-3 py-2 rounded-md border border-amber-400/50 bg-amber-50 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-200">
+            <b>Optional blanks:</b> {liveItemValidation.softWarnings.join(' • ')}
+          </div>
+        )}
 
         {section === 'PRODUCT_GROUP' ? (
           <div className="space-y-4">
@@ -1250,7 +1276,21 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
                   }
                 />
               )}
-              <Field label="Current Stock" value={stockQty} onChange={setStockQty} type="number" />
+              {isEditingExisting ? (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold text-[var(--gvpl-text-sec)]">Current Stock (Locked)</div>
+                  <div className="px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
+                    <div className="text-sm font-bold font-mono text-[var(--gvpl-text)]">
+                      {editing?.stockQty ?? 0} {uom || 'NOS'}
+                    </div>
+                    <div className="text-[10px] text-[var(--gvpl-text-meta)]">
+                      Update via Store → Stock Adjustment
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <Field label="Opening Stock Qty" value={stockQty} onChange={setStockQty} type="number" />
+              )}
             </div>
 
             <TextAreaField label="Remark" value={remark} onChange={setRemark} rows={2} placeholder="Remark or specifications" />
@@ -1453,18 +1493,52 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
     SCRAP_GROUP: 'Scrap Group',
   };
 
+  const liveConfigValidation = useMemo(() => {
+    return validateItemConfigMaster({
+      raw: {
+        masterType,
+        code,
+        name,
+        subtitle,
+        category,
+        status: editing?.status || 'ACTIVE',
+        numericA: 0,
+        numericB: Number(numericB) || 0,
+        numericC: editing?.numericC ?? 0,
+        flagA,
+        flagB,
+        colorCode: colorCode.toUpperCase(),
+        refCode,
+        details,
+        entryType,
+        calcType: editing?.calcType || '',
+        calcOn: editing?.calcOn || '',
+        amountEffect: editing?.amountEffect || '',
+        position: editing?.position || '',
+        ledgerName,
+        parentGroup,
+        nature: editing?.nature || '',
+        effectIn: masterType === 'ITEM_CATEGORY' ? effectIn : (editing?.effectIn || ''),
+        taxNames: editing?.taxNames || '',
+        expenseNames,
+        symbol,
+      },
+      editingId: editing?.id || null,
+      existingConfigs: configMasters,
+      gstText: masterType === 'MACHINE' || masterType === 'GAUGE' ? numericA : undefined,
+    });
+  }, [
+    masterType, code, name, subtitle, category, editing, numericA, numericB,
+    flagA, flagB, colorCode, refCode, details, entryType, ledgerName, parentGroup,
+    effectIn, expenseNames, symbol, configMasters,
+  ]);
+
   const handleSave = async () => {
     if (saving) return;
-    if (!name.trim()) {
-      const msg = `${titles[masterType]} Name is required.`;
+    if (!liveConfigValidation.isValid) {
+      const msg = liveConfigValidation.hardErrors.join(' ');
       setFormError(msg);
-      notify(msg, 'error');
-      return;
-    }
-    if (masterType === 'ITEM_CATEGORY' && !code.trim()) {
-      const msg = 'Category Code is required.';
-      setFormError(msg);
-      notify(msg, 'error');
+      notify(liveConfigValidation.hardErrors[0], 'error');
       return;
     }
     if (masterType === 'MATERIAL_GRADE' && !parentGroup.trim()) {
@@ -1485,6 +1559,15 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
       notify(msg, 'error');
       return;
     }
+    if ((masterType === 'MACHINE' || masterType === 'GAUGE') && numericB.trim()) {
+      const parsedPrice = Number(numericB.trim());
+      if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+        const msg = 'Price must be a valid non-negative number.';
+        setFormError(msg);
+        notify(msg, 'error');
+        return;
+      }
+    }
 
     setFormError(null);
     setSaving(true);
@@ -1492,36 +1575,9 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
       await saveRecord(
         FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
         editing?.id || null,
-        {
-          masterType,
-          code: code.trim().toUpperCase(),
-          name: name.trim(),
-          subtitle: subtitle.trim(),
-          category: category.trim(),
-          status: editing?.status || 'ACTIVE',
-          numericA: Number(numericA) || 0,
-          numericB: Number(numericB) || 0,
-          numericC: editing?.numericC ?? 0,
-          flagA,
-          flagB,
-          colorCode: colorCode.trim().toUpperCase(),
-          refCode: refCode.trim(),
-          details: details.trim(),
-          entryType: entryType.trim(),
-          calcType: editing?.calcType || '',
-          calcOn: editing?.calcOn || '',
-          amountEffect: editing?.amountEffect || '',
-          position: editing?.position || '',
-          ledgerName: ledgerName.trim(),
-          parentGroup: parentGroup.trim() || (masterType === 'ITEM_CATEGORY' ? 'NA' : ''),
-          nature: editing?.nature || '',
-          effectIn: masterType === 'ITEM_CATEGORY' ? effectIn : (editing?.effectIn || ''),
-          taxNames: editing?.taxNames || '',
-          expenseNames: expenseNames.trim(),
-          symbol: symbol.trim(),
-        },
+        liveConfigValidation.normalized,
         `Item Master (${titles[masterType]})`,
-        name.trim()
+        liveConfigValidation.normalized.name
       );
       if (masterType === 'GAUGE' && canWriteModule('Quality & NDT')) {
         const cleanName = name.trim();
@@ -1618,6 +1674,11 @@ export const ItemConfigMasterModal: React.FC<ItemConfigMasterModalProps> = ({
         }
       >
         <InlineFormError message={formError} />
+        {!formError && liveConfigValidation.softWarnings.length > 0 && (
+          <div className="mb-3 px-3 py-2 rounded-md border border-amber-400/50 bg-amber-50 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-200">
+            <b>Optional blanks:</b> {liveConfigValidation.softWarnings.join(' • ')}
+          </div>
+        )}
 
         {masterType === 'ITEM_CATEGORY' && (
           <div className="space-y-3">

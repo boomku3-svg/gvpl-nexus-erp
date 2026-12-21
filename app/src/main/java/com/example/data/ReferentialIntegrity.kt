@@ -226,6 +226,36 @@ object ReferentialIntegrity {
                     }
                 }
 
+                if (mt == "GROUP") {
+                    snapshot.configMasters.forEach { other ->
+                        if (other.id != cfg.id && other.masterType == "GROUP" && eq(other.parentGroup, name)) {
+                            push(LinkedRecordRef("Group Master", "config_masters", other.id, other.code.ifBlank { other.name }, "Child group \"${other.name}\" uses parent \"$name\"", ErpDestination.CONFIGURATION, "GROUP"))
+                        }
+                    }
+                }
+
+                if (mt == "TAX") {
+                    snapshot.configMasters.forEach { other ->
+                        if (other.id != cfg.id && other.masterType == "TAX_CLASS") {
+                            val refs = other.taxNames.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                            if (refs.any { eq(it, name) }) {
+                                push(LinkedRecordRef("Tax Class", "config_masters", other.id, other.code.ifBlank { other.name }, "Tax Class \"${other.name}\" links Tax \"$name\"", ErpDestination.CONFIGURATION, "TAX_CLASS"))
+                            }
+                        }
+                    }
+                }
+
+                if (mt == "EXPENSE") {
+                    snapshot.configMasters.forEach { other ->
+                        if (other.id != cfg.id && other.masterType == "TAX_CLASS") {
+                            val refs = other.expenseNames.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                            if (refs.any { eq(it, name) }) {
+                                push(LinkedRecordRef("Tax Class", "config_masters", other.id, other.code.ifBlank { other.name }, "Tax Class \"${other.name}\" links Expense \"$name\"", ErpDestination.CONFIGURATION, "TAX_CLASS"))
+                            }
+                        }
+                    }
+                }
+
                 return label to links
             }
 

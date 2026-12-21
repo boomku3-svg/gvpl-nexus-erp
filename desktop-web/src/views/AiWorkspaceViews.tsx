@@ -9,7 +9,9 @@ import {
   FileText,
   GraduationCap,
   HelpCircle,
+  History,
   KeyRound,
+  Lock,
   Mic,
   MicOff,
   Pause,
@@ -27,7 +29,11 @@ import {
   X,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { scanErpHealth } from '../lib/erpDiagnostics';
+import {
+  canApplyDiagnosticIssue,
+  collectionToModuleKey,
+  scanErpHealth,
+} from '../lib/erpDiagnostics';
 import {
   buildErpAgentContextSummary,
   callGeminiErpAgent,
@@ -103,10 +109,13 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
     allQcRecords,
     allSalesDocs,
     allDispatchRecords,
+    auditLogs,
     applyAutoFixBatch,
     undoLastAutoFix,
     lastAutoFixUndo,
     canWrite,
+    isAdmin,
+    canWriteModule,
   } = useErp();
 
   const issues = useMemo<DiagnosticIssue[]>(() => {
@@ -125,12 +134,64 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
     });
   }, [open, items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans, allQcRecords, allSalesDocs, allDispatchRecords]);
 
-  const fixableIds = useMemo(() => issues.filter((i) => i.autoFixable).map((i) => i.id), [issues]);
+  const [activeTab, setActiveTab] = useState<'ISSUES' | 'HISTORY'>('ISSUES');
+  const [severityFilter, setSeverityFilter] = useState<'ALL' | 'CRITICAL' | 'WARNING' | 'INFO'>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [applying, setApplying] = useState(false);
 
+  const isPermitted = (issue: DiagnosticIssue) =>
+    issue.autoFixable && issue.patches.length > 0 && canApplyDiagnosticIssue(issue, isAdmin, canWrite, canWriteModule);
+
+  const fixableIssues = useMemo(
+    () => issues.filter((i) => i.autoFixable && i.patches.length > 0),
+    [issues]
+  );
+  const permittedFixableIssues = useMemo(
+    () => fixableIssues.filter((i) => isPermitted(i)),
+    [fixableIssues, isAdmin, canWrite, canWriteModule]
+  );
+  const categories = useMemo(
+    () => ['ALL', ...Array.from(new Set(issues.map((i) => i.category)))],
+    [issues]
+  );
+  const filteredIssues = useMemo(
+    () =>
+      issues.filter(
+        (issue) =>
+          (severityFilter === 'ALL' || issue.severity === severityFilter) &&
+          (categoryFilter === 'ALL' || issue.category === categoryFilter)
+      ),
+    [issues, severityFilter, categoryFilter]
+  );
+  const autoFixHistory = useMemo(
+    () => auditLogs.filter((l) => /auto-fix/i.test(l.module)).slice(0, 40),
+    [auditLogs]
+  );
+
   const isSelected = (id: string) => (id in selectedIds ? selectedIds[id] : true);
-  const selectedFixable = issues.filter((i) => i.autoFixable && isSelected(i.id));
+  const selectedPermitted = permittedFixableIssues.filter((i) => isSelected(i.id));
+
+  const canUndoLast = Boolean(
+    lastAutoFixUndo &&
+      (isAdmin ||
+        (canWrite &&
+          lastAutoFixUndo.patches.every((p) => {
+            const mod = collectionToModuleKey(p.collectionName);
+            return mod !== null && canWriteModule(mod);
+          })))
+  );
+
+  const requiredModuleLabel = (issue: DiagnosticIssue): string => {
+    const mods = Array.from(
+      new Set(
+        issue.patches
+          .map((p) => collectionToModuleKey(p.collectionName))
+          .filter((m): m is string => Boolean(m))
+      )
+    );
+    return mods.length > 0 ? mods.join(', ').toUpperCase() : 'MODULE';
+  };
 
   if (!open) return null;
 
@@ -147,7 +208,7 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
                 AI ERP Auto-Fix &amp; Data Health Scanner
               </h3>
               <p className="text-xs text-[var(--gvpl-text-sec)]">
-                Scans PO-GRN sync, Store ledger stock drift, PRC math, Outsource balance &amp; broken links.
+                {issues.length} check(s) found · {fixableIssues.length} auto-fixable ({permittedFixableIssues.length} permitted)
               </p>
             </div>
           </div>
@@ -161,93 +222,212 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
           </button>
         </div>
 
-        <div className="grid grid-cols-3 gap-3 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-5 py-3 text-xs">
-          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 dark:border-rose-900/50 dark:bg-rose-950/30">
-            <div className="text-[10px] font-semibold uppercase text-rose-700 dark:text-rose-300">Critical</div>
-            <div className="font-mono text-lg font-bold text-rose-700 dark:text-rose-300">
-              {issues.filter((i) => i.severity === 'CRITICAL').length}
+        {/* Summary Counters + Tabs */}
+        <div className="space-y-3 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-5 py-3 text-xs">
+          <div className="grid grid-cols-3 gap-3">
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 dark:border-rose-900/50 dark:bg-rose-950/30">
+              <div className="text-[10px] font-semibold uppercase text-rose-700 dark:text-rose-300">Critical</div>
+              <div className="font-mono text-lg font-bold text-rose-700 dark:text-rose-300">
+                {issues.filter((i) => i.severity === 'CRITICAL').length}
+              </div>
+            </div>
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-900/50 dark:bg-amber-950/30">
+              <div className="text-[10px] font-semibold uppercase text-amber-700 dark:text-amber-300">Warnings</div>
+              <div className="font-mono text-lg font-bold text-amber-700 dark:text-amber-300">
+                {issues.filter((i) => i.severity === 'WARNING').length}
+              </div>
+            </div>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+              <div className="text-[10px] font-semibold uppercase text-emerald-700 dark:text-emerald-300">Auto-Fixable</div>
+              <div className="font-mono text-lg font-bold text-emerald-700 dark:text-emerald-300">
+                {permittedFixableIssues.length} / {fixableIssues.length}
+              </div>
             </div>
           </div>
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-900/50 dark:bg-amber-950/30">
-            <div className="text-[10px] font-semibold uppercase text-amber-700 dark:text-amber-300">Warnings</div>
-            <div className="font-mono text-lg font-bold text-amber-700 dark:text-amber-300">
-              {issues.filter((i) => i.severity === 'WARNING').length}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-0.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('ISSUES')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  activeTab === 'ISSUES'
+                    ? 'bg-[var(--gvpl-accent)] text-white'
+                    : 'text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]'
+                }`}
+              >
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Issues ({issues.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('HISTORY')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  activeTab === 'HISTORY'
+                    ? 'bg-[var(--gvpl-accent)] text-white'
+                    : 'text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]'
+                }`}
+              >
+                <History className="h-3.5 w-3.5" />
+                History ({autoFixHistory.length})
+              </button>
             </div>
-          </div>
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 dark:border-emerald-900/50 dark:bg-emerald-950/30">
-            <div className="text-[10px] font-semibold uppercase text-emerald-700 dark:text-emerald-300">Auto-Fixable</div>
-            <div className="font-mono text-lg font-bold text-emerald-700 dark:text-emerald-300">
-              {fixableIds.length}
-            </div>
+
+            {activeTab === 'ISSUES' && issues.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['ALL', 'CRITICAL', 'WARNING', 'INFO'] as const).map((sev) => (
+                  <button
+                    key={sev}
+                    type="button"
+                    onClick={() => setSeverityFilter(sev)}
+                    className={`rounded-md border px-2 py-1 text-[10px] font-bold uppercase transition-colors ${
+                      severityFilter === sev
+                        ? 'border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]'
+                        : 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]'
+                    }`}
+                  >
+                    {sev}
+                  </button>
+                ))}
+                {categories.length > 2 && (
+                  <select
+                    aria-label="Filter issues by category"
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    className="rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-semibold text-[var(--gvpl-text)]"
+                  >
+                    {categories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat === 'ALL' ? 'ALL CATEGORIES' : cat}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
         <div className="flex-1 space-y-2.5 overflow-y-auto p-5">
-          {issues.length === 0 ? (
+          {activeTab === 'HISTORY' ? (
+            autoFixHistory.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
+                <History className="h-10 w-10 text-[var(--gvpl-text-meta)]" />
+                <div className="text-sm font-bold text-[var(--gvpl-text)]">No Auto-Fix Audit History Yet</div>
+                <p className="max-w-md text-xs text-[var(--gvpl-text-sec)]">
+                  Applied repairs and undo rollbacks will be logged here with actor, timestamp, and affected documents.
+                </p>
+              </div>
+            ) : (
+              autoFixHistory.map((log) => (
+                <div
+                  key={log.id}
+                  className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3.5 text-xs space-y-1"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                          /undo/i.test(log.docRef) || log.action === 'RESTORE'
+                            ? 'bg-amber-500 text-white'
+                            : 'bg-emerald-600 text-white'
+                        }`}
+                      >
+                        {log.docRef || log.action}
+                      </span>
+                      <span className="font-semibold text-[var(--gvpl-text)]">{log.module}</span>
+                    </div>
+                    <span className="font-mono text-[10px] text-[var(--gvpl-text-meta)]">{log.logTime}</span>
+                  </div>
+                  <p className="text-[var(--gvpl-text-sec)]">{log.summary}</p>
+                  {log.actorName && (
+                    <div className="text-[10px] text-[var(--gvpl-text-meta)]">By {log.actorName}</div>
+                  )}
+                </div>
+              ))
+            )
+          ) : issues.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
               <CheckCircle2 className="h-10 w-10 text-emerald-500" />
               <div className="text-sm font-bold text-[var(--gvpl-text)]">All ERP Data Checks Passed</div>
               <p className="max-w-md text-xs text-[var(--gvpl-text-sec)]">
-                Store ledger balances, PO receive/pending totals, PRC quantities, Outsource balances, and master references are consistent.
+                Store ledger balances, PO receive/pending totals, PRC quantities, Outsource balances, duplicate doc checks, and master references are consistent.
               </p>
             </div>
+          ) : filteredIssues.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
+              <CheckCircle2 className="h-8 w-8 text-[var(--gvpl-text-meta)]" />
+              <div className="text-sm font-semibold text-[var(--gvpl-text)]">No issues match the selected filters</div>
+            </div>
           ) : (
-            issues.map((issue) => (
-              <div
-                key={issue.id}
-                className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3.5 text-xs space-y-1.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    {issue.autoFixable && (
-                      <input
-                        type="checkbox"
-                        checked={isSelected(issue.id)}
-                        onChange={(e) => setSelectedIds((p) => ({ ...p, [issue.id]: e.target.checked }))}
-                        aria-label={`Select ${issue.title}`}
-                      />
-                    )}
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                        issue.severity === 'CRITICAL'
-                          ? 'bg-rose-600 text-white'
-                          : issue.severity === 'WARNING'
-                            ? 'bg-amber-500 text-white'
-                            : 'bg-sky-600 text-white'
-                      }`}
-                    >
-                      {issue.severity}
-                    </span>
-                    <span className="font-bold text-[var(--gvpl-text)]">{issue.title}</span>
+            filteredIssues.map((issue) => {
+              const permitted = isPermitted(issue);
+              const lockedByRbac = issue.autoFixable && issue.patches.length > 0 && !permitted;
+              return (
+                <div
+                  key={issue.id}
+                  className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3.5 text-xs space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {issue.autoFixable && issue.patches.length > 0 && (
+                        <input
+                          type="checkbox"
+                          disabled={!permitted}
+                          checked={permitted && isSelected(issue.id)}
+                          onChange={(e) => setSelectedIds((p) => ({ ...p, [issue.id]: e.target.checked }))}
+                          aria-label={`Select ${issue.title}`}
+                        />
+                      )}
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                          issue.severity === 'CRITICAL'
+                            ? 'bg-rose-600 text-white'
+                            : issue.severity === 'WARNING'
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-sky-600 text-white'
+                        }`}
+                      >
+                        {issue.severity}
+                      </span>
+                      {lockedByRbac && (
+                        <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold uppercase text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+                          <Lock className="h-2.5 w-2.5" />
+                          LOCKED · {requiredModuleLabel(issue)}
+                        </span>
+                      )}
+                      <span className="font-bold text-[var(--gvpl-text)]">{issue.title}</span>
+                    </div>
+                    <span className="font-mono text-[10px] text-[var(--gvpl-text-meta)]">{issue.category}</span>
                   </div>
-                  <span className="font-mono text-[10px] text-[var(--gvpl-text-meta)]">{issue.category}</span>
+                  <p className="text-[var(--gvpl-text-sec)]">{issue.description}</p>
+                  <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
+                    <div className="rounded border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 font-mono text-[11px] text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-200">
+                      Before: {issue.beforeSummary}
+                    </div>
+                    <div className="rounded border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 font-mono text-[11px] text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+                      After: {issue.afterSummary}
+                    </div>
+                  </div>
                 </div>
-                <p className="text-[var(--gvpl-text-sec)]">{issue.description}</p>
-                <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
-                  <div className="rounded border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 font-mono text-[11px] text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-200">
-                    Before: {issue.beforeSummary}
-                  </div>
-                  <div className="rounded border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 font-mono text-[11px] text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
-                    After: {issue.afterSummary}
-                  </div>
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--gvpl-border)] bg-[var(--gvpl-header)] px-5 py-3">
           <div className="flex items-center gap-2">
-            {lastAutoFixUndo && canWrite && (
+            {lastAutoFixUndo && (
               <button
                 type="button"
-                disabled={applying}
+                disabled={applying || !canUndoLast}
+                title={canUndoLast ? 'Rollback last Auto-Fix batch' : 'Requires Admin or Write permission on all patched modules'}
                 onClick={async () => {
                   setApplying(true);
                   await undoLastAutoFix();
                   setApplying(false);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Undo Last ({lastAutoFixUndo.issueCount} fixes @ {lastAutoFixUndo.appliedAt})
@@ -262,19 +442,19 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
             >
               Close
             </button>
-            {canWrite && selectedFixable.length > 0 && (
+            {activeTab === 'ISSUES' && permittedFixableIssues.length > 0 && (
               <button
                 type="button"
-                disabled={applying}
+                disabled={applying || selectedPermitted.length === 0}
                 onClick={async () => {
                   setApplying(true);
-                  await applyAutoFixBatch(selectedFixable);
+                  await applyAutoFixBatch(selectedPermitted);
                   setApplying(false);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                {applying ? 'Applying Repairs...' : `Apply ${selectedFixable.length} Auto-Fix(es)`}
+                {applying ? 'Applying Repairs...' : `Apply ${selectedPermitted.length} Auto-Fix(es)`}
               </button>
             )}
           </div>

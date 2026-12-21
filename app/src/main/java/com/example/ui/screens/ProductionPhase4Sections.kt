@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -11,13 +12,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,6 +42,7 @@ import com.example.data.PartyRecord
 import com.example.data.Phase4Engines
 import com.example.data.PrcRecord
 import com.example.data.ProcessLogRecord
+import com.example.data.ProductionValidation
 import com.example.data.ToolingAssetRecord
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
@@ -65,6 +70,7 @@ fun ProductionToolingAndDiesSection(
     prcs: List<PrcRecord>,
     searchQuery: String,
     canWrite: Boolean,
+    canModify: Boolean = canWrite,
     canDelete: Boolean,
     externalAddRequestCounter: Int,
     onSaveAsset: (ToolingAssetRecord) -> Unit,
@@ -198,24 +204,24 @@ fun ProductionToolingAndDiesSection(
                         )
                     }
                     if (a.remark.isNotBlank()) KeyValueLine("Note", a.remark)
-                    if (canWrite || canDelete) {
+                    if (canWrite || canModify || canDelete) {
                         Spacer(Modifier.height(8.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (canWrite && !isConsumption) {
+                            if (canWrite && !isConsumption && a.status != "SCRAPPED") {
                                 Button(
                                     onClick = { onIncrementShots(a, 100.0) },
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("tooling_add_shots_${a.id}")
                                 ) { Text("+100 Shots") }
-                                if (a.status != "ACTIVE") {
-                                    OutlinedButton(
-                                        onClick = {
-                                            onSaveAsset(a.copy(currentShots = 0.0, lastMaintDate = Phase4Engines.todayStr(), status = "ACTIVE"))
-                                        },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) { Text("Re-Sink / Reset Shots") }
-                                }
                             }
-                            if (canWrite) {
+                            if (canModify && !isConsumption && a.status != "ACTIVE" && a.status != "SCRAPPED") {
+                                OutlinedButton(
+                                    onClick = {
+                                        onSaveAsset(a.copy(currentShots = 0.0, lastMaintDate = Phase4Engines.todayStr(), status = "ACTIVE"))
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Re-Sink / Reset Shots") }
+                            }
+                            if (canModify) {
                                 OutlinedButton(
                                     onClick = { editingAsset = a; showDialog = true },
                                     modifier = Modifier.heightIn(min = 48.dp)
@@ -237,6 +243,7 @@ fun ProductionToolingAndDiesSection(
     if (showDialog) {
         ToolingAssetDialog(
             initial = editingAsset,
+            existingAssets = assets,
             parties = parties,
             employees = employees,
             configMasters = configMasters,
@@ -253,6 +260,7 @@ fun ProductionToolingAndDiesSection(
 @Composable
 private fun ToolingAssetDialog(
     initial: ToolingAssetRecord?,
+    existingAssets: List<ToolingAssetRecord> = emptyList(),
     parties: List<PartyRecord>,
     employees: List<EmployeeRecord>,
     configMasters: List<ConfigMasterRecord>,
@@ -260,6 +268,7 @@ private fun ToolingAssetDialog(
     onDismiss: () -> Unit,
     onSave: (ToolingAssetRecord) -> Unit
 ) {
+    val t = LocalGvplTheme.current
     var assetType by remember { mutableStateOf(initial?.assetType?.ifBlank { "FOUNDRY_PATTERN" } ?: "FOUNDRY_PATTERN") }
     var assetCode by remember { mutableStateOf(initial?.assetCode.orEmpty()) }
     var assetName by remember { mutableStateOf(initial?.assetName.orEmpty()) }
@@ -277,6 +286,7 @@ private fun ToolingAssetDialog(
     var prcNo by remember { mutableStateOf(initial?.prcNo.orEmpty()) }
     var status by remember { mutableStateOf(initial?.status?.ifBlank { "ACTIVE" } ?: "ACTIVE") }
     var remark by remember { mutableStateOf(initial?.remark.orEmpty()) }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     val vendorOpts = remember(parties) { parties.map { SearchableOption(it.companyName, it.companyName, it.city) } }
     val empOpts = remember(employees) { employees.filter { it.active }.map { SearchableOption(it.name, it.name, it.empCode) } }
@@ -290,6 +300,26 @@ private fun ToolingAssetDialog(
         onDismiss = onDismiss,
         confirmEnabled = assetName.isNotBlank(),
         onConfirm = {
+            val shotsVal = if (currentShots.isBlank()) 0.0 else currentShots.toDoubleOrNull() ?: -1.0
+            val maxShotsVal = if (maxLifeShots.isBlank()) 5000.0 else maxLifeShots.toDoubleOrNull() ?: 0.0
+            val qtyVal = if (qty.isBlank()) 0.0 else qty.toDoubleOrNull() ?: -1.0
+            val costVal = if (unitCost.isBlank()) 0.0 else unitCost.toDoubleOrNull() ?: -1.0
+            val err = ProductionValidation.validateToolingAsset(
+                assetType = assetType,
+                assetCode = assetCode.trim(),
+                assetName = assetName.trim(),
+                currentShots = shotsVal,
+                maxLifeShots = maxShotsVal,
+                qty = qtyVal,
+                unitCost = costVal,
+                existingAssets = existingAssets,
+                editingId = initial?.id.orEmpty()
+            )
+            if (err != null) {
+                errorText = err
+                return@ErpFormDialog
+            }
+            errorText = null
             onSave(
                 (initial ?: ToolingAssetRecord()).copy(
                     assetType = assetType,
@@ -299,11 +329,11 @@ private fun ToolingAssetDialog(
                     alloyGrade = alloyGrade.trim(),
                     locationType = locationType,
                     custodianVendor = custodianVendor.trim(),
-                    currentShots = currentShots.toDoubleOrNull() ?: 0.0,
-                    maxLifeShots = (maxLifeShots.toDoubleOrNull() ?: 5000.0).coerceAtLeast(1.0),
-                    qty = qty.toDoubleOrNull() ?: 1.0,
+                    currentShots = shotsVal,
+                    maxLifeShots = maxShotsVal,
+                    qty = qtyVal,
                     uom = uom.trim().ifBlank { "NOS" },
-                    unitCost = unitCost.toDoubleOrNull() ?: 0.0,
+                    unitCost = costVal,
                     machineName = machineName.trim(),
                     operatorName = operatorName.trim(),
                     prcNo = prcNo.trim(),
@@ -314,15 +344,30 @@ private fun ToolingAssetDialog(
             )
         }
     ) {
+        if (!errorText.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.dangerBg,
+                border = BorderStroke(1.dp, t.dangerBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorText!!,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = t.dangerInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
         ErpDropdownField(
             label = "Record Type",
             selectedValue = assetType,
             options = listOf("FOUNDRY_PATTERN", "FORGING_DIE", "FIXTURE_MOULD", "TOOL_CONSUMPTION"),
-            onSelect = { assetType = it }
+            onSelect = { assetType = it; errorText = null }
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(assetCode, { assetCode = it }, "Code (Auto if blank)", modifier = Modifier.weight(0.8f))
-            ErpTextField(assetName, { assetName = it }, if (assetType == "TOOL_CONSUMPTION") "Insert / Cutter *" else "Pattern / Die Name *", modifier = Modifier.weight(1.4f))
+            ErpTextField(assetCode, { assetCode = it; errorText = null }, "Code (Auto if blank)", modifier = Modifier.weight(0.8f))
+            ErpTextField(assetName, { assetName = it; errorText = null }, if (assetType == "TOOL_CONSUMPTION") "Insert / Cutter *" else "Pattern / Die Name *", modifier = Modifier.weight(1.4f))
         }
         if (assetType == "TOOL_CONSUMPTION") {
             ErpSearchableDropdownField("CNC / VMC Machine", machineName, machineOpts, { machineName = it }, allowCustom = true)
@@ -331,9 +376,9 @@ private fun ToolingAssetDialog(
                 ErpSearchableDropdownField("PRC No", prcNo, prcOpts, { prcNo = it }, allowCustom = true, modifier = Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(qty, { qty = it }, "Qty", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(qty, { qty = it; errorText = null }, "Qty", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
                 ErpTextField(uom, { uom = it }, "UOM", modifier = Modifier.weight(0.7f))
-                ErpTextField(unitCost, { unitCost = it }, "Rate (INR)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(unitCost, { unitCost = it; errorText = null }, "Rate (INR)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
             }
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -348,8 +393,16 @@ private fun ToolingAssetDialog(
             )
             ErpSearchableDropdownField("Foundry / Die Vendor Custodian", custodianVendor, vendorOpts, { custodianVendor = it }, allowCustom = true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(currentShots, { currentShots = it }, "Current Shots", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
-                ErpTextField(maxLifeShots, { maxLifeShots = it }, "Max Life Shots", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+                ErpTextField(currentShots, { currentShots = it; errorText = null }, "Current Shots", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+                ErpTextField(maxLifeShots, { maxLifeShots = it; errorText = null }, "Max Life Shots", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+            }
+            if (initial?.id?.isNotBlank() == true) {
+                ErpDropdownField(
+                    label = "Asset Status",
+                    selectedValue = status,
+                    options = listOf("ACTIVE", "MAINTENANCE_DUE", "RE_SINK_REQUIRED", "SCRAPPED"),
+                    onSelect = { status = it }
+                )
             }
         }
         ErpTextField(remark, { remark = it }, "Remarks / Maintenance Note")
@@ -364,6 +417,7 @@ fun ProductionScheduleSection(
     stageOptions: List<String>,
     searchQuery: String,
     canWrite: Boolean,
+    canModify: Boolean = canWrite,
     onUpdatePrc: (PrcRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
@@ -374,9 +428,9 @@ fun ProductionScheduleSection(
         machineDowntime.filter { it.recordType != "PM_PLAN" && it.status != "RESOLVED" }
     }
     val scheduledPrcs = remember(prcs, q) {
-        prcs.filter { it.status !in listOf("COMPLETED", "SHORT_CLOSED") }
+        val visible = prcs.filter { it.status !in listOf("COMPLETED", "SHORT_CLOSED") }
             .filter { q.isBlank() || it.prcNo.contains(q, true) || it.productName.contains(q, true) || it.customerName.contains(q, true) || it.currentStage.contains(q, true) }
-            .sortedBy { it.targetDate.ifBlank { "99-99-9999" } }
+        ProductionValidation.sortScheduledPrcsChronologically(visible)
     }
 
     val stageCounts = remember(scheduledPrcs) {
@@ -429,23 +483,30 @@ fun ProductionScheduleSection(
             items(scheduledPrcs, key = { it.id }) { prc ->
                 val lastLog = processLogs.firstOrNull { it.prcNo.equals(prc.prcNo, true) }
                 val progress = if (prc.qty > 0.0) (prc.completedQty / prc.qty).toFloat().coerceIn(0f, 1f) else 0f
+                val isMachineDown = lastLog?.machineName?.isNotBlank() == true &&
+                    openBreakdowns.any { it.machineName.equals(lastLog.machineName, ignoreCase = true) }
                 GvplCard(contentPadding = PaddingValues(14.dp), modifier = Modifier.testTag("schedule_prc_${prc.id}")) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("${prc.prcNo} • Due: ${prc.targetDate.ifBlank { "TBD" }}", style = MonoCodeStyle, color = t.accentPrimary)
                             Text(prc.productName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                         }
-                        StatusBadge(
-                            label = prc.currentStage,
-                            tone = if (prc.status == "ON_HOLD") BadgeTone.WARNING else BadgeTone.INFO
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (isMachineDown) {
+                                StatusBadge("DOWN", BadgeTone.DANGER)
+                            }
+                            StatusBadge(
+                                label = prc.currentStage,
+                                tone = if (prc.status == "ON_HOLD") BadgeTone.WARNING else BadgeTone.INFO
+                            )
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     KeyValueLine("Customer / SO", "${prc.customerName} (${prc.soNo.ifBlank { "Stock" }})")
                     KeyValueLine("Qty Progress", "${prc.completedQty.toInt()} / ${prc.qty.toInt()} done • Machine: ${lastLog?.machineName?.ifBlank { "Unassigned" } ?: "Unassigned"}", isMono = true)
                     Spacer(Modifier.height(4.dp))
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(7.dp), color = t.successInk)
-                    if (canWrite) {
+                    if (canModify) {
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = { reschedulingPrc = prc },
@@ -464,13 +525,24 @@ fun ProductionScheduleSection(
         var nextDate by remember(target.id) { mutableStateOf(target.targetDate) }
         var nextStatus by remember(target.id) { mutableStateOf(target.status) }
         var nextNote by remember(target.id) { mutableStateOf(target.instruction) }
+        var reschedError by remember(target.id) { mutableStateOf<String?>(null) }
         ErpFormDialog(
             title = "Reschedule ${target.prcNo}",
             onDismiss = { reschedulingPrc = null },
             onConfirm = {
+                val err = ProductionValidation.validateScheduleReschedule(
+                    prcDate = target.prcDate,
+                    targetDate = nextDate.trim(),
+                    nextStage = nextStage.trim()
+                )
+                if (err != null) {
+                    reschedError = err
+                    return@ErpFormDialog
+                }
+                reschedError = null
                 onUpdatePrc(
                     target.copy(
-                        currentStage = nextStage,
+                        currentStage = nextStage.trim(),
                         targetDate = nextDate.trim(),
                         status = nextStatus,
                         instruction = nextNote.trim()
@@ -479,8 +551,29 @@ fun ProductionScheduleSection(
                 reschedulingPrc = null
             }
         ) {
-            ErpDropdownField("Assigned Stage", nextStage, stageOptions, { nextStage = it })
-            ErpTextField(nextDate, { nextDate = it }, "Target Delivery Date", placeholder = "dd-MM-yyyy")
+            if (!reschedError.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = t.dangerBg,
+                    border = BorderStroke(1.dp, t.dangerBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = reschedError!!,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = t.dangerInk,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+            }
+            ErpSearchableDropdownField(
+                label = "Assigned Stage",
+                selectedValue = nextStage,
+                options = remember(stageOptions) { stageOptions.map { SearchableOption(it, it) } },
+                onSelect = { nextStage = it; reschedError = null },
+                allowCustom = true
+            )
+            ErpTextField(nextDate, { nextDate = it; reschedError = null }, "Target Delivery Date", placeholder = "dd-MM-yyyy")
             ErpDropdownField("Schedule Status", nextStatus, listOf("PLANNING", "IN_PROGRESS", "ON_HOLD"), { nextStatus = it })
             ErpTextField(nextNote, { nextNote = it }, "Planner Instruction / Priority Note")
         }

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,10 +11,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.CompanyInfo
@@ -32,6 +37,7 @@ import com.example.data.GateAndAuditRecord
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
 import com.example.data.Phase4Engines
+import com.example.data.StoreValidation
 import com.example.services.ShareAndLabelService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
@@ -48,6 +54,7 @@ import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
+import com.example.ui.theme.MutedCrimson
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -60,6 +67,7 @@ fun StorePhase4Section(
     searchQuery: String,
     isAdmin: Boolean,
     canWrite: Boolean,
+    canModify: Boolean = canWrite,
     canDelete: Boolean,
     externalAddRequestCounter: Int,
     onSaveRecord: (GateAndAuditRecord) -> Unit,
@@ -165,7 +173,18 @@ fun StorePhase4Section(
                                 ) {
                                     Text("Print Gate Pass PDF")
                                 }
-                                if (canWrite && rec.recordType == "RGP" && rec.status !in listOf("RETURNED", "CLOSED")) {
+                                if (canModify) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            editingRec = rec
+                                            dialogMode = rec.recordType
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("gate_edit_${rec.id}")
+                                    ) {
+                                        Text("Edit")
+                                    }
+                                }
+                                if (canModify && rec.recordType == "RGP" && rec.status !in listOf("RETURNED", "CLOSED")) {
                                     Button(
                                         onClick = { onSaveRecord(rec.copy(status = "RETURNED", actualReturnDate = Phase4Engines.todayStr())) },
                                         colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
@@ -256,10 +275,20 @@ fun StorePhase4Section(
                                     ) {
                                         Text("Reject", color = t.dangerInk)
                                     }
+                                    if (canDelete) {
+                                        OutlinedButton(onClick = { onDeleteRecord(aud) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                            Text("Delete", color = t.dangerInk)
+                                        }
+                                    }
                                 }
                             } else if (!isAdmin && aud.approvalStatus == "PENDING") {
                                 Spacer(Modifier.height(4.dp))
                                 Text("Waiting for GVPL Admin approval to post stock adjustment.", style = MaterialTheme.typography.labelSmall, color = t.warningInk)
+                            } else if (isAdmin && canDelete) {
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(onClick = { onDeleteRecord(aud) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("Delete", color = t.dangerInk)
+                                }
                             }
                         }
                     }
@@ -313,10 +342,25 @@ fun StorePhase4Section(
                             Spacer(Modifier.height(6.dp))
                             KeyValueLine("Gross / Tare / Net Wt", "${sc.grossWeightKg} / ${sc.tareWeightKg} / ${sc.netWeightKg} Kg @ INR ${sc.ratePerUnit}/Kg", isMono = true)
                             if (sc.partyName.isNotBlank()) KeyValueLine("Scrap Buyer / Vehicle", "${sc.partyName} (${sc.vehicleNo.ifBlank { "-" }})")
-                            if (canDelete) {
+                            if (canModify || canDelete) {
                                 Spacer(Modifier.height(6.dp))
-                                OutlinedButton(onClick = { onDeleteRecord(sc) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                                    Text("Delete", color = t.dangerInk)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (canModify) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                editingRec = sc
+                                                dialogMode = "SCRAP_REGISTER"
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("scrap_edit_${sc.id}")
+                                        ) {
+                                            Text("Edit")
+                                        }
+                                    }
+                                    if (canDelete) {
+                                        OutlinedButton(onClick = { onDeleteRecord(sc) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                            Text("Delete", color = t.dangerInk)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -329,6 +373,8 @@ fun StorePhase4Section(
     dialogMode?.let { mode ->
         StorePhase4Dialog(
             initialMode = mode,
+            editing = editingRec,
+            existingRecords = records,
             section = section,
             items = items,
             parties = parties,
@@ -348,30 +394,53 @@ fun StorePhase4Section(
 @Composable
 private fun StorePhase4Dialog(
     initialMode: String,
+    editing: GateAndAuditRecord?,
+    existingRecords: List<GateAndAuditRecord>,
     section: String,
     items: List<ItemRecord>,
     parties: List<PartyRecord>,
     onSave: (GateAndAuditRecord) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var recordType by remember { mutableStateOf(initialMode) }
-    var entryDate by remember { mutableStateOf(Phase4Engines.todayStr()) }
-    var partyName by remember { mutableStateOf("") }
-    var vehicleNo by remember { mutableStateOf("") }
-    var driverName by remember { mutableStateOf("") }
-    var driverPhone by remember { mutableStateOf("") }
-    var refDocNo by remember { mutableStateOf("") }
-    var itemName by remember { mutableStateOf("") }
-    var alloyGrade by remember { mutableStateOf("SS 304") }
-    var qty by remember { mutableStateOf("1") }
-    var uom by remember { mutableStateOf("NOS") }
-    var expectedReturnDate by remember { mutableStateOf("") }
-    var systemQty by remember { mutableStateOf("0") }
-    var physicalQty by remember { mutableStateOf("0") }
-    var grossWt by remember { mutableStateOf("0") }
-    var tareWt by remember { mutableStateOf("0") }
-    var ratePerKg by remember { mutableStateOf("0") }
-    var remark by remember { mutableStateOf("") }
+    val defaultDocNo = remember(editing, initialMode, existingRecords) {
+        if (editing != null && editing.docNo.isNotBlank()) {
+            editing.docNo
+        } else {
+            val pref = when (initialMode) {
+                "GATE_INWARD" -> "GIN"
+                "GATE_OUTWARD" -> "GOUT"
+                "VISITOR" -> "VIS"
+                "RGP" -> "RGP"
+                "NRGP" -> "NRGP"
+                "STOCK_AUDIT" -> "AUD"
+                "SCRAP_REGISTER" -> "SCR"
+                else -> "GATE"
+            }
+            val nextNum = existingRecords.count { it.recordType.equals(initialMode, true) } + 1
+            "$pref/26-27/${nextNum.toString().padStart(3, '0')}"
+        }
+    }
+
+    var recordType by remember { mutableStateOf(editing?.recordType?.ifBlank { initialMode } ?: initialMode) }
+    var docNo by remember { mutableStateOf(defaultDocNo) }
+    var entryDate by remember { mutableStateOf(editing?.entryDate?.ifBlank { Phase4Engines.todayStr() } ?: Phase4Engines.todayStr()) }
+    var partyName by remember { mutableStateOf(editing?.partyName ?: "") }
+    var vehicleNo by remember { mutableStateOf(editing?.vehicleNo ?: "") }
+    var driverName by remember { mutableStateOf(editing?.driverName ?: "") }
+    var driverPhone by remember { mutableStateOf(editing?.driverPhone ?: "") }
+    var refDocNo by remember { mutableStateOf(editing?.refDocNo ?: "") }
+    var itemName by remember { mutableStateOf(editing?.itemName ?: "") }
+    var alloyGrade by remember { mutableStateOf(editing?.alloyGrade?.ifBlank { "SS 304" } ?: "SS 304") }
+    var qty by remember { mutableStateOf(editing?.qty?.let { if (it > 0.0) it.toString() else "1" } ?: "1") }
+    var uom by remember { mutableStateOf(editing?.uom?.ifBlank { "NOS" } ?: "NOS") }
+    var expectedReturnDate by remember { mutableStateOf(editing?.expectedReturnDate ?: "") }
+    var systemQty by remember { mutableStateOf(editing?.systemQty?.toString() ?: "0") }
+    var physicalQty by remember { mutableStateOf(editing?.physicalQty?.toString() ?: "0") }
+    var grossWt by remember { mutableStateOf(editing?.grossWeightKg?.toString() ?: "0") }
+    var tareWt by remember { mutableStateOf(editing?.tareWeightKg?.toString() ?: "0") }
+    var ratePerKg by remember { mutableStateOf(editing?.ratePerUnit?.toString() ?: "0") }
+    var remark by remember { mutableStateOf(editing?.remark ?: "") }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     val itemOptions = remember(items) {
         items.map { SearchableOption(it.itemName, it.itemName, "${it.itemCode} | Stock: ${it.stockQty} ${it.uom}") }
@@ -381,9 +450,10 @@ private fun StorePhase4Dialog(
     }
 
     ErpFormDialog(
-        title = when (section) {
-            "PHYSICAL_AUDIT" -> "Submit Physical Stock Audit"
-            "SCRAP_REGISTER" -> "Log Metal Scrap Entry"
+        title = when {
+            editing != null -> "Edit ${recordType.replace('_', ' ')} — ${editing.docNo}"
+            section == "PHYSICAL_AUDIT" -> "Submit Physical Stock Audit"
+            section == "SCRAP_REGISTER" -> "Log Metal Scrap Entry"
             else -> "New Gate Log / RGP / NRGP"
         },
         onDismiss = onDismiss,
@@ -391,61 +461,92 @@ private fun StorePhase4Dialog(
         onConfirm = {
             val g = grossWt.toDoubleOrNull() ?: 0.0
             val tr = tareWt.toDoubleOrNull() ?: 0.0
-            val net = (g - tr).coerceAtLeast(0.0)
+            val net = StoreValidation.roundQty((g - tr).coerceAtLeast(0.0))
             val rate = ratePerKg.toDoubleOrNull() ?: 0.0
-            val sysQ = systemQty.toDoubleOrNull() ?: 0.0
+            val liveSys = if (recordType == "STOCK_AUDIT") {
+                items.firstOrNull { it.itemName.trim().equals(itemName.trim(), true) }?.stockQty ?: (systemQty.toDoubleOrNull() ?: 0.0)
+            } else {
+                systemQty.toDoubleOrNull() ?: 0.0
+            }
             val phyQ = physicalQty.toDoubleOrNull() ?: 0.0
-            onSave(
-                GateAndAuditRecord(
-                    recordType = recordType,
-                    entryDate = entryDate.trim(),
-                    partyName = partyName.trim(),
-                    vehicleNo = vehicleNo.trim().uppercase(),
-                    driverName = driverName.trim(),
-                    driverPhone = driverPhone.trim(),
-                    refDocNo = refDocNo.trim(),
-                    itemName = itemName.trim(),
-                    alloyGrade = alloyGrade.trim(),
-                    qty = qty.toDoubleOrNull() ?: 0.0,
-                    uom = uom.trim().ifBlank { "NOS" },
-                    grossWeightKg = g,
-                    tareWeightKg = tr,
-                    netWeightKg = net,
-                    ratePerUnit = rate,
-                    totalValue = if (recordType == "SCRAP_REGISTER") net * rate else 0.0,
-                    expectedReturnDate = expectedReturnDate.trim(),
-                    systemQty = sysQ,
-                    physicalQty = phyQ,
-                    varianceQty = phyQ - sysQ,
-                    approvalStatus = if (recordType == "STOCK_AUDIT") "PENDING" else "NA",
-                    status = "OPEN",
-                    remark = remark.trim()
-                )
+            val qVal = qty.toDoubleOrNull() ?: 0.0
+            val candidate = (editing ?: GateAndAuditRecord(recordType = recordType)).copy(
+                recordType = recordType,
+                docNo = docNo.trim(),
+                entryDate = entryDate.trim(),
+                partyName = partyName.trim(),
+                vehicleNo = vehicleNo.trim().uppercase(),
+                driverName = driverName.trim(),
+                driverPhone = driverPhone.trim(),
+                refDocNo = refDocNo.trim(),
+                itemName = itemName.trim(),
+                alloyGrade = alloyGrade.trim(),
+                qty = qVal,
+                uom = uom.trim().ifBlank { "NOS" },
+                grossWeightKg = g,
+                tareWeightKg = tr,
+                netWeightKg = net,
+                ratePerUnit = rate,
+                totalValue = if (recordType == "SCRAP_REGISTER") StoreValidation.roundQty(net * rate) else 0.0,
+                expectedReturnDate = expectedReturnDate.trim(),
+                systemQty = liveSys,
+                physicalQty = phyQ,
+                varianceQty = StoreValidation.roundQty(phyQ - liveSys),
+                approvalStatus = if (recordType == "STOCK_AUDIT") "PENDING" else "NA",
+                status = editing?.status?.ifBlank { "OPEN" } ?: "OPEN",
+                remark = remark.trim()
             )
+            val err = StoreValidation.validateGateAuditScrapInput(candidate, existingRecords)
+            if (err != null) {
+                errorText = err
+                return@ErpFormDialog
+            }
+            onSave(candidate)
         }
     ) {
+        if (!errorText.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MutedCrimson.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, MutedCrimson.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorText!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedCrimson,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(docNo, { docNo = it; errorText = null }, "Document No. *", modifier = Modifier.weight(1f))
+            ErpTextField(entryDate, { entryDate = it; errorText = null }, "Entry Date *", modifier = Modifier.weight(1f))
+        }
         if (section == "GATE_CONTROL") {
             ErpDropdownField(
                 label = "Entry Type",
                 selectedValue = recordType,
                 options = listOf("RGP", "NRGP", "GATE_INWARD", "GATE_OUTWARD", "VISITOR"),
-                onSelect = { recordType = it }
+                onSelect = { recordType = it; errorText = null },
+                enabled = editing == null
             )
-            ErpSearchableDropdownField("Party / Vendor / Visitor *", partyName, partyOptions, { partyName = it }, allowCustom = true)
+            ErpSearchableDropdownField("Party / Vendor / Visitor *", partyName, partyOptions, { partyName = it; errorText = null }, allowCustom = true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ErpTextField(vehicleNo, { vehicleNo = it }, "Vehicle No", modifier = Modifier.weight(1f))
                 ErpTextField(refDocNo, { refDocNo = it }, "Challan / PO Ref", modifier = Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ErpTextField(driverName, { driverName = it }, "Driver / Visitor Name", modifier = Modifier.weight(1f))
-                ErpTextField(driverPhone, { driverPhone = it }, "Phone", modifier = Modifier.weight(1f))
+                ErpTextField(driverPhone, { driverPhone = it; errorText = null }, "Phone", modifier = Modifier.weight(1f))
             }
             ErpSearchableDropdownField("Material / Tool / Asset", itemName, itemOptions, { itemName = it }, allowCustom = true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(qty, { qty = it }, "Qty", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.8f))
+                ErpTextField(qty, { qty = it; errorText = null }, "Qty", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.8f))
                 ErpTextField(uom, { uom = it }, "UOM", modifier = Modifier.weight(0.7f))
                 if (recordType == "RGP") {
-                    ErpTextField(expectedReturnDate, { expectedReturnDate = it }, "Due Return", placeholder = "dd-MM-yyyy", modifier = Modifier.weight(1.2f))
+                    ErpTextField(expectedReturnDate, { expectedReturnDate = it; errorText = null }, "Due Return", placeholder = "dd-MM-yyyy", modifier = Modifier.weight(1.2f))
                 }
             }
         } else if (section == "PHYSICAL_AUDIT") {
@@ -455,6 +556,7 @@ private fun StorePhase4Dialog(
                 options = itemOptions,
                 onSelect = { chosen ->
                     itemName = chosen
+                    errorText = null
                     items.firstOrNull { it.itemName.equals(chosen, true) }?.let { it ->
                         systemQty = it.stockQty.toString()
                         uom = it.uom.ifBlank { "NOS" }
@@ -463,17 +565,17 @@ private fun StorePhase4Dialog(
                 allowCustom = true
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(systemQty, { systemQty = it }, "System Stock", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
-                ErpTextField(physicalQty, { physicalQty = it }, "Physical Count *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(systemQty, {}, "System Stock (Auto)", keyboardType = KeyboardType.Decimal, enabled = false, modifier = Modifier.weight(1f))
+                ErpTextField(physicalQty, { physicalQty = it; errorText = null }, "Physical Count *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
                 ErpTextField(uom, { uom = it }, "UOM", modifier = Modifier.weight(0.6f))
             }
         } else {
             ErpDropdownField("Alloy / Material Grade", alloyGrade, listOf("SS 304", "SS 316", "A105 / Carbon Steel", "WCB / Casting", "Brass / Bronze", "Mixed Scrap"), { alloyGrade = it })
-            ErpTextField(itemName, { itemName = it }, "Scrap Description *", placeholder = "e.g. CNC Turning Borings / Rejected Valve Bodies")
+            ErpTextField(itemName, { itemName = it; errorText = null }, "Scrap Description *", placeholder = "e.g. CNC Turning Borings / Rejected Valve Bodies")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ErpTextField(grossWt, { grossWt = it }, "Gross Kg", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
-                ErpTextField(tareWt, { tareWt = it }, "Tare Kg", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
-                ErpTextField(ratePerKg, { ratePerKg = it }, "Rate / Kg", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(grossWt, { grossWt = it; errorText = null }, "Gross Kg", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(tareWt, { tareWt = it; errorText = null }, "Tare Kg", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(ratePerKg, { ratePerKg = it; errorText = null }, "Rate / Kg", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ErpSearchableDropdownField("Scrap Buyer / Yard", partyName, partyOptions, { partyName = it }, allowCustom = true, modifier = Modifier.weight(1.2f))

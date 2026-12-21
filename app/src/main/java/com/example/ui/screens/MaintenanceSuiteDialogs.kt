@@ -1,12 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,8 +42,11 @@ import com.example.data.GvplMaintenanceCatalog
 import com.example.data.ItemRecord
 import com.example.data.MachineDowntimeRecord
 import com.example.data.MaintenanceSpareItem
+import com.example.data.MaintenanceValidation
 import com.example.data.PartyRecord
 import com.example.data.PrcRecord
+import com.example.data.PurchaseDocRecord
+import com.example.data.StoreTxnRecord
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -57,18 +57,46 @@ import com.example.ui.components.SearchableOption
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
+import java.util.Locale
+
+@Composable
+internal fun MaintenanceDialogErrorBanner(message: String?) {
+    if (message.isNullOrBlank()) return
+    val t = LocalGvplTheme.current
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = t.dangerBg,
+        border = BorderStroke(1.dp, t.dangerBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("mnt_dialog_error_banner")
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = t.dangerInk,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        )
+    }
+}
 
 @Composable
 internal fun MaintenanceSparesEditor(
     spares: List<MaintenanceSpareItem>,
     onChange: (List<MaintenanceSpareItem>) -> Unit,
     allItems: List<ItemRecord>,
-    onQuickAddSpareItem: (String) -> Unit
+    onQuickAddSpareItem: (String) -> Unit,
+    allStoreTxns: List<StoreTxnRecord> = emptyList(),
+    allPurchaseDocs: List<PurchaseDocRecord> = emptyList(),
+    canWriteStore: Boolean = true,
+    canWritePurchase: Boolean = true,
+    refDocNo: String = ""
 ) {
     val t = LocalGvplTheme.current
     var pickSpare by remember { mutableStateOf("") }
     var pickQty by remember { mutableStateOf("1") }
-    var pickSource by remember { mutableStateOf("STORE_ISSUE") }
+    var pickSource by remember { mutableStateOf(if (canWriteStore) "STORE_ISSUE" else "EXISTING") }
+    var lineError by remember { mutableStateOf<String?>(null) }
 
     val itemOptions = remember(allItems) {
         allItems.filter { it.itemType != "PRODUCT_GROUP" }
@@ -89,8 +117,24 @@ internal fun MaintenanceSparesEditor(
     val matchedItem = remember(pickSpare, allItems) {
         allItems.firstOrNull { it.itemName.equals(pickSpare.trim(), ignoreCase = true) }
     }
-    val reqQty = pickQty.toDoubleOrNull() ?: 1.0
-    val isShortage = matchedItem != null && matchedItem.stockQty < reqQty
+    val pendingSameItemQty = remember(spares, pickSpare) {
+        spares
+            .filter {
+                !it.synced &&
+                    it.syncedDocNo.isBlank() &&
+                    it.source == "STORE_ISSUE" &&
+                    it.itemName.equals(pickSpare.trim(), ignoreCase = true)
+            }
+            .sumOf { it.qty }
+    }
+    val availableAfterStaged = remember(matchedItem, pendingSameItemQty) {
+        ((matchedItem?.stockQty ?: 0.0) - pendingSameItemQty).coerceAtLeast(0.0)
+    }
+    val reqQty = pickQty.toDoubleOrNull() ?: 0.0
+    val isShortage = matchedItem != null && availableAfterStaged + MaintenanceValidation.EPS < reqQty
+    val totalSparesCost = remember(spares, allItems) {
+        GvplMaintenanceCatalog.computeSparesTotalCost(spares, allItems)
+    }
 
     Surface(
         shape = RoundedCornerShape(8.dp),
@@ -102,11 +146,25 @@ internal fun MaintenanceSparesEditor(
             modifier = Modifier.padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "Spare Parts Used (Store Issue / Purchase Indent Sync)",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = t.textPrimary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Spare Parts Used (Store Issue / Indent Sync)",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = t.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (totalSparesCost > 0.0) {
+                    StatusBadge(
+                        label = "INR ${String.format(Locale.US, "%.2f", totalSparesCost)}",
+                        tone = BadgeTone.INFO
+                    )
+                }
+            }
+            MaintenanceDialogErrorBanner(lineError)
             ErpSearchableDropdownField(
                 label = "Select Spare / Consumable Item",
                 selectedValue = pickSpare,
@@ -114,9 +172,21 @@ internal fun MaintenanceSparesEditor(
                 options = itemOptions,
                 onSelect = { chosen ->
                     pickSpare = chosen
+                    lineError = null
                     val m = allItems.firstOrNull { it.itemName.equals(chosen, true) }
                     if (m != null) {
-                        pickSource = if (m.stockQty < (pickQty.toDoubleOrNull() ?: 1.0)) "PURCHASE_INDENT" else "STORE_ISSUE"
+                        val qVal = pickQty.toDoubleOrNull() ?: 1.0
+                        val staged = spares
+                            .filter { !it.synced && it.syncedDocNo.isBlank() && it.source == "STORE_ISSUE" && it.itemName.equals(chosen, true) }
+                            .sumOf { it.qty }
+                        val rem = m.stockQty - staged
+                        pickSource = if (rem + MaintenanceValidation.EPS < qVal) {
+                            if (canWritePurchase) "PURCHASE_INDENT" else "EXISTING"
+                        } else if (canWriteStore) {
+                            "STORE_ISSUE"
+                        } else {
+                            "EXISTING"
+                        }
                     }
                 },
                 allowCustom = true,
@@ -131,16 +201,28 @@ internal fun MaintenanceSparesEditor(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Store Stock: ${ErpFormatters.qty(matchedItem.stockQty)} ${matchedItem.uom.ifBlank { "NOS" }}",
+                        text = "Remaining Stock: ${ErpFormatters.qty(availableAfterStaged)} ${matchedItem.uom.ifBlank { "NOS" }} • Rate: INR ${String.format(Locale.US, "%.2f", matchedItem.price)}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (isShortage) t.dangerInk else t.successInk
+                        color = if (isShortage) t.dangerInk else t.successInk,
+                        modifier = Modifier.weight(1f)
                     )
                     if (isShortage) {
-                        StatusBadge("Low Stock - Raise Indent", BadgeTone.WARNING)
+                        StatusBadge("Low Stock", BadgeTone.WARNING)
                     } else {
                         StatusBadge("In Stock", BadgeTone.SUCCESS)
                     }
                 }
+            }
+            if ((pickSource == "STORE_ISSUE" && !canWriteStore) || (pickSource == "PURCHASE_INDENT" && !canWritePurchase)) {
+                Text(
+                    text = if (pickSource == "STORE_ISSUE") {
+                        "Store Write permission required for Store Issue (choose Log Only if needed)."
+                    } else {
+                        "Purchase Write permission required for Purchase Indent (choose Log Only if needed)."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.dangerInk
+                )
             }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -148,7 +230,7 @@ internal fun MaintenanceSparesEditor(
             ) {
                 ErpTextField(
                     value = pickQty,
-                    onValueChange = { pickQty = it },
+                    onValueChange = { pickQty = it; lineError = null },
                     label = "Qty",
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(0.75f)
@@ -162,6 +244,7 @@ internal fun MaintenanceSparesEditor(
                     },
                     options = listOf("Issue from Store", "Raise Purchase Indent", "Log Only"),
                     onSelect = { choice ->
+                        lineError = null
                         pickSource = when (choice) {
                             "Raise Purchase Indent" -> "PURCHASE_INDENT"
                             "Log Only" -> "EXISTING"
@@ -174,26 +257,46 @@ internal fun MaintenanceSparesEditor(
             Button(
                 onClick = {
                     val clean = pickSpare.trim()
-                    val q = pickQty.toDoubleOrNull() ?: 1.0
-                    if (clean.isNotBlank() && q > 0.0) {
-                        val m = allItems.firstOrNull { it.itemName.equals(clean, true) }
-                        onChange(
-                            spares + MaintenanceSpareItem(
-                                itemName = clean,
-                                itemCode = m?.itemCode.orEmpty(),
-                                qty = q,
-                                uom = m?.uom?.ifBlank { "NOS" } ?: "NOS",
-                                source = pickSource
-                            )
-                        )
-                        pickSpare = ""
-                        pickQty = "1"
+                    val q = pickQty.toDoubleOrNull() ?: 0.0
+                    if (clean.isBlank()) {
+                        lineError = "Select or enter a spare item name."
+                        return@Button
                     }
+                    if (!q.isFinite() || q <= 0.0) {
+                        lineError = "Spare quantity must be greater than 0."
+                        return@Button
+                    }
+                    val m = allItems.firstOrNull { it.itemName.equals(clean, true) }
+                    val candidate = MaintenanceSpareItem(
+                        itemName = m?.itemName ?: clean,
+                        itemCode = m?.itemCode.orEmpty(),
+                        qty = q,
+                        uom = m?.uom?.ifBlank { "NOS" } ?: "NOS",
+                        source = pickSource,
+                        unitCost = m?.price ?: 0.0
+                    )
+                    val batchCheck = MaintenanceValidation.validateMaintenanceSparesBatch(
+                        spares = spares + candidate,
+                        items = allItems,
+                        canWriteStore = canWriteStore,
+                        canWritePurchase = canWritePurchase,
+                        existingStoreTxns = allStoreTxns,
+                        existingPurchaseDocs = allPurchaseDocs,
+                        refDocNo = refDocNo
+                    )
+                    if (!batchCheck.valid) {
+                        lineError = batchCheck.errors.first()
+                        return@Button
+                    }
+                    lineError = null
+                    onChange(spares + candidate)
+                    pickSpare = ""
+                    pickQty = "1"
                 },
                 enabled = pickSpare.isNotBlank(),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("mnt_spare_add_btn"),
                 shape = RoundedCornerShape(6.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
@@ -206,6 +309,11 @@ internal fun MaintenanceSparesEditor(
             if (spares.isNotEmpty()) {
                 HorizontalDivider(color = t.border)
                 spares.forEachIndexed { idx, sp ->
+                    val rate = if (sp.unitCost > 0.0) sp.unitCost else {
+                        allItems.firstOrNull { it.itemName.equals(sp.itemName.trim(), true) }?.price ?: 0.0
+                    }
+                    val lineCost = MaintenanceValidation.roundCost(sp.qty * rate)
+                    val isLocked = sp.synced || sp.syncedDocNo.isNotBlank()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -220,22 +328,43 @@ internal fun MaintenanceSparesEditor(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${ErpFormatters.qty(sp.qty)} ${sp.uom} • ${
-                                    when (sp.source) {
-                                        "PURCHASE_INDENT" -> "Raise Purchase Indent"
-                                        "EXISTING" -> "Logged Only"
-                                        else -> "Issue from Store"
+                                text = buildString {
+                                    append("${ErpFormatters.qty(sp.qty)} ${sp.uom} • ")
+                                    append(
+                                        when (sp.source) {
+                                            "PURCHASE_INDENT" -> "Raise Purchase Indent"
+                                            "EXISTING" -> "Logged Only"
+                                            else -> "Issue from Store"
+                                        }
+                                    )
+                                    if (lineCost > 0.0) {
+                                        append(" • INR ${String.format(Locale.US, "%.2f", lineCost)}")
                                     }
-                                }",
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = t.textMeta
                             )
                         }
-                        IconButton(
-                            onClick = { onChange(spares.filterIndexed { i, _ -> i != idx }) },
-                            modifier = Modifier.size(40.dp).testTag("mnt_spare_del_$idx")
-                        ) {
-                            Icon(GvplIcons.TrashDelete, contentDescription = "Remove spare", tint = t.dangerInk, modifier = Modifier.size(16.dp))
+                        if (isLocked) {
+                            StatusBadge(
+                                label = sp.syncedDocNo.ifBlank { "Synced" },
+                                tone = BadgeTone.SUCCESS
+                            )
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    lineError = null
+                                    onChange(spares.filterIndexed { i, _ -> i != idx })
+                                },
+                                modifier = Modifier.testTag("mnt_spare_del_$idx")
+                            ) {
+                                Icon(
+                                    GvplIcons.TrashDelete,
+                                    contentDescription = "Remove spare",
+                                    tint = t.dangerInk,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -247,6 +376,7 @@ internal fun MaintenanceSparesEditor(
 @Composable
 fun AddEditBreakdownDialog(
     initial: MachineDowntimeRecord?,
+    existingRecords: List<MachineDowntimeRecord>,
     machines: List<ConfigMasterRecord>,
     idleReasons: List<ConfigMasterRecord>,
     prcs: List<PrcRecord>,
@@ -274,6 +404,7 @@ fun AddEditBreakdownDialog(
     var vendorName by remember(initial?.id) { mutableStateOf(initial?.vendorName.orEmpty()) }
     var remark by remember(initial?.id) { mutableStateOf(initial?.remark.orEmpty()) }
     var quickAddTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    var errorText by remember(initial?.id) { mutableStateOf<String?>(null) }
 
     val machineOptions = remember(machines) {
         machines.map {
@@ -326,27 +457,37 @@ fun AddEditBreakdownDialog(
                 status = "OPEN",
                 recordType = "BREAKDOWN"
             )
-            onSave(
-                base.copy(
-                    recordType = "BREAKDOWN",
-                    startTime = breakdownTime.trim(),
-                    prcNo = prcNo.trim(),
-                    machineName = machineName.trim(),
-                    department = department.trim().ifBlank { "Production" },
-                    idleReason = idleReason.trim(),
-                    category = category.trim().ifBlank { "MECHANICAL" },
-                    assignedTo = assignedTo.trim(),
-                    vendorName = vendorName.trim(),
-                    remark = remark.trim(),
-                    rootCause = base.rootCause.ifBlank { idleReason.trim() }
-                )
+            val candidate = base.copy(
+                recordType = "BREAKDOWN",
+                startTime = breakdownTime.trim(),
+                prcNo = prcNo.trim(),
+                machineName = machineName.trim(),
+                department = department.trim().ifBlank { "Production" },
+                idleReason = idleReason.trim(),
+                category = category.trim().ifBlank { "MECHANICAL" },
+                assignedTo = assignedTo.trim(),
+                vendorName = vendorName.trim(),
+                remark = remark.trim(),
+                rootCause = base.rootCause.ifBlank { idleReason.trim() }
             )
+            val check = MaintenanceValidation.validateBreakdownSave(
+                record = candidate,
+                existingRecords = existingRecords,
+                editingId = initial?.id.orEmpty()
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            errorText = null
+            onSave(candidate)
             onDismiss()
         }
     ) {
+        MaintenanceDialogErrorBanner(errorText)
         ErpTextField(
             value = breakdownTime,
-            onValueChange = { breakdownTime = it },
+            onValueChange = { breakdownTime = it; errorText = null },
             label = "Breakdown Time *",
             placeholder = "dd-MM-yyyy hh:mm:ss AM/PM"
         )
@@ -355,7 +496,7 @@ fun AddEditBreakdownDialog(
             selectedValue = prcNo,
             placeholder = "Select running PRC (Optional)...",
             options = prcOptions,
-            onSelect = { prcNo = it },
+            onSelect = { prcNo = it; errorText = null },
             allowCustom = true,
             testTag = "mnt_bd_prc_picker"
         )
@@ -366,6 +507,7 @@ fun AddEditBreakdownDialog(
             options = machineOptions,
             onSelect = { chosen ->
                 machineName = chosen
+                errorText = null
                 machines.firstOrNull { it.name.equals(chosen, true) }?.let { mc ->
                     if (mc.refCode.isNotBlank()) department = mc.refCode
                 }
@@ -376,11 +518,11 @@ fun AddEditBreakdownDialog(
             testTag = "mnt_bd_machine_picker"
         )
         ErpSearchableDropdownField(
-            label = "Idle Reason",
+            label = "Idle Reason *",
             selectedValue = idleReason,
             placeholder = "Select Idle / Breakdown Reason...",
             options = reasonOptions,
-            onSelect = { idleReason = it },
+            onSelect = { idleReason = it; errorText = null },
             allowCustom = true,
             addNewLabel = "+ Add Idle Reason to Reason Master",
             onAddNewWithQuery = { q -> quickAddTarget = QuickAddTarget.IdleReason(q) },
@@ -391,7 +533,7 @@ fun AddEditBreakdownDialog(
                 label = "Category",
                 selectedValue = category,
                 options = GvplMaintenanceCatalog.BREAKDOWN_CATEGORIES,
-                onSelect = { category = it },
+                onSelect = { category = it; errorText = null },
                 modifier = Modifier.weight(1f)
             )
             ErpTextField(
@@ -459,25 +601,30 @@ fun ResolveBreakdownDialog(
     allConfigs: List<ConfigMasterRecord>,
     allItems: List<ItemRecord>,
     allParties: List<PartyRecord>,
+    allStoreTxns: List<StoreTxnRecord> = emptyList(),
+    allPurchaseDocs: List<PurchaseDocRecord> = emptyList(),
+    canWriteStore: Boolean = true,
+    canWritePurchase: Boolean = true,
     onSaveConfig: (ConfigMasterRecord) -> Unit,
     onSaveItem: (ItemRecord) -> Unit,
     onSaveParty: (PartyRecord) -> Unit,
     onResolve: (MachineDowntimeRecord, List<MaintenanceSpareItem>) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val defaultEnd = remember(record) {
+    val defaultEnd = remember(record.id) {
         record.endTime.ifBlank { GvplMaintenanceCatalog.nowTimestampDisplay() }
     }
-    var endTime by remember(record) { mutableStateOf(defaultEnd) }
-    var downtimeText by remember(record) {
+    var endTime by remember(record.id) { mutableStateOf(defaultEnd) }
+    var downtimeText by remember(record.id) {
         val autoMins = GvplMaintenanceCatalog.computeDowntimeMinutes(record.startTime, defaultEnd)
         mutableStateOf((if (record.downtimeMinutes > 0) record.downtimeMinutes else autoMins).toString())
     }
-    var rootCause by remember(record) { mutableStateOf(record.rootCause.ifBlank { record.idleReason }) }
-    var actionTaken by remember(record) { mutableStateOf(record.actionTaken) }
-    var remark by remember(record) { mutableStateOf(record.remark) }
-    var spares by remember(record) { mutableStateOf(GvplMaintenanceCatalog.parseSpares(record.sparesJson)) }
+    var rootCause by remember(record.id) { mutableStateOf(record.rootCause.ifBlank { record.idleReason }) }
+    var actionTaken by remember(record.id) { mutableStateOf(record.actionTaken) }
+    var remark by remember(record.id) { mutableStateOf(record.remark) }
+    var spares by remember(record.id) { mutableStateOf(GvplMaintenanceCatalog.parseSpares(record.sparesJson)) }
     var quickSpareQuery by remember { mutableStateOf<String?>(null) }
+    var errorText by remember(record.id) { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = "Complete Breakdown: ${record.machineName}",
@@ -485,21 +632,41 @@ fun ResolveBreakdownDialog(
         confirmEnabled = endTime.isNotBlank() && actionTaken.isNotBlank(),
         onDismiss = onDismiss,
         onConfirm = {
-            val mins = downtimeText.toIntOrNull()
-                ?: GvplMaintenanceCatalog.computeDowntimeMinutes(record.startTime, endTime)
+            val mins = downtimeText.trim().toIntOrNull() ?: 0
+            val check = MaintenanceValidation.validateResolveBreakdown(
+                startTime = record.startTime,
+                endTime = endTime,
+                downtimeMinutes = mins,
+                actionTaken = actionTaken,
+                spares = spares,
+                items = allItems,
+                canWriteStore = canWriteStore,
+                canWritePurchase = canWritePurchase,
+                existingStoreTxns = allStoreTxns,
+                existingPurchaseDocs = allPurchaseDocs,
+                refDocNo = record.logNo
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            errorText = null
+            val totalCost = GvplMaintenanceCatalog.computeSparesTotalCost(spares, allItems)
             val updated = record.copy(
                 endTime = endTime.trim(),
-                downtimeMinutes = mins.coerceAtLeast(0),
+                downtimeMinutes = mins,
                 rootCause = rootCause.trim(),
                 actionTaken = actionTaken.trim(),
                 remark = remark.trim(),
                 sparesJson = GvplMaintenanceCatalog.serializeSpares(spares),
+                spareCostTotal = totalCost,
                 status = "RESOLVED"
             )
             onResolve(updated, spares)
             onDismiss()
         }
     ) {
+        MaintenanceDialogErrorBanner(errorText)
         Text(
             text = "Ref: ${record.logNo} • Started: ${record.startTime.ifBlank { record.logDate }}",
             style = MaterialTheme.typography.labelMedium,
@@ -510,16 +677,17 @@ fun ResolveBreakdownDialog(
                 value = endTime,
                 onValueChange = {
                     endTime = it
-                    val calc = GvplMaintenanceCatalog.computeDowntimeMinutes(record.startTime, it)
-                    if (calc > 0) downtimeText = calc.toString()
+                    errorText = null
+                    val calc = GvplMaintenanceCatalog.computeSignedDowntimeMinutes(record.startTime, it)
+                    if (calc != null && calc > 0) downtimeText = calc.toString()
                 },
                 label = "End Time *",
                 modifier = Modifier.weight(1.35f)
             )
             ErpTextField(
                 value = downtimeText,
-                onValueChange = { downtimeText = it },
-                label = "Downtime (min)",
+                onValueChange = { downtimeText = it; errorText = null },
+                label = "Downtime (min) *",
                 keyboardType = KeyboardType.Number,
                 modifier = Modifier.weight(0.75f)
             )
@@ -532,7 +700,7 @@ fun ResolveBreakdownDialog(
         )
         ErpTextField(
             value = actionTaken,
-            onValueChange = { actionTaken = it },
+            onValueChange = { actionTaken = it; errorText = null },
             label = "Corrective Action Taken *",
             placeholder = "Replaced bearing, calibrated spindle...",
             singleLine = false,
@@ -545,9 +713,14 @@ fun ResolveBreakdownDialog(
         )
         MaintenanceSparesEditor(
             spares = spares,
-            onChange = { spares = it },
+            onChange = { spares = it; errorText = null },
             allItems = allItems,
-            onQuickAddSpareItem = { q -> quickSpareQuery = q }
+            onQuickAddSpareItem = { q -> quickSpareQuery = q },
+            allStoreTxns = allStoreTxns,
+            allPurchaseDocs = allPurchaseDocs,
+            canWriteStore = canWriteStore,
+            canWritePurchase = canWritePurchase,
+            refDocNo = record.logNo
         )
     }
 
@@ -561,7 +734,12 @@ fun ResolveBreakdownDialog(
             onSaveItem = onSaveItem,
             onSaveParty = onSaveParty,
             onCreated = { created, _ ->
-                spares = spares + MaintenanceSpareItem(itemName = created, qty = 1.0, uom = "NOS", source = "PURCHASE_INDENT")
+                spares = spares + MaintenanceSpareItem(
+                    itemName = created,
+                    qty = 1.0,
+                    uom = "NOS",
+                    source = if (canWritePurchase) "PURCHASE_INDENT" else "EXISTING"
+                )
             },
             onDismiss = { quickSpareQuery = null }
         )
@@ -572,6 +750,7 @@ fun ResolveBreakdownDialog(
 @Composable
 fun PreventiveActivityDialog(
     initial: ConfigMasterRecord?,
+    existingActivities: List<ConfigMasterRecord>,
     allItems: List<ItemRecord>,
     onSave: (ConfigMasterRecord) -> Unit,
     onDismiss: () -> Unit
@@ -586,6 +765,7 @@ fun PreventiveActivityDialog(
     }
     var checklist by remember(initial?.id) { mutableStateOf(initial?.details.orEmpty()) }
     var defaultSpare by remember(initial?.id) { mutableStateOf(initial?.refCode.orEmpty()) }
+    var errorText by remember(initial?.id) { mutableStateOf<String?>(null) }
 
     val spareOptions = remember(allItems) {
         allItems.filter { it.itemType != "PRODUCT_GROUP" }
@@ -599,10 +779,21 @@ fun PreventiveActivityDialog(
         confirmEnabled = activityName.isNotBlank() && selectedFreqs.isNotEmpty(),
         onDismiss = onDismiss,
         onConfirm = {
-            val freqJoined = GvplMaintenanceCatalog.FREQUENCIES
+            val orderedFreqs = GvplMaintenanceCatalog.FREQUENCIES
                 .filter { it in selectedFreqs }
-                .joinToString(", ")
-                .ifBlank { selectedFreqs.joinToString(", ") }
+                .ifEmpty { selectedFreqs.toList() }
+            val check = MaintenanceValidation.validatePreventiveActivity(
+                name = activityName,
+                frequencies = orderedFreqs,
+                existingActivities = existingActivities,
+                editingId = initial?.id.orEmpty()
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            errorText = null
+            val freqJoined = orderedFreqs.joinToString(", ")
             val codeVal = initial?.code?.ifBlank { null }
                 ?: "ACT-${activityName.trim().replace(Regex("[^A-Za-z0-9]"), "").take(6).uppercase().ifBlank { "PM" }}"
             val base = initial ?: ConfigMasterRecord(masterType = "MAINTENANCE_ACTIVITY", status = "ACTIVE")
@@ -621,9 +812,10 @@ fun PreventiveActivityDialog(
             onDismiss()
         }
     ) {
+        MaintenanceDialogErrorBanner(errorText)
         ErpTextField(
             value = activityName,
-            onValueChange = { activityName = it },
+            onValueChange = { activityName = it; errorText = null },
             label = "Activities *",
             placeholder = "e.g. Lubrication Oil, Machine Spindle"
         )
@@ -642,6 +834,7 @@ fun PreventiveActivityDialog(
                     FilterChip(
                         selected = selected,
                         onClick = {
+                            errorText = null
                             selectedFreqs = if (selected) selectedFreqs - freq else selectedFreqs + freq
                         },
                         label = { Text(freq, style = MaterialTheme.typography.labelMedium) },
@@ -649,7 +842,9 @@ fun PreventiveActivityDialog(
                             selectedContainerColor = t.accentPrimary,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        modifier = Modifier.testTag("mnt_freq_chip_${freq.lowercase().replace(" ", "_")}")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("mnt_freq_chip_${freq.lowercase().replace(" ", "_")}")
                     )
                 }
             }
@@ -677,6 +872,7 @@ fun PreventiveActivityDialog(
 @Composable
 fun SchedulePmDialog(
     rows: List<ComputedDuePmRow>,
+    existingRecords: List<MachineDowntimeRecord>,
     employees: List<EmployeeRecord>,
     vendors: List<PartyRecord>,
     allConfigs: List<ConfigMasterRecord>,
@@ -694,6 +890,7 @@ fun SchedulePmDialog(
     var vendorName by remember(rows) { mutableStateOf("") }
     var remark by remember(rows) { mutableStateOf(rows.firstOrNull()?.remark.orEmpty()) }
     var quickVendorQuery by remember { mutableStateOf<String?>(null) }
+    var errorText by remember(rows) { mutableStateOf<String?>(null) }
 
     val empOptions = remember(employees) {
         employees.filter { it.active }.map {
@@ -712,10 +909,21 @@ fun SchedulePmDialog(
         confirmEnabled = scheduleDate.isNotBlank(),
         onDismiss = onDismiss,
         onConfirm = {
+            val check = MaintenanceValidation.validateSchedulePmRows(
+                rows = rows,
+                scheduleDate = scheduleDate,
+                existingRecords = existingRecords
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            errorText = null
             onConfirmSchedule(scheduleDate.trim(), assignedTo.trim(), vendorName.trim(), remark.trim())
             onDismiss()
         }
     ) {
+        MaintenanceDialogErrorBanner(errorText)
         Surface(
             shape = RoundedCornerShape(6.dp),
             color = t.accentContainer,
@@ -743,7 +951,7 @@ fun SchedulePmDialog(
         }
         ErpTextField(
             value = scheduleDate,
-            onValueChange = { scheduleDate = it },
+            onValueChange = { scheduleDate = it; errorText = null },
             label = "Schedule Date *",
             placeholder = "dd-MM-yyyy"
         )
@@ -796,6 +1004,7 @@ fun SchedulePmDialog(
 fun AddManualPmPlanDialog(
     machines: List<ConfigMasterRecord>,
     activities: List<ConfigMasterRecord>,
+    existingRecords: List<MachineDowntimeRecord>,
     allConfigs: List<ConfigMasterRecord>,
     allItems: List<ItemRecord>,
     allParties: List<PartyRecord>,
@@ -813,6 +1022,7 @@ fun AddManualPmPlanDialog(
     var dueDate by remember { mutableStateOf(GvplMaintenanceCatalog.computeNextDueDate(GvplMaintenanceCatalog.todayDmy(), "Monthly")) }
     var remark by remember { mutableStateOf("") }
     var quickMachineQuery by remember { mutableStateOf<String?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
 
     val machineOptions = remember(machines) {
         machines.map { SearchableOption(it.name, "${it.code.ifBlank { "MC" }} - ${it.name}", it.refCode, if (it.flagA) "PM" else "MC") }
@@ -827,6 +1037,19 @@ fun AddManualPmPlanDialog(
         confirmEnabled = machineName.isNotBlank() && activityName.isNotBlank(),
         onDismiss = onDismiss,
         onConfirm = {
+            val check = MaintenanceValidation.validateManualPmPlan(
+                machineName = machineName,
+                activityName = activityName,
+                frequency = frequency,
+                lastMaintenanceDate = lastDate,
+                dueDate = dueDate,
+                existingRecords = existingRecords
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            errorText = null
             onSave(
                 MachineDowntimeRecord(
                     recordType = "PM_PLAN",
@@ -846,12 +1069,13 @@ fun AddManualPmPlanDialog(
             onDismiss()
         }
     ) {
+        MaintenanceDialogErrorBanner(errorText)
         ErpSearchableDropdownField(
             label = "Machine *",
             selectedValue = machineName,
             placeholder = "Select Machine or tap + Add...",
             options = machineOptions,
-            onSelect = { machineName = it },
+            onSelect = { machineName = it; errorText = null },
             allowCustom = true,
             addNewLabel = "+ Add Machine to Machineries",
             onAddNewWithQuery = { q -> quickMachineQuery = q },
@@ -864,10 +1088,13 @@ fun AddManualPmPlanDialog(
             options = activityOptions,
             onSelect = { chosen ->
                 activityName = chosen
+                errorText = null
                 activities.firstOrNull { it.name.equals(chosen, true) }?.let { act ->
                     val firstFreq = GvplMaintenanceCatalog.parseFrequencies(act).firstOrNull() ?: "Monthly"
                     frequency = firstFreq
-                    dueDate = GvplMaintenanceCatalog.computeNextDueDate(lastDate, firstFreq)
+                    if (GvplMaintenanceCatalog.parseStrictLocalDate(lastDate) != null) {
+                        dueDate = GvplMaintenanceCatalog.computeNextDueDate(lastDate, firstFreq)
+                    }
                 }
             },
             allowCustom = true,
@@ -879,7 +1106,10 @@ fun AddManualPmPlanDialog(
             options = GvplMaintenanceCatalog.FREQUENCIES,
             onSelect = {
                 frequency = it
-                dueDate = GvplMaintenanceCatalog.computeNextDueDate(lastDate, it)
+                errorText = null
+                if (GvplMaintenanceCatalog.parseStrictLocalDate(lastDate) != null) {
+                    dueDate = GvplMaintenanceCatalog.computeNextDueDate(lastDate, it)
+                }
             }
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -887,7 +1117,10 @@ fun AddManualPmPlanDialog(
                 value = lastDate,
                 onValueChange = {
                     lastDate = it
-                    dueDate = GvplMaintenanceCatalog.computeNextDueDate(it, frequency)
+                    errorText = null
+                    if (GvplMaintenanceCatalog.parseStrictLocalDate(it) != null) {
+                        dueDate = GvplMaintenanceCatalog.computeNextDueDate(it, frequency)
+                    }
                 },
                 label = "Last Maint. Date",
                 placeholder = "dd-MM-yyyy",
@@ -895,7 +1128,7 @@ fun AddManualPmPlanDialog(
             )
             ErpTextField(
                 value = dueDate,
-                onValueChange = { dueDate = it },
+                onValueChange = { dueDate = it; errorText = null },
                 label = "Due Date *",
                 placeholder = "dd-MM-yyyy",
                 modifier = Modifier.weight(1f)
@@ -925,17 +1158,24 @@ fun HandoverWorkCompleteDialog(
     allConfigs: List<ConfigMasterRecord>,
     allItems: List<ItemRecord>,
     allParties: List<PartyRecord>,
+    allStoreTxns: List<StoreTxnRecord> = emptyList(),
+    allPurchaseDocs: List<PurchaseDocRecord> = emptyList(),
+    canWriteStore: Boolean = true,
+    canWritePurchase: Boolean = true,
     onSaveConfig: (ConfigMasterRecord) -> Unit,
     onSaveItem: (ItemRecord) -> Unit,
     onSaveParty: (PartyRecord) -> Unit,
     onCompleteWork: (MachineDowntimeRecord, List<MaintenanceSpareItem>) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var actionTaken by remember(record) { mutableStateOf(record.actionTaken.ifBlank { "Preventive checklist completed & machine tested." }) }
-    var durationMins by remember(record) { mutableStateOf(record.downtimeMinutes.coerceAtLeast(30).toString()) }
-    var remark by remember(record) { mutableStateOf(record.remark) }
-    var spares by remember(record) { mutableStateOf(GvplMaintenanceCatalog.parseSpares(record.sparesJson)) }
+    var actionTaken by remember(record.id) { mutableStateOf(record.actionTaken.ifBlank { "Preventive checklist completed & machine tested." }) }
+    var durationMins by remember(record.id) {
+        mutableStateOf((if (record.downtimeMinutes > 0) record.downtimeMinutes else 30).toString())
+    }
+    var remark by remember(record.id) { mutableStateOf(record.remark) }
+    var spares by remember(record.id) { mutableStateOf(GvplMaintenanceCatalog.parseSpares(record.sparesJson)) }
     var quickSpareQuery by remember { mutableStateOf<String?>(null) }
+    var errorText by remember(record.id) { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
         title = "Complete PM Work: ${record.machineName}",
@@ -943,11 +1183,30 @@ fun HandoverWorkCompleteDialog(
         confirmEnabled = actionTaken.isNotBlank(),
         onDismiss = onDismiss,
         onConfirm = {
+            val mins = durationMins.trim().toIntOrNull() ?: 0
+            val check = MaintenanceValidation.validateHandoverComplete(
+                record = record,
+                actionTaken = actionTaken,
+                durationMinutes = mins,
+                spares = spares,
+                items = allItems,
+                canWriteStore = canWriteStore,
+                canWritePurchase = canWritePurchase,
+                existingStoreTxns = allStoreTxns,
+                existingPurchaseDocs = allPurchaseDocs
+            )
+            if (!check.valid) {
+                errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            errorText = null
+            val totalCost = GvplMaintenanceCatalog.computeSparesTotalCost(spares, allItems)
             val updated = record.copy(
                 actionTaken = actionTaken.trim(),
-                downtimeMinutes = (durationMins.toIntOrNull() ?: 30).coerceAtLeast(0),
+                downtimeMinutes = mins,
                 remark = remark.trim(),
                 sparesJson = GvplMaintenanceCatalog.serializeSpares(spares),
+                spareCostTotal = totalCost,
                 workflowStage = "ACCEPTANCE",
                 status = "IN_REPAIR",
                 endTime = GvplMaintenanceCatalog.nowTimestampDisplay()
@@ -956,6 +1215,7 @@ fun HandoverWorkCompleteDialog(
             onDismiss()
         }
     ) {
+        MaintenanceDialogErrorBanner(errorText)
         Text(
             text = "${record.activityName} (${record.frequency}) • Scheduled ${record.scheduleDate}",
             style = MaterialTheme.typography.labelMedium,
@@ -963,7 +1223,7 @@ fun HandoverWorkCompleteDialog(
         )
         ErpTextField(
             value = actionTaken,
-            onValueChange = { actionTaken = it },
+            onValueChange = { actionTaken = it; errorText = null },
             label = "Checklist & Work Completed *",
             singleLine = false,
             minLines = 2
@@ -971,8 +1231,8 @@ fun HandoverWorkCompleteDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(
                 value = durationMins,
-                onValueChange = { durationMins = it },
-                label = "Time Spent (min)",
+                onValueChange = { durationMins = it; errorText = null },
+                label = "Time Spent (min) *",
                 keyboardType = KeyboardType.Number,
                 modifier = Modifier.weight(0.9f)
             )
@@ -985,9 +1245,14 @@ fun HandoverWorkCompleteDialog(
         }
         MaintenanceSparesEditor(
             spares = spares,
-            onChange = { spares = it },
+            onChange = { spares = it; errorText = null },
             allItems = allItems,
-            onQuickAddSpareItem = { q -> quickSpareQuery = q }
+            onQuickAddSpareItem = { q -> quickSpareQuery = q },
+            allStoreTxns = allStoreTxns,
+            allPurchaseDocs = allPurchaseDocs,
+            canWriteStore = canWriteStore,
+            canWritePurchase = canWritePurchase,
+            refDocNo = record.logNo
         )
     }
 
@@ -1001,7 +1266,12 @@ fun HandoverWorkCompleteDialog(
             onSaveItem = onSaveItem,
             onSaveParty = onSaveParty,
             onCreated = { created, _ ->
-                spares = spares + MaintenanceSpareItem(itemName = created, qty = 1.0, uom = "NOS", source = "PURCHASE_INDENT")
+                spares = spares + MaintenanceSpareItem(
+                    itemName = created,
+                    qty = 1.0,
+                    uom = "NOS",
+                    source = if (canWritePurchase) "PURCHASE_INDENT" else "EXISTING"
+                )
             },
             onDismiss = { quickSpareQuery = null }
         )

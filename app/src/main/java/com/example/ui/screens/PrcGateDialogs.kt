@@ -41,6 +41,7 @@ import com.example.data.ConfigMasterRecord
 import com.example.data.ItemRecord
 import com.example.data.PrcRecord
 import com.example.data.ProductionCatalog
+import com.example.data.ProductionValidation
 import com.example.data.StoreCatalog
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpFormDialog
@@ -71,6 +72,7 @@ fun PrcRequiredMaterialDialog(
     var addItemName by remember { mutableStateOf("") }
     var addQtyPerPc by remember { mutableStateOf("1") }
     var addStage by remember { mutableStateOf(prc.currentStage.ifBlank { "Cutting" }) }
+    var addError by remember { mutableStateOf<String?>(null) }
 
     val materialOptions = remember(items) {
         items.filter { it.itemType != "PRODUCT_GROUP" && it.itemType != "FINISH_GOODS" }.map {
@@ -194,7 +196,7 @@ fun PrcRequiredMaterialDialog(
             testTag = "prc_mat_add_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpTextField(addQtyPerPc, { addQtyPerPc = it }, "Qty / Pc *", modifier = Modifier.weight(1f))
+            ErpTextField(addQtyPerPc, { addQtyPerPc = it; addError = null }, "Qty / Pc *", modifier = Modifier.weight(1f))
             ErpSearchableDropdownField(
                 label = "Stage",
                 selectedValue = addStage,
@@ -205,27 +207,41 @@ fun PrcRequiredMaterialDialog(
                 testTag = "prc_mat_add_stage"
             )
         }
+        if (!addError.isNullOrBlank()) {
+            Text(
+                text = addError!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedCrimson
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
                 onClick = {
                     val name = addItemName.trim()
-                    if (name.isNotBlank()) {
-                        val comp = items.firstOrNull { it.itemName.equals(name, true) }
-                        val perPc = (addQtyPerPc.toDoubleOrNull() ?: 1.0).coerceAtLeast(0.001)
-                        val req = StoreCatalog.round3(perPc * prc.qty.coerceAtLeast(1.0))
-                        lines = lines + ProductionCatalog.PrcRequiredMaterialLine(
-                            itemName = name,
-                            itemCode = comp?.itemCode.orEmpty(),
-                            itemType = comp?.itemType ?: "RAW_MATERIAL",
-                            uom = comp?.uom?.ifBlank { "NOS" } ?: "NOS",
-                            qtyPerPc = perPc,
-                            requiredQty = req,
-                            issuedQty = 0.0,
-                            requiredInProcess = addStage.ifBlank { "Cutting" }
-                        )
-                        addItemName = ""
-                        addQtyPerPc = "1"
+                    val parsedPerPc = addQtyPerPc.toDoubleOrNull() ?: -1.0
+                    if (name.isBlank()) {
+                        addError = "Select a raw material or component item first."
+                        return@OutlinedButton
                     }
+                    if (!parsedPerPc.isFinite() || parsedPerPc <= 0.0) {
+                        addError = "Qty / Pc must be greater than 0."
+                        return@OutlinedButton
+                    }
+                    addError = null
+                    val comp = items.firstOrNull { it.itemName.equals(name, true) }
+                    val req = StoreCatalog.round3(parsedPerPc * prc.qty.coerceAtLeast(1.0))
+                    lines = lines + ProductionCatalog.PrcRequiredMaterialLine(
+                        itemName = name,
+                        itemCode = comp?.itemCode.orEmpty(),
+                        itemType = comp?.itemType ?: "RAW_MATERIAL",
+                        uom = comp?.uom?.ifBlank { "NOS" } ?: "NOS",
+                        qtyPerPc = parsedPerPc,
+                        requiredQty = req,
+                        issuedQty = 0.0,
+                        requiredInProcess = addStage.ifBlank { "Cutting" }
+                    )
+                    addItemName = ""
+                    addQtyPerPc = "1"
                 },
                 enabled = addItemName.isNotBlank(),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("prc_mat_add_btn")
@@ -408,6 +424,9 @@ fun PrcStartGateDialog(
         mutableStateOf(ProductionCatalog.buildDefaultPrcRoute(prc, items, bomDefinitions, configMasters))
     }
     val initialStep = steps.firstOrNull { it.isInitial } ?: steps.firstOrNull()
+    val bomSummary = remember(materials, items) {
+        ProductionValidation.evaluatePrcStartGateBom(materials, items)
+    }
 
     ErpFormDialog(
         title = "Start Production Gate — ${prc.prcNo}",
@@ -440,6 +459,25 @@ fun PrcStartGateDialog(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.heightIn(min = 48.dp).testTag("gate_edit_materials_btn")
                     ) { Text("Edit Materials") }
+                }
+                if (bomSummary.warnings.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = t.warningBg,
+                        border = BorderStroke(1.dp, t.warningInk.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Store RM Warning (Non-blocking — you can still confirm & start)",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = t.warningInk
+                            )
+                            bomSummary.warnings.forEach { w ->
+                                Text("• $w", style = MaterialTheme.typography.labelSmall, color = t.warningInk)
+                            }
+                        }
+                    }
                 }
                 if (materials.isEmpty()) {
                     StatusBadge("No BOM rows linked (raw cutting or custom batch)", BadgeTone.WARNING)

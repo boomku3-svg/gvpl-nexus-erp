@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.ConfigMasterRecord
+import com.example.data.ConfigurationValidation
 import com.example.data.GvplConfigCatalog
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -68,21 +70,22 @@ fun ConfigMasterSmartFormDialog(
     onSave: (ConfigMasterRecord) -> Unit
 ) {
     when (initial.masterType) {
-        "TERMS" -> TermsFormDialog(initial, onDismiss, onSave)
-        "TRANSPORT" -> TransportFormDialog(initial, onDismiss, onSave)
-        "HSN" -> HsnMasterFormDialog(initial, onDismiss, onSave)
-        "TAX" -> TaxMasterFormDialog(initial, onDismiss, onSave)
+        "TERMS" -> TermsFormDialog(initial, allMasters, onDismiss, onSave)
+        "TRANSPORT" -> TransportFormDialog(initial, allMasters, onDismiss, onSave)
+        "HSN" -> HsnMasterFormDialog(initial, allMasters, onDismiss, onSave)
+        "TAX" -> TaxMasterFormDialog(initial, allMasters, onDismiss, onSave)
         "TAX_CLASS" -> TaxClassFormDialog(initial, allMasters, onDismiss, onSave)
-        "EXPENSE" -> ExpenseMasterFormDialog(initial, onDismiss, onSave)
+        "EXPENSE" -> ExpenseMasterFormDialog(initial, allMasters, onDismiss, onSave)
         "GROUP" -> GroupMasterFormDialog(initial, allMasters, onDismiss, onSave)
-        "TEST_TYPE" -> TestTypeFormDialog(initial, onDismiss, onSave)
-        else -> PlantMasterFormDialog(initial, onDismiss, onSave)
+        "TEST_TYPE" -> TestTypeFormDialog(initial, allMasters, onDismiss, onSave)
+        else -> PlantMasterFormDialog(initial, allMasters, onDismiss, onSave)
     }
 }
 
 @Composable
 private fun TermsFormDialog(
     initial: ConfigMasterRecord,
+    allMasters: List<ConfigMasterRecord>,
     onDismiss: () -> Unit,
     onSave: (ConfigMasterRecord) -> Unit
 ) {
@@ -93,25 +96,29 @@ private fun TermsFormDialog(
     var isDefault by remember { mutableStateOf(initial.flagA) }
     var conditions by remember { mutableStateOf(initial.details) }
 
+    val candidate = remember(initial, title, type, isDefault, conditions) {
+        initial.copy(
+            masterType = "TERMS",
+            code = initial.code.ifBlank { "TRM-${title.trim().take(6).uppercase().replace(Regex("[^A-Z0-9]"), "").ifBlank { "NEW" }}" },
+            name = title.trim(),
+            category = type,
+            flagA = isDefault,
+            details = conditions.trim(),
+            status = "ACTIVE"
+        )
+    }
+    val validation = remember(candidate, allMasters) {
+        ConfigurationValidation.validateAndNormalizeConfigMaster(candidate, allMasters)
+    }
+
     ErpFormDialog(
         title = if (isEdit) "Update Terms" else "Add Terms",
         confirmLabel = "Save Terms",
         onDismiss = onDismiss,
-        confirmEnabled = title.isNotBlank() && conditions.isNotBlank(),
-        onConfirm = {
-            onSave(
-                initial.copy(
-                    masterType = "TERMS",
-                    code = initial.code.ifBlank { "TRM-${(100..999).random()}" },
-                    name = title.trim(),
-                    category = type,
-                    flagA = isDefault,
-                    details = conditions.trim(),
-                    status = "ACTIVE"
-                )
-            )
-        }
+        confirmEnabled = validation.isValid,
+        onConfirm = { onSave(validation.normalized) }
     ) {
+        ConfigValidationBanner(validation.hardErrors, validation.softWarnings)
         ErpTextField(
             value = title,
             onValueChange = { title = it },
@@ -183,31 +190,37 @@ private fun TermsFormDialog(
 @Composable
 private fun TransportFormDialog(
     initial: ConfigMasterRecord,
+    allMasters: List<ConfigMasterRecord>,
     onDismiss: () -> Unit,
     onSave: (ConfigMasterRecord) -> Unit
 ) {
     val isEdit = initial.id.isNotBlank()
     var transportName by remember { mutableStateOf(initial.name) }
-    var transportId by remember { mutableStateOf(initial.code) }
+    var transportId by remember { mutableStateOf(ConfigurationValidation.canonicalTransportId(initial)) }
     var address by remember { mutableStateOf(initial.details) }
+
+    val candidate = remember(initial, transportName, transportId, address) {
+        initial.copy(
+            masterType = "TRANSPORT",
+            name = transportName.trim(),
+            code = transportId.trim().uppercase(),
+            refCode = transportId.trim().uppercase(),
+            details = address.trim(),
+            status = "ACTIVE"
+        )
+    }
+    val validation = remember(candidate, allMasters) {
+        ConfigurationValidation.validateAndNormalizeConfigMaster(candidate, allMasters)
+    }
 
     ErpFormDialog(
         title = if (isEdit) "Update Transport" else "Add Transport",
         confirmLabel = "Save Transport",
         onDismiss = onDismiss,
-        confirmEnabled = transportName.isNotBlank() && transportId.isNotBlank(),
-        onConfirm = {
-            onSave(
-                initial.copy(
-                    masterType = "TRANSPORT",
-                    name = transportName.trim(),
-                    code = transportId.trim().uppercase(),
-                    details = address.trim(),
-                    status = "ACTIVE"
-                )
-            )
-        }
+        confirmEnabled = validation.isValid,
+        onConfirm = { onSave(validation.normalized) }
     ) {
+        ConfigValidationBanner(validation.hardErrors, validation.softWarnings)
         ErpTextField(
             value = transportName,
             onValueChange = { transportName = it },
@@ -237,46 +250,47 @@ private fun TransportFormDialog(
 @Composable
 private fun HsnMasterFormDialog(
     initial: ConfigMasterRecord,
+    allMasters: List<ConfigMasterRecord>,
     onDismiss: () -> Unit,
     onSave: (ConfigMasterRecord) -> Unit
 ) {
     val isEdit = initial.id.isNotBlank()
     var hsnCode by remember { mutableStateOf(initial.code.ifBlank { initial.name }) }
-    val legacyInverted = initial.numericC > initial.numericA &&
-        kotlin.math.abs((initial.numericA + initial.numericB) - initial.numericC) < 0.01
-    val initialIgst = when {
-        legacyInverted -> initial.numericC
-        initial.numericA > 0.0 || isEdit -> initial.numericA
-        else -> 18.0
-    }
-    var gstPct by remember { mutableStateOf(initialIgst) }
+    val (canonicalIgst, _, _) = remember(initial) { ConfigurationValidation.canonicalHsnRates(initial) }
+    val initialIgst = if (canonicalIgst > 0.0 || isEdit) canonicalIgst else 18.0
+    var gstText by remember { mutableStateOf(formatCleanNum(initialIgst)) }
     var description by remember { mutableStateOf(initial.details.ifBlank { if (initial.name != initial.code) initial.name else "" }) }
 
+    val gstPct = gstText.toDoubleOrNull() ?: 0.0
     val cgst = gstPct / 2.0
     val sgst = gstPct / 2.0
     val igst = gstPct
+
+    val candidate = remember(initial, hsnCode, igst, cgst, sgst, description) {
+        initial.copy(
+            masterType = "HSN",
+            code = hsnCode.trim(),
+            name = hsnCode.trim(),
+            numericA = igst,
+            numericB = cgst,
+            numericC = sgst,
+            refCode = "${formatCleanNum(igst)}% GST",
+            details = description.trim(),
+            status = "ACTIVE"
+        )
+    }
+    val validation = remember(candidate, allMasters) {
+        ConfigurationValidation.validateAndNormalizeConfigMaster(candidate, allMasters)
+    }
 
     ErpFormDialog(
         title = if (isEdit) "Update HSN" else "Add HSN",
         confirmLabel = "Save HSN",
         onDismiss = onDismiss,
-        confirmEnabled = hsnCode.isNotBlank(),
-        onConfirm = {
-            onSave(
-                initial.copy(
-                    masterType = "HSN",
-                    code = hsnCode.trim(),
-                    name = hsnCode.trim(),
-                    numericA = igst,
-                    numericB = cgst,
-                    numericC = sgst,
-                    refCode = "${formatCleanNum(igst)}% GST",
-                    details = description.trim(),
-                    status = "ACTIVE"
-                )
-            )
-        }
+        confirmEnabled = validation.isValid,
+        onConfirm = { onSave(validation.normalized) }
     ) {
+        ConfigValidationBanner(validation.hardErrors, validation.softWarnings)
         ErpTextField(
             value = hsnCode,
             onValueChange = { hsnCode = it.filter { ch -> ch.isDigit() || ch == '.' }.take(12) },
@@ -284,14 +298,30 @@ private fun HsnMasterFormDialog(
             placeholder = "e.g., 84818030",
             modifier = Modifier.testTag("hsn_code_input")
         )
-        ErpDropdownField(
-            label = "GST Per (%) *",
-            selectedValue = "${formatCleanNum(gstPct)}%",
-            options = GvplConfigCatalog.GST_PERCENT_OPTIONS.map { "${formatCleanNum(it)}%" },
-            onSelect = { selected ->
-                gstPct = selected.replace("%", "").toDoubleOrNull() ?: 18.0
-            }
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpDropdownField(
+                label = "Preset GST %",
+                selectedValue = if (GvplConfigCatalog.GST_PERCENT_OPTIONS.any { kotlin.math.abs(it - gstPct) < 0.001 }) {
+                    "${formatCleanNum(gstPct)}%"
+                } else {
+                    "Custom"
+                },
+                options = GvplConfigCatalog.GST_PERCENT_OPTIONS.map { "${formatCleanNum(it)}%" } + "Custom",
+                onSelect = { selected ->
+                    if (selected != "Custom") {
+                        gstText = selected.replace("%", "")
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
+            ErpTextField(
+                value = gstText,
+                onValueChange = { gstText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(6) },
+                label = "IGST % *",
+                placeholder = "18",
+                modifier = Modifier.weight(0.8f)
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -315,6 +345,7 @@ private fun HsnMasterFormDialog(
 @Composable
 private fun TaxMasterFormDialog(
     initial: ConfigMasterRecord,
+    allMasters: List<ConfigMasterRecord>,
     onDismiss: () -> Unit,
     onSave: (ConfigMasterRecord) -> Unit
 ) {
@@ -326,30 +357,34 @@ private fun TaxMasterFormDialog(
     var addDeduct by remember { mutableStateOf(initial.amountEffect.ifBlank { if (initial.flagB || !isEdit) "Add" else "Deduct" }) }
     var activeLabel by remember { mutableStateOf(if (initial.status == "INACTIVE") "Inactive" else "Active") }
 
+    val candidate = remember(initial, taxName, taxType, calcType, ledgerName, addDeduct, activeLabel) {
+        initial.copy(
+            masterType = "TAX",
+            code = initial.code.ifBlank { "${taxName.trim().uppercase().take(8)}-${taxType.first()}" },
+            name = taxName.trim(),
+            category = taxType,
+            entryType = taxType,
+            calcType = calcType,
+            subtitle = calcType,
+            ledgerName = ledgerName.trim(),
+            refCode = ledgerName.trim(),
+            amountEffect = addDeduct,
+            flagB = addDeduct == "Add",
+            status = if (activeLabel == "Active") "ACTIVE" else "INACTIVE"
+        )
+    }
+    val validation = remember(candidate, allMasters) {
+        ConfigurationValidation.validateAndNormalizeConfigMaster(candidate, allMasters)
+    }
+
     ErpFormDialog(
         title = if (isEdit) "Update Tax" else "Add Tax",
         confirmLabel = "Save Tax",
         onDismiss = onDismiss,
-        confirmEnabled = taxName.isNotBlank() && ledgerName.isNotBlank(),
-        onConfirm = {
-            onSave(
-                initial.copy(
-                    masterType = "TAX",
-                    code = initial.code.ifBlank { "${taxName.trim().uppercase().take(8)}-${taxType.first()}" },
-                    name = taxName.trim(),
-                    category = taxType,
-                    entryType = taxType,
-                    calcType = calcType,
-                    subtitle = calcType,
-                    ledgerName = ledgerName.trim(),
-                    refCode = ledgerName.trim(),
-                    amountEffect = addDeduct,
-                    flagB = addDeduct == "Add",
-                    status = if (activeLabel == "Active") "ACTIVE" else "INACTIVE"
-                )
-            )
-        }
+        confirmEnabled = validation.isValid,
+        onConfirm = { onSave(validation.normalized) }
     ) {
+        ConfigValidationBanner(validation.hardErrors, validation.softWarnings)
         ErpTextField(
             value = taxName,
             onValueChange = { taxName = it },
@@ -442,29 +477,35 @@ private fun TaxClassFormDialog(
         }.map { it.name }.distinct().ifEmpty { listOf("ROUNDED OFF", "Freight", "Packing & Forwarding") }
     }
 
+    val candidate = remember(
+        initial, classCode, className, classType, ledgerName, selectedTaxes.toList(), selectedExpenses.toList(), isDefault, activeLabel
+    ) {
+        initial.copy(
+            masterType = "TAX_CLASS",
+            code = classCode.trim().uppercase(),
+            name = className.trim(),
+            category = classType,
+            entryType = classType,
+            ledgerName = ledgerName.trim(),
+            refCode = ledgerName.trim(),
+            taxNames = selectedTaxes.joinToString(", "),
+            expenseNames = selectedExpenses.joinToString(", "),
+            flagA = isDefault == "Yes",
+            status = if (activeLabel == "Active") "ACTIVE" else "INACTIVE"
+        )
+    }
+    val validation = remember(candidate, allMasters) {
+        ConfigurationValidation.validateAndNormalizeConfigMaster(candidate, allMasters)
+    }
+
     ErpFormDialog(
         title = if (isEdit) "Update Tax Class" else "Add Tax Class",
         confirmLabel = "Save Tax Class",
         onDismiss = onDismiss,
-        confirmEnabled = className.isNotBlank() && ledgerName.isNotBlank(),
-        onConfirm = {
-            onSave(
-                initial.copy(
-                    masterType = "TAX_CLASS",
-                    code = classCode.trim().uppercase(),
-                    name = className.trim(),
-                    category = classType,
-                    entryType = classType,
-                    ledgerName = ledgerName.trim(),
-                    refCode = ledgerName.trim(),
-                    taxNames = selectedTaxes.joinToString(", "),
-                    expenseNames = selectedExpenses.joinToString(", "),
-                    flagA = isDefault == "Yes",
-                    status = if (activeLabel == "Active") "ACTIVE" else "INACTIVE"
-                )
-            )
-        }
+        confirmEnabled = validation.isValid,
+        onConfirm = { onSave(validation.normalized) }
     ) {
+        ConfigValidationBanner(validation.hardErrors, validation.softWarnings)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpDropdownField(
                 label = "Type *",
@@ -566,6 +607,7 @@ private fun TaxClassFormDialog(
 @Composable
 private fun ExpenseMasterFormDialog(
     initial: ConfigMasterRecord,
+    allMasters: List<ConfigMasterRecord>,
     onDismiss: () -> Unit,
     onSave: (ConfigMasterRecord) -> Unit
 ) {
@@ -581,34 +623,40 @@ private fun ExpenseMasterFormDialog(
     var sequence by remember { mutableStateOf(if (initial.numericA > 0.0) formatCleanNum(initial.numericA) else "1") }
     var activeLabel by remember { mutableStateOf(if (initial.status == "INACTIVE") "Inactive" else "Active") }
 
+    val candidate = remember(
+        initial, expName, entryType, ledgerName, calcType, defPer, calcOn, amountEffect, position, sequence, activeLabel
+    ) {
+        initial.copy(
+            masterType = "EXPENSE",
+            code = initial.code.ifBlank { "EXP-${expName.trim().uppercase().take(4)}-${entryType.first()}" },
+            name = expName.trim(),
+            category = entryType,
+            entryType = entryType,
+            ledgerName = ledgerName.trim(),
+            refCode = ledgerName.trim(),
+            calcType = calcType,
+            subtitle = calcType,
+            calcOn = calcOn,
+            amountEffect = amountEffect,
+            position = position,
+            numericA = sequence.toDoubleOrNull() ?: 1.0,
+            numericB = defPer.toDoubleOrNull() ?: 0.0,
+            flagB = amountEffect == "Add",
+            status = if (activeLabel == "Active") "ACTIVE" else "INACTIVE"
+        )
+    }
+    val validation = remember(candidate, allMasters) {
+        ConfigurationValidation.validateAndNormalizeConfigMaster(candidate, allMasters)
+    }
+
     ErpFormDialog(
         title = if (isEdit) "Update Expense Master" else "Add Expense Master",
         confirmLabel = "Save Expense",
         onDismiss = onDismiss,
-        confirmEnabled = expName.isNotBlank() && ledgerName.isNotBlank(),
-        onConfirm = {
-            onSave(
-                initial.copy(
-                    masterType = "EXPENSE",
-                    code = initial.code.ifBlank { "EXP-${expName.trim().uppercase().take(4)}-${entryType.first()}" },
-                    name = expName.trim(),
-                    category = entryType,
-                    entryType = entryType,
-                    ledgerName = ledgerName.trim(),
-                    refCode = ledgerName.trim(),
-                    calcType = calcType,
-                    subtitle = calcType,
-                    calcOn = calcOn,
-                    amountEffect = amountEffect,
-                    position = position,
-                    numericA = sequence.toDoubleOrNull() ?: 1.0,
-                    numericB = defPer.toDoubleOrNull() ?: 0.0,
-                    flagB = amountEffect == "Add",
-                    status = if (activeLabel == "Active") "ACTIVE" else "INACTIVE"
-                )
-            )
-        }
+        confirmEnabled = validation.isValid,
+        onConfirm = { onSave(validation.normalized) }
     ) {
+        ConfigValidationBanner(validation.hardErrors, validation.softWarnings)
         ErpTextField(
             value = expName,
             onValueChange = { expName = it },
@@ -712,29 +760,33 @@ private fun GroupMasterFormDialog(
         listOf("Primary (Top Level)") + existingGroups.map { it.name }.distinct().sorted()
     }
 
+    val cleanParent = if (parentGroup == "Primary (Top Level)") "" else parentGroup
+    val candidate = remember(initial, groupCode, groupName, cleanParent, nature, effectIn, seq) {
+        initial.copy(
+            masterType = "GROUP",
+            code = groupCode.trim().uppercase(),
+            name = groupName.trim(),
+            parentGroup = cleanParent,
+            nature = nature,
+            effectIn = effectIn,
+            category = nature,
+            refCode = effectIn,
+            numericA = seq.toDoubleOrNull() ?: 1.0,
+            status = "ACTIVE"
+        )
+    }
+    val validation = remember(candidate, allMasters) {
+        ConfigurationValidation.validateAndNormalizeConfigMaster(candidate, allMasters)
+    }
+
     ErpFormDialog(
         title = if (isEdit) "Update Group" else "Add Group",
         confirmLabel = "Save Group",
         onDismiss = onDismiss,
-        confirmEnabled = groupName.isNotBlank(),
-        onConfirm = {
-            val cleanParent = if (parentGroup == "Primary (Top Level)") "" else parentGroup
-            onSave(
-                initial.copy(
-                    masterType = "GROUP",
-                    code = groupCode.trim().uppercase(),
-                    name = groupName.trim(),
-                    parentGroup = cleanParent,
-                    nature = nature,
-                    effectIn = effectIn,
-                    category = nature,
-                    refCode = effectIn,
-                    numericA = seq.toDoubleOrNull() ?: 1.0,
-                    status = "ACTIVE"
-                )
-            )
-        }
+        confirmEnabled = validation.isValid,
+        onConfirm = { onSave(validation.normalized) }
     ) {
+        ConfigValidationBanner(validation.hardErrors, validation.softWarnings)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(
                 value = groupCode,
@@ -795,6 +847,7 @@ private fun GroupMasterFormDialog(
 @Composable
 private fun TestTypeFormDialog(
     initial: ConfigMasterRecord,
+    allMasters: List<ConfigMasterRecord>,
     onDismiss: () -> Unit,
     onSave: (ConfigMasterRecord) -> Unit
 ) {
@@ -806,26 +859,30 @@ private fun TestTypeFormDialog(
     var slab2 by remember { mutableStateOf(formatCleanNum(initial.numericB)) }
     var slab3 by remember { mutableStateOf(formatCleanNum(initial.numericC)) }
 
+    val candidate = remember(initial, testName, testRemark, slab1, slab2, slab3) {
+        initial.copy(
+            masterType = "TEST_TYPE",
+            code = initial.code.ifBlank { "TT-${testName.trim().take(4).uppercase().replace(Regex("[^A-Z0-9]"), "").ifBlank { "NEW" }}" },
+            name = testName.trim(),
+            numericA = slab1.toDoubleOrNull() ?: 0.0,
+            numericB = slab2.toDoubleOrNull() ?: 0.0,
+            numericC = slab3.toDoubleOrNull() ?: 0.0,
+            details = testRemark.trim(),
+            status = "ACTIVE"
+        )
+    }
+    val validation = remember(candidate, allMasters) {
+        ConfigurationValidation.validateAndNormalizeConfigMaster(candidate, allMasters)
+    }
+
     ErpFormDialog(
         title = if (isEdit) "Update Test Type" else "Add Test Type",
         confirmLabel = "Save Test Type",
         onDismiss = onDismiss,
-        confirmEnabled = testName.isNotBlank(),
-        onConfirm = {
-            onSave(
-                initial.copy(
-                    masterType = "TEST_TYPE",
-                    code = initial.code.ifBlank { "TT-${(10..99).random()}" },
-                    name = testName.trim(),
-                    numericA = slab1.toDoubleOrNull() ?: 0.0,
-                    numericB = slab2.toDoubleOrNull() ?: 0.0,
-                    numericC = slab3.toDoubleOrNull() ?: 0.0,
-                    details = testRemark.trim(),
-                    status = "ACTIVE"
-                )
-            )
-        }
+        confirmEnabled = validation.isValid,
+        onConfirm = { onSave(validation.normalized) }
     ) {
+        ConfigValidationBanner(validation.hardErrors, validation.softWarnings)
         ErpTextField(
             value = testName,
             onValueChange = { testName = it },
@@ -873,6 +930,7 @@ private fun TestTypeFormDialog(
 @Composable
 private fun PlantMasterFormDialog(
     initial: ConfigMasterRecord,
+    allMasters: List<ConfigMasterRecord>,
     onDismiss: () -> Unit,
     onSave: (ConfigMasterRecord) -> Unit
 ) {
@@ -886,25 +944,29 @@ private fun PlantMasterFormDialog(
     var details by remember { mutableStateOf(initial.details) }
     var activeLabel by remember { mutableStateOf(if (initial.status == "INACTIVE") "Inactive" else "Active") }
 
+    val candidate = remember(initial, code, name, subtitle, colorCode, refCode, details, activeLabel) {
+        initial.copy(
+            code = code.trim().uppercase(),
+            name = name.trim(),
+            subtitle = subtitle.trim(),
+            colorCode = colorCode.trim().uppercase(),
+            refCode = refCode.trim(),
+            details = details.trim(),
+            status = if (activeLabel == "Active") "ACTIVE" else "INACTIVE"
+        )
+    }
+    val validation = remember(candidate, allMasters) {
+        ConfigurationValidation.validateAndNormalizeConfigMaster(candidate, allMasters)
+    }
+
     ErpFormDialog(
         title = if (isEdit) "Update $label" else "Add $label",
         confirmLabel = "Save $label",
         onDismiss = onDismiss,
-        confirmEnabled = name.isNotBlank(),
-        onConfirm = {
-            onSave(
-                initial.copy(
-                    code = code.trim().uppercase(),
-                    name = name.trim(),
-                    subtitle = subtitle.trim(),
-                    colorCode = colorCode.trim().uppercase(),
-                    refCode = refCode.trim(),
-                    details = details.trim(),
-                    status = if (activeLabel == "Active") "ACTIVE" else "INACTIVE"
-                )
-            )
-        }
+        confirmEnabled = validation.isValid,
+        onConfirm = { onSave(validation.normalized) }
     ) {
+        ConfigValidationBanner(validation.hardErrors, validation.softWarnings)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(code, { code = it.uppercase() }, "Code", Modifier.weight(0.8f))
             ErpDropdownField(
@@ -926,6 +988,59 @@ private fun PlantMasterFormDialog(
 }
 
 @Composable
+internal fun ConfigValidationBanner(
+    hardErrors: List<String>,
+    softWarnings: List<String>
+) {
+    val t = LocalGvplTheme.current
+    if (hardErrors.isNotEmpty()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(6.dp),
+            color = t.dangerBg,
+            border = BorderStroke(1.dp, t.dangerBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                hardErrors.forEach { err ->
+                    Text(
+                        text = "• $err",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = t.dangerInk
+                    )
+                }
+            }
+        }
+    }
+    if (softWarnings.isNotEmpty()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(6.dp),
+            color = t.warningBg,
+            border = BorderStroke(1.dp, t.warningBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Optional reminders (won't block saving):",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = t.warningInk
+                )
+                Text(
+                    text = softWarnings.joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.warningInk
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MultiSelectToggleChip(
     label: String,
     selected: Boolean,
@@ -933,13 +1048,15 @@ private fun MultiSelectToggleChip(
 ) {
     val t = LocalGvplTheme.current
     Surface(
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(6.dp),
         color = if (selected) t.accentContainer else t.cardSurface,
         border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -948,7 +1065,7 @@ private fun MultiSelectToggleChip(
                     imageVector = GvplIcons.Check,
                     contentDescription = null,
                     tint = t.accentPrimary,
-                    modifier = Modifier.size(13.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
             Text(

@@ -57,7 +57,9 @@ import com.example.data.GvplMaintenanceCatalog
 import com.example.data.ItemRecord
 import com.example.data.MachineDowntimeRecord
 import com.example.data.MaintenanceSpareItem
+import com.example.data.MaintenanceValidation
 import com.example.data.Phase3Engines
+import com.example.data.PmDueStatus
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
@@ -86,10 +88,22 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
     val allPrcs by viewModel.prcs.collectAsStateWithLifecycle()
     val allEmployees by viewModel.employees.collectAsStateWithLifecycle()
     val processLogs by viewModel.processLogs.collectAsStateWithLifecycle()
+    val allStoreTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
+    val allPurchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
 
-    val canWrite = viewModel.canCurrentUserWrite("Maintenance")
-    val canModify = viewModel.canCurrentUserModify("Maintenance")
-    val canDelete = viewModel.canCurrentUserDelete("Maintenance")
+    val rbac = remember(session) {
+        MaintenanceValidation.buildRbacCapabilities(
+            isAdmin = session.isAdmin,
+            canWrite = viewModel.canCurrentUserWrite("Maintenance"),
+            canModify = viewModel.canCurrentUserModify("Maintenance"),
+            canDelete = viewModel.canCurrentUserDelete("Maintenance")
+        )
+    }
+    val canWrite = rbac.canWriteMaintenance
+    val canModify = rbac.canModifyMaintenance
+    val canDelete = rbac.canDeleteMaintenance
+    val canWriteStore = remember(session) { viewModel.canCurrentUserWrite("Store") }
+    val canWritePurchase = remember(session) { viewModel.canCurrentUserWrite("Purchase") }
 
     val machines = remember(allConfigs) {
         allConfigs.filter { it.masterType == "MACHINE" }.sortedBy { it.name.lowercase() }
@@ -158,6 +172,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
         GvplMaintenanceCatalog.computeAutoDuePmRows(machines, activities, allDowntime, frequencyFilter)
     }
     val overdueDueCount = remember(duePmRows) { duePmRows.count { it.isOverdue } }
+    val dueTodayDueCount = remember(duePmRows) { duePmRows.count { it.isDueToday } }
     val openBreakdowns = remember(breakdowns) { breakdowns.filter { it.status != "RESOLVED" } }
     val completedBreakdowns = remember(breakdowns) { breakdowns.filter { it.status == "RESOLVED" } }
 
@@ -217,9 +232,9 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                 KpiTile(
                     title = "Due PM Plans",
                     value = duePmRows.size.toString(),
-                    subtitle = "$overdueDueCount overdue",
+                    subtitle = "$overdueDueCount overdue • $dueTodayDueCount due today",
                     icon = GvplIcons.ClockPending,
-                    accentColor = if (overdueDueCount > 0) t.warningInk else t.accentPrimary,
+                    accentColor = if (overdueDueCount > 0) t.dangerInk else if (dueTodayDueCount > 0) t.warningInk else t.accentPrimary,
                     modifier = Modifier.weight(1f),
                     onClick = { activeModuleTab = 2; planSubTab = 0 }
                 )
@@ -270,7 +285,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                         color = if (selected) t.accentPrimary else t.cardSurface,
                         border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
                         modifier = Modifier
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("mnt_module_tab_$idx")
                     ) {
                         Box(
@@ -380,8 +395,9 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                             if (rec.assignedTo.isNotBlank()) {
                                 Text("Tech: ${rec.assignedTo}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
                             }
-                            if (spares.isNotEmpty()) {
-                                Text("Spares: ${spares.size} line(s)", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = t.accentPrimary)
+                            if (spares.isNotEmpty() || rec.spareCostTotal > 0.0) {
+                                val costSuffix = if (rec.spareCostTotal > 0.0) " • ${ErpFormatters.inrCompact(rec.spareCostTotal)}" else ""
+                                Text("Spares: ${spares.size} line(s)$costSuffix", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = t.accentPrimary)
                             }
                         }
                         if (rec.remark.isNotBlank() || rec.actionTaken.isNotBlank()) {
@@ -405,7 +421,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                             if (rec.status != "RESOLVED" && canModify) {
                                 Button(
                                     onClick = { resolvingBreakdown = rec },
-                                    modifier = Modifier.heightIn(min = 44.dp).testTag("mnt_bd_resolve_$idx"),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_bd_resolve_$idx"),
                                     shape = RoundedCornerShape(6.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -418,7 +434,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                             if (canModify) {
                                 OutlinedButton(
                                     onClick = { issuingSpareFor = rec },
-                                    modifier = Modifier.heightIn(min = 44.dp).testTag("mnt_bd_spare_$idx"),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_bd_spare_$idx"),
                                     shape = RoundedCornerShape(6.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
@@ -428,7 +444,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                 }
                                 OutlinedButton(
                                     onClick = { editingBreakdown = rec; showBreakdownDialog = true },
-                                    modifier = Modifier.heightIn(min = 44.dp).testTag("mnt_bd_edit_$idx"),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_bd_edit_$idx"),
                                     shape = RoundedCornerShape(6.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
@@ -442,7 +458,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                     val html = PrintAndExportService.buildBreakdownSlipHtml(company, rec)
                                     PrintAndExportService.printHtmlDocument(context, "GVPL_${rec.logNo}", html)
                                 },
-                                modifier = Modifier.heightIn(min = 44.dp).testTag("mnt_bd_print_$idx"),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_bd_print_$idx"),
                                 shape = RoundedCornerShape(6.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
@@ -453,7 +469,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                             if (canDelete) {
                                 IconButton(
                                     onClick = { viewModel.deleteMachineDowntime(rec) },
-                                    modifier = Modifier.size(44.dp).testTag("mnt_bd_del_$idx")
+                                    modifier = Modifier.testTag("mnt_bd_del_$idx")
                                 ) {
                                     Icon(GvplIcons.TrashDelete, contentDescription = "Delete breakdown", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                                 }
@@ -469,16 +485,16 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
             item {
                 SectionToolbar(
                     title = "Machine Activities",
-                    subtitle = "Define recurring preventive checklists & multi-frequencies (Daily, Monthly, Quarterly, Half Yearly, Yearly)",
+                    subtitle = "Define recurring preventive checklists & multi-frequencies (Daily, Weekly, Monthly, Quarterly, Half Yearly, Yearly)",
                     searchQuery = searchQuery,
                     onSearchChange = { searchQuery = it },
                     addButtonLabel = if (canWrite) "Add Activities" else null,
                     onAddClick = if (canWrite) {
                         { editingActivity = null; showActivityDialog = true }
                     } else null,
-                    extraActionLabel = if (canWrite && activities.isEmpty() && showSampleLoaders) "Load Standard" else null,
+                    extraActionLabel = if (rbac.canLoadMaintenanceDefaults && activities.isEmpty() && showSampleLoaders) "Load Standard" else null,
                     extraActionIcon = GvplIcons.RefreshSync,
-                    onExtraAction = if (canWrite && activities.isEmpty() && showSampleLoaders) {
+                    onExtraAction = if (rbac.canLoadMaintenanceDefaults && activities.isEmpty() && showSampleLoaders) {
                         { viewModel.seedDefaultPreventiveActivities() }
                     } else null,
                     testTagPrefix = "mnt_act"
@@ -492,7 +508,11 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                 item {
                     MaintenanceEmptyCard(
                         title = "No Preventive Activities Defined",
-                        subtitle = if (showSampleLoaders) "Tap + Add Activities (or Load Standard) to configure checklists like Lubrication Oil (Daily) and Machine Spindle (Quarterly)." else "Tap + Add Activities to configure checklists like Lubrication Oil (Daily) and Machine Spindle (Quarterly)."
+                        subtitle = if (rbac.canLoadMaintenanceDefaults && showSampleLoaders) {
+                            "Tap + Add Activities (or Load Standard) to configure checklists like Lubrication Oil (Daily) and Machine Spindle (Quarterly)."
+                        } else {
+                            "Tap + Add Activities to configure checklists like Lubrication Oil (Daily) and Machine Spindle (Quarterly)."
+                        }
                     )
                 }
             } else {
@@ -524,7 +544,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                 if (canModify) {
                                     IconButton(
                                         onClick = { editingActivity = act; showActivityDialog = true },
-                                        modifier = Modifier.size(44.dp).testTag("mnt_act_edit_$idx")
+                                        modifier = Modifier.testTag("mnt_act_edit_$idx")
                                     ) {
                                         Icon(GvplIcons.EditPen, contentDescription = "Edit activity", tint = t.warningInk, modifier = Modifier.size(18.dp))
                                     }
@@ -532,7 +552,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                 if (canDelete) {
                                     IconButton(
                                         onClick = { viewModel.deleteRecord("config_masters", act.id, act.name) },
-                                        modifier = Modifier.size(44.dp).testTag("mnt_act_del_$idx")
+                                        modifier = Modifier.testTag("mnt_act_del_$idx")
                                     ) {
                                         Icon(GvplIcons.TrashDelete, contentDescription = "Delete activity", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                                     }
@@ -570,7 +590,12 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                     } else null,
                     onExportCsv = {
                         val rows = duePmRows.mapIndexed { idx, r ->
-                            listOf((idx + 1).toString(), r.machineName, r.activityName, r.frequency, r.lastMaintenanceDate, r.dueDate, if (r.isOverdue) "Overdue / Pending" else "Upcoming")
+                            val statusText = when (r.dueStatus) {
+                                PmDueStatus.OVERDUE -> "Overdue / Pending"
+                                PmDueStatus.DUE_TODAY -> "Due Today"
+                                else -> "Upcoming"
+                            }
+                            listOf((idx + 1).toString(), r.machineName, r.activityName, r.frequency, r.lastMaintenanceDate, r.dueDate, statusText)
                         }
                         PrintAndExportService.exportCsvAndShare(
                             context,
@@ -651,7 +676,11 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                     itemsIndexed(filteredDue, key = { _, r -> r.key }) { idx, row ->
                         val checked = row.key in selectedDueKeys
                         GvplCard(
-                            borderColor = if (row.isOverdue) t.dangerBorder else t.border,
+                            borderColor = when (row.dueStatus) {
+                                PmDueStatus.OVERDUE -> t.dangerBorder
+                                PmDueStatus.DUE_TODAY -> t.warningBorder
+                                else -> t.border
+                            },
                             modifier = Modifier.testTag("mnt_due_card_$idx")
                         ) {
                             Row(
@@ -687,7 +716,11 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                         Text(
                                             text = "Due: ${row.dueDate}",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = if (row.isOverdue) t.dangerInk else t.textPrimary
+                                            color = when (row.dueStatus) {
+                                                PmDueStatus.OVERDUE -> t.dangerInk
+                                                PmDueStatus.DUE_TODAY -> t.warningInk
+                                                else -> t.textPrimary
+                                            }
                                         )
                                     }
                                 }
@@ -696,13 +729,21 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     StatusBadge(
-                                        label = if (row.isOverdue) "Pending" else "Upcoming",
-                                        tone = if (row.isOverdue) BadgeTone.DANGER else BadgeTone.INFO
+                                        label = when (row.dueStatus) {
+                                            PmDueStatus.OVERDUE -> "Overdue"
+                                            PmDueStatus.DUE_TODAY -> "Due Today"
+                                            else -> "Upcoming"
+                                        },
+                                        tone = when (row.dueStatus) {
+                                            PmDueStatus.OVERDUE -> BadgeTone.DANGER
+                                            PmDueStatus.DUE_TODAY -> BadgeTone.WARNING
+                                            else -> BadgeTone.INFO
+                                        }
                                     )
                                     if (canWrite) {
                                         Button(
                                             onClick = { schedulingRows = listOf(row) },
-                                            modifier = Modifier.heightIn(min = 40.dp).testTag("mnt_due_sched_$idx"),
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_due_sched_$idx"),
                                             shape = RoundedCornerShape(6.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
@@ -765,7 +806,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                         val html = PrintAndExportService.buildBreakdownSlipHtml(company, rec)
                                         PrintAndExportService.printHtmlDocument(context, "GVPL_${rec.logNo}", html)
                                     },
-                                    modifier = Modifier.heightIn(min = 40.dp)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Icon(GvplIcons.PrintDoc, contentDescription = "Print PM sheet", modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -781,7 +822,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                                 else -> 0
                                             }
                                         },
-                                        modifier = Modifier.heightIn(min = 40.dp)
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Text("Open in Production Request", style = MaterialTheme.typography.labelSmall)
                                     }
@@ -900,7 +941,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                                 )
                                             )
                                         },
-                                        modifier = Modifier.heightIn(min = 44.dp).testTag("mnt_handover_approve_$idx"),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_handover_approve_$idx"),
                                         shape = RoundedCornerShape(6.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
                                     ) {
@@ -910,7 +951,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                     }
                                     1 -> Button(
                                         onClick = { handoverCompletingRecord = rec },
-                                        modifier = Modifier.heightIn(min = 44.dp).testTag("mnt_handover_complete_$idx"),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_handover_complete_$idx"),
                                         shape = RoundedCornerShape(6.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = t.warningInk)
                                     ) {
@@ -931,7 +972,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                                 )
                                             )
                                         },
-                                        modifier = Modifier.heightIn(min = 44.dp).testTag("mnt_accept_close_$idx"),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_accept_close_$idx"),
                                         shape = RoundedCornerShape(6.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
                                     ) {
@@ -946,7 +987,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                     val html = PrintAndExportService.buildBreakdownSlipHtml(company, rec)
                                     PrintAndExportService.printHtmlDocument(context, "GVPL_${rec.logNo}", html)
                                 },
-                                modifier = Modifier.heightIn(min = 44.dp)
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Icon(GvplIcons.PrintDoc, contentDescription = "Print", modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -1222,6 +1263,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
     if (showBreakdownDialog) {
         AddEditBreakdownDialog(
             initial = editingBreakdown,
+            existingRecords = allDowntime,
             machines = machines,
             idleReasons = idleReasons,
             prcs = allPrcs,
@@ -1245,12 +1287,19 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
             allConfigs = allConfigs,
             allItems = allItems,
             allParties = allParties,
+            allStoreTxns = allStoreTxns,
+            allPurchaseDocs = allPurchaseDocs,
+            canWriteStore = canWriteStore,
+            canWritePurchase = canWritePurchase,
             onSaveConfig = { viewModel.saveConfigMaster(it) },
             onSaveItem = { viewModel.saveItem(it) },
             onSaveParty = { viewModel.saveParty(it) },
             onResolve = { updated, spares ->
-                viewModel.saveMachineDowntime(updated)
-                syncSparesToStoreOrPurchase(updated, spares)
+                viewModel.saveMachineDowntime(updated) {
+                    if (spares.any { !it.synced && it.syncedDocNo.isBlank() && it.source != "EXISTING" }) {
+                        syncSparesToStoreOrPurchase(updated, spares)
+                    }
+                }
             },
             onDismiss = { resolvingBreakdown = null }
         )
@@ -1259,6 +1308,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
     if (showActivityDialog) {
         PreventiveActivityDialog(
             initial = editingActivity,
+            existingActivities = activities,
             allItems = allItems,
             onSave = { viewModel.saveConfigMaster(it) },
             onDismiss = { showActivityDialog = false; editingActivity = null }
@@ -1268,6 +1318,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
     schedulingRows?.let { rows ->
         SchedulePmDialog(
             rows = rows,
+            existingRecords = allDowntime,
             employees = allEmployees,
             vendors = vendors,
             allConfigs = allConfigs,
@@ -1288,6 +1339,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
         AddManualPmPlanDialog(
             machines = machines,
             activities = activities,
+            existingRecords = allDowntime,
             allConfigs = allConfigs,
             allItems = allItems,
             allParties = allParties,
@@ -1306,23 +1358,36 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
             allConfigs = allConfigs,
             allItems = allItems,
             allParties = allParties,
+            allStoreTxns = allStoreTxns,
+            allPurchaseDocs = allPurchaseDocs,
+            canWriteStore = canWriteStore,
+            canWritePurchase = canWritePurchase,
             onSaveConfig = { viewModel.saveConfigMaster(it) },
             onSaveItem = { viewModel.saveItem(it) },
             onSaveParty = { viewModel.saveParty(it) },
             onCompleteWork = { updated, spares ->
-                viewModel.saveMachineDowntime(updated)
-                syncSparesToStoreOrPurchase(updated, spares)
+                viewModel.saveMachineDowntime(updated) {
+                    if (spares.any { !it.synced && it.syncedDocNo.isBlank() && it.source != "EXISTING" }) {
+                        syncSparesToStoreOrPurchase(updated, spares)
+                    }
+                }
             },
             onDismiss = { handoverCompletingRecord = null }
         )
     }
 
     issuingSpareFor?.let { target ->
-        var selectedItemName by remember(target.id) { mutableStateOf(allItems.firstOrNull()?.itemName ?: "") }
-        var qtyStr by remember(target.id) { mutableStateOf("1") }
-        val selectedItem: ItemRecord? = remember(selectedItemName, allItems) {
-            allItems.firstOrNull { it.itemName.equals(selectedItemName, true) }
+        val spareChoices = remember(allItems) {
+            allItems.filter { it.itemType != "PRODUCT_GROUP" }.sortedBy { it.itemName.lowercase() }
         }
+        var selectedItemName by remember(target.id) { mutableStateOf(spareChoices.firstOrNull()?.itemName ?: "") }
+        var qtyStr by remember(target.id) { mutableStateOf("1") }
+        var quickIssueError by remember(target.id) { mutableStateOf<String?>(null) }
+        val selectedItem: ItemRecord? = remember(selectedItemName, spareChoices) {
+            spareChoices.firstOrNull { it.itemName.equals(selectedItemName, true) }
+        }
+        val parsedQty = qtyStr.toDoubleOrNull() ?: 0.0
+        val stockInsufficient = selectedItem != null && parsedQty > selectedItem.stockQty + MaintenanceValidation.EPS
         AlertDialog(
             onDismissRequest = { issuingSpareFor = null },
             containerColor = t.cardSurface,
@@ -1335,28 +1400,32 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MaintenanceDialogErrorBanner(quickIssueError)
+                    if (!canWriteStore) {
+                        MaintenanceDialogErrorBanner("Access Denied: Store Write permission is required to deduct Store stock.")
+                    }
                     Text(
-                        text = "Auto-deducts Store stock, logs TOOL_ISSUE, and adds spare cost to ${target.logNo}.",
+                        text = "Auto-deducts Store stock, logs Store Issue (MI/...), and adds spare cost to ${target.logNo}.",
                         style = MaterialTheme.typography.bodySmall,
                         color = t.textSecondary
                     )
                     ErpDropdownField(
                         label = "Select Spare / Store Item",
                         selectedValue = selectedItemName,
-                        options = allItems.map { it.itemName }.sorted(),
-                        onSelect = { selectedItemName = it },
+                        options = spareChoices.map { it.itemName },
+                        onSelect = { selectedItemName = it; quickIssueError = null },
                         modifier = Modifier.testTag("mnt_issue_spare_item_dd")
                     )
                     if (selectedItem != null) {
                         Text(
-                            text = "Available Stock: ${ErpFormatters.qty(selectedItem.stockQty)} ${selectedItem.uom} • Std Rate: INR ${String.format(java.util.Locale.US, "%.2f", selectedItem.price)}",
+                            text = "Available Stock: ${ErpFormatters.qty(selectedItem.stockQty)} ${selectedItem.uom.ifBlank { "NOS" }} • Std Rate: INR ${String.format(java.util.Locale.US, "%.2f", selectedItem.price)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = t.accentPrimary
+                            color = if (stockInsufficient) t.dangerInk else t.accentPrimary
                         )
                     }
                     OutlinedTextField(
                         value = qtyStr,
-                        onValueChange = { qtyStr = it },
+                        onValueChange = { qtyStr = it; quickIssueError = null },
                         label = { Text("Issue Quantity") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -1371,20 +1440,32 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                     onClick = {
                         val qty = qtyStr.toDoubleOrNull() ?: 0.0
                         val item = selectedItem
-                        if (item != null && qty > 0.0) {
-                            viewModel.consumeSpareForBreakdown(target, item, qty)
-                            issuingSpareFor = null
+                        val check = MaintenanceValidation.validateQuickIssueSpare(
+                            record = target,
+                            item = item,
+                            qty = qty,
+                            canModifyMaintenance = canModify,
+                            canWriteStore = canWriteStore
+                        )
+                        if (!check.valid) {
+                            quickIssueError = check.errors.first()
+                            return@Button
                         }
+                        viewModel.consumeSpareForBreakdown(target, item!!, qty)
+                        issuingSpareFor = null
                     },
-                    enabled = selectedItem != null && (qtyStr.toDoubleOrNull() ?: 0.0) > 0.0,
-                    modifier = Modifier.heightIn(min = 44.dp).testTag("mnt_issue_spare_confirm_btn"),
+                    enabled = canWriteStore && selectedItem != null && parsedQty > 0.0 && !stockInsufficient,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_issue_spare_confirm_btn"),
                     colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
                 ) {
                     Text("Issue & Deduct Stock")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { issuingSpareFor = null }) {
+                TextButton(
+                    onClick = { issuingSpareFor = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Cancel")
                 }
             }
@@ -1414,7 +1495,7 @@ private fun MaintenanceSubTabRow(
                 color = if (active) t.accentContainer else t.cardSurface,
                 border = BorderStroke(1.dp, if (active) t.accentPrimary else t.border),
                 modifier = Modifier
-                    .heightIn(min = 40.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("${testTagPrefix}_$idx")
             ) {
                 Box(

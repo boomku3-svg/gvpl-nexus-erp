@@ -1921,7 +1921,10 @@ data class ErpSmartAlert(
     val category: String,
     val severity: AlertSeverity,
     val targetDestination: ErpDestination,
-    val badgeCode: String
+    val badgeCode: String,
+    val targetItemId: String = "",
+    val targetPoId: String = "",
+    val adminOnly: Boolean = false
 )
 
 @Keep

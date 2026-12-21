@@ -142,11 +142,13 @@ export const GENERAL_PERMISSION_MODULES: PermissionModuleDef[] = [
       { key: 'gen:quality:final_inspection', label: 'Final Inspection' },
       { key: 'gen:quality:gauges_inst_stock', label: 'Gauges & Inst. Stock' },
       { key: 'gen:quality:qc_challan', label: 'QC Challan' },
+      { key: 'gen:quality:ibr', label: 'IBR Forging & MTC' },
     ],
   },
   {
     id: 'maintenance',
     label: 'Maintenance',
+    legacySummaryKey: 'Maintenance',
     pages: [
       { key: 'gen:maintenance:machine_breakdown', label: 'Machine Breakdown', hasApprove: true },
       { key: 'gen:maintenance:preventive_activities', label: 'Preventive Activities', hasApprove: true },
@@ -169,6 +171,7 @@ export const GENERAL_PERMISSION_MODULES: PermissionModuleDef[] = [
   {
     id: 'npd',
     label: 'NPD',
+    legacySummaryKey: 'NPD',
     pages: [
       { key: 'gen:npd:sales_enquiry', label: 'Sales Enquiry', hasApprove: true },
     ],
@@ -352,7 +355,7 @@ export function countGrantedPermissions(perms?: Record<string, string>): { gener
 export function buildRolePermissionPreset(
   preset: 'admin' | 'manager' | 'staff' | 'operator' | 'qc' | 'viewer' | 'clear'
 ): Record<string, string> {
-  if (preset === 'clear') return {};
+  if (preset === 'clear') return summarizeModulePermissions({});
   const map: Record<string, string> = {};
   for (const mod of GENERAL_PERMISSION_MODULES) {
     for (const page of mod.pages) {
@@ -367,20 +370,18 @@ export function buildRolePermissionPreset(
       } else if (preset === 'staff') {
         if (['account_master', 'item_master', 'purchase', 'store', 'sales'].includes(mod.id)) {
           map[page.key] = 'RWM';
-        } else if (['configuration', 'production', 'quality', 'npd', 'maintenance'].includes(mod.id)) {
+        } else if (['configuration', 'production', 'quality'].includes(mod.id)) {
           map[page.key] = 'R';
         }
       } else if (preset === 'operator') {
         if (['production', 'maintenance'].includes(mod.id)) {
           map[page.key] = 'RW';
-        } else if (['item_master', 'store', 'npd'].includes(mod.id)) {
+        } else if (['item_master', 'store'].includes(mod.id)) {
           map[page.key] = 'R';
         }
       } else if (preset === 'qc') {
         if (mod.id === 'quality') {
           map[page.key] = 'RWMD';
-        } else if (mod.id === 'npd') {
-          map[page.key] = 'RWM';
         } else if (['item_master', 'production', 'store'].includes(mod.id)) {
           map[page.key] = 'R';
         }
@@ -526,6 +527,7 @@ export function collectionToModuleKey(collectionName: string): string {
     case 'machine_downtime':
       return 'Maintenance';
     case 'qc_records':
+    case 'qa_compliance_records':
     case 'valve_serials':
     case 'ibr_mtcs':
     case 'ibr_logs':
@@ -534,9 +536,11 @@ export function collectionToModuleKey(collectionName: string): string {
       return 'Quality & NDT';
     case 'sales_docs':
     case 'dispatches':
+    case 'crm_and_service_records':
       return 'Packing & Dispatch';
     case 'finance_vouchers':
     case 'factory_expenses':
+    case 'banking_compliance_records':
       return 'Account Master';
     case 'bom_definitions':
       return 'Item Master';

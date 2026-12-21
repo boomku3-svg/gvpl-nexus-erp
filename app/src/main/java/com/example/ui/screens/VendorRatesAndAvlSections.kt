@@ -18,7 +18,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -43,10 +45,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.Phase3Engines
+import com.example.data.PurchaseValidation
 import com.example.data.VendorRateRecord
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
@@ -69,10 +73,18 @@ fun VendorRateContractsDialog(
     val rates by viewModel.vendorRates.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
-    val canWrite = remember(session) { viewModel.canCurrentUserWrite("Production") }
-    val canDelete = remember(session) { viewModel.canCurrentUserDelete("Production") }
+    val canWrite = remember(session) {
+        viewModel.canCurrentUserWrite("Purchase") || viewModel.canCurrentUserWrite("Production")
+    }
+    val canModify = remember(session) {
+        viewModel.canCurrentUserModify("Purchase") || viewModel.canCurrentUserModify("Production")
+    }
+    val canDelete = remember(session) {
+        viewModel.canCurrentUserDelete("Purchase") || viewModel.canCurrentUserDelete("Production")
+    }
 
-    var showAddForm by remember { mutableStateOf(false) }
+    var showForm by remember { mutableStateOf(false) }
+    var editingRate by remember { mutableStateOf<VendorRateRecord?>(null) }
     var vendorName by remember { mutableStateOf(parties.firstOrNull { it.partyType == "VENDOR" || it.partyType == "SUPPLIER" }?.companyName ?: "") }
     var processName by remember { mutableStateOf("CNC Turning") }
     var itemName by remember { mutableStateOf("") }
@@ -81,7 +93,41 @@ fun VendorRateContractsDialog(
     var scrapPct by remember { mutableStateOf("2") }
     var validFrom by remember { mutableStateOf(viewModel.todayStr()) }
     var validTo by remember { mutableStateOf("2027-03-31") }
+    var status by remember { mutableStateOf("ACTIVE") }
     var remark by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun resetForm() {
+        editingRate = null
+        vendorName = parties.firstOrNull { it.partyType == "VENDOR" || it.partyType == "SUPPLIER" }?.companyName ?: ""
+        processName = "CNC Turning"
+        itemName = ""
+        uom = "NOS"
+        contractRate = "85"
+        scrapPct = "2"
+        validFrom = viewModel.todayStr()
+        validTo = "2027-03-31"
+        status = "ACTIVE"
+        remark = ""
+        errorMsg = null
+        showForm = false
+    }
+
+    fun startEdit(r: VendorRateRecord) {
+        editingRate = r
+        vendorName = r.vendorName
+        processName = r.processName
+        itemName = r.itemName
+        uom = r.uom.ifBlank { "NOS" }
+        contractRate = r.contractRate.toString()
+        scrapPct = r.scrapAllowancePct.toString()
+        validFrom = r.validFrom.ifBlank { viewModel.todayStr() }
+        validTo = r.validTo
+        status = if (r.status.equals("INACTIVE", true)) "INACTIVE" else "ACTIVE"
+        remark = r.remark
+        errorMsg = null
+        showForm = true
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -92,9 +138,13 @@ fun VendorRateContractsDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Vendor Rate Contracts (${rates.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                if (canWrite && !showAddForm) {
+                if (canWrite && !showForm) {
                     TextButton(
-                        onClick = { showAddForm = true },
+                        onClick = {
+                            editingRate = null
+                            errorMsg = null
+                            showForm = true
+                        },
                         modifier = Modifier.testTag("add_vendor_rate_btn")
                     ) {
                         Icon(Icons.Default.Add, contentDescription = "Add Rate", modifier = Modifier.size(16.dp))
@@ -118,14 +168,33 @@ fun VendorRateContractsDialog(
                     color = t.textSecondary
                 )
 
-                if (showAddForm) {
+                if (showForm) {
                     Surface(
                         color = t.headerSurface,
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, t.border)
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("New Vendor Rate Contract", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (editingRate != null) "Edit Vendor Rate Contract" else "New Vendor Rate Contract",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (!errorMsg.isNullOrBlank()) {
+                                Surface(
+                                    color = MutedCrimson.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, MutedCrimson),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = errorMsg!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MutedCrimson,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
+                            }
                             OutlinedTextField(vendorName, { vendorName = it }, label = { Text("Vendor / Job-Worker Name *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                             OutlinedTextField(processName, { processName = it }, label = { Text("Process Name (e.g. CNC Turning, Forging) *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                             OutlinedTextField(itemName, { itemName = it }, label = { Text("Item / Valve Component (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
@@ -138,36 +207,44 @@ fun VendorRateContractsDialog(
                                 OutlinedTextField(validFrom, { validFrom = it }, label = { Text("Valid From") }, modifier = Modifier.weight(1f), singleLine = true)
                                 OutlinedTextField(validTo, { validTo = it }, label = { Text("Valid To") }, modifier = Modifier.weight(1f), singleLine = true)
                             }
+                            ErpDropdownField("Contract Status", status, listOf("ACTIVE", "INACTIVE"), { status = it })
                             OutlinedTextField(remark, { remark = it }, label = { Text("Remarks / Terms") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(onClick = { showAddForm = false }, modifier = Modifier.weight(1f)) {
+                                OutlinedButton(onClick = { resetForm() }, modifier = Modifier.weight(1f)) {
                                     Text("Cancel")
                                 }
                                 Button(
                                     onClick = {
-                                        if (vendorName.isBlank() || processName.isBlank()) return@Button
-                                        viewModel.saveVendorRate(
-                                            VendorRateRecord(
-                                                vendorName = vendorName.trim(),
-                                                processName = processName.trim(),
-                                                itemName = itemName.trim(),
-                                                uom = uom.trim().ifBlank { "NOS" },
-                                                contractRate = contractRate.toDoubleOrNull() ?: 0.0,
-                                                scrapAllowancePct = scrapPct.toDoubleOrNull() ?: 0.0,
-                                                validFrom = validFrom.trim(),
-                                                validTo = validTo.trim(),
-                                                status = "ACTIVE",
-                                                remark = remark.trim()
-                                            )
+                                        val check = PurchaseValidation.validateVendorRateContract(
+                                            raw = (editingRate ?: VendorRateRecord()).copy(
+                                                vendorName = vendorName,
+                                                processName = processName,
+                                                itemName = itemName,
+                                                uom = uom,
+                                                validFrom = validFrom,
+                                                validTo = validTo,
+                                                status = status,
+                                                remark = remark
+                                            ),
+                                            contractRateText = contractRate,
+                                            scrapPctText = scrapPct,
+                                            editingId = editingRate?.id?.ifBlank { null },
+                                            existingRates = rates
                                         )
-                                        itemName = ""
-                                        remark = ""
-                                        showAddForm = false
+                                        if (!check.isValid) {
+                                            errorMsg = check.hardErrors.joinToString("\n")
+                                            return@Button
+                                        }
+                                        if (check.softWarnings.isNotEmpty()) {
+                                            viewModel.showMessage(check.softWarnings.first())
+                                        }
+                                        viewModel.saveVendorRate(check.normalized)
+                                        resetForm()
                                     },
                                     enabled = vendorName.isNotBlank() && processName.isNotBlank(),
                                     modifier = Modifier.weight(1f).testTag("save_vendor_rate_btn")
                                 ) {
-                                    Text("Save Contract")
+                                    Text(if (editingRate != null) "Update Contract" else "Save Contract")
                                 }
                             }
                         }
@@ -190,7 +267,10 @@ fun VendorRateContractsDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(rate.vendorName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = t.textPrimary)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(rate.vendorName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = t.textPrimary)
+                                        StatusBadge(rate.status, if (rate.status.equals("ACTIVE", true)) BadgeTone.SUCCESS else BadgeTone.DANGER)
+                                    }
                                     Text(
                                         "${rate.processName}${if (rate.itemName.isNotBlank()) " | ${rate.itemName}" else ""}",
                                         style = MaterialTheme.typography.bodySmall,
@@ -210,9 +290,29 @@ fun VendorRateContractsDialog(
                                         )
                                     }
                                 }
-                                if (canDelete) {
-                                    IconButton(onClick = { viewModel.deleteVendorRate(rate) }) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Delete Rate Contract", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (canModify) {
+                                        IconButton(onClick = { startEdit(rate) }) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit Rate Contract", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val nextStatus = if (rate.status.equals("ACTIVE", true)) "INACTIVE" else "ACTIVE"
+                                                viewModel.saveVendorRate(rate.copy(status = nextStatus))
+                                            }
+                                        ) {
+                                            Icon(
+                                                Icons.Default.PowerSettingsNew,
+                                                contentDescription = if (rate.status.equals("ACTIVE", true)) "Mark Inactive" else "Mark Active",
+                                                tint = if (rate.status.equals("ACTIVE", true)) WarmAmber else ForestGreen,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    if (canDelete) {
+                                        IconButton(onClick = { viewModel.deleteVendorRate(rate) }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete Rate Contract", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
@@ -238,6 +338,8 @@ fun VendorScorecardSection(
     val purchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
     val qcRecords by viewModel.allQcRecords.collectAsStateWithLifecycle()
     val outsourceChallans by viewModel.allOutsourceChallans.collectAsStateWithLifecycle()
+    val rates by viewModel.vendorRates.collectAsStateWithLifecycle()
+    var showRateContracts by remember { mutableStateOf(false) }
 
     val scorecards = remember(parties, purchaseDocs, qcRecords, outsourceChallans) {
         Phase3Engines.computeVendorScorecards(parties, purchaseDocs, qcRecords, outsourceChallans)
@@ -270,35 +372,44 @@ fun VendorScorecardSection(
                     Text("Approved Vendor List (AVL) & Quality Scorecard", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = t.textPrimary)
                     Text("Weighted ISO 9001 Formula: 40% On-Time Delivery + 60% QC Acceptance", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                 }
-                OutlinedButton(
-                    onClick = {
-                        val res = PrintAndExportService.exportCsvAndShare(
-                            context = context,
-                            fileNamePrefix = "GVPL_AVL_Vendor_Scorecard",
-                            headers = listOf("Vendor Name", "Type", "GSTIN", "Total Orders", "Completed", "On-Time %", "QC Inspected", "QC Accepted", "QC Accept %", "Composite Score", "Grade"),
-                            rows = filtered.map { sc ->
-                                listOf(
-                                    sc.vendorName,
-                                    sc.partyType,
-                                    sc.gstin,
-                                    "${sc.totalOrders}",
-                                    "${sc.completedOrders}",
-                                    String.format(Locale.US, "%.1f", sc.onTimePct),
-                                    String.format(Locale.US, "%.2f", sc.qcInspectedQty),
-                                    String.format(Locale.US, "%.2f", sc.qcAcceptedQty),
-                                    String.format(Locale.US, "%.1f", sc.qcAcceptPct),
-                                    String.format(Locale.US, "%.1f", sc.compositeScore),
-                                    "Grade ${sc.grade}"
-                                )
-                            }
-                        )
-                        viewModel.showMessage(res.getOrElse { "Export failed" })
-                    },
-                    modifier = Modifier.testTag("export_avl_csv_btn")
-                ) {
-                    Icon(Icons.Default.FileDownload, contentDescription = "Export AVL CSV", modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("AVL CSV")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { showRateContracts = true },
+                        modifier = Modifier.testTag("open_vendor_rates_btn")
+                    ) {
+                        Text("Rates (${rates.size})")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val res = PrintAndExportService.exportCsvAndShare(
+                                context = context,
+                                fileNamePrefix = "GVPL_AVL_Vendor_Scorecard",
+                                headers = listOf("Vendor Name", "Type", "Status", "GSTIN", "Total Orders", "Completed", "On-Time %", "QC Inspected", "QC Accepted", "QC Accept %", "Composite Score", "Grade"),
+                                rows = filtered.map { sc ->
+                                    listOf(
+                                        sc.vendorName,
+                                        sc.partyType,
+                                        if (sc.isActive) "ACTIVE" else "INACTIVE",
+                                        sc.gstin,
+                                        "${sc.totalOrders}",
+                                        "${sc.completedOrders}",
+                                        String.format(Locale.US, "%.1f", sc.onTimePct),
+                                        String.format(Locale.US, "%.2f", sc.qcInspectedQty),
+                                        String.format(Locale.US, "%.2f", sc.qcAcceptedQty),
+                                        String.format(Locale.US, "%.1f", sc.qcAcceptPct),
+                                        String.format(Locale.US, "%.1f", sc.compositeScore),
+                                        "Grade ${sc.grade}"
+                                    )
+                                }
+                            )
+                            viewModel.showMessage(res.getOrElse { "Export failed" })
+                        },
+                        modifier = Modifier.testTag("export_avl_csv_btn")
+                    ) {
+                        Icon(Icons.Default.FileDownload, contentDescription = "Export AVL CSV", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("AVL CSV")
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -333,7 +444,12 @@ fun VendorScorecardSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(sc.vendorName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = t.textPrimary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(sc.vendorName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = t.textPrimary)
+                                if (!sc.isActive) {
+                                    StatusBadge("INACTIVE", BadgeTone.DANGER)
+                                }
+                            }
                             Text(
                                 "${sc.partyType}${if (sc.gstin.isNotBlank()) " | GSTIN: ${sc.gstin}" else ""}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -356,5 +472,9 @@ fun VendorScorecardSection(
                 }
             }
         }
+    }
+
+    if (showRateContracts) {
+        VendorRateContractsDialog(viewModel = viewModel, onDismiss = { showRateContracts = false })
     }
 }

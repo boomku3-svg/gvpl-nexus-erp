@@ -17,6 +17,7 @@ import {
   QrCode,
   RotateCcw,
   Search,
+  ShieldCheck,
   ShoppingBag,
   Trash2,
   Truck,
@@ -30,6 +31,11 @@ import { safeLower } from '../lib/cloudSanitizer';
 import { openOfficialGvplGrnPrint, openOfficialGvplIirTagPrint, openOfficialOutChallanPrint } from '../lib/storePrint';
 import { computeClientForgingLedger } from '../lib/enterpriseEngines';
 import { isStoreOrQcIbr } from '../lib/ibrEngine';
+import {
+  buildStoreRbacCapabilities,
+  isPoEligibleForGrn,
+  isStockVerificationPosted,
+} from '../lib/storeValidation';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import {
@@ -123,11 +129,13 @@ export const StoreView: React.FC = () => {
     gateAndAuditRecords,
     companyInfo,
     isAdmin,
-    canWrite,
+    canWriteModule,
+    canModifyModule,
     canDeleteModule,
     deleteRecord,
     deleteStoreTxnWithReversal,
     saveRecord,
+    approveStockVerification,
     syncItemOperationalCounters,
     seedStoreDefaults,
     showSampleAndDefaultLoaders,
@@ -137,7 +145,13 @@ export const StoreView: React.FC = () => {
     navigateToIbr,
   } = useErp();
 
-  const canDeleteStore = canDeleteModule('Store');
+  const rbac = buildStoreRbacCapabilities({
+    isAdmin,
+    canWrite: canWriteModule('Store'),
+    canModify: canModifyModule('Store'),
+    canDelete: canDeleteModule('Store'),
+  });
+  const canDeleteStore = rbac.canDeleteStore;
 
   const [search, setSearch] = useState('');
   const [seeding, setSeeding] = useState(false);
@@ -197,18 +211,19 @@ export const StoreView: React.FC = () => {
   const openings = useMemo(() => storeTxns.filter((t) => t.txnType === 'OPENING_STOCK'), [storeTxns]);
   const outChallans = useMemo(() => storeTxns.filter((t) => t.txnType === 'OUT_CHALLAN'), [storeTxns]);
 
-  // Cross-module: Purchase Orders pending GRN receipt
+  // Cross-module: Approved Purchase Orders pending GRN receipt (strict Approved PO only)
   const pendingPoRows = useMemo(() => {
     return purchaseDocs
-      .filter((p) => p.docType === 'PO' && (p.status === 'APPROVED' || p.status === 'PENDING'))
+      .filter((p) => p.docType === 'PO')
       .map((po) => {
         const lines = parsePurchaseLineItems(po);
-        const totalOrd = lines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
-        const totalRec = lines.reduce((s, l) => s + (Number(l.receiveQty) || 0), 0);
+        const openLines = lines.filter((l) => !l.shortClosed);
+        const totalOrd = openLines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
+        const totalRec = openLines.reduce((s, l) => s + (Number(l.receiveQty) || 0), 0);
         const totalPend = Math.max(0, Number((totalOrd - totalRec).toFixed(3)));
-        return { po, lines, totalOrd, totalRec, totalPend };
+        return { po, lines, totalOrd, totalRec, totalPend, eligible: isPoEligibleForGrn(po, lines) };
       })
-      .filter((row) => row.totalPend > 0)
+      .filter((row) => row.eligible && row.totalPend > 0)
       .filter(
         (row) =>
           !q ||
@@ -422,7 +437,7 @@ export const StoreView: React.FC = () => {
           })}
         </div>
 
-        {showSampleAndDefaultLoaders && (
+        {showSampleAndDefaultLoaders && rbac.canLoadStoreDefaults && (
           <button
             type="button"
             disabled={seeding}
@@ -444,16 +459,18 @@ export const StoreView: React.FC = () => {
             onSearch={setSearch}
             placeholder="Search store name, area, or rack code..."
             actions={
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingLoc(null);
-                  setLocModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Store Location
-              </button>
+              rbac.canWriteStore ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingLoc(null);
+                    setLocModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Store Location
+                </button>
+              ) : undefined
             }
           />
           <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
@@ -505,25 +522,29 @@ export const StoreView: React.FC = () => {
                           >
                             <QrCode className="w-3 h-3" /> Bin Label
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingLoc(loc);
-                              setLocModalOpen(true);
-                            }}
-                            className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
-                            title="Edit Location"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, loc.id, 'Store Location', loc.rack || loc.itemName)}
-                            className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                            title="Delete Location"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {rbac.canModifyStore && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingLoc(loc);
+                                setLocModalOpen(true);
+                              }}
+                              className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
+                              title="Edit Location"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDeleteStore && (
+                            <button
+                              type="button"
+                              onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, loc.id, 'Store Location', loc.rack || loc.itemName)}
+                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                              title="Delete Location"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -580,13 +601,15 @@ export const StoreView: React.FC = () => {
               </select>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setOpeningModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] hover:border-[var(--gvpl-accent)]"
-              >
-                <Layers className="w-3.5 h-3.5" /> Opening Stock
-              </button>
+              {rbac.canManageOpeningStock && (
+                <button
+                  type="button"
+                  onClick={() => setOpeningModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] hover:border-[var(--gvpl-accent)]"
+                >
+                  <Layers className="w-3.5 h-3.5" /> Opening Stock
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() =>
@@ -659,14 +682,16 @@ export const StoreView: React.FC = () => {
                           >
                             <History className="w-3 h-3" /> History
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setVerifyItem(it)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]"
-                            title="Verify Physical Stock"
-                          >
-                            Verify
-                          </button>
+                          {rbac.canWriteStore && (
+                            <button
+                              type="button"
+                              onClick={() => setVerifyItem(it)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]"
+                              title="Verify Physical Stock"
+                            >
+                              Verify
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -720,17 +745,19 @@ export const StoreView: React.FC = () => {
                   className="pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] w-64"
                 />
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingGrn(null);
-                  setGrnFromPo(null);
-                  setGrnModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
-              >
-                <PackagePlus className="w-3.5 h-3.5" /> Add GRN
-              </button>
+              {rbac.canWriteStore && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingGrn(null);
+                    setGrnFromPo(null);
+                    setGrnModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+                >
+                  <PackagePlus className="w-3.5 h-3.5" /> Add GRN
+                </button>
+              )}
             </div>
           </div>
 
@@ -768,17 +795,19 @@ export const StoreView: React.FC = () => {
                       <td className="px-3 py-2 text-right font-mono text-emerald-600">{row.totalRec.toFixed(3)}</td>
                       <td className="px-3 py-2 text-right font-mono font-bold text-amber-600">{row.totalPend.toFixed(3)}</td>
                       <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingGrn(null);
-                            setGrnFromPo(row.po);
-                            setGrnModalOpen(true);
-                          }}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                        >
-                          <ArrowRightCircle className="w-3.5 h-3.5" /> Create GRN
-                        </button>
+                        {rbac.canWriteStore && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingGrn(null);
+                              setGrnFromPo(row.po);
+                              setGrnModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+                          >
+                            <ArrowRightCircle className="w-3.5 h-3.5" /> Create GRN
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -875,7 +904,7 @@ export const StoreView: React.FC = () => {
                               >
                                 <QrCode className="w-3 h-3" /> Thermal Tag
                               </button>
-                              {g.status === 'PENDING' && (
+                              {rbac.canModifyStore && g.status === 'PENDING' && (
                                 <button
                                   type="button"
                                   onClick={() => void handleMarkGrnCompleted(g)}
@@ -884,14 +913,16 @@ export const StoreView: React.FC = () => {
                                   Complete
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => void handleSendGrnToInspection(g)}
-                                className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-amber-600"
-                                title="Queue into Store Inspection"
-                              >
-                                <ClipboardCheck className="w-3.5 h-3.5" />
-                              </button>
+                              {rbac.canModifyStore && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSendGrnToInspection(g)}
+                                  className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-amber-600"
+                                  title="Queue into Store Inspection"
+                                >
+                                  <ClipboardCheck className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               {isStoreOrQcIbr(g.itemName, g.remark, items, g.poNo) && (
                                 <button
                                   type="button"
@@ -913,18 +944,20 @@ export const StoreView: React.FC = () => {
                                   <Flame className="w-3 h-3" /> Log IBR
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingGrn(g);
-                                  setGrnFromPo(null);
-                                  setGrnModalOpen(true);
-                                }}
-                                className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
-                                title="Edit GRN"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
+                              {rbac.canModifyStore && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingGrn(g);
+                                    setGrnFromPo(null);
+                                    setGrnModalOpen(true);
+                                  }}
+                                  className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
+                                  title="Edit GRN"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               {canDeleteStore && (
                                 <button
                                   type="button"
@@ -986,17 +1019,19 @@ export const StoreView: React.FC = () => {
                 placeholder="Search PRC, item, batch, or operator..."
                 className="px-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] w-60"
               />
-              <button
-                type="button"
-                onClick={() => {
-                  setIssueMode('RM_ISSUE');
-                  setIssueForPrc(null);
-                  setIssueModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
-              >
-                <PackageMinus className="w-3.5 h-3.5" /> Issue Material
-              </button>
+              {rbac.canWriteStore && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIssueMode('RM_ISSUE');
+                    setIssueForPrc(null);
+                    setIssueModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+                >
+                  <PackageMinus className="w-3.5 h-3.5" /> Issue Material
+                </button>
+              )}
             </div>
           </div>
 
@@ -1026,17 +1061,19 @@ export const StoreView: React.FC = () => {
                         <Badge tone="blue">{prc.currentStage}</Badge>
                       </td>
                       <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIssueMode('RM_ISSUE');
-                            setIssueForPrc(prc);
-                            setIssueModalOpen(true);
-                          }}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
-                        >
-                          <ArrowRightCircle className="w-3.5 h-3.5" /> Issue RM/SF
-                        </button>
+                        {rbac.canWriteStore && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIssueMode('RM_ISSUE');
+                              setIssueForPrc(prc);
+                              setIssueModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+                          >
+                            <ArrowRightCircle className="w-3.5 h-3.5" /> Issue RM/SF
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -1092,7 +1129,7 @@ export const StoreView: React.FC = () => {
                         </td>
                         <td className="px-3 py-2 text-right">
                           <div className="inline-flex items-center gap-1">
-                            {t.returnable && t.qty > (t.returnQty || 0) && (
+                            {rbac.canModifyStore && t.returnable && t.qty > (t.returnQty || 0) && (
                               <button
                                 type="button"
                                 onClick={() => setReturnTarget(t)}
@@ -1160,17 +1197,19 @@ export const StoreView: React.FC = () => {
                 placeholder="Search tool, operator, batch..."
                 className="px-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] w-56"
               />
-              <button
-                type="button"
-                onClick={() => {
-                  setIssueMode('TOOL_ISSUE');
-                  setIssueForPrc(null);
-                  setIssueModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
-              >
-                <Wrench className="w-3.5 h-3.5" /> Issue Tool
-              </button>
+              {rbac.canWriteStore && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIssueMode('TOOL_ISSUE');
+                    setIssueForPrc(null);
+                    setIssueModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+                >
+                  <Wrench className="w-3.5 h-3.5" /> Issue Tool
+                </button>
+              )}
             </div>
           </div>
 
@@ -1208,7 +1247,7 @@ export const StoreView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1">
-                          {t.returnable && t.qty > (t.returnQty || 0) && (
+                          {rbac.canModifyStore && t.returnable && t.qty > (t.returnQty || 0) && (
                             <button
                               type="button"
                               onClick={() => setReturnTarget(t)}
@@ -1318,16 +1357,18 @@ export const StoreView: React.FC = () => {
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1">
                           {ins.status !== 'COMPLETED' ? (
-                            <button
-                              type="button"
-                              onClick={() => setInspectTarget(ins)}
-                              className="inline-flex items-center gap-1 px-3 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
-                            >
-                              <CheckCircle2 className="w-3 h-3" /> Inspect
-                            </button>
+                            rbac.canModifyStore && (
+                              <button
+                                type="button"
+                                onClick={() => setInspectTarget(ins)}
+                                className="inline-flex items-center gap-1 px-3 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
+                              >
+                                <CheckCircle2 className="w-3 h-3" /> Inspect
+                              </button>
+                            )
                           ) : (
                             <>
-                              {isAdmin && (
+                              {rbac.canOverrideCompletedInspection && (
                                 <button
                                   type="button"
                                   onClick={() => setInspectTarget(ins)}
@@ -1346,13 +1387,15 @@ export const StoreView: React.FC = () => {
                               </button>
                             </>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => void deleteStoreTxnWithReversal(ins, 'Inspection')}
-                            className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteStore && (
+                            <button
+                              type="button"
+                              onClick={() => void deleteStoreTxnWithReversal(ins, 'Inspection')}
+                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1412,7 +1455,7 @@ export const StoreView: React.FC = () => {
               >
                 Open in Purchase Module →
               </button>
-              {canWrite && (
+              {rbac.canWriteStore && (
                 <button
                   type="button"
                   onClick={() => setPrModalOpen(true)}
@@ -1465,7 +1508,7 @@ export const StoreView: React.FC = () => {
                       <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{pr.remark || '-'}</td>
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1">
-                          {canWrite && pr.status === 'PENDING' && (
+                          {rbac.canModifyStore && pr.status === 'PENDING' && (
                             <button
                               type="button"
                               title="Close Purchase Request"
@@ -1562,18 +1605,114 @@ export const StoreView: React.FC = () => {
                       {Number(it.stockQty || 0).toFixed(3)} {it.uom}
                     </td>
                     <td className="px-3 py-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setVerifyItem(it)}
-                        className="px-3 py-1 rounded text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
-                      >
-                        Verify Stock
-                      </button>
+                      {rbac.canWriteStore && (
+                        <button
+                          type="button"
+                          onClick={() => setVerifyItem(it)}
+                          className="px-3 py-1 rounded text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+                        >
+                          Verify Stock
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
+
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>Zero-Trust Stock Verification:</strong> Store submissions stay <b>PENDING_APPROVAL</b> until Admin clicks <b>Approve</b> to post variance to Item Master stock.
+            </span>
+          </div>
+
+          <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
+            <div className="px-3 py-2 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] text-xs font-bold">
+              Verification History &amp; Admin Approvals ({verifications.length})
+            </div>
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
+                  <th className="px-3 py-2 text-left">Doc No. &amp; Date</th>
+                  <th className="px-3 py-2 text-left">Item &amp; Rack</th>
+                  <th className="px-3 py-2 text-right">Register</th>
+                  <th className="px-3 py-2 text-right">Physical</th>
+                  <th className="px-3 py-2 text-right">Variance</th>
+                  <th className="px-3 py-2 text-center">Status</th>
+                  <th className="px-3 py-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {verifications
+                  .filter((v) => !q || `${v.docNo} ${v.itemName} ${v.status} ${v.remark}`.toLowerCase().includes(q))
+                  .map((v) => {
+                    const sysQ = Number(v.stockBefore || 0);
+                    const phyQ = Number(v.qty || 0);
+                    const diff = Number((phyQ - sysQ).toFixed(3));
+                    const posted = isStockVerificationPosted(v);
+                    const isRejected = String(v.status || '').toUpperCase() === 'REJECTED';
+                    const isPending = !posted && !isRejected;
+                    return (
+                      <tr key={v.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
+                        <td className="px-3 py-2">
+                          <div className="font-mono font-bold text-[var(--gvpl-accent)]">{v.docNo}</div>
+                          <div className="text-[11px] text-[var(--gvpl-text-meta)]">{v.txnDate}</div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-semibold">{v.itemName}</div>
+                          <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{v.rack || v.location}</div>
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono">{sysQ}</td>
+                        <td className="px-3 py-2 text-right font-mono font-bold">{phyQ}</td>
+                        <td className={`px-3 py-2 text-right font-mono font-bold ${diff >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                          {diff >= 0 ? `+${diff}` : diff}
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          <Badge tone={posted ? 'emerald' : isRejected ? 'rose' : 'amber'}>{v.status}</Badge>
+                          {v.issuedTo && <div className="text-[10px] text-[var(--gvpl-text-meta)]">{v.issuedTo}</div>}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            {rbac.canApproveStockAdjustment && isPending && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void approveStockVerification(v, true)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" /> Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void approveStockVerification(v, false)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-400 text-rose-600 text-[11px] font-semibold"
+                                >
+                                  <XCircle className="w-3 h-3" /> Reject
+                                </button>
+                              </>
+                            )}
+                            {rbac.isAdmin && canDeleteStore && (
+                              <button
+                                type="button"
+                                onClick={() => void deleteStoreTxnWithReversal(v, 'Stock Verification')}
+                                className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                                title="Delete Verification (Admin Only)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+            {verifications.length === 0 && (
+              <EmptyState title="No Stock Verifications logged" subtitle="Click Verify Stock above to submit physical counts." />
+            )}
           </div>
         </div>
       )}
@@ -1586,13 +1725,15 @@ export const StoreView: React.FC = () => {
             onSearch={setSearch}
             placeholder="Search rejection no, item, batch, reason..."
             actions={
-              <button
-                type="button"
-                onClick={() => setRejectionModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-rose-600 text-white"
-              >
-                <XCircle className="w-3.5 h-3.5" /> Add Manual Rejection
-              </button>
+              rbac.canWriteStore ? (
+                <button
+                  type="button"
+                  onClick={() => setRejectionModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-rose-600 text-white"
+                >
+                  <XCircle className="w-3.5 h-3.5" /> Add Manual Rejection
+                </button>
+              ) : undefined
             }
           />
           <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
@@ -1652,18 +1793,26 @@ export const StoreView: React.FC = () => {
       {/* ======================== 10. OPENING STOCK ======================== */}
       {storeSubSection === 'OPENING_STOCK' && (
         <div className="space-y-3">
+          {!rbac.canManageOpeningStock && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>Opening Stock balances are controlled by Admin only (Read-only view).</span>
+            </div>
+          )}
           <Toolbar
             search={search}
             onSearch={setSearch}
             placeholder="Search item, rack, or batch..."
             actions={
-              <button
-                type="button"
-                onClick={() => setOpeningModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Opening Stock
-              </button>
+              rbac.canManageOpeningStock ? (
+                <button
+                  type="button"
+                  onClick={() => setOpeningModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Opening Stock
+                </button>
+              ) : undefined
             }
           />
           <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
@@ -1698,7 +1847,7 @@ export const StoreView: React.FC = () => {
                         +{Number(o.qty || 0).toFixed(3)}
                       </td>
                       <td className="px-3 py-2 text-right">
-                        {canDeleteStore && (
+                        {rbac.canManageOpeningStock && (
                           <button
                             type="button"
                             onClick={() => void deleteStoreTxnWithReversal(o, 'Opening Stock')}
@@ -1728,16 +1877,18 @@ export const StoreView: React.FC = () => {
             onSearch={setSearch}
             placeholder="Search challan no, party, or item..."
             actions={
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingOutChallan(null);
-                  setOutChallanOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
-              >
-                <Truck className="w-3.5 h-3.5" /> Add Out Challan
-              </button>
+              rbac.canWriteStore ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingOutChallan(null);
+                    setOutChallanOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+                >
+                  <Truck className="w-3.5 h-3.5" /> Add Out Challan
+                </button>
+              ) : undefined
             }
           />
           <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
@@ -1791,7 +1942,7 @@ export const StoreView: React.FC = () => {
                         </td>
                         <td className="px-3 py-2 text-right">
                           <div className="inline-flex items-center gap-1">
-                            {c.returnable && Number(c.qty || 0) > Number(c.returnQty || 0) && (
+                            {rbac.canModifyStore && c.returnable && Number(c.qty || 0) > Number(c.returnQty || 0) && (
                               <button
                                 type="button"
                                 onClick={() => setReturnTarget(c)}
@@ -1807,16 +1958,18 @@ export const StoreView: React.FC = () => {
                             >
                               <Printer className="w-3 h-3" /> Print
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingOutChallan(c);
-                                setOutChallanOpen(true);
-                              }}
-                              className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
+                            {rbac.canModifyStore && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingOutChallan(c);
+                                  setOutChallanOpen(true);
+                                }}
+                                className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             {canDeleteStore && (
                               <button
                                 type="button"
