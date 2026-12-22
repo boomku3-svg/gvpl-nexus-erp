@@ -434,12 +434,26 @@ object GvplMaintenanceCatalog {
     fun buildMachineReportSummaries(
         machines: List<ConfigMasterRecord>,
         activities: List<ConfigMasterRecord>,
-        allRecords: List<MachineDowntimeRecord>
+        allRecords: List<MachineDowntimeRecord>,
+        dateFrom: String = "",
+        dateTo: String = ""
     ): List<MachineReportSummary> {
+        val fromMs = parseFlexibleDate(dateFrom)?.time
+        val toMs = parseFlexibleDate(dateTo)?.time?.let { it + 86_399_999L }
+        fun inWin(raw: String?): Boolean {
+            if (fromMs == null && toMs == null) return true
+            val dt = parseFlexibleDate(raw) ?: return false
+            val t = dt.time
+            if (fromMs != null && t < fromMs) return false
+            if (toMs != null && t > toMs) return false
+            return true
+        }
         val dueRows = computeAutoDuePmRows(machines, activities, allRecords)
-        val breakdowns = allRecords.filter { effectiveRecordType(it) == "BREAKDOWN" }
+        val breakdowns = allRecords.filter { effectiveRecordType(it) == "BREAKDOWN" && inWin(it.logDate) }
         val completedPms = allRecords.filter {
-            effectiveRecordType(it) == "PM_PLAN" && effectiveWorkflowStage(it) == "COMPLETED"
+            effectiveRecordType(it) == "PM_PLAN" &&
+                effectiveWorkflowStage(it) == "COMPLETED" &&
+                inWin(it.lastMaintenanceDate.ifBlank { it.scheduleDate.ifBlank { it.logDate } })
         }
         return machines.map { mc ->
             val mcBds = breakdowns.filter { it.machineName.equals(mc.name, ignoreCase = true) }

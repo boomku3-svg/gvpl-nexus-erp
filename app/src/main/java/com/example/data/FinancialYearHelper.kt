@@ -3,6 +3,13 @@ package com.example.data
 import java.util.Calendar
 import java.util.Date
 
+data class FyDateBounds(
+    val startIso: String,
+    val endIso: String,
+    val startYear: Int,
+    val endYear: Int
+)
+
 object FinancialYearHelper {
 
     fun computeIndianFy(date: Date = Date()): String {
@@ -13,6 +20,19 @@ object FinancialYearHelper {
         val yy1 = (startYear % 100).toString().padStart(2, '0')
         val yy2 = ((startYear + 1) % 100).toString().padStart(2, '0')
         return "$yy1-$yy2"
+    }
+
+    fun getFyDateBounds(fy: String): FyDateBounds {
+        val match = Regex("^(\\d{2})-(\\d{2})$").find(fy.trim())
+        val baseStart = match?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { 2000 + it }
+            ?: (2000 + (computeIndianFy().take(2).toIntOrNull() ?: 26))
+        val baseEnd = baseStart + 1
+        return FyDateBounds(
+            startIso = "$baseStart-04-01",
+            endIso = "$baseEnd-03-31",
+            startYear = baseStart,
+            endYear = baseEnd
+        )
     }
 
     fun parseFlexibleDate(raw: String?): Date? {

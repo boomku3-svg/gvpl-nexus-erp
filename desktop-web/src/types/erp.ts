@@ -116,6 +116,7 @@ export type ErpDestination =
 export type ThemeMode = 'LIGHT' | 'DARK' | 'SYSTEM';
 export type AccentPalette = 'ROYAL_BLUE' | 'STEEL_TEAL' | 'FORGE_INDIGO' | 'AMBER_FORGE';
 export type SalesSection = 'ENQUIRY' | 'QUOTATION' | 'ORDER' | 'PACKING' | 'CHALLAN' | 'MONITOR' | 'CRM_FOLLOWUP' | 'WARRANTY_SERVICE';
+export type PackingDispatchSection = 'QUEUE' | 'PACKING' | 'CHALLAN' | 'READINESS';
 
 export interface NavItemDef {
   id: ErpDestination;
@@ -288,7 +289,7 @@ export const NAV_ITEMS: NavItemDef[] = [
   { id: 'ACCOUNTS_BILLING', title: 'Accounts & GST Billing', group: 'Commercial' },
   { id: 'NPD', title: 'NPD (Sales Enquiry)', group: 'Commercial' },
   { id: 'PACKING_DISPATCH', title: 'Packing & Dispatch', group: 'Logistics' },
-  { id: 'REPORTS', title: 'Report Hub (26)', group: 'Reports' },
+  { id: 'REPORTS', title: 'Report Hub (30)', group: 'Reports' },
   { id: 'OPERATIONS_LOG', title: 'Shift, Downtime & Audit', group: 'Operations' },
   { id: 'ENGINEERING_TOOLS', title: 'Valve Engineering Tools', group: 'Tools' },
   { id: 'AI_SETTINGS', title: 'AI Settings & Keys', group: 'System' },

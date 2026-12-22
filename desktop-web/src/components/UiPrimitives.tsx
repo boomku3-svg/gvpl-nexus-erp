@@ -254,6 +254,7 @@ export function DataGrid<T extends { id: string }>({
   onAdd,
   onExport,
   onRefresh,
+  onRowClick,
   renderActions,
   emptyTitle = 'No records found',
   emptyHint = 'Create a new entry or adjust your filters.',
@@ -264,6 +265,7 @@ export function DataGrid<T extends { id: string }>({
   onAdd?: () => void;
   onExport?: (filtered: T[]) => void;
   onRefresh?: () => void;
+  onRowClick?: (row: T) => void;
   renderActions?: (row: T) => React.ReactNode;
   emptyTitle?: string;
   emptyHint?: string;
@@ -424,9 +426,10 @@ export function DataGrid<T extends { id: string }>({
               paged.map((row, idx) => (
                 <tr
                   key={row.id}
+                  onClick={onRowClick ? () => onRowClick(row) : undefined}
                   className={`border-b border-[var(--gvpl-border)]/70 hover:bg-[var(--gvpl-accent-soft)]/40 transition-colors ${
-                    idx % 2 === 1 ? 'bg-[var(--gvpl-stripe)]' : 'bg-[var(--gvpl-card)]'
-                  }`}
+                    onRowClick ? 'cursor-pointer' : ''
+                  } ${idx % 2 === 1 ? 'bg-[var(--gvpl-stripe)]' : 'bg-[var(--gvpl-card)]'}`}
                 >
                   {renderActions && <td className="py-2 px-3 whitespace-nowrap">{renderActions(row)}</td>}
                   <td className="py-2 px-2.5 text-center text-[var(--gvpl-text-meta)] tabular-nums">

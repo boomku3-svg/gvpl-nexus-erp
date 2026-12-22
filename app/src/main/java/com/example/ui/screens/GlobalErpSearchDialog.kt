@@ -229,7 +229,7 @@ fun GlobalErpSearchDialog(
                 title = d.customerName.ifBlank { d.productName },
                 subtitle = "SO/PO: ${d.soNo.ifBlank { d.poNo.ifBlank { "-" } }} | Qty: ${d.totalQty}",
                 status = d.status,
-                destination = if (recType == "PACKING" || recType == "DELIVERY_CHALLAN") ErpDestination.SALES else ErpDestination.PACKING_DISPATCH
+                destination = ErpDestination.PACKING_DISPATCH
             )
         }
 

@@ -62,6 +62,7 @@ import { ProductionView } from './views/ProductionView';
 import { QualityNdtView } from './views/ManufacturingAndQualityViews';
 import { MaintenanceSuiteView } from './views/MaintenanceSuiteView';
 import { SalesSuiteView } from './views/SalesSuiteView';
+import { PackingDispatchView } from './views/PackingDispatchView';
 import { AccountsBillingView } from './views/AccountsBillingView';
 import { NpdView } from './views/NpdView';
 import { ReportHubView } from './views/ReportHubView';
@@ -175,6 +176,8 @@ const ErpWorkspaceShell: React.FC = () => {
     setExplainGuideOpen,
     askDostOnScreen,
     salesSubSection,
+    packingDispatchSubSection,
+    setPackingDispatchSubSection,
     commandPaletteOpen,
     setCommandPaletteOpen,
   } = useErp();
@@ -881,7 +884,7 @@ const ErpWorkspaceShell: React.FC = () => {
               {destination === 'SALES' && <SalesSuiteView />}
               {destination === 'ACCOUNTS_BILLING' && <AccountsBillingView />}
               {destination === 'NPD' && <NpdView />}
-              {destination === 'PACKING_DISPATCH' && <SalesSuiteView />}
+              {destination === 'PACKING_DISPATCH' && <PackingDispatchView />}
               {destination === 'REPORTS' && <ReportHubView />}
               {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
               {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
@@ -935,7 +938,8 @@ const ErpWorkspaceShell: React.FC = () => {
           if ((dest === 'PRODUCTION' || dest === 'OUTSOURCE') && sub) setProductionSubSection(sub as never);
           if (dest === 'STORE' && sub) setStoreSubSection(sub as never);
           if (dest === 'PURCHASE' && sub) setPurchaseSubSection(sub as never);
-          if ((dest === 'SALES' || dest === 'PACKING_DISPATCH') && sub) setSalesSubSection(sub as never);
+          if (dest === 'SALES' && sub) setSalesSubSection(sub as never);
+          if (dest === 'PACKING_DISPATCH' && sub) setPackingDispatchSubSection(sub as never);
         }}
       />
 
@@ -958,7 +962,9 @@ const ErpWorkspaceShell: React.FC = () => {
                   ? productionSubSection
                   : destination === 'SALES'
                     ? salesSubSection
-                    : undefined
+                    : destination === 'PACKING_DISPATCH'
+                      ? packingDispatchSubSection
+                      : undefined
         }
         onAskDostLive={(question) => askDostOnScreen(question)}
       />

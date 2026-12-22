@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ClipboardList,
+  Compass,
   Factory,
-  FilterX,
+  Landmark,
   Package,
   Printer,
   RotateCcw,
@@ -19,7 +21,9 @@ import { useErp } from '../context/ErpContext';
 import { REPORT_PERMISSION_MODULES } from '../data/userMasterCatalog';
 import { GVPL_DEFAULT_PROCESSES, GVPL_DEFAULT_REASONS } from '../data/productionCatalog';
 import { DEFAULT_IDLE_REASONS } from '../lib/maintenanceHelpers';
+import { getFyDateBounds } from '../lib/financialYear';
 import {
+  buildPrcJobCostingReportResult,
   DEFAULT_REPORT_FILTERS,
   generateReport,
   reportUsesFilters,
@@ -28,8 +32,8 @@ import {
 } from '../lib/reportEngine';
 import { openOfficialReportPrint } from '../lib/reportPrintTemplates';
 import { exportToCsv } from '../lib/csv';
-import { computePrcJobCosting } from '../lib/enterpriseEngines';
-import { DataGrid, KpiCard, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { computePrcJobCosting, type PrcJobCostRow } from '../lib/enterpriseEngines';
+import { DataGrid, KpiCard, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 
 const MODULE_ICONS: Record<string, React.ReactNode> = {
@@ -39,7 +43,75 @@ const MODULE_ICONS: Record<string, React.ReactNode> = {
   quality: <CheckCircle2 className="w-4 h-4" />,
   maintenance: <Wrench className="w-4 h-4" />,
   sales: <TrendingUp className="w-4 h-4" />,
+  accounts: <Landmark className="w-4 h-4" />,
+  npd: <Compass className="w-4 h-4" />,
 };
+
+type DatePresetKey = 'THIS_FY' | 'THIS_MONTH' | 'LAST_MONTH' | 'LAST_30D' | 'CLEAR';
+
+function isoFromDate(d: Date): string {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function resolveDatePreset(key: DatePresetKey, fy: string): { from: string; to: string } {
+  const now = new Date();
+  if (key === 'CLEAR') return { from: '', to: '' };
+  if (key === 'THIS_FY') {
+    const b = getFyDateBounds(fy);
+    return { from: b.startIso, to: b.endIso };
+  }
+  if (key === 'THIS_MONTH') {
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    return { from: isoFromDate(start), to: isoFromDate(end) };
+  }
+  if (key === 'LAST_MONTH') {
+    const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const end = new Date(now.getFullYear(), now.getMonth(), 0);
+    return { from: isoFromDate(start), to: isoFromDate(end) };
+  }
+  const start = new Date(now);
+  start.setDate(start.getDate() - 29);
+  return { from: isoFromDate(start), to: isoFromDate(now) };
+}
+
+function statusOptionsForReport(reportKey: string): string[] {
+  switch (reportKey) {
+    case 'rpt:purchase:enquiry_register':
+      return ['PENDING', 'QUOTED', 'APPROVED', 'CLOSED'];
+    case 'rpt:purchase:purchase_order_monitoring':
+      return ['OPEN', 'PARTIAL_GRN', 'COMPLETED', 'CLOSED'];
+    case 'rpt:production:prc_register':
+      return ['IN_PROGRESS', 'COMPLETED', 'HOLD', 'CLOSED'];
+    case 'rpt:production:outsource_register':
+      return ['OPEN', 'PARTIAL', 'COMPLETED'];
+    case 'rpt:maintenance:maintenance_log_book':
+      return ['SCHEDULED', 'IN_PROGRESS', 'COMPLETED', 'OVERDUE'];
+    case 'rpt:maintenance:breakdown_maintenance_register':
+      return ['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'];
+    case 'rpt:sales:order_monitoring':
+      return ['OPEN', 'PARTIAL', 'DISPATCHED', 'COMPLETED'];
+    case 'rpt:sales:quotation_pipeline':
+      return ['PENDING', 'SUBMITTED', 'WON', 'LOST', 'CLOSED'];
+    case 'rpt:sales:dispatch_pod_register':
+      return ['PENDING', 'IN_TRANSIT', 'DELIVERED', 'POD_VERIFIED', 'DISPUTED'];
+    case 'rpt:accounts:gst_aging_register':
+      return ['UNPAID', 'PARTIAL', 'PAID', 'OVERDUE'];
+    case 'rpt:npd:feasibility_pipeline':
+      return ['PENDING', 'ACCEPTED', 'REJECTED', 'FEASIBLE', 'NOT_FEASIBLE'];
+    default:
+      return [];
+  }
+}
+
+interface RowDetailState {
+  title: string;
+  subtitle: string;
+  fields: Array<{ label: string; value: string; isBadge?: boolean }>;
+}
 
 export const ReportHubView: React.FC = () => {
   const {
@@ -49,15 +121,16 @@ export const ReportHubView: React.FC = () => {
     financialYear,
     items,
     parties,
-    purchaseDocs,
-    storeTxns,
-    prcOrders,
-    processLogs,
-    outsourceChallans,
-    qcRecords,
-    dispatchRecords,
-    salesDocs,
-    machineDowntime,
+    allPurchaseDocs,
+    allStoreTxns,
+    allPrcOrders,
+    allProcessLogs,
+    allOutsourceChallans,
+    allQcRecords,
+    allDispatchRecords,
+    allSalesDocs,
+    allMachineDowntime,
+    allFinanceVouchers,
     configMasters,
     permissionTargetKey,
     setPermissionTargetKey,
@@ -87,17 +160,50 @@ export const ReportHubView: React.FC = () => {
     quality: false,
     maintenance: false,
     sales: true,
+    accounts: true,
+    npd: true,
   });
   const [hubSearch, setHubSearch] = useState('');
   const [filters, setFilters] = useState<ReportFilterState>(DEFAULT_REPORT_FILTERS);
 
+  // PRC Job Costing filters
+  const [costingDateFrom, setCostingDateFrom] = useState('');
+  const [costingDateTo, setCostingDateTo] = useState('');
+  const [costingStatus, setCostingStatus] = useState('');
+  const [costingScopeByFy, setCostingScopeByFy] = useState(true);
+
+  const [detailRow, setDetailRow] = useState<RowDetailState | null>(null);
+
   const prcCostRows = useMemo(
     () =>
-      computePrcJobCosting(prcOrders, items, storeTxns, outsourceChallans, processLogs, salesDocs).filter((r) => {
+      computePrcJobCosting(allPrcOrders, items, allStoreTxns, allOutsourceChallans, allProcessLogs, allSalesDocs, {
+        configMasters,
+        purchaseDocs: allPurchaseDocs,
+        dateFrom: costingDateFrom,
+        dateTo: costingDateTo,
+        statusFilter: costingStatus,
+        selectedFy: financialYear,
+        scopeByFy: costingScopeByFy,
+      }).filter((r) => {
         const q = hubSearch.trim().toLowerCase();
-        return !q || `${r.prcNo} ${r.productName} ${r.customerName}`.toLowerCase().includes(q);
+        return !q || `${r.prcNo} ${r.productName} ${r.customerName} ${r.costBasis}`.toLowerCase().includes(q);
       }),
-    [prcOrders, items, storeTxns, outsourceChallans, processLogs, salesDocs, hubSearch]
+    [
+      allPrcOrders,
+      items,
+      allStoreTxns,
+      allOutsourceChallans,
+      allProcessLogs,
+      allSalesDocs,
+      configMasters,
+      allPurchaseDocs,
+      costingDateFrom,
+      costingDateTo,
+      costingStatus,
+      financialYear,
+      costingScopeByFy,
+      hubSearch,
+    ]
   );
 
   useEffect(() => {
@@ -119,6 +225,19 @@ export const ReportHubView: React.FC = () => {
 
   const activeFlags = useMemo(() => reportUsesFilters(selectedReportKey), [selectedReportKey]);
 
+  // Auto-reset incompatible filters when switching reports while preserving search, FY scope, and valid date range
+  useEffect(() => {
+    const flags = reportUsesFilters(selectedReportKey);
+    setFilters((prev) => ({
+      ...DEFAULT_REPORT_FILTERS,
+      search: prev.search,
+      scopeByFy: prev.scopeByFy,
+      dateFrom: flags.dateRange ? prev.dateFrom : '',
+      dateTo: flags.dateRange ? prev.dateTo : '',
+    }));
+    setDetailRow(null);
+  }, [selectedReportKey]);
+
   const result = useMemo(
     () =>
       generateReport(
@@ -127,16 +246,17 @@ export const ReportHubView: React.FC = () => {
           companyInfo,
           items,
           parties,
-          purchaseDocs,
-          storeTxns,
-          prcs: prcOrders,
-          processLogs,
-          outsourceChallans,
-          qcRecords,
-          dispatches: dispatchRecords,
-          salesDocs,
-          machineDowntimes: machineDowntime,
+          purchaseDocs: allPurchaseDocs,
+          storeTxns: allStoreTxns,
+          prcs: allPrcOrders,
+          processLogs: allProcessLogs,
+          outsourceChallans: allOutsourceChallans,
+          qcRecords: allQcRecords,
+          dispatches: allDispatchRecords,
+          salesDocs: allSalesDocs,
+          machineDowntimes: allMachineDowntime,
           configMasters,
+          financeVouchers: allFinanceVouchers,
           selectedFy: financialYear,
         },
         filters
@@ -146,16 +266,17 @@ export const ReportHubView: React.FC = () => {
       companyInfo,
       items,
       parties,
-      purchaseDocs,
-      storeTxns,
-      prcOrders,
-      processLogs,
-      outsourceChallans,
-      qcRecords,
-      dispatchRecords,
-      salesDocs,
-      machineDowntime,
+      allPurchaseDocs,
+      allStoreTxns,
+      allPrcOrders,
+      allProcessLogs,
+      allOutsourceChallans,
+      allQcRecords,
+      allDispatchRecords,
+      allSalesDocs,
+      allMachineDowntime,
       configMasters,
+      allFinanceVouchers,
       financialYear,
       filters,
     ]
@@ -185,9 +306,10 @@ export const ReportHubView: React.FC = () => {
   const partyOptions: SearchableOption[] = useMemo(() => {
     const names = new Set<string>();
     parties.forEach((p) => p.companyName && names.add(p.companyName.trim()));
-    purchaseDocs.forEach((p) => p.partyName && names.add(p.partyName.trim()));
-    outsourceChallans.forEach((c) => c.vendorName && names.add(c.vendorName.trim()));
-    salesDocs.forEach((s) => s.customerName && names.add(s.customerName.trim()));
+    allPurchaseDocs.forEach((p) => p.partyName && names.add(p.partyName.trim()));
+    allOutsourceChallans.forEach((c) => c.vendorName && names.add(c.vendorName.trim()));
+    allSalesDocs.forEach((s) => s.customerName && names.add(s.customerName.trim()));
+    allFinanceVouchers.forEach((v) => v.partyName && names.add(v.partyName.trim()));
     return [
       { value: '', label: `All ${activeFlags.partyLabel}s` },
       ...Array.from(names)
@@ -198,27 +320,27 @@ export const ReportHubView: React.FC = () => {
           badge: parties.find((p) => p.companyName.toLowerCase() === n.toLowerCase())?.partyType || 'PARTY',
         })),
     ];
-  }, [parties, purchaseDocs, outsourceChallans, salesDocs, activeFlags.partyLabel]);
+  }, [parties, allPurchaseDocs, allOutsourceChallans, allSalesDocs, allFinanceVouchers, activeFlags.partyLabel]);
 
   const machineOptions: SearchableOption[] = useMemo(() => {
     const set = new Set<string>();
     configMasters.filter((c) => c.masterType === 'MACHINE').forEach((m) => m.name && set.add(m.name.trim()));
-    processLogs.forEach((l) => l.machineName && set.add(l.machineName.trim()));
-    machineDowntime.forEach((d) => d.machineName && set.add(d.machineName.trim()));
+    allProcessLogs.forEach((l) => l.machineName && set.add(l.machineName.trim()));
+    allMachineDowntime.forEach((d) => d.machineName && set.add(d.machineName.trim()));
     return [
       { value: '', label: 'All Machines' },
       ...Array.from(set).sort().map((n) => ({ value: n, label: n })),
     ];
-  }, [configMasters, processLogs, machineDowntime]);
+  }, [configMasters, allProcessLogs, allMachineDowntime]);
 
   const operatorOptions: SearchableOption[] = useMemo(() => {
     const set = new Set<string>();
-    processLogs.forEach((l) => l.operatorName && set.add(l.operatorName.trim()));
+    allProcessLogs.forEach((l) => l.operatorName && set.add(l.operatorName.trim()));
     return [
       { value: '', label: 'All Operators' },
       ...Array.from(set).sort().map((n) => ({ value: n, label: n })),
     ];
-  }, [processLogs]);
+  }, [allProcessLogs]);
 
   const processOptions: SearchableOption[] = useMemo(() => {
     const set = new Set<string>();
@@ -242,6 +364,8 @@ export const ReportHubView: React.FC = () => {
       ...Array.from(set).sort().map((n) => ({ value: n, label: n })),
     ];
   }, [configMasters]);
+
+  const statusChoices = useMemo(() => statusOptionsForReport(selectedReportKey), [selectedReportKey]);
 
   const gridColumns: ColumnDef<ReportTableRow>[] = useMemo(() => {
     return result.columns.map((col) => ({
@@ -285,6 +409,65 @@ export const ReportHubView: React.FC = () => {
     openOfficialReportPrint(result, filters, companyInfo, financialYear);
   };
 
+  const handlePrintCosting = () => {
+    const costResult = buildPrcJobCostingReportResult(prcCostRows, {
+      selectedFy: financialYear,
+      scopeByFy: costingScopeByFy,
+      statusFilter: costingStatus,
+    });
+    openOfficialReportPrint(
+      costResult,
+      {
+        ...DEFAULT_REPORT_FILTERS,
+        search: hubSearch,
+        dateFrom: costingDateFrom,
+        dateTo: costingDateTo,
+        statusFilter: costingStatus,
+        scopeByFy: costingScopeByFy,
+      },
+      companyInfo,
+      financialYear
+    );
+  };
+
+  const openRegisterRowDetail = (row: ReportTableRow) => {
+    setDetailRow({
+      title: result.title,
+      subtitle: `${filters.scopeByFy ? `FY ${financialYear}` : 'All Financial Years'} • Row ID: ${row.id}`,
+      fields: result.columns.map((c) => ({
+        label: c.label,
+        value: String(row.cells[c.key] ?? '-'),
+        isBadge: row.statusCellKey === c.key,
+      })),
+    });
+  };
+
+  const openCostingRowDetail = (r: PrcJobCostRow) => {
+    setDetailRow({
+      title: `PRC Job Costing: ${r.prcNo}`,
+      subtitle: `${r.productName} • ${r.customerName} (${r.status || 'ACTIVE'})`,
+      fields: [
+        { label: 'PRC No', value: r.prcNo },
+        { label: 'PRC Date', value: r.prcDate || '-' },
+        { label: 'Status', value: r.status || '-', isBadge: true },
+        { label: 'Product', value: r.productName },
+        { label: 'Customer', value: r.customerName },
+        { label: 'Order / Rejection Qty', value: `${r.qty} / ${r.rejectedQty}` },
+        { label: 'RM Cost Basis', value: r.costBasis, isBadge: true },
+        { label: 'RM / BOM Cost (INR)', value: r.rawMaterialCost.toFixed(2) },
+        { label: 'Outsource Jobwork Cost (INR)', value: r.outsourceCost.toFixed(2) },
+        { label: 'Machining / Labour Cost (INR)', value: r.machiningLabourCost.toFixed(2) },
+        { label: 'Rejection Cost (INR)', value: r.rejectionCost.toFixed(2) },
+        { label: 'Bhukki Scrap Recovery (INR)', value: `-${r.scrapRecovery.toFixed(2)}` },
+        { label: 'Actual Total Cost (INR)', value: r.actualTotalCost.toFixed(2) },
+        { label: 'Actual Unit Cost (INR)', value: `${r.actualUnitCost.toFixed(2)} / pc` },
+        { label: 'Selling Revenue (INR)', value: r.sellingRevenue.toFixed(2) },
+        { label: 'Net Profit / Loss (INR)', value: r.netProfit.toFixed(2) },
+        { label: 'Margin %', value: `${r.marginPercent.toFixed(2)}%`, isBadge: true },
+      ],
+    });
+  };
+
   if (allAccessibleReports.length === 0) {
     return (
       <div className="p-8 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-center space-y-2">
@@ -313,7 +496,7 @@ export const ReportHubView: React.FC = () => {
               hubMode === 'REGISTERS' ? 'bg-[var(--gvpl-accent)] text-white' : 'text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]'
             }`}
           >
-            Standard Registers ({allAccessibleReports.length})
+            Standard Registers ({allAccessibleReports.length} / {accessibleModules.length} Modules)
           </button>
           <button
             type="button"
@@ -352,54 +535,146 @@ export const ReportHubView: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[var(--gvpl-text-meta)] absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                value={hubSearch}
-                onChange={(e) => setHubSearch(e.target.value)}
-                placeholder="Filter by PRC No, Valve, Customer..."
-                className="pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] w-72"
-              />
+          <div className="p-3.5 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[var(--gvpl-text-meta)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={hubSearch}
+                    onChange={(e) => setHubSearch(e.target.value)}
+                    placeholder="Filter by PRC No, Valve, Customer..."
+                    className="pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] w-64"
+                  />
+                </div>
+                <select
+                  value={costingStatus}
+                  onChange={(e) => setCostingStatus(e.target.value)}
+                  aria-label="PRC Status Filter"
+                  className="px-2.5 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
+                >
+                  <option value="">All Active Statuses</option>
+                  <option value="IN_PROGRESS">IN_PROGRESS</option>
+                  <option value="COMPLETED">COMPLETED</option>
+                  <option value="CLOSED">CLOSED</option>
+                  <option value="HOLD">HOLD</option>
+                </select>
+                <div className="inline-flex rounded-md border border-[var(--gvpl-border)] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setCostingScopeByFy(true)}
+                    className={`px-2.5 py-1.5 text-xs font-semibold ${
+                      costingScopeByFy ? 'bg-[var(--gvpl-accent)] text-white' : 'bg-[var(--gvpl-bg)] text-[var(--gvpl-text-sec)]'
+                    }`}
+                  >
+                    Active FY ({financialYear})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCostingScopeByFy(false)}
+                    className={`px-2.5 py-1.5 text-xs font-semibold ${
+                      !costingScopeByFy ? 'bg-[var(--gvpl-accent)] text-white' : 'bg-[var(--gvpl-bg)] text-[var(--gvpl-text-sec)]'
+                    }`}
+                  >
+                    All FY
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportToCsv(
+                      'GVPL_PRC_Job_Costing_Margin',
+                      ['PRC No', 'Date', 'Status', 'Product', 'Customer', 'Qty', 'RM Basis', 'RM BOM Cost', 'Outsource VC', 'Machining/Labour', 'Rejection Cost', 'Bhukki Recovery', 'Actual Total Cost', 'Actual Unit Cost', 'Selling Revenue', 'Net Profit', 'Margin %'],
+                      prcCostRows.map((r) => [
+                        r.prcNo,
+                        r.prcDate,
+                        r.status,
+                        r.productName,
+                        r.customerName,
+                        r.qty.toFixed(2),
+                        r.costBasis,
+                        r.rawMaterialCost.toFixed(2),
+                        r.outsourceCost.toFixed(2),
+                        r.machiningLabourCost.toFixed(2),
+                        r.rejectionCost.toFixed(2),
+                        r.scrapRecovery.toFixed(2),
+                        r.actualTotalCost.toFixed(2),
+                        r.actualUnitCost.toFixed(2),
+                        r.sellingRevenue.toFixed(2),
+                        r.netProfit.toFixed(2),
+                        r.marginPercent.toFixed(2),
+                      ])
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+                >
+                  Export CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintCosting}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--gvpl-accent)] text-white"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print / Official PDF
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                exportToCsv(
-                  'GVPL_PRC_Job_Costing_Margin',
-                  ['PRC No', 'Product', 'Customer', 'Qty', 'RM BOM Cost', 'Outsource VC', 'Machining/Labour', 'Rejection Cost', 'Bhukki Recovery', 'Actual Total Cost', 'Actual Unit Cost', 'Selling Revenue', 'Net Profit', 'Margin %'],
-                  prcCostRows.map((r) => [
-                    r.prcNo,
-                    r.productName,
-                    r.customerName,
-                    r.qty.toFixed(2),
-                    r.rawMaterialCost.toFixed(2),
-                    r.outsourceCost.toFixed(2),
-                    r.machiningLabourCost.toFixed(2),
-                    r.rejectionCost.toFixed(2),
-                    r.scrapRecovery.toFixed(2),
-                    r.actualTotalCost.toFixed(2),
-                    r.actualUnitCost.toFixed(2),
-                    r.sellingRevenue.toFixed(2),
-                    r.netProfit.toFixed(2),
-                    r.marginPercent.toFixed(2),
-                  ])
-                )
-              }
-              className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--gvpl-accent)] text-white"
-            >
-              Export Job Costing CSV
-            </button>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--gvpl-border)]/60">
+              <div className="flex items-center gap-1.5 text-xs text-[var(--gvpl-text-sec)]">
+                <Calendar className="w-3.5 h-3.5" />
+                <span>From:</span>
+                <input
+                  type="date"
+                  value={costingDateFrom}
+                  onChange={(e) => setCostingDateFrom(e.target.value)}
+                  className="px-2 py-1 text-xs rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+                />
+                <span>To:</span>
+                <input
+                  type="date"
+                  value={costingDateTo}
+                  onChange={(e) => setCostingDateTo(e.target.value)}
+                  className="px-2 py-1 text-xs rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {([
+                  ['THIS_FY', 'This FY'],
+                  ['THIS_MONTH', 'This Month'],
+                  ['LAST_MONTH', 'Last Month'],
+                  ['LAST_30D', 'Last 30D'],
+                  ['CLEAR', 'Clear'],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      const range = resolveDatePreset(key, financialYear);
+                      setCostingDateFrom(range.from);
+                      setCostingDateTo(range.to);
+                    }}
+                    className="px-2 py-1 text-[11px] font-semibold rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text-sec)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
           <div className="overflow-x-auto rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
             <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] text-[11px] uppercase">
-                  <th className="px-3 py-2.5 text-left">PRC No</th>
+                  <th className="px-3 py-2.5 text-left">PRC No / Date</th>
                   <th className="px-3 py-2.5 text-left">Product / Customer</th>
                   <th className="px-3 py-2.5 text-right">Qty / Rej</th>
-                  <th className="px-3 py-2.5 text-right">RM BOM</th>
+                  <th className="px-3 py-2.5 text-right">RM Cost (Basis)</th>
                   <th className="px-3 py-2.5 text-right">Outsource</th>
                   <th className="px-3 py-2.5 text-right">Machining</th>
                   <th className="px-3 py-2.5 text-right">Rej / -Scrap</th>
@@ -411,14 +686,24 @@ export const ReportHubView: React.FC = () => {
               </thead>
               <tbody>
                 {prcCostRows.map((r) => (
-                  <tr key={r.prcNo} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
-                    <td className="px-3 py-2 font-mono font-bold text-[var(--gvpl-accent)]">{r.prcNo}</td>
+                  <tr
+                    key={r.prcNo}
+                    onClick={() => openCostingRowDetail(r)}
+                    className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60 cursor-pointer"
+                  >
+                    <td className="px-3 py-2">
+                      <div className="font-mono font-bold text-[var(--gvpl-accent)]">{r.prcNo}</div>
+                      <div className="text-[10px] text-[var(--gvpl-text-meta)]">{r.prcDate || '-'}</div>
+                    </td>
                     <td className="px-3 py-2">
                       <div className="font-semibold text-[var(--gvpl-text)]">{r.productName}</div>
                       <div className="text-[11px] text-[var(--gvpl-text-meta)]">{r.customerName}</div>
                     </td>
                     <td className="px-3 py-2 text-right font-mono">{r.qty} / {r.rejectedQty}</td>
-                    <td className="px-3 py-2 text-right font-mono">{r.rawMaterialCost.toFixed(0)}</td>
+                    <td className="px-3 py-2 text-right font-mono">
+                      <div>{r.rawMaterialCost.toFixed(0)}</div>
+                      <div className="text-[10px] text-[var(--gvpl-text-meta)]">{r.costBasis}</div>
+                    </td>
                     <td className="px-3 py-2 text-right font-mono">{r.outsourceCost.toFixed(0)}</td>
                     <td className="px-3 py-2 text-right font-mono">{r.machiningLabourCost.toFixed(0)}</td>
                     <td className="px-3 py-2 text-right font-mono">{r.rejectionCost.toFixed(0)} / -{r.scrapRecovery.toFixed(0)}</td>
@@ -438,327 +723,431 @@ export const ReportHubView: React.FC = () => {
             </table>
             {prcCostRows.length === 0 && (
               <div className="p-8 text-center text-xs text-[var(--gvpl-text-sec)]">
-                No PRCs found. Create PRCs in Production to analyze actual job costing and profit margins.
+                No active PRCs match the selected FY / date / status filters.
               </div>
             )}
           </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-[290px_minmax(0,1fr)] gap-4 items-start">
-          {/* Left 6-Module Report Hub Accordion */}
+          {/* Left Multi-Module Report Hub Accordion */}
           <aside className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-hidden xl:sticky xl:top-4">
-        <div className="p-3.5 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 text-[var(--gvpl-accent)]" />
-              <span className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
-                Report Hub ({allAccessibleReports.length})
-              </span>
+            <div className="p-3.5 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="w-4 h-4 text-[var(--gvpl-accent)]" />
+                  <span className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
+                    Report Hub ({allAccessibleReports.length})
+                  </span>
+                </div>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]">
+                  {filters.scopeByFy ? `FY ${financialYear}` : 'All FY'}
+                </span>
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[var(--gvpl-text-meta)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={hubSearch}
+                  onChange={(e) => setHubSearch(e.target.value)}
+                  placeholder={`Find any of ${allAccessibleReports.length} reports...`}
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
+                />
+              </div>
             </div>
-            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]">
-              FY {financialYear}
-            </span>
-          </div>
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-[var(--gvpl-text-meta)] absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={hubSearch}
-              onChange={(e) => setHubSearch(e.target.value)}
-              placeholder="Find any of 26 reports..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] focus:outline-none focus:border-[var(--gvpl-accent)]"
-            />
-          </div>
-        </div>
 
-        <div className="p-2 space-y-1.5 max-h-[72vh] overflow-y-auto">
-          {filteredModules.map((mod) => {
-            const isOpen = hubSearch.trim().length > 0 || expandedModules[mod.id];
-            return (
-              <div key={mod.id} className="rounded-lg border border-[var(--gvpl-border)]/70 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setExpandedModules((prev) => ({ ...prev, [mod.id]: !prev[mod.id] }))}
-                  className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left bg-[var(--gvpl-bg)]/50 hover:bg-[var(--gvpl-accent-soft)]/40 transition"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-[var(--gvpl-accent)]">{MODULE_ICONS[mod.id]}</span>
-                    <span className="text-xs font-bold text-[var(--gvpl-text)] truncate">{mod.label}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
-                      {mod.reports.length}
-                    </span>
-                    {isOpen ? (
-                      <ChevronDown className="w-3.5 h-3.5 text-[var(--gvpl-text-sec)]" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5 text-[var(--gvpl-text-sec)]" />
+            <div className="p-2 space-y-1.5 max-h-[72vh] overflow-y-auto">
+              {filteredModules.map((mod) => {
+                const isOpen = hubSearch.trim().length > 0 || expandedModules[mod.id];
+                return (
+                  <div key={mod.id} className="rounded-lg border border-[var(--gvpl-border)]/70 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedModules((prev) => ({ ...prev, [mod.id]: !prev[mod.id] }))}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left bg-[var(--gvpl-bg)]/50 hover:bg-[var(--gvpl-accent-soft)]/40 transition"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[var(--gvpl-accent)]">{MODULE_ICONS[mod.id] || <BarChart3 className="w-4 h-4" />}</span>
+                        <span className="text-xs font-bold text-[var(--gvpl-text)] truncate">{mod.label}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
+                          {mod.reports.length}
+                        </span>
+                        {isOpen ? (
+                          <ChevronDown className="w-3.5 h-3.5 text-[var(--gvpl-text-sec)]" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 text-[var(--gvpl-text-sec)]" />
+                        )}
+                      </div>
+                    </button>
+
+                    {isOpen && (
+                      <div className="p-1.5 space-y-1 bg-[var(--gvpl-card)]">
+                        {mod.reports.map((rpt) => {
+                          const active = rpt.key === selectedReportKey;
+                          return (
+                            <button
+                              key={rpt.key}
+                              type="button"
+                              onClick={() => setSelectedReportKey(rpt.key)}
+                              className={`w-full text-left px-2.5 py-1.5 rounded text-xs transition ${
+                                active
+                                  ? 'bg-[var(--gvpl-accent)] text-white font-semibold shadow-sm'
+                                  : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-bg)] hover:text-[var(--gvpl-text)]'
+                              }`}
+                            >
+                              {rpt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
-                </button>
+                );
+              })}
+            </div>
+          </aside>
 
-                {isOpen && (
-                  <div className="p-1.5 space-y-1 bg-[var(--gvpl-card)]">
-                    {mod.reports.map((rpt) => {
-                      const active = rpt.key === selectedReportKey;
-                      return (
+          {/* Right Report Canvas */}
+          <section className="space-y-4 min-w-0">
+            {/* Header Bar */}
+            <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-base font-bold text-[var(--gvpl-text)]">{result.title}</h2>
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text-sec)]">
+                    {result.rows.length} rows
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--gvpl-text-sec)] mt-0.5">{result.subtitle}</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {activeFlags.scopeByFy && (
+                  <div className="inline-flex rounded-md border border-[var(--gvpl-border)] overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setFilters((f) => ({ ...f, scopeByFy: true }))}
+                      className={`px-2.5 py-1.5 text-xs font-semibold ${
+                        filters.scopeByFy ? 'bg-[var(--gvpl-accent)] text-white' : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)]'
+                      }`}
+                    >
+                      Active FY ({financialYear})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFilters((f) => ({ ...f, scopeByFy: false }))}
+                      className={`px-2.5 py-1.5 text-xs font-semibold ${
+                        !filters.scopeByFy ? 'bg-[var(--gvpl-accent)] text-white' : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)]'
+                      }`}
+                    >
+                      All FY
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setFilters(DEFAULT_REPORT_FILTERS)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset Filters
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white hover:opacity-95"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print / Official PDF
+                </button>
+              </div>
+            </div>
+
+            {/* Contextual Filter Toolbar */}
+            <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">Quick Filter Text</span>
+                  <input
+                    type="text"
+                    value={filters.search}
+                    onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
+                    placeholder="Doc no, batch, item, party..."
+                    className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                  />
+                </label>
+
+                {activeFlags.item && (
+                  <SearchableSelect
+                    label={selectedReportKey === 'rpt:store:bill_of_material' ? 'Finish Goods Valve (BOM)' : 'Item / Valve'}
+                    value={filters.itemName}
+                    options={itemOptions}
+                    onChange={(v) => setFilters((f) => ({ ...f, itemName: v }))}
+                    placeholder="All Items"
+                  />
+                )}
+
+                {activeFlags.party && (
+                  <SearchableSelect
+                    label={activeFlags.partyLabel}
+                    value={filters.partyName}
+                    options={partyOptions}
+                    onChange={(v) => setFilters((f) => ({ ...f, partyName: v }))}
+                    placeholder={`All ${activeFlags.partyLabel}s`}
+                  />
+                )}
+
+                {activeFlags.machine && (
+                  <SearchableSelect
+                    label="Machine"
+                    value={filters.machineName}
+                    options={machineOptions}
+                    onChange={(v) => setFilters((f) => ({ ...f, machineName: v }))}
+                    placeholder="All Machines"
+                  />
+                )}
+
+                {activeFlags.operator && (
+                  <SearchableSelect
+                    label="Operator"
+                    value={filters.operatorName}
+                    options={operatorOptions}
+                    onChange={(v) => setFilters((f) => ({ ...f, operatorName: v }))}
+                    placeholder="All Operators"
+                  />
+                )}
+
+                {activeFlags.process && (
+                  <SearchableSelect
+                    label="Process / Stage"
+                    value={filters.processName}
+                    options={processOptions}
+                    onChange={(v) => setFilters((f) => ({ ...f, processName: v }))}
+                    placeholder="All Stages"
+                  />
+                )}
+
+                {activeFlags.reason && (
+                  <SearchableSelect
+                    label="Defect / Idle Reason"
+                    value={filters.reasonName}
+                    options={reasonOptions}
+                    onChange={(v) => setFilters((f) => ({ ...f, reasonName: v }))}
+                    placeholder="All Reasons"
+                  />
+                )}
+
+                {activeFlags.status && statusChoices.length > 0 && (
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">Document Status</span>
+                    <select
+                      value={filters.statusFilter}
+                      onChange={(e) => setFilters((f) => ({ ...f, statusFilter: e.target.value }))}
+                      className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                    >
+                      <option value="">All Statuses</option>
+                      {statusChoices.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {activeFlags.dateRange && (
+                  <>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">From Date</span>
+                      <input
+                        type="date"
+                        value={filters.dateFrom}
+                        onChange={(e) => setFilters((f) => ({ ...f, dateFrom: e.target.value }))}
+                        className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">To Date</span>
+                      <input
+                        type="date"
+                        value={filters.dateTo}
+                        onChange={(e) => setFilters((f) => ({ ...f, dateTo: e.target.value }))}
+                        className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                      />
+                    </label>
+                  </>
+                )}
+
+                {activeFlags.bomMode && (
+                  <div className="space-y-1">
+                    <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">BOM Costing Mode</span>
+                    <div className="flex rounded-md border border-[var(--gvpl-border)] overflow-hidden">
+                      {(['ACTUAL_BOM', 'OLD_COST'] as const).map((m) => (
                         <button
-                          key={rpt.key}
+                          key={m}
                           type="button"
-                          onClick={() => setSelectedReportKey(rpt.key)}
-                          className={`w-full text-left px-2.5 py-1.5 rounded text-xs transition ${
-                            active
-                              ? 'bg-[var(--gvpl-accent)] text-white font-semibold shadow-sm'
-                              : 'text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-bg)] hover:text-[var(--gvpl-text)]'
+                          onClick={() => setFilters((f) => ({ ...f, bomMode: m }))}
+                          className={`flex-1 px-2.5 py-2 text-xs font-semibold ${
+                            filters.bomMode === m
+                              ? 'bg-[var(--gvpl-accent)] text-white'
+                              : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)]'
                           }`}
                         >
-                          {rpt.label}
+                          {m === 'ACTUAL_BOM' ? 'Actual BOM' : 'Old Cost'}
                         </button>
-                      );
-                    })}
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeFlags.ratingScope && (
+                  <div className="space-y-1">
+                    <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">Rating Scope</span>
+                    <div className="flex rounded-md border border-[var(--gvpl-border)] overflow-hidden">
+                      {(['PURCHASE', 'JOBWORK'] as const).map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => setFilters((f) => ({ ...f, ratingScope: s }))}
+                          className={`flex-1 px-2.5 py-2 text-xs font-semibold ${
+                            filters.ratingScope === s
+                              ? 'bg-[var(--gvpl-accent)] text-white'
+                              : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)]'
+                          }`}
+                        >
+                          {s === 'PURCHASE' ? 'Purchase' : 'Jobwork'}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
-            );
-          })}
-        </div>
-      </aside>
 
-      {/* Right Report Canvas */}
-      <section className="space-y-4 min-w-0">
-        {/* Header Bar */}
-        <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base font-bold text-[var(--gvpl-text)]">{result.title}</h2>
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text-sec)]">
-                {result.rows.length} rows
-              </span>
+              {activeFlags.dateRange && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--gvpl-border)]/60">
+                  <span className="text-[11px] font-medium text-[var(--gvpl-text-meta)] mr-1">Quick Date Presets:</span>
+                  {([
+                    ['THIS_FY', 'This FY'],
+                    ['THIS_MONTH', 'This Month'],
+                    ['LAST_MONTH', 'Last Month'],
+                    ['LAST_30D', 'Last 30D'],
+                    ['CLEAR', 'Clear'],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        const range = resolveDatePreset(key, financialYear);
+                        setFilters((f) => ({ ...f, dateFrom: range.from, dateTo: range.to }));
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-semibold rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text-sec)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-            <p className="text-xs text-[var(--gvpl-text-sec)] mt-0.5">{result.subtitle}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setFilters(DEFAULT_REPORT_FILTERS)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reset Filters
-            </button>
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white hover:opacity-95"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              Print / Official PDF
-            </button>
-          </div>
-        </div>
 
-        {/* Contextual Filter Toolbar */}
-        <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">Quick Filter Text</span>
-            <input
-              type="text"
-              value={filters.search}
-              onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
-              placeholder="Doc no, batch, item, party..."
-              className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-            />
-          </label>
-
-          {activeFlags.item && (
-            <SearchableSelect
-              label={selectedReportKey === 'rpt:store:bill_of_material' ? 'Finish Goods Valve (BOM)' : 'Item / Valve'}
-              value={filters.itemName}
-              options={itemOptions}
-              onChange={(v) => setFilters((f) => ({ ...f, itemName: v }))}
-              placeholder="All Items"
-            />
-          )}
-
-          {activeFlags.party && (
-            <SearchableSelect
-              label={activeFlags.partyLabel}
-              value={filters.partyName}
-              options={partyOptions}
-              onChange={(v) => setFilters((f) => ({ ...f, partyName: v }))}
-              placeholder={`All ${activeFlags.partyLabel}s`}
-            />
-          )}
-
-          {activeFlags.machine && (
-            <SearchableSelect
-              label="Machine"
-              value={filters.machineName}
-              options={machineOptions}
-              onChange={(v) => setFilters((f) => ({ ...f, machineName: v }))}
-              placeholder="All Machines"
-            />
-          )}
-
-          {activeFlags.operator && (
-            <SearchableSelect
-              label="Operator"
-              value={filters.operatorName}
-              options={operatorOptions}
-              onChange={(v) => setFilters((f) => ({ ...f, operatorName: v }))}
-              placeholder="All Operators"
-            />
-          )}
-
-          {activeFlags.process && (
-            <SearchableSelect
-              label="Process / Stage"
-              value={filters.processName}
-              options={processOptions}
-              onChange={(v) => setFilters((f) => ({ ...f, processName: v }))}
-              placeholder="All Stages"
-            />
-          )}
-
-          {activeFlags.reason && (
-            <SearchableSelect
-              label="Defect / Idle Reason"
-              value={filters.reasonName}
-              options={reasonOptions}
-              onChange={(v) => setFilters((f) => ({ ...f, reasonName: v }))}
-              placeholder="All Reasons"
-            />
-          )}
-
-          {activeFlags.dateRange && (
-            <>
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">From Date</span>
-                <input
-                  type="date"
-                  value={filters.dateFrom}
-                  onChange={(e) => setFilters((f) => ({ ...f, dateFrom: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">To Date</span>
-                <input
-                  type="date"
-                  value={filters.dateTo}
-                  onChange={(e) => setFilters((f) => ({ ...f, dateTo: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-                />
-              </label>
-            </>
-          )}
-
-          {activeFlags.bomMode && (
-            <div className="space-y-1">
-              <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">BOM Costing Mode</span>
-              <div className="flex rounded-md border border-[var(--gvpl-border)] overflow-hidden">
-                {(['ACTUAL_BOM', 'OLD_COST'] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setFilters((f) => ({ ...f, bomMode: m }))}
-                    className={`flex-1 px-2.5 py-2 text-xs font-semibold ${
-                      filters.bomMode === m
-                        ? 'bg-[var(--gvpl-accent)] text-white'
-                        : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)]'
-                    }`}
-                  >
-                    {m === 'ACTUAL_BOM' ? 'Actual BOM' : 'Old Cost'}
-                  </button>
+            {/* Summary KPI Strip */}
+            {result.summaryMetrics.length > 0 && (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                {result.summaryMetrics.map((m) => (
+                  <KpiCard
+                    key={m.label}
+                    title={m.label}
+                    value={m.value}
+                    subtitle={m.sub || result.title}
+                    icon={<BarChart3 className="w-4 h-4" />}
+                  />
                 ))}
               </div>
-            </div>
-          )}
+            )}
 
-          {activeFlags.ratingScope && (
-            <div className="space-y-1">
-              <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">Rating Scope</span>
-              <div className="flex rounded-md border border-[var(--gvpl-border)] overflow-hidden">
-                {(['PURCHASE', 'JOBWORK'] as const).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setFilters((f) => ({ ...f, ratingScope: s }))}
-                    className={`flex-1 px-2.5 py-2 text-xs font-semibold ${
-                      filters.ratingScope === s
-                        ? 'bg-[var(--gvpl-accent)] text-white'
-                        : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text-sec)]'
-                    }`}
-                  >
-                    {s === 'PURCHASE' ? 'Purchase' : 'Jobwork'}
-                  </button>
-                ))}
+            {/* Pareto 80/20 Bar Strip */}
+            {result.paretoBars && result.paretoBars.length > 0 && (
+              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
+                    Pareto 80/20 Vital Few Defect Breakdown
+                  </h3>
+                  <span className="text-[11px] text-[var(--gvpl-text-meta)]">
+                    Rose = Vital Few (&lt;=80% cumulative) • Accent = Trivial Many
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {(() => {
+                    const maxQty = Math.max(1, ...result.paretoBars.map((b) => b.qty));
+                    return result.paretoBars.map((b) => (
+                      <div key={b.reason} className="grid grid-cols-[180px_1fr_140px] gap-2 items-center text-xs">
+                        <span className="truncate font-medium text-[var(--gvpl-text)]" title={b.reason}>
+                          {b.reason}
+                        </span>
+                        <div className="h-3.5 rounded-full bg-[var(--gvpl-bg)] overflow-hidden border border-[var(--gvpl-border)]">
+                          <div
+                            className={`h-full rounded-full ${b.vital ? 'bg-rose-600' : 'bg-[var(--gvpl-accent)]'}`}
+                            style={{ width: `${Math.max(4, Math.round((b.qty / maxQty) * 100))}%` }}
+                          />
+                        </div>
+                        <span className="text-right font-mono text-[11px] text-[var(--gvpl-text-sec)]">
+                          {b.qty.toFixed(0)} ({b.pct.toFixed(1)}% | {b.cumPct.toFixed(0)}%)
+                        </span>
+                      </div>
+                    ));
+                  })()}
+                </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
 
-        {/* Summary KPI Strip */}
-        {result.summaryMetrics.length > 0 && (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            {result.summaryMetrics.map((m) => (
-              <KpiCard
-                key={m.label}
-                title={m.label}
-                value={m.value}
-                subtitle={m.sub || result.title}
-                icon={<BarChart3 className="w-4 h-4" />}
-              />
+            {/* DataGrid Table with Row Drill-Down */}
+            <DataGrid
+              rows={result.rows}
+              columns={gridColumns}
+              onExport={handleExportCsv}
+              onRowClick={openRegisterRowDetail}
+              emptyTitle="No report rows match filters"
+              emptyHint="Try switching Active FY / All FY or clearing Date Range, Status, Item, or Party filters."
+            />
+          </section>
+        </div>
+      )}
+
+      {/* Row Detail Inspection Modal */}
+      <Modal
+        open={Boolean(detailRow)}
+        title={detailRow?.title || ''}
+        subtitle={detailRow?.subtitle}
+        onClose={() => setDetailRow(null)}
+        maxWidthClass="max-w-2xl"
+        footer={
+          <button
+            type="button"
+            onClick={() => setDetailRow(null)}
+            className="px-4 py-1.5 rounded-md text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+          >
+            Close
+          </button>
+        }
+      >
+        {detailRow && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {detailRow.fields.map((field) => (
+              <div
+                key={field.label}
+                className="p-2.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]/50 space-y-1"
+              >
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--gvpl-text-meta)]">
+                  {field.label}
+                </div>
+                <div className="text-xs font-medium text-[var(--gvpl-text)] break-words">
+                  {field.isBadge ? <StatusBadge label={field.value} /> : field.value}
+                </div>
+              </div>
             ))}
           </div>
         )}
-
-        {/* Pareto 80/20 Bar Strip */}
-        {result.paretoBars && result.paretoBars.length > 0 && (
-          <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
-                Pareto 80/20 Vital Few Defect Breakdown
-              </h3>
-              <span className="text-[11px] text-[var(--gvpl-text-meta)]">
-                Rose = Vital Few (&lt;=80% cumulative) • Accent = Trivial Many
-              </span>
-            </div>
-            <div className="space-y-2">
-              {(() => {
-                const maxQty = Math.max(1, ...result.paretoBars.map((b) => b.qty));
-                return result.paretoBars.map((b) => (
-                  <div key={b.reason} className="grid grid-cols-[180px_1fr_140px] gap-2 items-center text-xs">
-                    <span className="truncate font-medium text-[var(--gvpl-text)]" title={b.reason}>
-                      {b.reason}
-                    </span>
-                    <div className="h-3.5 rounded-full bg-[var(--gvpl-bg)] overflow-hidden border border-[var(--gvpl-border)]">
-                      <div
-                        className={`h-full rounded-full ${b.vital ? 'bg-rose-600' : 'bg-[var(--gvpl-accent)]'}`}
-                        style={{ width: `${Math.max(4, Math.round((b.qty / maxQty) * 100))}%` }}
-                      />
-                    </div>
-                    <span className="text-right font-mono text-[11px] text-[var(--gvpl-text-sec)]">
-                      {b.qty.toFixed(0)} ({b.pct.toFixed(1)}% | {b.cumPct.toFixed(0)}%)
-                    </span>
-                  </div>
-                ));
-              })()}
-            </div>
-          </div>
-        )}
-
-        {/* DataGrid Table */}
-        <DataGrid
-          rows={result.rows}
-          columns={gridColumns}
-          onExport={handleExportCsv}
-          emptyTitle="No report rows match filters"
-          emptyHint="Try clearing Date Range or Item/Party filters."
-        />
-      </section>
-    </div>
-      )}
+      </Modal>
     </div>
   );
 };

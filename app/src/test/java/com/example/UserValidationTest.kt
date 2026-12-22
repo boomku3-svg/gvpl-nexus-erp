@@ -225,10 +225,13 @@ class UserValidationTest {
     @Test
     fun permissionCatalogMatchesPcTotalsAndPresets() {
         assertEquals(77, GvplUserCatalog.TOTAL_GENERAL_PAGES)
-        assertEquals(26, GvplUserCatalog.TOTAL_REPORT_PAGES)
+        assertEquals(30, GvplUserCatalog.TOTAL_REPORT_PAGES)
 
         val quality = GvplUserCatalog.GENERAL_PERMISSION_MODULES.first { it.id == "quality" }
         assertTrue(quality.pages.any { it.key == "gen:quality:ibr" })
+        assertTrue(GvplUserCatalog.REPORT_PERMISSION_MODULES.any { m -> m.id == "accounts" && m.reports.any { it.key == "rpt:accounts:gst_aging_register" } })
+        assertTrue(GvplUserCatalog.REPORT_PERMISSION_MODULES.any { m -> m.id == "npd" && m.reports.any { it.key == "rpt:npd:feasibility_pipeline" } })
+        assertTrue(GvplUserCatalog.REPORT_PERMISSION_MODULES.any { m -> m.id == "sales" && m.reports.any { it.key == "rpt:sales:dispatch_pod_register" } })
 
         val cleared = GvplUserCatalog.buildRolePreset("clear")
         assertEquals("NONE", cleared["_mode"])

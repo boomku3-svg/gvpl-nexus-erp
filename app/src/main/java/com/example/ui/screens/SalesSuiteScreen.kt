@@ -54,6 +54,8 @@ import com.example.data.GvplPurchaseCatalog
 import com.example.data.IbrEngine
 import com.example.data.IbrPrefillDraft
 import com.example.data.IbrSubTab
+import com.example.data.PackingDispatchEngine
+import com.example.data.PodStatus
 import com.example.data.PrcRecord
 import com.example.data.ProductionCatalog
 import com.example.data.PurchaseDocRecord
@@ -67,9 +69,12 @@ import com.example.services.ShareAndLabelService
 import com.example.services.ThermalLabelPayload
 import com.example.services.ThermalLabelSize
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.DriveAttachmentCardViewer
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpTextField
 import com.example.ui.components.GvplCard
+import com.example.ui.components.KeyValueLine
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.ThermalLabelQuickDialog
 import com.example.ui.icons.GvplIcons
@@ -162,6 +167,10 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     var showChallanDialog by remember { mutableStateOf(false) }
     var editingChallan by remember { mutableStateOf<DispatchRecord?>(null) }
     var pendingApprovalQuoteForSo by remember { mutableStateOf<SalesDocRecord?>(null) }
+    var podDialogDc by remember { mutableStateOf<DispatchRecord?>(null) }
+    var podDateInput by remember { mutableStateOf("") }
+    var podReceiverInput by remember { mutableStateOf("") }
+    val canCreateInvoice = remember(session) { isAdmin || viewModel.canCurrentUserWrite("Account Master") }
 
     val q = searchQuery.trim().lowercase()
 
@@ -751,12 +760,18 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                     val filtered = packingList.filter {
                         val isDone = it.status.equals("COMPLETED", true) || it.status.equals("DISPATCHED", true)
                         (if (packingSubTab == "COMPLETED") isDone else !isDone) &&
-                            (q.isBlank() || it.dispatchNo.lowercase().contains(q) || it.productName.lowercase().contains(q) || it.soNo.lowercase().contains(q))
+                            (q.isBlank() || it.dispatchNo.lowercase().contains(q) || it.productName.lowercase().contains(q) || it.soNo.lowercase().contains(q) || it.customerName.lowercase().contains(q))
                     }
                     if (filtered.isEmpty()) {
                         item { EmptyStateCard("No Packing Lists in $packingSubTab", "Tap + Add Packing to pack finished valve stock into boxes.") }
                     } else {
                         itemsIndexed(filtered, key = { idx, it -> "pk_${idx}_${it.id.ifBlank { it.dispatchNo }}" }) { _, pk ->
+                            val cons = remember(pk, dispatches) {
+                                PackingDispatchEngine.computePackingSlipConsumption(pk, dispatches)
+                            }
+                            val matchedCust = customers.firstOrNull { it.companyName.equals(pk.customerName, true) }
+                            val pkClosed = SalesValidation.isClosedDispatchStatus("PACKING", pk.status)
+                            val pkLocked = pkClosed && !isAdmin
                             GvplCard {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -764,99 +779,95 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             Text("${pk.dispatchNo} | ${pk.dispatchDate}", fontWeight = FontWeight.Bold)
                                             Text(pk.productName.ifBlank { pk.customerName }, style = MaterialTheme.typography.bodySmall, color = t.accentPrimary)
                                         }
-                                        StatusBadge(pk.status, if (pk.status == "COMPLETED") BadgeTone.SUCCESS else BadgeTone.INFO)
+                                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            StatusBadge(pk.status, if (pk.status == "COMPLETED") BadgeTone.SUCCESS else BadgeTone.INFO)
+                                            if (cons.remainingQty <= 0.001 && pk.totalQty > 0.0) {
+                                                StatusBadge("FULLY DISPATCHED", BadgeTone.SUCCESS)
+                                            }
+                                        }
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         StatusBadge("Qty/Box: ${ErpFormatters.qty(pk.qtyPerBox)}", BadgeTone.NEUTRAL)
                                         StatusBadge("Boxes: ${pk.boxCount}", BadgeTone.INFO)
-                                        StatusBadge("Total Qty: ${ErpFormatters.qty(pk.totalQty)}", BadgeTone.SUCCESS)
+                                        StatusBadge("Packed: ${ErpFormatters.qty(pk.totalQty)}", BadgeTone.INFO)
+                                        StatusBadge("Disp: ${ErpFormatters.qty(cons.dispatchedQty)}", BadgeTone.SUCCESS)
+                                        StatusBadge("Rem: ${ErpFormatters.qty(cons.remainingQty)}", if (cons.remainingQty > 0) BadgeTone.WARNING else BadgeTone.NEUTRAL)
                                         if (pk.soNo.isNotBlank()) StatusBadge("SO: ${pk.soNo}", BadgeTone.INFO)
+                                    }
+                                    if (cons.linkedChallanNos.isNotEmpty()) {
+                                        KeyValueLine("Challans", cons.linkedChallanNos.joinToString(", "))
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (canWrite) {
                                             Button(
+                                                enabled = cons.remainingQty > 0.001 && !pk.status.equals("CANCELLED", true),
                                                 onClick = {
-                                                    val linkedSo = orders.firstOrNull { it.docNo.equals(pk.soNo, true) }
-                                                    val matchedCust = customers.firstOrNull { it.companyName.equals(pk.customerName, true) }
-                                                    val matchedItem = allItems.firstOrNull { it.itemName.equals(pk.productName, true) }
-                                                    val soLine = linkedSo?.let {
-                                                        GvplSalesCatalog.parseSalesLines(it.itemsJson)
-                                                            .firstOrNull { ln -> ln.itemName.equals(pk.productName, true) }
-                                                    }
-                                                    val line = com.example.data.SalesLineItem(
-                                                        itemName = pk.productName,
-                                                        itemCode = matchedItem?.itemCode ?: soLine?.itemCode.orEmpty(),
-                                                        hsnCode = matchedItem?.hsnCode ?: soLine?.hsnCode ?: "84818030",
-                                                        uom = matchedItem?.uom ?: soLine?.uom ?: "NOS",
-                                                        qty = pk.totalQty,
-                                                        price = soLine?.price ?: matchedItem?.price ?: 0.0,
-                                                        gstPercent = soLine?.gstPercent ?: matchedItem?.gstPercent ?: 18.0,
-                                                        materialGrade = matchedItem?.materialGrade ?: soLine?.materialGrade.orEmpty()
+                                                    val res = PackingDispatchEngine.buildChallanPrefillFromPacking(
+                                                        packing = pk,
+                                                        allDispatches = dispatches,
+                                                        allSalesDocs = allSalesDocs,
+                                                        items = allItems,
+                                                        prcs = allPrcs
                                                     )
-                                                    val cleanCustomer = if (pk.customerName == "FG Store Stock" || pk.customerName == "SELF STOCK") {
-                                                        linkedSo?.customerName ?: ""
+                                                    val cleanCust = if (pk.customerName == "FG Store Stock" || pk.customerName == "SELF STOCK") {
+                                                        res.prefill.customerName
                                                     } else {
                                                         pk.customerName
                                                     }
-                                                    editingChallan = DispatchRecord(
-                                                        recordType = "DELIVERY_CHALLAN",
-                                                        dispatchNo = "",
-                                                        customerName = cleanCustomer,
-                                                        customerGstin = matchedCust?.gstin ?: linkedSo?.customerGstin.orEmpty(),
-                                                        soNo = pk.soNo,
-                                                        poNo = linkedSo?.refNo.orEmpty(),
-                                                        poDate = linkedSo?.refDate.orEmpty(),
-                                                        shipTo = matchedCust?.let { c ->
+                                                    val custMatch = customers.firstOrNull { it.companyName.equals(cleanCust, true) }
+                                                    editingChallan = res.prefill.copy(
+                                                        dispatchNo = GvplSalesCatalog.nextDispatchDocNo("DC", fyShort, dispatches),
+                                                        customerName = if (cleanCust == "FG Store Stock" || cleanCust == "SELF STOCK") "" else cleanCust,
+                                                        customerGstin = custMatch?.gstin ?: res.prefill.customerGstin,
+                                                        shipTo = custMatch?.let { c ->
                                                             listOfNotNull(c.address.takeIf { it.isNotBlank() }, c.city.takeIf { it.isNotBlank() }).joinToString(", ")
-                                                        }.orEmpty(),
-                                                        productName = pk.productName,
-                                                        boxCount = pk.boxCount.coerceAtLeast(1),
-                                                        totalQty = pk.totalQty,
-                                                        netWeightKg = pk.netWeightKg,
-                                                        grossWeightKg = pk.grossWeightKg,
-                                                        itemsJson = if (pk.productName.isNotBlank()) GvplSalesCatalog.serializeSalesLines(listOf(line)) else "",
-                                                        batchDetailsJson = GvplSalesCatalog.serializeChallanBatches(
-                                                            listOf(
-                                                                com.example.data.ChallanBatchRow(
-                                                                    location = "FG Packing",
-                                                                    batchNo = pk.dispatchNo,
-                                                                    stock = pk.totalQty,
-                                                                    boxQty = pk.boxCount.toDouble()
-                                                                )
-                                                            )
-                                                        ),
-                                                        remark = "From Packing ${pk.dispatchNo}"
+                                                        } ?: res.prefill.shipTo
                                                     )
                                                     showChallanDialog = true
                                                 },
-                                                modifier = Modifier.testTag("packing_to_dc_${pk.dispatchNo}")
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("packing_to_dc_${pk.dispatchNo}")
                                             ) {
-                                                Text("Create DC")
+                                                Text(if (cons.remainingQty > 0.001) "Create DC" else "Dispatched")
                                             }
                                         }
-                                        OutlinedButton(onClick = {
-                                            val boxes = pk.boxCount.coerceIn(1, 50)
-                                            thermalLabels = (1..boxes).map { idx ->
-                                                ThermalLabelPayload(
-                                                    title = pk.productName.ifBlank { pk.customerName },
-                                                    code = "${pk.dispatchNo}-B$idx",
-                                                    subtitle = "Customer: ${pk.customerName} | SO: ${pk.soNo.ifBlank { "-" }}",
-                                                    heatOrBatch = "Box $idx of $boxes",
-                                                    qtyOrSpec = "Qty/Box: ${ErpFormatters.qty(pk.qtyPerBox)} | Total: ${ErpFormatters.qty(pk.totalQty)}",
-                                                    dateText = pk.dispatchDate,
-                                                    footerNote = "GVPL PACKING BOX LABEL"
-                                                )
-                                            }
-                                        }) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val html = PrintAndExportService.buildPackingDispatchHtml(company ?: CompanyInfo(), pk, matchedCust)
+                                                PrintAndExportService.printHtmlDocument(context, "Packing List ${pk.dispatchNo}", html)
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("packing_print_${pk.dispatchNo}")
+                                        ) {
+                                            Icon(GvplIcons.PrintDoc, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Print PDF")
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val boxes = pk.boxCount.coerceIn(1, 50)
+                                                thermalLabels = (1..boxes).map { idx ->
+                                                    ThermalLabelPayload(
+                                                        title = pk.productName.ifBlank { pk.customerName },
+                                                        code = "${pk.dispatchNo}-B$idx",
+                                                        subtitle = "Customer: ${pk.customerName} | SO: ${pk.soNo.ifBlank { "-" }}",
+                                                        heatOrBatch = "Box $idx of $boxes",
+                                                        qtyOrSpec = "Qty/Box: ${ErpFormatters.qty(pk.qtyPerBox)} | Total: ${ErpFormatters.qty(pk.totalQty)}",
+                                                        dateText = pk.dispatchDate,
+                                                        footerNote = "GVPL PACKING BOX LABEL"
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
                                             Text("Box Labels")
                                         }
-                                        val pkClosed = SalesValidation.isClosedDispatchStatus("PACKING", pk.status)
-                                        val pkLocked = pkClosed && !isAdmin
                                         if (pkClosed) {
                                             StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
                                         }
-                                        if (canModify && pk.status != "COMPLETED") {
-                                            OutlinedButton(onClick = { viewModel.saveDispatch(pk.copy(status = "COMPLETED")) }) {
+                                        if (canModify && !pkClosed) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.saveDispatch(pk.copy(status = "COMPLETED")) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
                                                 Text("Mark Completed")
                                             }
                                         }
@@ -879,14 +890,30 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
 
                 SalesSuiteTab.CHALLAN -> {
                     val filtered = challanList.filter {
-                        q.isBlank() || it.dispatchNo.lowercase().contains(q) || it.customerName.lowercase().contains(q) || it.soNo.lowercase().contains(q) || it.poNo.lowercase().contains(q)
+                        val meta = PackingDispatchEngine.parseLogisticsMeta(it.boxDetailsText)
+                        q.isBlank() ||
+                            it.dispatchNo.lowercase().contains(q) ||
+                            it.customerName.lowercase().contains(q) ||
+                            it.soNo.lowercase().contains(q) ||
+                            it.poNo.lowercase().contains(q) ||
+                            it.lrNo.lowercase().contains(q) ||
+                            meta.ewayBillNo.lowercase().contains(q)
                     }
                     if (filtered.isEmpty()) {
-                        item { EmptyStateCard("No Delivery Challans", "Tap + Add Challan to dispatch finished valves against a Sales Order.") }
+                        item { EmptyStateCard("No Delivery Challans", "Tap + Add Challan to dispatch finished valves against a Sales Order or Packing Slip.") }
                     } else {
                         itemsIndexed(filtered, key = { idx, it -> "dc_${idx}_${it.id.ifBlank { it.dispatchNo }}" }) { _, dc ->
                             val matchedCust = customers.firstOrNull { it.companyName.equals(dc.customerName, true) }
                             val dcLines = GvplSalesCatalog.parseSalesLines(dc.itemsJson)
+                            val meta = remember(dc.boxDetailsText) { PackingDispatchEngine.parseLogisticsMeta(dc.boxDetailsText) }
+                            val linkedInv = remember(dc, allFinanceVouchers) {
+                                PackingDispatchEngine.findLinkedInvoiceForChallan(dc, allFinanceVouchers)
+                            }
+                            val invNo = linkedInv?.voucherNo ?: dc.invoiceNo
+                            val dcClosed = SalesValidation.isClosedDispatchStatus("DELIVERY_CHALLAN", dc.status) ||
+                                meta.podStatus == PodStatus.DELIVERED ||
+                                invNo.isNotBlank()
+                            val dcLocked = dcClosed && !isAdmin
                             GvplCard {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -894,14 +921,31 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             Text("${dc.dispatchNo} | ${dc.dispatchDate}", fontWeight = FontWeight.Bold)
                                             Text(dc.customerName, style = MaterialTheme.typography.bodyMedium, color = t.accentPrimary)
                                         }
-                                        StatusBadge("${ErpFormatters.qty(dc.totalQty)} Qty | ${dc.boxCount} Box", BadgeTone.SUCCESS)
+                                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            StatusBadge("${ErpFormatters.qty(dc.totalQty)} Qty | ${dc.boxCount} Box", BadgeTone.SUCCESS)
+                                            StatusBadge(
+                                                "POD: ${meta.podStatus.name}",
+                                                when (meta.podStatus) {
+                                                    PodStatus.DELIVERED -> BadgeTone.SUCCESS
+                                                    PodStatus.IN_TRANSIT -> BadgeTone.INFO
+                                                    PodStatus.PENDING -> BadgeTone.WARNING
+                                                }
+                                            )
+                                        }
                                     }
-                                    if (dc.soNo.isNotBlank() || dc.transportName.isNotBlank()) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        StatusBadge(dc.status)
+                                        if (meta.packingNo.isNotBlank()) StatusBadge("Pack: ${meta.packingNo}", BadgeTone.INFO)
+                                        if (meta.ewayBillNo.isNotBlank()) StatusBadge("EWB: ${meta.ewayBillNo}", BadgeTone.INFO)
+                                        if (invNo.isNotBlank()) StatusBadge("Inv: $invNo", BadgeTone.SUCCESS)
+                                    }
+                                    if (dc.soNo.isNotBlank() || dc.transportName.isNotBlank() || dc.lrNo.isNotBlank()) {
                                         Text(
                                             listOfNotNull(
                                                 dc.soNo.takeIf { it.isNotBlank() }?.let { "SO: $it" },
                                                 dc.poNo.takeIf { it.isNotBlank() }?.let { "PO: $it" },
-                                                dc.transportName.takeIf { it.isNotBlank() }?.let { "Transport: $it" }
+                                                dc.transportName.takeIf { it.isNotBlank() }?.let { "Transport: $it" },
+                                                dc.lrNo.takeIf { it.isNotBlank() }?.let { "LR: $it" }
                                             ).joinToString(" | "),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = t.textMeta
@@ -909,6 +953,15 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                     }
                                     dcLines.take(2).forEach { ln ->
                                         Text("- ${ln.itemName} (${ErpFormatters.qty(ln.qty)} ${ln.uom})", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                    }
+                                    if (meta.podStatus == PodStatus.DELIVERED && (meta.podDate.isNotBlank() || meta.receivedBy.isNotBlank())) {
+                                        KeyValueLine("POD Delivered", "${meta.podDate.ifBlank { "-" }} | Recv: ${meta.receivedBy.ifBlank { "-" }}")
+                                    }
+                                    if (dc.photoProofDataUrl.isNotBlank()) {
+                                        DriveAttachmentCardViewer(
+                                            value = dc.photoProofDataUrl,
+                                            onOpenError = { viewModel.showMessage(it) }
+                                        )
                                     }
                                     val dcIbrLogs = remember(dc.customerName, dc.soNo, ibrLogs) {
                                         ibrLogs.filter { l ->
@@ -938,6 +991,22 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                         }
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (canModify && meta.podStatus != PodStatus.DELIVERED && !dc.status.equals("CANCELLED", true)) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    podDialogDc = dc
+                                                    podDateInput = meta.podDate.ifBlank { GvplSalesCatalog.todayIso() }
+                                                    podReceiverInput = meta.receivedBy
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) { Text("Mark POD") }
+                                        }
+                                        if (invNo.isBlank() && !dc.status.equals("CANCELLED", true) && canCreateInvoice) {
+                                            Button(
+                                                onClick = { viewModel.createSalesInvoiceFromChallan(dc) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) { Text("Create Invoice") }
+                                        }
                                         if (isIbrDc && viewModel.canCurrentUserAccessIbrWrite()) {
                                             OutlinedButton(
                                                 onClick = {
@@ -953,37 +1022,47 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) { Text("MTC Dispatch") }
                                         }
-                                        OutlinedButton(onClick = {
-                                            val html = PrintAndExportService.buildDeliveryChallanHtml(company ?: CompanyInfo(), dc, matchedCust)
-                                            PrintAndExportService.printHtmlDocument(context, "Delivery Challan ${dc.dispatchNo}", html)
-                                        }) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val html = PrintAndExportService.buildDeliveryChallanHtml(company ?: CompanyInfo(), dc, matchedCust)
+                                                PrintAndExportService.printHtmlDocument(context, "Delivery Challan ${dc.dispatchNo}", html)
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
                                             Icon(GvplIcons.PrintDoc, contentDescription = null, modifier = Modifier.size(15.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Print PDF")
                                         }
-                                        OutlinedButton(onClick = {
-                                            thermalLabels = listOf(
-                                                ThermalLabelPayload(
-                                                    title = dc.customerName,
-                                                    code = dc.dispatchNo,
-                                                    subtitle = "SO: ${dc.soNo.ifBlank { "-" }} | PO: ${dc.poNo.ifBlank { "-" }}",
-                                                    heatOrBatch = dc.transportName.ifBlank { "DISPATCH" },
-                                                    qtyOrSpec = "${ErpFormatters.qty(dc.totalQty)} NOS | ${dc.boxCount} Box | Veh: ${dc.vehicleNo.ifBlank { "-" }}",
-                                                    dateText = dc.dispatchDate,
-                                                    footerNote = "GVPL DISPATCH CHALLAN LABEL"
+                                        OutlinedButton(
+                                            onClick = {
+                                                thermalLabels = listOf(
+                                                    ThermalLabelPayload(
+                                                        title = dc.customerName,
+                                                        code = dc.dispatchNo,
+                                                        subtitle = "SO: ${dc.soNo.ifBlank { "-" }} | PO: ${dc.poNo.ifBlank { "-" }}",
+                                                        heatOrBatch = dc.transportName.ifBlank { "DISPATCH" },
+                                                        qtyOrSpec = "${ErpFormatters.qty(dc.totalQty)} NOS | ${dc.boxCount} Box | Veh: ${dc.vehicleNo.ifBlank { "-" }}",
+                                                        dateText = dc.dispatchDate,
+                                                        footerNote = "GVPL DISPATCH CHALLAN LABEL"
+                                                    )
                                                 )
-                                            )
-                                        }) { Text("Box Label") }
-                                        OutlinedButton(onClick = {
-                                            val msg = "GHANSHYAM VALVES PVT LTD - DISPATCH UPDATE\nDC No: ${dc.dispatchNo} | Date: ${dc.dispatchDate}\nCustomer: ${dc.customerName}\nSO: ${dc.soNo.ifBlank { "-" }} | Qty: ${ErpFormatters.qty(dc.totalQty)} (${dc.boxCount} Box)\nTransport: ${dc.transportName.ifBlank { "-" }} | Vehicle: ${dc.vehicleNo.ifBlank { "-" }}"
-                                            ShareAndLabelService.shareViaWhatsApp(context, matchedCust?.mobile.orEmpty(), msg)
-                                        }) { Text("WhatsApp") }
-                                        OutlinedButton(onClick = {
-                                            val body = "Dear ${dc.customerName},\n\nYour shipment under Delivery Challan ${dc.dispatchNo} dated ${dc.dispatchDate} has been dispatched.\nSO No: ${dc.soNo.ifBlank { "-" }}\nTotal Qty: ${ErpFormatters.qty(dc.totalQty)} (${dc.boxCount} Boxes)\nTransport / Vehicle: ${dc.transportName.ifBlank { "-" }} / ${dc.vehicleNo.ifBlank { "-" }}\n\nRegards,\nGhanshyam Valves Private Limited"
-                                            ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Dispatch Advice ${dc.dispatchNo} - GVPL", body)
-                                        }) { Text("Email") }
-                                        val dcClosed = SalesValidation.isClosedDispatchStatus("DELIVERY_CHALLAN", dc.status)
-                                        val dcLocked = dcClosed && !isAdmin
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) { Text("Box Label") }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val msg = "GHANSHYAM VALVES PVT LTD - DISPATCH UPDATE\nDC No: ${dc.dispatchNo} | Date: ${dc.dispatchDate}\nCustomer: ${dc.customerName}\nSO: ${dc.soNo.ifBlank { "-" }} | Qty: ${ErpFormatters.qty(dc.totalQty)} (${dc.boxCount} Box)\nTransport: ${dc.transportName.ifBlank { "-" }} | Vehicle: ${dc.vehicleNo.ifBlank { "-" }} | LR: ${dc.lrNo.ifBlank { "-" }}\nE-Way Bill: ${meta.ewayBillNo.ifBlank { "-" }}"
+                                                ShareAndLabelService.shareViaWhatsApp(context, matchedCust?.mobile.orEmpty(), msg)
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) { Text("WhatsApp") }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val body = "Dear ${dc.customerName},\n\nYour shipment under Delivery Challan ${dc.dispatchNo} dated ${dc.dispatchDate} has been dispatched.\nSO No: ${dc.soNo.ifBlank { "-" }}\nTotal Qty: ${ErpFormatters.qty(dc.totalQty)} (${dc.boxCount} Boxes)\nTransport / Vehicle / LR: ${dc.transportName.ifBlank { "-" }} / ${dc.vehicleNo.ifBlank { "-" }} / ${dc.lrNo.ifBlank { "-" }}\nE-Way Bill: ${meta.ewayBillNo.ifBlank { "-" }}\n\nRegards,\nGhanshyam Valves Private Limited"
+                                                ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Dispatch Advice ${dc.dispatchNo} - GVPL", body)
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) { Text("Email") }
                                         if (dcClosed) {
                                             StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
                                         }
@@ -1255,6 +1334,8 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             bomDefinitions = allBoms,
             allConfigs = allConfigs,
             qcRecords = allQcRecords,
+            allFinanceVouchers = allFinanceVouchers,
+            isAdmin = isAdmin,
             fyShort = fyShort,
             onSave = { rec ->
                 viewModel.saveDispatch(rec, syncStockAndOrder = false)
@@ -1266,11 +1347,13 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
 
     if (showChallanDialog) {
         DeliveryChallanFormDialog(
+            viewModel = viewModel,
             initial = editingChallan,
             allDispatches = dispatches,
             salesOrders = orders,
             customers = customers,
             items = allItems,
+            allPrcs = allPrcs,
             allConfigs = allConfigs,
             allParties = allParties,
             qcRecords = allQcRecords,
@@ -1285,6 +1368,47 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                 showChallanDialog = false
             },
             onDismiss = { showChallanDialog = false }
+        )
+    }
+
+    podDialogDc?.let { dc ->
+        AlertDialog(
+            onDismissRequest = { podDialogDc = null },
+            title = { Text("Confirm POD Delivery — ${dc.dispatchNo}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Record Proof of Delivery date and consignee receiver name.")
+                    ErpTextField(
+                        value = podDateInput,
+                        onValueChange = { podDateInput = it },
+                        label = "POD Delivery Date *",
+                        placeholder = "yyyy-MM-dd",
+                        modifier = Modifier.testTag("sales_pod_date_input")
+                    )
+                    ErpTextField(
+                        value = podReceiverInput,
+                        onValueChange = { podReceiverInput = it },
+                        label = "Receiver Name *",
+                        placeholder = "Consignee / Store keeper",
+                        modifier = Modifier.testTag("sales_pod_receiver_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.markDispatchDeliveredPod(dc, podDateInput, podReceiverInput)
+                        podDialogDc = null
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Mark Delivered") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { podDialogDc = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Cancel") }
+            }
         )
     }
 }

@@ -525,6 +525,16 @@ export const AccountsBillingView: React.FC = () => {
       finalVoucher.voucherNo
     );
     if (savedId) {
+      if (dc.id && (isAdmin || canModifyModule('Packing & Dispatch'))) {
+        const { id: _ignoreId, memberUids: _m, createdBy: _c, createdAt: _ca, updatedAt: _ua, ...dcRest } = dc as DispatchRecord & { createdAt?: unknown; updatedAt?: unknown };
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.DISPATCHES,
+          dc.id,
+          { ...dcRest, invoiceNo: finalVoucher.voucherNo },
+          'Packing & Dispatch',
+          dc.dispatchNo
+        ).catch(() => {});
+      }
       notify(`Generated GST Tax Invoice ${finalVoucher.voucherNo} from ${dc.dispatchNo}.`, 'success');
     }
   };

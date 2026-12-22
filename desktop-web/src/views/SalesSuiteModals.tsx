@@ -19,6 +19,7 @@ import {
   TextAreaField,
 } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { DriveAttachmentControl } from '../components/DriveAttachmentControl';
 import {
   computeFinalQcPassSummary,
   computeUnpackedPrcBatches,
@@ -28,9 +29,23 @@ import {
 } from '../lib/erpValidation';
 import {
   buildSalesRbacCapabilities,
+  computeAlreadyDispatchedForSo,
+  computeAlreadyPackedForSo,
+  isClosedDispatchStatus,
+  normSalesKey,
   validateDispatchSave,
   validateSalesDocSave,
 } from '../lib/salesValidation';
+import {
+  buildChallanPrefillFromPacking,
+  buildChallanPrefillFromSoRemaining,
+  computePackingSlipConsumption,
+  EMPTY_LOGISTICS_META,
+  parseLogisticsMeta,
+  serializeBoxDetailsWithLogistics,
+  stripLogisticsMeta,
+  type PodStatus,
+} from '../lib/packingDispatchEngine';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   clearLocalDraft,
@@ -42,6 +57,7 @@ import {
   DEFAULT_GVPL_QUOTATION_TERMS,
   GST_RATE_OPTIONS,
   calculateSalesTaxSummary,
+  effectiveDispatchType,
   lineTaxableAmount,
   parseChallanBatches,
   parsePackingBatches,
@@ -1595,6 +1611,7 @@ export const SalesPackingModal: React.FC<{
     dispatchRecords,
     allDispatchRecords,
     allSalesDocs,
+    allFinanceVouchers,
     bomDefinitions,
     configMasters,
     isAdmin,
@@ -1910,6 +1927,7 @@ export const SalesPackingModal: React.FC<{
       items,
       prcs: allPrcOrders,
       qcRecords,
+      financeVouchers: allFinanceVouchers,
       previousDispatch: initial,
       rbac: salesRbac,
     });
@@ -1929,6 +1947,18 @@ export const SalesPackingModal: React.FC<{
       setSaving(false);
     }
   };
+
+  const pkClosedLock = Boolean(initial?.id && isClosedDispatchStatus('PACKING', initial.status));
+  const soLineRemToPack = useMemo(() => {
+    if (!soNo.trim() || !productName.trim()) return null;
+    const so = salesOrders.find((o) => safeLower(o.docNo) === safeLower(soNo));
+    if (!so) return null;
+    const line = parseSalesLines(so.itemsJson).find((l) => safeLower(l.itemName) === safeLower(productName));
+    if (!line) return null;
+    const packed = computeAlreadyPackedForSo(so.docNo, allDispatchRecords, initial?.id || '')[normSalesKey(productName)] || 0;
+    const disp = computeAlreadyDispatchedForSo(so.docNo, allDispatchRecords)[normSalesKey(productName)] || 0;
+    return Math.max(0, roundQty((Number(line.qty) || 0) - Math.max(packed, disp)));
+  }, [soNo, productName, salesOrders, allDispatchRecords, initial?.id]);
 
   return (
     <>
@@ -1958,6 +1988,13 @@ export const SalesPackingModal: React.FC<{
               setDraftRestoredAt(null);
             }}
           />
+          {pkClosedLock && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200">
+              {isAdmin
+                ? `Admin Lock Override active on closed Packing entry (${initial?.status}).`
+                : `Packing entry is ${initial?.status} and locked. Only Admin can modify closed records.`}
+            </div>
+          )}
           <InlineFormError message={error} />
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -1968,11 +2005,18 @@ export const SalesPackingModal: React.FC<{
               value={status}
               onChange={(v) => setStatus(v as DispatchRecord['status'])}
               options={[
+                { value: 'PACKING', label: 'Packing' },
                 { value: 'PACKED', label: 'Packed' },
                 { value: 'COMPLETED', label: 'Completed' },
+                { value: 'CANCELLED', label: 'Cancelled' },
               ]}
             />
           </div>
+          {soLineRemToPack !== null && (
+            <div className="rounded-md border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 text-[11px] font-semibold text-sky-800 dark:text-sky-200">
+              Sales Order {soNo} remaining balance to pack for {productName}: {soLineRemToPack.toFixed(2)} NOS
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <SearchableSelect
@@ -2216,6 +2260,7 @@ export const DeliveryChallanModal: React.FC<{
   const [dispatchNo, setDispatchNo] = useState(defaultNo);
   const [dispatchDate, setDispatchDate] = useState(todayIsoDate());
   const [soNo, setSoNo] = useState('');
+  const [linkedPackingNo, setLinkedPackingNo] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerGstin, setCustomerGstin] = useState('');
   const [poNo, setPoNo] = useState('');
@@ -2223,16 +2268,25 @@ export const DeliveryChallanModal: React.FC<{
   const [transportName, setTransportName] = useState('');
   const [vehicleNo, setVehicleNo] = useState('');
   const [lrNo, setLrNo] = useState('');
+  const [lrDate, setLrDate] = useState('');
+  const [ewayBillNo, setEwayBillNo] = useState('');
+  const [driverPhone, setDriverPhone] = useState('');
+  const [podStatus, setPodStatus] = useState<PodStatus>('PENDING');
+  const [podDate, setPodDate] = useState('');
+  const [receivedBy, setReceivedBy] = useState('');
   const [shipTo, setShipTo] = useState('');
   const [boxCount, setBoxCount] = useState('1');
   const [netWeightKg, setNetWeightKg] = useState('0');
   const [grossWeightKg, setGrossWeightKg] = useState('0');
+  const [boxNotes, setBoxNotes] = useState('');
+  const [photoProofDataUrl, setPhotoProofDataUrl] = useState('');
   const [status, setStatus] = useState<DispatchRecord['status']>('DISPATCHED');
   const [lines, setLines] = useState<SalesLineItem[]>([]);
   const [batches, setBatches] = useState<ChallanBatchRow[]>([]);
   const [remark, setRemark] = useState('');
 
   const [showImportSo, setShowImportSo] = useState(false);
+  const [showImportPacking, setShowImportPacking] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingLineIdx, setEditingLineIdx] = useState<number | null>(null);
   const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
@@ -2251,13 +2305,26 @@ export const DeliveryChallanModal: React.FC<{
     () => configMasters.filter((c) => c.masterType === 'TRANSPORT' && c.status !== 'INACTIVE'),
     [configMasters]
   );
+  const availablePackings = useMemo(
+    () =>
+      allDispatchRecords
+        .filter((d) => effectiveDispatchType(d) === 'PACKING' && d.status !== 'CANCELLED')
+        .map((p) => ({
+          packing: p,
+          consumption: computePackingSlipConsumption(p, allDispatchRecords, initial?.id || ''),
+        }))
+        .filter((x) => x.consumption.remainingQty > 0),
+    [allDispatchRecords, initial?.id]
+  );
 
   const buildCleanChallanValues = useCallback(() => {
     if (initial) {
+      const meta = parseLogisticsMeta(initial.boxDetailsText);
       return {
         dispatchNo: initial.dispatchNo || defaultNo,
         dispatchDate: initial.dispatchDate || todayIsoDate(),
         soNo: initial.soNo || '',
+        linkedPackingNo: meta.packingNo || '',
         customerName: initial.customerName || '',
         customerGstin: initial.customerGstin || '',
         poNo: initial.poNo || '',
@@ -2265,10 +2332,18 @@ export const DeliveryChallanModal: React.FC<{
         transportName: initial.transportName || '',
         vehicleNo: initial.vehicleNo || '',
         lrNo: initial.lrNo || '',
+        lrDate: meta.lrDate || '',
+        ewayBillNo: meta.ewayBillNo || '',
+        driverPhone: meta.driverPhone || '',
+        podStatus: meta.podStatus || ('PENDING' as PodStatus),
+        podDate: meta.podDate || '',
+        receivedBy: meta.receivedBy || '',
         shipTo: initial.shipTo || '',
         boxCount: String(initial.boxCount || 1),
         netWeightKg: String(initial.netWeightKg || 0),
         grossWeightKg: String(initial.grossWeightKg || 0),
+        boxNotes: stripLogisticsMeta(initial.boxDetailsText),
+        photoProofDataUrl: initial.photoProofDataUrl || '',
         status: (initial.status || 'DISPATCHED') as DispatchRecord['status'],
         lines: parseSalesLines(initial.itemsJson),
         batches: parseChallanBatches(initial.batchDetailsJson),
@@ -2279,6 +2354,7 @@ export const DeliveryChallanModal: React.FC<{
       dispatchNo: defaultNo,
       dispatchDate: todayIsoDate(),
       soNo: '',
+      linkedPackingNo: '',
       customerName: '',
       customerGstin: '',
       poNo: '',
@@ -2286,10 +2362,18 @@ export const DeliveryChallanModal: React.FC<{
       transportName: '',
       vehicleNo: '',
       lrNo: '',
+      lrDate: '',
+      ewayBillNo: '',
+      driverPhone: '',
+      podStatus: 'PENDING' as PodStatus,
+      podDate: '',
+      receivedBy: '',
       shipTo: '',
       boxCount: '1',
       netWeightKg: '0',
       grossWeightKg: '0',
+      boxNotes: '',
+      photoProofDataUrl: '',
       status: 'DISPATCHED' as DispatchRecord['status'],
       lines: [] as SalesLineItem[],
       batches: [] as ChallanBatchRow[],
@@ -2301,6 +2385,7 @@ export const DeliveryChallanModal: React.FC<{
     setDispatchNo(v.dispatchNo);
     setDispatchDate(v.dispatchDate);
     setSoNo(v.soNo);
+    setLinkedPackingNo(v.linkedPackingNo);
     setCustomerName(v.customerName);
     setCustomerGstin(v.customerGstin);
     setPoNo(v.poNo);
@@ -2308,10 +2393,18 @@ export const DeliveryChallanModal: React.FC<{
     setTransportName(v.transportName);
     setVehicleNo(v.vehicleNo);
     setLrNo(v.lrNo);
+    setLrDate(v.lrDate);
+    setEwayBillNo(v.ewayBillNo);
+    setDriverPhone(v.driverPhone);
+    setPodStatus(v.podStatus);
+    setPodDate(v.podDate);
+    setReceivedBy(v.receivedBy);
     setShipTo(v.shipTo);
     setBoxCount(v.boxCount);
     setNetWeightKg(v.netWeightKg);
     setGrossWeightKg(v.grossWeightKg);
+    setBoxNotes(v.boxNotes);
+    setPhotoProofDataUrl(v.photoProofDataUrl);
     setStatus(v.status);
     setLines(v.lines);
     setBatches(v.batches);
@@ -2333,6 +2426,7 @@ export const DeliveryChallanModal: React.FC<{
     setError(null);
     setSaving(false);
     setShowImportSo(false);
+    setShowImportPacking(false);
     setCreditOverride(false);
     const clean = buildCleanChallanValues();
     baselineRef.current = JSON.stringify(clean);
@@ -2360,6 +2454,7 @@ export const DeliveryChallanModal: React.FC<{
       dispatchNo,
       dispatchDate,
       soNo,
+      linkedPackingNo,
       customerName,
       customerGstin,
       poNo,
@@ -2367,10 +2462,18 @@ export const DeliveryChallanModal: React.FC<{
       transportName,
       vehicleNo,
       lrNo,
+      lrDate,
+      ewayBillNo,
+      driverPhone,
+      podStatus,
+      podDate,
+      receivedBy,
       shipTo,
       boxCount,
       netWeightKg,
       grossWeightKg,
+      boxNotes,
+      photoProofDataUrl,
       status,
       lines,
       batches,
@@ -2380,6 +2483,7 @@ export const DeliveryChallanModal: React.FC<{
       dispatchNo,
       dispatchDate,
       soNo,
+      linkedPackingNo,
       customerName,
       customerGstin,
       poNo,
@@ -2387,10 +2491,18 @@ export const DeliveryChallanModal: React.FC<{
       transportName,
       vehicleNo,
       lrNo,
+      lrDate,
+      ewayBillNo,
+      driverPhone,
+      podStatus,
+      podDate,
+      receivedBy,
       shipTo,
       boxCount,
       netWeightKg,
       grossWeightKg,
+      boxNotes,
+      photoProofDataUrl,
       status,
       lines,
       batches,
@@ -2415,6 +2527,13 @@ export const DeliveryChallanModal: React.FC<{
 
   if (!open) return null;
 
+  const dcClosedLock = Boolean(
+    initial?.id &&
+      (isClosedDispatchStatus('DELIVERY_CHALLAN', initial.status) ||
+        parseLogisticsMeta(initial.boxDetailsText).podStatus === 'DELIVERED' ||
+        Boolean(initial.invoiceNo))
+  );
+
   const applyCustomer = (name: string) => {
     setCustomerName(name);
     const p = parties.find((x) => safeLower(x.companyName) === safeLower(name));
@@ -2425,24 +2544,67 @@ export const DeliveryChallanModal: React.FC<{
   };
 
   const handleImportSalesOrder = (so: SalesDocRecord) => {
+    const plan = buildChallanPrefillFromSoRemaining({
+      so,
+      dispatches: allDispatchRecords.length > 0 ? allDispatchRecords : dispatchRecords,
+      items,
+      prcs: allPrcOrders,
+      excludeDispatchId: initial?.id || '',
+    });
+    if (plan.lines.length === 0) {
+      setError(`Sales Order ${so.docNo} has 0 remaining undispatched quantity.`);
+      setShowImportSo(false);
+      return;
+    }
+    setError(null);
     setSoNo(safeStr(so.docNo));
+    setLinkedPackingNo('');
     setCustomerName(safeStr(so.customerName));
     setCustomerGstin(safeStr(so.customerGstin));
     setPoNo(safeStr(so.refNo));
     setPoDate(safeStr(so.refDate));
     const p = parties.find((x) => safeLower(x.companyName) === safeLower(so.customerName));
     if (p?.address) setShipTo(`${p.address}${p.city ? `, ${p.city}` : ''}`);
-    const parsed = parseSalesLines(so.itemsJson);
-    setLines(parsed);
-    setBatches(
-      parsed.map((l) => ({
-        location: 'FG Store',
-        batchNo: l.itemCode || `SO-${safeStr(so.docNo).split('/').pop() || '0'}`,
-        stock: l.qty,
-        boxQty: l.qty,
-      }))
-    );
+    setLines(plan.lines);
+    setBatches(plan.batches);
     setShowImportSo(false);
+  };
+
+  const handleImportPackingSlip = (pk: DispatchRecord) => {
+    const { prefill, consumption } = buildChallanPrefillFromPacking({
+      packing: pk,
+      allDispatches: allDispatchRecords.length > 0 ? allDispatchRecords : dispatchRecords,
+      allSalesDocs,
+      items,
+      prcs: allPrcOrders,
+    });
+    if (consumption.remainingQty <= 0) {
+      setError(`Packing Slip ${pk.dispatchNo} is already fully dispatched.`);
+      setShowImportPacking(false);
+      return;
+    }
+    setError(null);
+    setLinkedPackingNo(pk.dispatchNo);
+    setSoNo(safeStr(prefill.soNo));
+    const cleanCust =
+      pk.customerName === 'SELF STOCK' || pk.customerName === 'FG Store Stock'
+        ? safeStr(prefill.customerName)
+        : pk.customerName;
+    if (cleanCust && cleanCust !== 'SELF STOCK' && cleanCust !== 'FG Store Stock') {
+      applyCustomer(cleanCust);
+    }
+    if (prefill.customerGstin) setCustomerGstin(prefill.customerGstin);
+    if (prefill.poNo) setPoNo(prefill.poNo);
+    if (prefill.poDate) setPoDate(prefill.poDate);
+    if (prefill.shipTo) setShipTo(prefill.shipTo);
+    setBoxCount(String(prefill.boxCount || 1));
+    setNetWeightKg(String(prefill.netWeightKg || 0));
+    setGrossWeightKg(String(prefill.grossWeightKg || 0));
+    setBoxNotes(stripLogisticsMeta(prefill.boxDetailsText));
+    setLines(parseSalesLines(prefill.itemsJson));
+    setBatches(parseChallanBatches(prefill.batchDetailsJson));
+    if (!remark.trim()) setRemark(`From Packing ${pk.dispatchNo}`);
+    setShowImportPacking(false);
   };
 
   const handleSubmit = async () => {
@@ -2452,7 +2614,7 @@ export const DeliveryChallanModal: React.FC<{
       return;
     }
     if (lines.length === 0) {
-      setError('Import a Sales Order or add at least one dispatched Finish Goods item.');
+      setError('Import a Sales Order / Packing Slip or add at least one dispatched Finish Goods item.');
       return;
     }
     if (lines.some((l) => !Number.isFinite(l.qty) || l.qty <= 0)) {
@@ -2468,7 +2630,27 @@ export const DeliveryChallanModal: React.FC<{
           ? '[ADMIN CREDIT WARNING ACKNOWLEDGED]'
           : '[CREDIT HOLD — PENDING ADMIN APPROVAL]';
     const finalRemark = [remark.trim(), creditTag].filter(Boolean).join(' | ');
-    const finalStatus = breached && !(isAdmin && creditOverride) ? 'READY' : status;
+    const effectivePodStatus: PodStatus =
+      podStatus === 'DELIVERED' || status === 'COMPLETED' ? 'DELIVERED' : podStatus;
+    const finalStatus =
+      breached && !(isAdmin && creditOverride)
+        ? 'READY'
+        : effectivePodStatus === 'DELIVERED' && status !== 'CANCELLED'
+          ? 'COMPLETED'
+          : status;
+
+    const defaultPlainBoxSummary =
+      boxNotes.trim() || lines.map((l) => `${l.itemName} x ${l.qty} ${l.uom}`).join('; ');
+    const encodedBoxText = serializeBoxDetailsWithLogistics(defaultPlainBoxSummary, {
+      ...EMPTY_LOGISTICS_META,
+      packingNo: linkedPackingNo.trim(),
+      ewayBillNo: ewayBillNo.trim(),
+      lrDate: lrDate.trim(),
+      driverPhone: driverPhone.trim(),
+      podStatus: effectivePodStatus,
+      podDate: podDate.trim(),
+      receivedBy: receivedBy.trim(),
+    });
 
     const payload = {
       recordType: 'DELIVERY_CHALLAN' as const,
@@ -2476,15 +2658,15 @@ export const DeliveryChallanModal: React.FC<{
       dispatchDate: dispatchDate.trim() || todayIsoDate(),
       targetDate: dispatchDate.trim() || todayIsoDate(),
       soNo: soNo.trim(),
-      prcNo: batches[0]?.batchNo || '',
+      prcNo: batches[0]?.batchNo || initial?.prcNo || '',
       customerName: customerName.trim(),
       customerGstin: customerGstin.trim().toUpperCase(),
       poNo: poNo.trim(),
       poDate: poDate.trim(),
       shipTo: shipTo.trim(),
-      invoiceNo: '',
+      invoiceNo: initial?.invoiceNo || '',
       productName: lines[0]?.itemName || '',
-      packingMaterial: '',
+      packingMaterial: initial?.packingMaterial || '',
       boxCount: Math.max(1, Math.round(Number(boxCount) || 1)),
       totalQty,
       netWeightKg: Number(netWeightKg) || 0,
@@ -2492,7 +2674,8 @@ export const DeliveryChallanModal: React.FC<{
       transportName: transportName.trim(),
       vehicleNo: vehicleNo.trim().toUpperCase(),
       lrNo: lrNo.trim(),
-      boxDetailsText: lines.map((l) => `${l.itemName} x ${l.qty} ${l.uom}`).join('; '),
+      boxDetailsText: encodedBoxText,
+      photoProofDataUrl: photoProofDataUrl.trim(),
       itemsJson: serializeSalesLines(lines),
       batchDetailsJson: serializeChallanBatches(batches),
       status: finalStatus,
@@ -2506,6 +2689,7 @@ export const DeliveryChallanModal: React.FC<{
       items,
       prcs: allPrcOrders,
       qcRecords,
+      financeVouchers,
       previousDispatch: initial,
       rbac: salesRbac,
     });
@@ -2555,20 +2739,46 @@ export const DeliveryChallanModal: React.FC<{
               setDraftRestoredAt(null);
             }}
           />
+          {dcClosedLock && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200">
+              {isAdmin
+                ? `Admin Lock Override active on closed / billed / POD-delivered Challan (${initial?.dispatchNo}).`
+                : `Delivery Challan ${initial?.dispatchNo} is locked (${initial?.invoiceNo ? `Billed ${initial.invoiceNo}` : initial?.status}). Only Admin can override.`}
+            </div>
+          )}
           <InlineFormError message={error} />
 
-          {salesOrders.length > 0 && (
+          {(salesOrders.length > 0 || availablePackings.length > 0) && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 dark:border-emerald-900 dark:bg-emerald-950/30 px-3.5 py-2.5">
               <div className="text-xs text-[var(--gvpl-text)]">
-                Import customer, PO details &amp; Finish Goods directly from an open Sales Order.
+                Import remaining undispatched quantities directly from an open Sales Order or Packing Slip.
               </div>
-              <button
-                type="button"
-                onClick={() => setShowImportSo((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white"
-              >
-                <Download className="w-3.5 h-3.5" /> + Sales Order ({salesOrders.length})
-              </button>
+              <div className="flex flex-wrap gap-2">
+                {salesOrders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowImportPacking(false);
+                      setShowImportSo((v) => !v);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white"
+                  >
+                    <Download className="w-3.5 h-3.5" /> + Sales Order Rem ({salesOrders.length})
+                  </button>
+                )}
+                {availablePackings.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowImportSo(false);
+                      setShowImportPacking((v) => !v);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-indigo-600 text-white"
+                  >
+                    <Download className="w-3.5 h-3.5" /> + Packing Slip ({availablePackings.length})
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -2582,7 +2792,9 @@ export const DeliveryChallanModal: React.FC<{
               lines.length > 0
                 ? evaluateDeliveryChallanGate({
                     dcLines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty })),
+                    dcBatches: batches,
                     items,
+                    prcs: allPrcOrders,
                     qcRecords,
                     dispatches: dispatchRecords,
                     excludeDispatchId: initial?.id || '',
@@ -2604,7 +2816,7 @@ export const DeliveryChallanModal: React.FC<{
               >
                 <div className="font-bold">
                   {gatePassed
-                    ? `Dispatch Gate Verified — FG Stock & Final QC PASS Confirmed (${passedNames.slice(0, 4).join(', ') || 'PASS'})`
+                    ? `Dispatch Gate Verified — FG Stock, Batch & Final QC PASS Confirmed (${passedNames.slice(0, 4).join(', ') || 'PASS'})`
                     : lines.length === 0
                     ? 'Add Finish Goods line items to verify stock & Final QC PASS gate.'
                     : `Dispatch Gate Blocked (${gateErrors.length} issue${gateErrors.length === 1 ? '' : 's'})`}
@@ -2644,10 +2856,31 @@ export const DeliveryChallanModal: React.FC<{
             </div>
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {showImportPacking && (
+            <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-3 space-y-2 max-h-48 overflow-y-auto">
+              {availablePackings.map(({ packing, consumption }) => (
+                <button
+                  key={packing.id}
+                  type="button"
+                  onClick={() => handleImportPackingSlip(packing)}
+                  className="w-full text-left px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:border-indigo-500 flex items-center justify-between text-xs"
+                >
+                  <div>
+                    <span className="font-mono font-bold text-indigo-600 dark:text-indigo-300">{packing.dispatchNo}</span>
+                    <span className="mx-2 font-medium">{packing.productName}</span>
+                    <span className="text-[var(--gvpl-text-meta)]">{packing.customerName} {packing.soNo ? `• SO: ${packing.soNo}` : ''}</span>
+                  </div>
+                  <span className="font-mono text-xs font-bold text-emerald-600">Rem: {consumption.remainingQty.toFixed(1)} NOS</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <Field label="DC No. *" value={dispatchNo} onChange={setDispatchNo} mono />
             <Field label="DC Date *" value={dispatchDate} onChange={setDispatchDate} type="date" />
             <Field label="Sales Order No." value={soNo} onChange={setSoNo} mono />
+            <Field label="Linked Packing No." value={linkedPackingNo} onChange={setLinkedPackingNo} mono placeholder="PP/..." />
             <SelectField
               label="Status"
               value={status}
@@ -2657,6 +2890,7 @@ export const DeliveryChallanModal: React.FC<{
                 { value: 'READY', label: 'Ready' },
                 { value: 'COMPLETED', label: 'Completed' },
                 { value: 'DELAYED', label: 'Delayed' },
+                { value: 'CANCELLED', label: 'Cancelled' },
               ]}
             />
           </div>
@@ -2746,21 +2980,57 @@ export const DeliveryChallanModal: React.FC<{
                 onAddNew={(q) => setQuickAdd({ type: 'TRANSPORT', initialQuery: q })}
               />
             </div>
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-2">
               <Field label="Vehicle No." value={vehicleNo} onChange={setVehicleNo} mono placeholder="GJ-03-XX-0000" />
             </div>
             <div className="sm:col-span-2">
               <Field label="LR No." value={lrNo} onChange={setLrNo} mono />
             </div>
-            <div className="sm:col-span-3">
-              <Field label="Ship To" value={shipTo} onChange={setShipTo} placeholder="Delivery site / address" />
+            <div className="sm:col-span-2">
+              <Field label="LR Date" value={lrDate} onChange={setLrDate} type="date" />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="Driver Phone" value={driverPhone} onChange={setDriverPhone} placeholder="10-digit mobile" />
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <Field label="Total Boxes" value={boxCount} onChange={setBoxCount} type="number" />
-            <Field label="Net Weight (kg)" value={netWeightKg} onChange={setNetWeightKg} type="number" />
-            <Field label="Gross Weight (kg)" value={grossWeightKg} onChange={setGrossWeightKg} type="number" />
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-4">
+              <Field label="E-Way Bill No. (12 Digits)" value={ewayBillNo} onChange={setEwayBillNo} mono placeholder="12-digit EWB No." />
+            </div>
+            <div className="sm:col-span-3">
+              <SelectField
+                label="POD Tracking Status"
+                value={podStatus}
+                onChange={(v) => setPodStatus(v as PodStatus)}
+                options={[
+                  { value: 'PENDING', label: 'Pending' },
+                  { value: 'IN_TRANSIT', label: 'In Transit' },
+                  { value: 'DELIVERED', label: 'Delivered (POD Verified)' },
+                ]}
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="POD Date" value={podDate} onChange={setPodDate} type="date" />
+            </div>
+            <div className="sm:col-span-3">
+              <Field label="Receiver Name (POD)" value={receivedBy} onChange={setReceivedBy} placeholder="Consignee receiver" />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-6">
+              <Field label="Ship To" value={shipTo} onChange={setShipTo} placeholder="Delivery site / address" />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="Total Boxes" value={boxCount} onChange={setBoxCount} type="number" />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="Net Weight (kg)" value={netWeightKg} onChange={setNetWeightKg} type="number" />
+            </div>
+            <div className="sm:col-span-2">
+              <Field label="Gross Weight (kg)" value={grossWeightKg} onChange={setGrossWeightKg} type="number" />
+            </div>
           </div>
 
           {/* Dispatched Items */}
@@ -2794,7 +3064,7 @@ export const DeliveryChallanModal: React.FC<{
                 {lines.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="px-3 py-5 text-center text-[var(--gvpl-text-meta)]">
-                      Import a Sales Order above or add items manually.
+                      Import a Sales Order / Packing Slip above or add items manually.
                     </td>
                   </tr>
                 ) : (
@@ -2832,7 +3102,56 @@ export const DeliveryChallanModal: React.FC<{
             </table>
           </div>
 
-          <TextAreaField label="Delivery Challan Remark" value={remark} onChange={setRemark} rows={2} />
+          {batches.length > 0 && (
+            <div className="rounded-lg border border-[var(--gvpl-border)] overflow-hidden">
+              <div className="px-3.5 py-2 bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] text-xs font-bold">
+                Batch Allocation ({batches.length})
+              </div>
+              <table className="w-full text-xs">
+                <thead className="bg-slate-800 text-white">
+                  <tr>
+                    <th className="px-2.5 py-1.5 text-left">Location</th>
+                    <th className="px-2.5 py-1.5 text-left">Batch / PRC</th>
+                    <th className="px-2.5 py-1.5 text-right">Available</th>
+                    <th className="px-2.5 py-1.5 text-right w-28">Dispatch Qty</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--gvpl-border)]">
+                  {batches.map((b, idx) => (
+                    <tr key={`${b.batchNo}-${idx}`} className="bg-[var(--gvpl-card)]">
+                      <td className="px-2.5 py-1.5">{b.location}</td>
+                      <td className="px-2.5 py-1.5 font-mono font-semibold">{b.batchNo}</td>
+                      <td className="px-2.5 py-1.5 text-right font-mono">{Number(b.stock || 0).toFixed(2)}</td>
+                      <td className="px-2.5 py-1.5 text-right">
+                        <input
+                          type="number"
+                          value={b.boxQty}
+                          onChange={(e) => {
+                            const val = Number(e.target.value) || 0;
+                            setBatches((prev) => prev.map((row, i) => (i === idx ? { ...row, boxQty: val } : row)));
+                          }}
+                          className="w-24 px-2 py-0.5 text-right font-mono text-xs rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Box / Packing Notes" value={boxNotes} onChange={setBoxNotes} placeholder="e.g. Crate dimensions & markings" />
+            <TextAreaField label="Delivery Challan Remark" value={remark} onChange={setRemark} rows={2} />
+          </div>
+
+          <DriveAttachmentControl
+            value={photoProofDataUrl}
+            onChange={setPhotoProofDataUrl}
+            categoryPrefix="DISPATCH_LR"
+            refNo={dispatchNo}
+            label="Attach Crate / LR / Signed POD Photo or PDF (5 TB Google Drive)"
+          />
         </div>
       </Modal>
 

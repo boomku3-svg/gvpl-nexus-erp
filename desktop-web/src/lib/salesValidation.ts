@@ -1,6 +1,7 @@
 import type {
   CrmServiceRecord,
   DispatchRecord,
+  FinanceVoucherRecord,
   ItemRecord,
   PrcRecord,
   QcRecord,
@@ -11,6 +12,13 @@ import {
   evaluatePackingGate,
   validateDeliveryChallanAgainstSo,
 } from './erpValidation';
+import {
+  computePackingSlipConsumption,
+  extractLinkedPackingNo,
+  findLinkedInvoiceForChallan,
+  parseLogisticsMeta,
+  validateDispatchLogisticsMeta,
+} from './packingDispatchEngine';
 import {
   effectiveDispatchType,
   parseAnyDate,
@@ -458,8 +466,19 @@ export function validateDispatchSave(params: {
   qcRecords: QcRecord[];
   previousDispatch?: DispatchRecord | null;
   rbac?: SalesRbacCapabilities;
+  financeVouchers?: FinanceVoucherRecord[];
 }): SalesValidationResult {
-  const { dsp, existingDispatches, allSalesDocs, items, prcs, qcRecords, previousDispatch = null, rbac } = params;
+  const {
+    dsp,
+    existingDispatches,
+    allSalesDocs,
+    items,
+    prcs,
+    qcRecords,
+    previousDispatch = null,
+    rbac,
+    financeVouchers = [],
+  } = params;
   const errors: string[] = [];
   const isEdit = Boolean(dsp.id && dsp.id.trim());
   const normType = effectiveDispatchType(dsp);
@@ -467,15 +486,28 @@ export function validateDispatchSave(params: {
 
   if (rbac) {
     if (!isEdit && !rbac.canWriteSales) {
-      errors.push(`Access denied: Sales/Packing Write permission required to create ${label}.`);
+      errors.push(`Access denied: Packing & Dispatch Write permission required to create ${label}.`);
     }
     if (isEdit && !rbac.canModifySales) {
-      errors.push(`Access denied: Sales/Packing Modify permission required to edit ${label}.`);
+      errors.push(`Access denied: Packing & Dispatch Modify permission required to edit ${label}.`);
     }
-    if (isEdit && previousDispatch && isClosedDispatchStatus(normType, previousDispatch.status) && !rbac.canOverrideClosed) {
-      errors.push(
-        `${label} ${previousDispatch.dispatchNo} is ${previousDispatch.status} and locked. Only Admin can edit or reopen closed dispatch records.`
-      );
+    if (isEdit && previousDispatch) {
+      const prevPodDelivered =
+        normType === 'DELIVERY_CHALLAN' &&
+        parseLogisticsMeta(previousDispatch.boxDetailsText).podStatus === 'DELIVERED';
+      const linkedInv =
+        normType === 'DELIVERY_CHALLAN' ? findLinkedInvoiceForChallan(previousDispatch, financeVouchers) : null;
+      const isBilled = normType === 'DELIVERY_CHALLAN' && (Boolean(String(previousDispatch.invoiceNo || '').trim()) || Boolean(linkedInv));
+      if ((isClosedDispatchStatus(normType, previousDispatch.status) || prevPodDelivered || isBilled) && !rbac.canOverrideClosed) {
+        const lockReason = isBilled
+          ? `linked to Tax Invoice ${linkedInv?.voucherNo || previousDispatch.invoiceNo}`
+          : prevPodDelivered
+            ? 'POD DELIVERED'
+            : String(previousDispatch.status);
+        errors.push(
+          `${label} ${previousDispatch.dispatchNo} is ${lockReason} and locked. Only Admin can edit or reopen locked dispatch records.`
+        );
+      }
     }
   }
 
@@ -494,6 +526,9 @@ export function validateDispatchSave(params: {
   if (grossWt > 0 && netWt > 0 && grossWt + SALES_EPS < netWt) {
     errors.push(`Gross Weight (${grossWt} kg) cannot be less than Net Weight (${netWt} kg).`);
   }
+
+  const logistics = parseLogisticsMeta(dsp.boxDetailsText);
+  errors.push(...validateDispatchLogisticsMeta(logistics, String(dsp.dispatchDate || '')));
 
   const docNo = String(dsp.dispatchNo || '').trim();
   if (docNo) {
@@ -567,13 +602,42 @@ export function validateDispatchSave(params: {
       const batchSum = roundSalesQty(dcBatches.reduce((s, b) => s + Math.max(0, Number(b.boxQty) || 0), 0));
       const lineTotal = roundSalesQty(dcLines.reduce((s, l) => s + Math.max(0, Number(l.qty) || 0), 0));
       if (batchSum > 0 && lineTotal > 0 && batchSum > lineTotal + SALES_EPS) {
-        errors.push(`Batch box qty sum (${batchSum}) exceeds total Challan qty (${lineTotal}).`);
+        errors.push(`Batch qty sum (${batchSum}) exceeds total Challan qty (${lineTotal}).`);
       }
       for (const b of dcBatches) {
         if (b.stock > 0 && b.boxQty > b.stock + SALES_EPS) {
           errors.push(`Batch ${b.batchNo} qty (${b.boxQty}) exceeds batch stock (${b.stock}).`);
         }
       }
+
+      const linkedPackingNo = extractLinkedPackingNo(dsp);
+      if (linkedPackingNo) {
+        const linkedPacking = existingDispatches.find(
+          (p) =>
+            effectiveDispatchType(p) === 'PACKING' &&
+            normSalesKey(p.dispatchNo) === normSalesKey(linkedPackingNo)
+        );
+        if (linkedPacking) {
+          if (String(linkedPacking.status || '').toUpperCase() === 'CANCELLED') {
+            errors.push(`Cannot dispatch against cancelled Packing Slip ${linkedPacking.dispatchNo}.`);
+          } else {
+            const consumption = computePackingSlipConsumption(linkedPacking, existingDispatches, dsp.id || '');
+            const pkProdKey = normSalesKey(linkedPacking.productName);
+            const matchingLineQty = pkProdKey
+              ? dcLines
+                  .filter((l) => normSalesKey(l.itemName) === pkProdKey)
+                  .reduce((s, l) => s + Math.max(0, Number(l.qty) || 0), 0)
+              : lineTotal;
+            const reqAgainstPk = roundSalesQty(matchingLineQty > 0 ? matchingLineQty : lineTotal);
+            if (reqAgainstPk > consumption.remainingQty + SALES_EPS) {
+              errors.push(
+                `Dispatch qty (${reqAgainstPk}) exceeds remaining Packing Slip ${linkedPacking.dispatchNo} balance (${consumption.remainingQty} of ${consumption.packedQty}).`
+              );
+            }
+          }
+        }
+      }
+
       if (linkedSo) {
         const soSt = String(linkedSo.status || '').toUpperCase();
         if (soSt === 'CANCELLED' || soSt === 'SHORT_CLOSED' || soSt === 'REGRETTED') {
@@ -591,6 +655,8 @@ export function validateDispatchSave(params: {
         qcRecords,
         dispatches: existingDispatches,
         excludeDispatchId: dsp.id || '',
+        dcBatches,
+        prcs,
       });
       errors.push(...gateErrors);
     }
@@ -603,20 +669,31 @@ export function validateDispatchDelete(params: {
   dsp: DispatchRecord;
   existingDispatches: DispatchRecord[];
   rbac?: SalesRbacCapabilities;
+  financeVouchers?: FinanceVoucherRecord[];
 }): SalesValidationResult {
-  const { dsp, existingDispatches, rbac } = params;
+  const { dsp, existingDispatches, rbac, financeVouchers = [] } = params;
   const errors: string[] = [];
   const normType = effectiveDispatchType(dsp);
   const label = normType === 'PACKING' ? 'Packing Slip' : 'Delivery Challan';
 
   if (rbac) {
     if (!rbac.canDeleteSales) {
-      errors.push(`Access denied: Sales/Packing Delete permission required to delete ${label}.`);
+      errors.push(`Access denied: Packing & Dispatch Delete permission required to delete ${label}.`);
     }
-    if (isClosedDispatchStatus(normType, dsp.status) && !rbac.canOverrideClosed) {
+    const podDelivered =
+      normType === 'DELIVERY_CHALLAN' && parseLogisticsMeta(dsp.boxDetailsText).podStatus === 'DELIVERED';
+    if ((isClosedDispatchStatus(normType, dsp.status) || podDelivered) && !rbac.canOverrideClosed) {
       errors.push(
-        `${label} ${dsp.dispatchNo} is ${dsp.status} and locked. Only Admin can delete closed dispatch records.`
+        `${label} ${dsp.dispatchNo} is ${podDelivered ? 'POD DELIVERED' : dsp.status} and locked. Only Admin can delete closed dispatch records.`
       );
+    }
+  }
+
+  if (normType === 'DELIVERY_CHALLAN') {
+    const linkedInv = findLinkedInvoiceForChallan(dsp, financeVouchers);
+    const invRef = linkedInv?.voucherNo || String(dsp.invoiceNo || '').trim();
+    if (invRef && !rbac?.canOverrideClosed) {
+      errors.push(`Cannot delete Delivery Challan ${dsp.dispatchNo}: billed under Tax Invoice ${invRef}. Only Admin can override.`);
     }
   }
 
@@ -626,8 +703,9 @@ export function validateDispatchDelete(params: {
         ex.id !== dsp.id &&
         effectiveDispatchType(ex) === 'DELIVERY_CHALLAN' &&
         String(ex.status || '').toUpperCase() !== 'CANCELLED' &&
-        ((ex.remark || '').toLowerCase().includes(dsp.dispatchNo.toLowerCase()) ||
-          (Boolean(dsp.prcNo) &&
+        (normSalesKey(extractLinkedPackingNo(ex)) === normSalesKey(dsp.dispatchNo) ||
+          (!extractLinkedPackingNo(ex) &&
+            Boolean(dsp.prcNo) &&
             Boolean(dsp.soNo) &&
             normSalesKey(ex.prcNo) === normSalesKey(dsp.prcNo) &&
             normSalesKey(ex.soNo) === normSalesKey(dsp.soNo)))

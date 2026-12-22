@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,26 +16,35 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,9 +58,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.lazy.items
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.EnterpriseEngines
+import com.example.data.FinancialYearHelper
 import com.example.data.GvplMaintenanceCatalog
 import com.example.data.GvplReportEngine
 import com.example.data.GvplUserCatalog
@@ -58,7 +68,6 @@ import com.example.data.ProductionCatalog
 import com.example.data.ReportDataset
 import com.example.data.ReportFilterState
 import com.example.services.PrintAndExportService
-import com.example.services.ShareAndLabelService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
@@ -74,11 +83,84 @@ import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
+private data class ReportDetailField(
+    val label: String,
+    val value: String,
+    val isBadge: Boolean = false
+)
+
+private data class ReportDetailSheetState(
+    val title: String,
+    val subtitle: String,
+    val fields: List<ReportDetailField>
+)
+
+private val REPORT_DATE_PRESETS = listOf(
+    "THIS_FY" to "This FY",
+    "THIS_MONTH" to "This Month",
+    "LAST_MONTH" to "Last Month",
+    "LAST_30D" to "Last 30D",
+    "CLEAR" to "Clear"
+)
+
+private fun resolveReportDatePreset(presetKey: String, fy: String): Pair<String, String> {
+    val fmt = SimpleDateFormat("dd-MM-yyyy", Locale.US)
+    if (presetKey == "CLEAR") return "" to ""
+    if (presetKey == "THIS_FY") {
+        val bounds = FinancialYearHelper.getFyDateBounds(fy)
+        return "01-04-${bounds.startYear}" to "31-03-${bounds.endYear}"
+    }
+    if (presetKey == "THIS_MONTH") {
+        val start = Calendar.getInstance().apply { set(Calendar.DAY_OF_MONTH, 1) }
+        val end = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+        }
+        return fmt.format(start.time) to fmt.format(end.time)
+    }
+    if (presetKey == "LAST_MONTH") {
+        val start = Calendar.getInstance().apply {
+            add(Calendar.MONTH, -1)
+            set(Calendar.DAY_OF_MONTH, 1)
+        }
+        val end = Calendar.getInstance().apply {
+            add(Calendar.MONTH, -1)
+            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+        }
+        return fmt.format(start.time) to fmt.format(end.time)
+    }
+    // LAST_30D
+    val end = Calendar.getInstance()
+    val start = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -29) }
+    return fmt.format(start.time) to fmt.format(end.time)
+}
+
+private fun statusOptionsForReport(reportKey: String): List<SearchableOption> {
+    val statuses = when (reportKey) {
+        "rpt:purchase:enquiry_register" -> listOf("PENDING", "QUOTED", "APPROVED", "CLOSED")
+        "rpt:purchase:purchase_order_monitoring" -> listOf("OPEN", "PARTIAL_GRN", "COMPLETED", "CLOSED")
+        "rpt:production:prc_register" -> listOf("IN_PROGRESS", "COMPLETED", "HOLD", "CLOSED")
+        "rpt:production:outsource_register" -> listOf("OPEN", "PARTIAL", "COMPLETED")
+        "rpt:maintenance:maintenance_log_book" -> listOf("SCHEDULED", "IN_PROGRESS", "COMPLETED", "OVERDUE")
+        "rpt:maintenance:breakdown_maintenance_register" -> listOf("OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED")
+        "rpt:sales:order_monitoring" -> listOf("OPEN", "PARTIAL", "DISPATCHED", "COMPLETED")
+        "rpt:sales:quotation_pipeline" -> listOf("PENDING", "SUBMITTED", "WON", "LOST", "CLOSED")
+        "rpt:sales:dispatch_pod_register" -> listOf("PENDING", "IN_TRANSIT", "DELIVERED", "POD_VERIFIED", "DISPUTED")
+        "rpt:accounts:gst_aging_register" -> listOf("UNPAID", "PARTIAL", "PAID", "OVERDUE")
+        "rpt:npd:feasibility_pipeline" -> listOf("PENDING", "ACCEPTED", "REJECTED", "FEASIBLE", "NOT_FEASIBLE")
+        else -> emptyList()
+    }
+    return listOf(SearchableOption("", "All Statuses")) + statuses.map { SearchableOption(it, it.replace("_", " ")) }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ReportHubScreen(viewModel: ErpViewModel) {
     val t = LocalGvplTheme.current
@@ -87,15 +169,16 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val items by viewModel.items.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
-    val purchaseDocs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
-    val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
-    val prcs by viewModel.prcs.collectAsStateWithLifecycle()
-    val processLogs by viewModel.processLogs.collectAsStateWithLifecycle()
-    val outsourceChallans by viewModel.outsourceChallans.collectAsStateWithLifecycle()
-    val qcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
-    val dispatches by viewModel.dispatches.collectAsStateWithLifecycle()
-    val salesDocs by viewModel.salesDocs.collectAsStateWithLifecycle()
-    val machineDowntimes by viewModel.machineDowntime.collectAsStateWithLifecycle()
+    val purchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
+    val storeTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
+    val prcs by viewModel.allPrcs.collectAsStateWithLifecycle()
+    val processLogs by viewModel.allProcessLogs.collectAsStateWithLifecycle()
+    val outsourceChallans by viewModel.allOutsourceChallans.collectAsStateWithLifecycle()
+    val qcRecords by viewModel.allQcRecords.collectAsStateWithLifecycle()
+    val dispatches by viewModel.allDispatches.collectAsStateWithLifecycle()
+    val salesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
+    val machineDowntimes by viewModel.allMachineDowntime.collectAsStateWithLifecycle()
+    val financeVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
@@ -121,11 +204,46 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
     var filters by remember { mutableStateOf(ReportFilterState()) }
     var showFilters by remember { mutableStateOf(false) }
 
-    val prcCostRows = remember(prcs, items, storeTxns, outsourceChallans, processLogs, salesDocs, hubSearch) {
-        EnterpriseEngines.computePrcJobCosting(prcs, items, storeTxns, outsourceChallans, processLogs, salesDocs)
-            .filter {
-                hubSearch.isBlank() || it.prcNo.contains(hubSearch, true) || it.productName.contains(hubSearch, true) || it.customerName.contains(hubSearch, true)
-            }
+    // PRC Job Costing filters
+    var costingDateFrom by remember { mutableStateOf("") }
+    var costingDateTo by remember { mutableStateOf("") }
+    var costingStatus by remember { mutableStateOf("") }
+    var costingScopeByFy by remember { mutableStateOf(true) }
+    var showCostingFilters by remember { mutableStateOf(false) }
+
+    // Pagination state for Registers table
+    var pageSize by remember { mutableIntStateOf(50) }
+    var currentPage by remember { mutableIntStateOf(1) }
+
+    // Row Detail Bottom Sheet
+    var detailSheet by remember { mutableStateOf<ReportDetailSheetState?>(null) }
+
+    val prcCostRows = remember(
+        prcs, items, storeTxns, outsourceChallans, processLogs, salesDocs,
+        configMasters, purchaseDocs, costingDateFrom, costingDateTo,
+        costingStatus, selectedFy, costingScopeByFy, hubSearch
+    ) {
+        EnterpriseEngines.computePrcJobCosting(
+            prcs = prcs,
+            items = items,
+            storeTxns = storeTxns,
+            outsourceChallans = outsourceChallans,
+            processLogs = processLogs,
+            salesDocs = salesDocs,
+            configMasters = configMasters,
+            purchaseDocs = purchaseDocs,
+            dateFrom = costingDateFrom,
+            dateTo = costingDateTo,
+            statusFilter = costingStatus,
+            selectedFy = selectedFy,
+            scopeByFy = costingScopeByFy
+        ).filter {
+            hubSearch.isBlank() ||
+                it.prcNo.contains(hubSearch, true) ||
+                it.productName.contains(hubSearch, true) ||
+                it.customerName.contains(hubSearch, true) ||
+                it.costBasis.contains(hubSearch, true)
+        }
     }
 
     val expandedModules = remember {
@@ -135,7 +253,9 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
             "production" to false,
             "quality" to false,
             "maintenance" to false,
-            "sales" to true
+            "sales" to true,
+            "accounts" to true,
+            "npd" to true
         )
     }
 
@@ -143,6 +263,7 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
         val sub = pendingSubSection ?: return@LaunchedEffect
         viewModel.consumePendingSubSection()
         if (sub.startsWith("rpt:") && sub in allAllowedKeys) {
+            hubMode = "REGISTERS"
             selectedReportKey = sub
             val parent = accessibleModules.firstOrNull { m -> m.reports.any { it.key == sub } }
             if (parent != null) expandedModules[parent.id] = true
@@ -157,9 +278,35 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
 
     val caps = remember(selectedReportKey) { GvplReportEngine.filterCapabilities(selectedReportKey) }
 
+    // Auto-reset incompatible filters when switching reports so hidden filter values never suppress rows
+    LaunchedEffect(selectedReportKey) {
+        val nextCaps = GvplReportEngine.filterCapabilities(selectedReportKey)
+        filters = ReportFilterState(
+            search = filters.search,
+            itemName = "",
+            partyName = "",
+            machineName = "",
+            operatorName = "",
+            processName = "",
+            reasonName = "",
+            dateFrom = if (nextCaps.dateRange) filters.dateFrom else "",
+            dateTo = if (nextCaps.dateRange) filters.dateTo else "",
+            statusFilter = "",
+            scopeByFy = if (nextCaps.scopeByFy) filters.scopeByFy else true,
+            bomMode = "ACTUAL_BOM",
+            ratingScope = "PURCHASE"
+        )
+        currentPage = 1
+    }
+
+    LaunchedEffect(filters, selectedReportKey, pageSize) {
+        currentPage = 1
+    }
+
     val result = remember(
         selectedReportKey, company, items, parties, purchaseDocs, storeTxns, prcs,
-        processLogs, outsourceChallans, qcRecords, dispatches, salesDocs, machineDowntimes, configMasters, selectedFy, filters
+        processLogs, outsourceChallans, qcRecords, dispatches, salesDocs,
+        machineDowntimes, financeVouchers, configMasters, selectedFy, filters
     ) {
         GvplReportEngine.generate(
             reportKey = selectedReportKey,
@@ -177,10 +324,20 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                 salesDocs = salesDocs,
                 machineDowntimes = machineDowntimes,
                 configMasters = configMasters,
+                financeVouchers = financeVouchers,
                 selectedFy = selectedFy
             ),
             filters = filters
         )
+    }
+
+    val totalRows = result.rows.size
+    val totalPages = max(1, ceil(totalRows.toDouble() / pageSize.toDouble()).toInt())
+    val safePage = currentPage.coerceIn(1, totalPages)
+    val startIdx = (safePage - 1) * pageSize
+    val endIdx = min(totalRows, startIdx + pageSize)
+    val pagedRows = remember(result.rows, startIdx, endIdx) {
+        if (startIdx < endIdx) result.rows.subList(startIdx, endIdx) else emptyList()
     }
 
     LaunchedEffect(selectedReportKey, hubSearch, result.title, result.rows.size) {
@@ -216,12 +373,13 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
         }
     }
 
-    val partyOptions = remember(parties, purchaseDocs, outsourceChallans, salesDocs, caps.partyLabel) {
+    val partyOptions = remember(parties, purchaseDocs, outsourceChallans, salesDocs, financeVouchers, caps.partyLabel) {
         val names = linkedSetOf<String>()
         parties.forEach { if (it.companyName.isNotBlank()) names.add(it.companyName.trim()) }
         purchaseDocs.forEach { if (it.partyName.isNotBlank()) names.add(it.partyName.trim()) }
         outsourceChallans.forEach { if (it.vendorName.isNotBlank()) names.add(it.vendorName.trim()) }
         salesDocs.forEach { if (it.customerName.isNotBlank()) names.add(it.customerName.trim()) }
+        financeVouchers.forEach { if (it.partyName.isNotBlank()) names.add(it.partyName.trim()) }
         buildList {
             add(SearchableOption("", "All ${caps.partyLabel}s"))
             names.sorted().forEach { n ->
@@ -260,6 +418,17 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                 .forEach { if (it.name.isNotBlank()) add(it.name.trim()) }
         }
         listOf(SearchableOption("", "All Reasons")) + set.sorted().map { SearchableOption(it, it) }
+    }
+
+    val statusOptions = remember(selectedReportKey) { statusOptionsForReport(selectedReportKey) }
+    val costingStatusOptions = remember {
+        listOf(
+            SearchableOption("", "All PRC Statuses"),
+            SearchableOption("IN_PROGRESS", "IN PROGRESS"),
+            SearchableOption("COMPLETED", "COMPLETED"),
+            SearchableOption("HOLD", "HOLD"),
+            SearchableOption("CLOSED", "CLOSED")
+        )
     }
 
     if (allAllowedKeys.isEmpty()) {
@@ -304,31 +473,159 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                 }
             }
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = hubSearch,
-                        onValueChange = { hubSearch = it },
-                        singleLine = true,
-                        placeholder = { Text("Filter PRC, Valve, Customer...") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            val csv = buildString {
-                                appendLine("PRC No,Product,Customer,Qty,RM BOM Cost,Outsource Cost,Machining/Labour,Rejection Cost,Scrap Recovery,Actual Total Cost,Actual Unit Cost,Selling Revenue,Net Profit,Margin %")
-                                prcCostRows.forEach { r ->
-                                    appendLine("\"${r.prcNo}\",\"${r.productName}\",\"${r.customerName}\",${r.qty},${r.rawMaterialCost},${r.outsourceCost},${r.machiningLabourCost},${r.rejectionCost},${r.scrapRecovery},${r.actualTotalCost},${r.actualUnitCost},${r.sellingRevenue},${r.netProfit},${String.format(Locale.US, "%.2f", r.marginPercent)}")
+                GvplCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = hubSearch,
+                                onValueChange = { hubSearch = it },
+                                singleLine = true,
+                                leadingIcon = { Icon(GvplIcons.Search, contentDescription = "Search PRC Costing", modifier = Modifier.size(18.dp)) },
+                                placeholder = { Text("Filter PRC, Valve, Customer, Basis...") },
+                                modifier = Modifier.weight(1f).testTag("costing_search_input")
+                            )
+                            OutlinedButton(
+                                onClick = { showCostingFilters = !showCostingFilters },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("costing_toggle_filters_btn")
+                            ) {
+                                Text(if (showCostingFilters) "Hide" else "Filters")
+                            }
+                        }
+
+                        // FY Scope + CSV / Official PDF Export Row
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = costingScopeByFy,
+                                onClick = { costingScopeByFy = true },
+                                label = { Text("Active FY ($selectedFy)") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = t.accentPrimary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("costing_scope_active_fy")
+                            )
+                            FilterChip(
+                                selected = !costingScopeByFy,
+                                onClick = { costingScopeByFy = false },
+                                label = { Text("All Financial Years") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = t.accentPrimary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("costing_scope_all_fy")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val reportRes = GvplReportEngine.buildPrcJobCostingReportResult(
+                                        rows = prcCostRows,
+                                        selectedFy = selectedFy,
+                                        scopeByFy = costingScopeByFy,
+                                        statusFilter = costingStatus
+                                    )
+                                    val headers = reportRes.columns.map { it.label }
+                                    val rowsCsv = reportRes.rows.map { r -> reportRes.columns.map { c -> r.cells[c.key] ?: "" } }
+                                    val res = PrintAndExportService.exportCsvAndShare(
+                                        context,
+                                        "gvpl_prc_job_costing_margin",
+                                        headers,
+                                        rowsCsv
+                                    )
+                                    res.onSuccess { viewModel.showMessage(it) }
+                                        .onFailure { viewModel.showMessage("CSV Export failed: ${it.localizedMessage}") }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("export_job_costing_csv")
+                            ) {
+                                Icon(GvplIcons.ExportCsv, contentDescription = "Export PRC Costing CSV", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("CSV")
+                            }
+                            Button(
+                                onClick = {
+                                    val reportRes = GvplReportEngine.buildPrcJobCostingReportResult(
+                                        rows = prcCostRows,
+                                        selectedFy = selectedFy,
+                                        scopeByFy = costingScopeByFy,
+                                        statusFilter = costingStatus
+                                    )
+                                    val costingFilterState = ReportFilterState(
+                                        dateFrom = costingDateFrom,
+                                        dateTo = costingDateTo,
+                                        statusFilter = costingStatus,
+                                        scopeByFy = costingScopeByFy
+                                    )
+                                    val html = GvplReportEngine.buildBrandedReportHtml(reportRes, costingFilterState, company, selectedFy)
+                                    PrintAndExportService.printHtmlDocument(context, "PRC Job Costing & Margin — GVPL", html)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("export_job_costing_pdf")
+                            ) {
+                                Icon(GvplIcons.PrintDoc, contentDescription = "Print PRC Costing Official PDF", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Official PDF")
+                            }
+                        }
+
+                        if (showCostingFilters) {
+                            HorizontalDivider(color = t.border)
+                            ErpSearchableDropdownField(
+                                label = "PRC Status",
+                                selectedValue = costingStatus,
+                                options = costingStatusOptions,
+                                onSelect = { costingStatus = it },
+                                testTag = "costing_filter_status"
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                REPORT_DATE_PRESETS.forEach { (key, label) ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            val (f, to) = resolveReportDatePreset(key, selectedFy)
+                                            costingDateFrom = f
+                                            costingDateTo = to
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("costing_preset_$key")
+                                    ) {
+                                        Text(label, style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
-                            ShareAndLabelService.shareTextFile(context, "GVPL_PRC_Job_Costing_Margin.csv", "text/csv", csv, "GVPL PRC Job Costing & Margin")
-                        },
-                        modifier = Modifier.testTag("export_job_costing_csv")
-                    ) { Text("Export CSV") }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ErpTextField(
+                                    label = "From Date (dd-MM-yyyy)",
+                                    value = costingDateFrom,
+                                    onValueChange = { costingDateFrom = it },
+                                    placeholder = "01-04-2026",
+                                    modifier = Modifier.weight(1f).testTag("costing_filter_date_from")
+                                )
+                                ErpTextField(
+                                    label = "To Date (dd-MM-yyyy)",
+                                    value = costingDateTo,
+                                    onValueChange = { costingDateTo = it },
+                                    placeholder = "31-03-2027",
+                                    modifier = Modifier.weight(1f).testTag("costing_filter_date_to")
+                                )
+                            }
+                        }
+                    }
                 }
             }
             if (prcCostRows.isEmpty()) {
                 item {
-                    EmptyStateCard("No PRC Job Costing Data", "Create PRCs in Production and log RM Issues / Outsource Challans / Process Logs to compute actual valve unit cost & margin.")
+                    EmptyStateCard("No PRC Job Costing Data", "Adjust FY/Date/Status filters or log RM Issues, Outsource Challans & Process Logs to compute actual valve unit cost & margin.")
                 }
             } else {
                 items(prcCostRows, key = { it.prcNo }) { r ->
@@ -337,18 +634,61 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                         r.marginPercent < 12 -> BadgeTone.WARNING
                         else -> BadgeTone.SUCCESS
                     }
-                    GvplCard(contentPadding = PaddingValues(12.dp)) {
+                    GvplCard(
+                        contentPadding = PaddingValues(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable {
+                                detailSheet = ReportDetailSheetState(
+                                    title = "${r.prcNo} — ${r.productName}",
+                                    subtitle = "${r.customerName} • Status: ${r.status} • Basis: ${r.costBasis}",
+                                    fields = listOf(
+                                        ReportDetailField("PRC Number", r.prcNo),
+                                        ReportDetailField("PRC Date", r.prcDate.ifBlank { "-" }),
+                                        ReportDetailField("Status", r.status, isBadge = true),
+                                        ReportDetailField("Product", r.productName),
+                                        ReportDetailField("Customer", r.customerName),
+                                        ReportDetailField("Planned Qty", ErpFormatters.qty(r.qty)),
+                                        ReportDetailField("Completed Qty", ErpFormatters.qty(r.completedQty)),
+                                        ReportDetailField("Rejected Qty", ErpFormatters.qty(r.rejectedQty)),
+                                        ReportDetailField("RM Cost Basis", r.costBasis, isBadge = true),
+                                        ReportDetailField("Raw Material Cost", ErpFormatters.inr(r.rawMaterialCost)),
+                                        ReportDetailField("Outsource Jobwork Cost", ErpFormatters.inr(r.outsourceCost)),
+                                        ReportDetailField("Machining / Labour Cost", ErpFormatters.inr(r.machiningLabourCost)),
+                                        ReportDetailField("Rejection Cost", ErpFormatters.inr(r.rejectionCost)),
+                                        ReportDetailField("Scrap / Bhukki Recovery", "-${ErpFormatters.inr(r.scrapRecovery)}"),
+                                        ReportDetailField("Actual Total Cost", ErpFormatters.inr(r.actualTotalCost)),
+                                        ReportDetailField("Actual Unit Cost", "${ErpFormatters.inr(r.actualUnitCost)} / pc"),
+                                        ReportDetailField("Selling Revenue", ErpFormatters.inr(r.sellingRevenue)),
+                                        ReportDetailField("Net Profit", ErpFormatters.inr(r.netProfit)),
+                                        ReportDetailField("Margin %", String.format(Locale.US, "%.2f%%", r.marginPercent))
+                                    )
+                                )
+                            }
+                            .testTag("costing_card_${r.prcNo}")
+                    ) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(r.prcNo, style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = t.accentPrimary)
                                 Text(r.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
-                                Text("${r.customerName} | Qty: ${ErpFormatters.qty(r.qty)} (Rej: ${ErpFormatters.qty(r.rejectedQty)})", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                                Text("${r.customerName} | ${r.prcDate.ifBlank { "-" }} | Qty: ${ErpFormatters.qty(r.qty)} (Rej: ${ErpFormatters.qty(r.rejectedQty)})", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                             }
-                            StatusBadge(String.format(Locale.US, "%.1f%% Margin", r.marginPercent), tone)
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                StatusBadge(String.format(Locale.US, "%.1f%% Margin", r.marginPercent), tone)
+                                StatusBadge(
+                                    r.costBasis,
+                                    when (r.costBasis) {
+                                        "ACTUAL_RM" -> BadgeTone.SUCCESS
+                                        "BOM_ESTIMATE" -> BadgeTone.INFO
+                                        else -> BadgeTone.WARNING
+                                    }
+                                )
+                            }
                         }
                         Spacer(Modifier.height(6.dp))
-                        KeyValueLine("RM BOM / Outsource / Machine", "${ErpFormatters.inr(r.rawMaterialCost)} / ${ErpFormatters.inr(r.outsourceCost)} / ${ErpFormatters.inr(r.machiningLabourCost)}")
-                        KeyValueLine("Rejection / -Bhukki Recovery", "${ErpFormatters.inr(r.rejectionCost)} / -${ErpFormatters.inr(r.scrapRecovery)}")
+                        KeyValueLine("RM / Outsource / Machine", "${ErpFormatters.inr(r.rawMaterialCost)} / ${ErpFormatters.inr(r.outsourceCost)} / ${ErpFormatters.inr(r.machiningLabourCost)}")
+                        KeyValueLine("Rejection / -Scrap Recovery", "${ErpFormatters.inr(r.rejectionCost)} / -${ErpFormatters.inr(r.scrapRecovery)}")
                         KeyValueLine("Actual Unit / Total Cost", "${ErpFormatters.inr(r.actualUnitCost)}/pc | Total ${ErpFormatters.inr(r.actualTotalCost)}", isMono = true)
                         KeyValueLine("Revenue vs Net Profit", "${ErpFormatters.inr(r.sellingRevenue)} -> Profit ${ErpFormatters.inr(r.netProfit)}", isMono = true)
                     }
@@ -385,7 +725,7 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                                     color = t.textPrimary
                                 )
                                 Text(
-                                    text = "FY $selectedFy • 6 Modules • Live Synced Register & PDF Exports",
+                                    text = "${if (filters.scopeByFy || !caps.scopeByFy) "FY $selectedFy" else "All Financial Years"} • ${accessibleModules.size} Modules • Live Synced Register & PDF Exports",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = t.textSecondary
                                 )
@@ -431,11 +771,11 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                         onValueChange = { hubSearch = it },
                         singleLine = true,
                         leadingIcon = { Icon(GvplIcons.Search, contentDescription = "Search Reports", modifier = Modifier.size(18.dp)) },
-                        placeholder = { Text("Search across all 26 reports...") },
+                        placeholder = { Text("Search across all ${allAllowedKeys.size} reports...") },
                         modifier = Modifier.fillMaxWidth().testTag("report_hub_search_input")
                     )
 
-                    // Collapsible 6-module Report Picker Accordions
+                    // Collapsible Module Report Picker Accordions
                     val q = hubSearch.trim().lowercase()
                     accessibleModules.forEach { mod ->
                         val modReports = if (q.isBlank()) mod.reports else mod.reports.filter {
@@ -530,7 +870,7 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                                 onClick = { showFilters = !showFilters },
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("report_toggle_filters_btn")
                             ) {
-                                Icon(GvplIcons.Search, contentDescription = "Filters", modifier = Modifier.size(16.dp))
+                                Icon(GvplIcons.Search, contentDescription = "Toggle Filters", modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(if (showFilters) "Hide Filters" else "Filters")
                             }
@@ -538,42 +878,70 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                                 onClick = { filters = ReportFilterState() },
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("report_reset_filters_btn")
                             ) {
+                                Icon(GvplIcons.RefreshSync, contentDescription = "Reset Filters", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text("Reset")
                             }
                         }
                     }
 
-                    if (caps.bomMode) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = filters.bomMode == "ACTUAL_BOM",
-                                onClick = { filters = filters.copy(bomMode = "ACTUAL_BOM") },
-                                label = { Text("Actual BOM (PO/GRN)") },
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("bom_mode_actual")
-                            )
-                            FilterChip(
-                                selected = filters.bomMode == "OLD_COST",
-                                onClick = { filters = filters.copy(bomMode = "OLD_COST") },
-                                label = { Text("Old Master Price") },
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("bom_mode_old")
-                            )
-                        }
-                    }
-
-                    if (caps.ratingScope) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = filters.ratingScope == "PURCHASE",
-                                onClick = { filters = filters.copy(ratingScope = "PURCHASE") },
-                                label = { Text("Purchase Suppliers") },
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("rating_scope_purchase")
-                            )
-                            FilterChip(
-                                selected = filters.ratingScope == "JOBWORK",
-                                onClick = { filters = filters.copy(ratingScope = "JOBWORK") },
-                                label = { Text("Jobwork Vendors") },
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("rating_scope_jobwork")
-                            )
+                    // Always-available Scope & Mode toggles when applicable
+                    if (caps.scopeByFy || caps.bomMode || caps.ratingScope) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (caps.scopeByFy) {
+                                FilterChip(
+                                    selected = filters.scopeByFy,
+                                    onClick = { filters = filters.copy(scopeByFy = true) },
+                                    label = { Text("Active FY ($selectedFy)") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = t.accentPrimary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("report_scope_active_fy")
+                                )
+                                FilterChip(
+                                    selected = !filters.scopeByFy,
+                                    onClick = { filters = filters.copy(scopeByFy = false) },
+                                    label = { Text("All Financial Years") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = t.accentPrimary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("report_scope_all_fy")
+                                )
+                            }
+                            if (caps.bomMode) {
+                                FilterChip(
+                                    selected = filters.bomMode == "ACTUAL_BOM",
+                                    onClick = { filters = filters.copy(bomMode = "ACTUAL_BOM") },
+                                    label = { Text("Actual BOM (PO/GRN)") },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("bom_mode_actual")
+                                )
+                                FilterChip(
+                                    selected = filters.bomMode == "OLD_COST",
+                                    onClick = { filters = filters.copy(bomMode = "OLD_COST") },
+                                    label = { Text("Old Master Price") },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("bom_mode_old")
+                                )
+                            }
+                            if (caps.ratingScope) {
+                                FilterChip(
+                                    selected = filters.ratingScope == "PURCHASE",
+                                    onClick = { filters = filters.copy(ratingScope = "PURCHASE") },
+                                    label = { Text("Purchase Suppliers") },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("rating_scope_purchase")
+                                )
+                                FilterChip(
+                                    selected = filters.ratingScope == "JOBWORK",
+                                    onClick = { filters = filters.copy(ratingScope = "JOBWORK") },
+                                    label = { Text("Jobwork Vendors") },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("rating_scope_jobwork")
+                                )
+                            }
                         }
                     }
 
@@ -586,6 +954,15 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                             placeholder = "Search doc no, item, party, batch...",
                             modifier = Modifier.testTag("report_filter_search")
                         )
+                        if (caps.status && statusOptions.size > 1) {
+                            ErpSearchableDropdownField(
+                                label = "Filter by Status",
+                                selectedValue = filters.statusFilter,
+                                options = statusOptions,
+                                onSelect = { filters = filters.copy(statusFilter = it) },
+                                testTag = "report_filter_status"
+                            )
+                        }
                         if (caps.item) {
                             ErpSearchableDropdownField(
                                 label = if (selectedReportKey == "rpt:store:bill_of_material") "Finish Goods Valve (BOM)" else "Filter by Item",
@@ -641,6 +1018,23 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                             )
                         }
                         if (caps.dateRange) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                REPORT_DATE_PRESETS.forEach { (key, label) ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            val (f, to) = resolveReportDatePreset(key, selectedFy)
+                                            filters = filters.copy(dateFrom = f, dateTo = to)
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("report_preset_$key")
+                                    ) {
+                                        Text(label, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -788,81 +1182,248 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
             }
         }
 
-        // Horizontal Scrollable Tabular Output
+        // Paginated Horizontal Scrollable Tabular Output + Row Drill-Down
         item {
             if (result.rows.isEmpty()) {
                 EmptyStateCard(
                     title = "No Report Records Match",
-                    subtitle = "Adjust Item, Party, Machine or Date Range filters."
+                    subtitle = "Adjust Item, Party, Machine, Status, FY Scope or Date Range filters."
                 )
             } else {
                 GvplCard(contentPadding = PaddingValues(0.dp)) {
-                    val hScroll = rememberScrollState()
-                    Column(modifier = Modifier.horizontalScroll(hScroll)) {
-                        // Header Row
+                    Column {
                         Row(
                             modifier = Modifier
+                                .fillMaxWidth()
                                 .background(t.headerSurface)
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            result.columns.forEach { col ->
-                                Text(
-                                    text = col.label.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = t.textSecondary,
-                                    textAlign = if (col.alignRight) TextAlign.End else TextAlign.Start,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(124.dp)
-                                )
+                            Text(
+                                text = "Showing ${startIdx + 1}-$endIdx of $totalRows rows (tap row for detail)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = t.textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf(25, 50, 100).forEach { sz ->
+                                    FilterChip(
+                                        selected = pageSize == sz,
+                                        onClick = { pageSize = sz },
+                                        label = { Text("$sz") },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = t.accentPrimary,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("report_pagesize_$sz")
+                                    )
+                                }
                             }
                         }
                         HorizontalDivider(color = t.border)
 
-                        // Data Rows (capped safely for smooth mobile scrolling; CSV/PDF always exports all)
-                        val visibleRows = result.rows.take(150)
-                        visibleRows.forEachIndexed { idx, row ->
+                        val hScroll = rememberScrollState()
+                        Column(modifier = Modifier.horizontalScroll(hScroll)) {
+                            // Header Row
                             Row(
                                 modifier = Modifier
-                                    .background(if (idx % 2 == 0) t.cardSurface else t.pageBackground.copy(alpha = 0.45f))
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .background(t.headerSurface)
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 result.columns.forEach { col ->
-                                    val cellVal = row.cells[col.key] ?: "-"
-                                    if (row.statusCellKey == col.key) {
-                                        Box(modifier = Modifier.width(124.dp)) {
-                                            StatusBadge(label = cellVal)
-                                        }
-                                    } else {
-                                        Text(
-                                            text = cellVal,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = t.textPrimary,
-                                            textAlign = if (col.alignRight) TextAlign.End else TextAlign.Start,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.width(124.dp)
-                                        )
-                                    }
+                                    Text(
+                                        text = col.label.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = t.textSecondary,
+                                        textAlign = if (col.alignRight) TextAlign.End else TextAlign.Start,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.width(124.dp)
+                                    )
                                 }
                             }
-                            HorizontalDivider(color = t.border.copy(alpha = 0.5f))
+                            HorizontalDivider(color = t.border)
+
+                            // Paginated Data Rows
+                            pagedRows.forEachIndexed { idx, row ->
+                                Row(
+                                    modifier = Modifier
+                                        .background(if (idx % 2 == 0) t.cardSurface else t.pageBackground.copy(alpha = 0.45f))
+                                        .heightIn(min = 48.dp)
+                                        .clickable {
+                                            detailSheet = ReportDetailSheetState(
+                                                title = result.title,
+                                                subtitle = "Row ${startIdx + idx + 1} of $totalRows • ${result.subtitle}",
+                                                fields = result.columns.map { col ->
+                                                    ReportDetailField(
+                                                        label = col.label,
+                                                        value = row.cells[col.key] ?: "-",
+                                                        isBadge = row.statusCellKey == col.key
+                                                    )
+                                                }
+                                            )
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                                        .testTag("report_row_${startIdx + idx}"),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    result.columns.forEach { col ->
+                                        val cellVal = row.cells[col.key] ?: "-"
+                                        if (row.statusCellKey == col.key) {
+                                            Box(modifier = Modifier.width(124.dp)) {
+                                                StatusBadge(label = cellVal)
+                                            }
+                                        } else {
+                                            Text(
+                                                text = cellVal,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = t.textPrimary,
+                                                textAlign = if (col.alignRight) TextAlign.End else TextAlign.Start,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.width(124.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(color = t.border.copy(alpha = 0.5f))
+                            }
                         }
 
-                        if (result.rows.size > 150) {
-                            Text(
-                                text = "Showing first 150 of ${result.rows.size} rows. Use CSV or Official PDF for the complete register.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = t.accentPrimary,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                        if (totalPages > 1) {
+                            HorizontalDivider(color = t.border)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(t.headerSurface)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { if (safePage > 1) currentPage = safePage - 1 },
+                                    enabled = safePage > 1,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("report_page_prev")
+                                ) {
+                                    Text("Prev")
+                                }
+                                Text(
+                                    text = "Page $safePage of $totalPages",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = t.textPrimary
+                                )
+                                OutlinedButton(
+                                    onClick = { if (safePage < totalPages) currentPage = safePage + 1 },
+                                    enabled = safePage < totalPages,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("report_page_next")
+                                ) {
+                                    Text("Next")
+                                }
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Row Detail Inspection Bottom Sheet
+    val activeDetail = detailSheet
+    if (activeDetail != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { detailSheet = null },
+            sheetState = sheetState,
+            containerColor = t.cardSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeDetail.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = t.textPrimary
+                        )
+                        Text(
+                            text = activeDetail.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = t.textSecondary
+                        )
+                    }
+                    IconButton(
+                        onClick = { detailSheet = null },
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("report_detail_close_btn")
+                    ) {
+                        Icon(
+                            imageVector = GvplIcons.CloseX,
+                            contentDescription = "Close Row Detail",
+                            tint = t.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                HorizontalDivider(color = t.border)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    activeDetail.fields.forEach { f ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = t.pageBackground,
+                            border = BorderStroke(1.dp, t.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = f.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = t.textSecondary,
+                                    modifier = Modifier.weight(0.45f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                if (f.isBadge) {
+                                    StatusBadge(label = f.value)
+                                } else {
+                                    Text(
+                                        text = f.value.ifBlank { "-" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = t.textPrimary,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.weight(0.55f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
             }
         }
     }

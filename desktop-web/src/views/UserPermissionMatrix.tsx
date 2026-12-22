@@ -569,7 +569,7 @@ export const UserPermissionMatrix: React.FC = () => {
         </div>
       )}
 
-      {/* REPORT PERMISSION ACCORDIONS (6 Modules, 26 Reports) */}
+      {/* REPORT PERMISSION ACCORDIONS (8 Modules, 30 Reports) */}
       {permMode === 'REPORT' && (
         <div className="space-y-2.5">
           {REPORT_PERMISSION_MODULES.map((mod) => {

@@ -1,5 +1,6 @@
 import type {
   CompanyInfo,
+  ConfigMasterRecord,
   DispatchRecord,
   EmployeeRecord,
   FinanceVoucherRecord,
@@ -14,6 +15,10 @@ import type {
   StoreTxnRecord,
   ValveSerialRecord,
 } from '../types/erp';
+import { parseStoreLineItems } from '../data/storeCatalog';
+import { parsePurchaseLineItems } from '../data/purchaseCatalog';
+import { parseBomLines, parseGroupNames } from './imageThumb';
+import { belongsToFy } from './financialYear';
 
 export const PO_APPROVAL_THRESHOLD_INR = 50000;
 export const PO_APPROVAL_TAG = '[APPROVAL_REQUIRED>50K]';
@@ -560,8 +565,22 @@ export function generateNicEwayBillJson(company: CompanyInfo | null, vouchers: F
 // -------------------------------------------------------------------------
 // PRC ACTUAL JOB COSTING & PROFIT MARGIN
 // -------------------------------------------------------------------------
+export type PrcCostBasis = 'ACTUAL_RM' | 'BOM_ESTIMATE' | 'FALLBACK';
+
+export interface PrcJobCostOptions {
+  configMasters?: ConfigMasterRecord[];
+  purchaseDocs?: PurchaseDocRecord[];
+  dateFrom?: string;
+  dateTo?: string;
+  statusFilter?: string;
+  selectedFy?: string;
+  scopeByFy?: boolean;
+}
+
 export interface PrcJobCostRow {
   prcNo: string;
+  prcDate: string;
+  status: string;
   productName: string;
   customerName: string;
   qty: number;
@@ -577,6 +596,23 @@ export interface PrcJobCostRow {
   sellingRevenue: number;
   netProfit: number;
   marginPercent: number;
+  costBasis: PrcCostBasis;
+}
+
+function inFlexibleDateWindow(rawDate: string | undefined, dateFrom: string, dateTo: string): boolean {
+  if (!dateFrom && !dateTo) return true;
+  const dt = parseFlexibleDate(rawDate);
+  if (!dt) return false;
+  const t = dt.getTime();
+  if (dateFrom) {
+    const f = parseFlexibleDate(dateFrom);
+    if (f && t < f.getTime()) return false;
+  }
+  if (dateTo) {
+    const to = parseFlexibleDate(dateTo);
+    if (to && t > to.getTime() + 86_399_999) return false;
+  }
+  return true;
 }
 
 export function computePrcJobCosting(
@@ -585,27 +621,164 @@ export function computePrcJobCosting(
   storeTxns: StoreTxnRecord[],
   outsourceChallans: OutsourceChallanRecord[],
   processLogs: ProcessLogRecord[],
-  salesDocs: SalesDocRecord[]
+  salesDocs: SalesDocRecord[],
+  options: PrcJobCostOptions = {}
 ): PrcJobCostRow[] {
+  const {
+    configMasters = [],
+    purchaseDocs = [],
+    dateFrom = '',
+    dateTo = '',
+    statusFilter = '',
+    selectedFy = '',
+    scopeByFy = false,
+  } = options;
+
   const itemByName = new Map<string, ItemRecord>();
-  items.forEach((i) => itemByName.set(i.itemName.trim().toUpperCase(), i));
+  items.forEach((i) => {
+    const k = i.itemName.trim().toUpperCase();
+    if (k) itemByName.set(k, i);
+  });
+
+  // Chronological latest purchase rate map (Item Master -> active PO -> active GRN)
+  const latestRateByName = new Map<string, number>();
+  items.forEach((it) => {
+    const k = it.itemName.trim().toUpperCase();
+    if (k && Number(it.price || 0) > 0) latestRateByName.set(k, Number(it.price));
+  });
+  purchaseDocs
+    .filter((d) => d.docType === 'PO' && String(d.status || '').toUpperCase() !== 'CANCELLED')
+    .sort((a, b) => (parseFlexibleDate(a.docDate)?.getTime() || 0) - (parseFlexibleDate(b.docDate)?.getTime() || 0))
+    .forEach((po) => {
+      const lines = parsePurchaseLineItems(po);
+      if (lines.length > 0) {
+        lines.forEach((ln) => {
+          const k = ln.itemName.trim().toUpperCase();
+          if (k && Number(ln.rate || 0) > 0) latestRateByName.set(k, Number(ln.rate));
+        });
+      } else if (po.itemName && Number(po.rate || 0) > 0) {
+        latestRateByName.set(po.itemName.trim().toUpperCase(), Number(po.rate));
+      }
+    });
+  storeTxns
+    .filter((t) => t.txnType === 'GRN' && String(t.status || '').toUpperCase() !== 'CANCELLED')
+    .sort((a, b) => (parseFlexibleDate(a.txnDate)?.getTime() || 0) - (parseFlexibleDate(b.txnDate)?.getTime() || 0))
+    .forEach((grn) => {
+      const lines = parseStoreLineItems(grn);
+      lines.forEach((ln) => {
+        const k = ln.itemName.trim().toUpperCase();
+        const r = Number(ln.price || grn.price || 0);
+        if (k && r > 0) latestRateByName.set(k, r);
+      });
+    });
+
+  // BOM groups lookup for BOM-backed RM estimates
+  const bomByGroup = new Map<string, ReturnType<typeof parseBomLines>>();
+  items
+    .filter((i) => i.itemType === 'PRODUCT_GROUP' && i.bomSummary)
+    .forEach((grp) => bomByGroup.set(grp.itemName.trim().toUpperCase(), parseBomLines(grp.bomSummary)));
+
+  // Master rates from Configuration Masters (no silent hardcoded bias when masters exist)
+  const stageRateByName = new Map<string, number>();
+  configMasters
+    .filter((c) => c.masterType === 'PROCESS_STAGE' && String(c.status || '').toUpperCase() !== 'INACTIVE')
+    .forEach((c) => {
+      if (Number(c.numericA || 0) > 0) stageRateByName.set(c.name.trim().toUpperCase(), Number(c.numericA));
+    });
+  const machineRateByName = new Map<string, number>();
+  configMasters
+    .filter((c) => c.masterType === 'MACHINE' && String(c.status || '').toUpperCase() !== 'INACTIVE')
+    .forEach((c) => {
+      const rate = Number(c.numericB || 0);
+      if (rate > 0) machineRateByName.set(c.name.trim().toUpperCase(), rate);
+    });
+  const scrapMasterRates = configMasters
+    .filter((c) => c.masterType === 'SCRAP_GROUP' && String(c.status || '').toUpperCase() !== 'INACTIVE' && Number(c.numericA || 0) > 0)
+    .map((c) => Number(c.numericA));
+  const scrapRatePerKg =
+    scrapMasterRates.length > 0
+      ? scrapMasterRates.reduce((s, r) => s + r, 0) / scrapMasterRates.length
+      : 42;
+  const stageRatesList = Array.from(stageRateByName.values());
+  const defaultStageRate =
+    stageRatesList.length > 0 ? stageRatesList.reduce((s, r) => s + r, 0) / stageRatesList.length : 38;
+
+  const activeStoreTxns = storeTxns.filter((t) => String(t.status || '').toUpperCase() !== 'CANCELLED');
+  const activeChallans = outsourceChallans.filter((c) => String(c.status || '').toUpperCase() !== 'CANCELLED');
 
   return prcs
+    .filter((prc) => {
+      const st = String(prc.status || '').trim().toUpperCase();
+      if (st === 'CANCELLED') return false;
+      if (scopeByFy && selectedFy && !belongsToFy(selectedFy, prc.prcNo, prc.prcDate)) return false;
+      if (statusFilter && st !== statusFilter.trim().toUpperCase()) return false;
+      if (!inFlexibleDateWindow(prc.prcDate, dateFrom, dateTo)) return false;
+      return true;
+    })
     .map((prc) => {
       const prcKey = prc.prcNo.trim().toUpperCase();
       const fgItem = itemByName.get(prc.productName.trim().toUpperCase());
-      const rmIssues = storeTxns.filter((t) => t.txnType === 'RM_ISSUE' && (t.prcNo || '').trim().toUpperCase() === prcKey);
-      const rmIssuedCost = rmIssues.reduce((sum, t) => {
-        const up = Number(t.price || 0) > 0 ? Number(t.price) : Number(itemByName.get(t.itemName.trim().toUpperCase())?.price || 0);
-        const netQty = Math.max(0, Number(t.qty || 0) - Number(t.returnQty || 0));
-        return sum + netQty * up;
-      }, 0);
-      const rawMaterialCost =
-        rmIssuedCost > 0
-          ? rmIssuedCost
-          : Number(prc.qty || 0) * (Number(fgItem?.price || 0) || (prc.qty > 0 ? Number(prc.orderValue || 0) / prc.qty : 0)) * 0.48;
 
-      const linkedVcs = outsourceChallans.filter((vc) => (vc.prcNo || '').trim().toUpperCase() === prcKey);
+      // 1. Actual multi-line RM_ISSUE cost for this PRC
+      const rmIssues = activeStoreTxns.filter(
+        (t) => t.txnType === 'RM_ISSUE' && (t.prcNo || '').trim().toUpperCase() === prcKey
+      );
+      const rmIssuedCost = rmIssues.reduce((sum, t) => {
+        const lines = parseStoreLineItems(t);
+        const totalLineQty = lines.reduce((qSum, ln) => qSum + Math.max(0, Number(ln.qty || 0)), 0);
+        const docReturn = Math.max(0, Number(t.returnQty || 0));
+        return (
+          sum +
+          lines.reduce((lineSum, ln) => {
+            const rawQty = Math.max(0, Number(ln.qty || 0));
+            const netQty =
+              lines.length === 1
+                ? Math.max(0, rawQty - docReturn)
+                : totalLineQty > 0
+                  ? Math.max(0, rawQty - docReturn * (rawQty / totalLineQty))
+                  : rawQty;
+            const unitRate =
+              Number(ln.price || 0) > 0
+                ? Number(ln.price)
+                : latestRateByName.get(ln.itemName.trim().toUpperCase()) ||
+                  Number(itemByName.get(ln.itemName.trim().toUpperCase())?.price || 0);
+            return lineSum + netQty * unitRate;
+          }, 0)
+        );
+      }, 0);
+
+      // 2. BOM rollup cost fallback when no RM issues exist
+      let bomUnitCost = 0;
+      if (fgItem) {
+        const groupLines = parseGroupNames(fgItem.groupName).flatMap(
+          (g) => bomByGroup.get(g.toUpperCase()) || []
+        );
+        const directLines = parseBomLines(fgItem.bomSummary);
+        const combined = [...groupLines, ...directLines];
+        bomUnitCost = combined.reduce((s, ln) => {
+          const compKey = ln.itemName.trim().toUpperCase();
+          const compRate = latestRateByName.get(compKey) || Number(itemByName.get(compKey)?.price || 0);
+          return s + Math.max(0, Number(ln.qty) || 1) * compRate;
+        }, 0);
+      }
+
+      let rawMaterialCost = 0;
+      let costBasis: PrcCostBasis = 'FALLBACK';
+      if (rmIssuedCost > 0) {
+        rawMaterialCost = rmIssuedCost;
+        costBasis = 'ACTUAL_RM';
+      } else if (bomUnitCost > 0 && Number(prc.qty || 0) > 0) {
+        rawMaterialCost = bomUnitCost * Number(prc.qty || 0);
+        costBasis = 'BOM_ESTIMATE';
+      } else {
+        rawMaterialCost =
+          Number(prc.qty || 0) *
+          (Number(fgItem?.price || 0) || (prc.qty > 0 ? Number(prc.orderValue || 0) / prc.qty : 0)) *
+          0.48;
+        costBasis = 'FALLBACK';
+      }
+
+      const linkedVcs = activeChallans.filter((vc) => (vc.prcNo || '').trim().toUpperCase() === prcKey);
       const outsourceCost = linkedVcs.reduce((sum, vc) => {
         const q = Number(vc.okQty || 0) > 0 ? Number(vc.okQty) : Number(vc.challanQty || 0);
         const r = Number(vc.rate || 0) > 0 ? Number(vc.rate) : Number(vc.approxRate || 0);
@@ -613,15 +786,28 @@ export function computePrcJobCosting(
       }, 0);
 
       const linkedLogs = processLogs.filter((l) => (l.prcNo || '').trim().toUpperCase() === prcKey);
-      const rawMachCost = linkedLogs.reduce((s, l) => s + (Number(l.acceptedQty || 0) + Number(l.rejectedQty || 0)) * 38, 0);
-      const machiningLabourCost = rawMachCost > 0 ? rawMachCost : Number(prc.completedQty || 0) * 65;
+      const rawMachCost = linkedLogs.reduce((s, l) => {
+        const stageRate = stageRateByName.get((l.stageName || '').trim().toUpperCase());
+        const machineRate = machineRateByName.get((l.machineName || '').trim().toUpperCase());
+        const unitMachRate = stageRate || machineRate || defaultStageRate;
+        return s + (Number(l.acceptedQty || 0) + Number(l.rejectedQty || 0)) * unitMachRate;
+      }, 0);
+      const machiningLabourCost =
+        rawMachCost > 0 ? rawMachCost : Number(prc.completedQty || 0) * Math.max(defaultStageRate, 65);
 
       const scrapKg =
         linkedVcs.reduce((s, vc) => s + Number(vc.scrapWeight || 0), 0) +
-        storeTxns
-          .filter((t) => t.txnType === 'MANUAL_REJECTION' && (t.prcNo || '').trim().toUpperCase() === prcKey)
-          .reduce((s, t) => s + Number(t.qty || 0), 0);
-      const scrapRecovery = scrapKg * 42;
+        activeStoreTxns
+          .filter(
+            (t) =>
+              (t.txnType === 'MANUAL_REJECTION' || t.txnType === ('REJECTION_SCRAP' as StoreTxnRecord['txnType'])) &&
+              (t.prcNo || '').trim().toUpperCase() === prcKey
+          )
+          .reduce((s, t) => {
+            const lines = parseStoreLineItems(t);
+            return s + lines.reduce((ls, ln) => ls + Number(ln.qty || 0), 0);
+          }, 0);
+      const scrapRecovery = scrapKg * scrapRatePerKg;
 
       const totalRej = Math.max(
         Number(prc.rejectedQty || 0),
@@ -629,11 +815,22 @@ export function computePrcJobCosting(
       );
       const unitEst = prc.qty > 0 ? (rawMaterialCost + outsourceCost + machiningLabourCost) / prc.qty : 0;
       const rejectionCost = totalRej * unitEst;
-      const actualTotalCost = Math.max(0, rawMaterialCost + outsourceCost + machiningLabourCost + rejectionCost - scrapRecovery);
+      const actualTotalCost = Math.max(
+        0,
+        rawMaterialCost + outsourceCost + machiningLabourCost + rejectionCost - scrapRecovery
+      );
       const goodQty = Math.max(1, Number(prc.completedQty || 0) > 0 ? Number(prc.completedQty) : Number(prc.qty || 1));
       const actualUnitCost = actualTotalCost / goodQty;
 
-      const linkedSoVal = prc.soNo ? Number(salesDocs.find((s) => s.docNo.toUpperCase() === prc.soNo.toUpperCase())?.subTotal || 0) : 0;
+      const linkedSoVal = prc.soNo
+        ? Number(
+            salesDocs.find(
+              (s) =>
+                s.docNo.toUpperCase() === prc.soNo.toUpperCase() &&
+                String(s.status || '').toUpperCase() !== 'CANCELLED'
+            )?.subTotal || 0
+          )
+        : 0;
       const sellingRevenue =
         Number(prc.orderValue || 0) > 0
           ? Number(prc.orderValue)
@@ -647,6 +844,8 @@ export function computePrcJobCosting(
 
       return {
         prcNo: prc.prcNo,
+        prcDate: prc.prcDate || '-',
+        status: prc.status || 'PLANNING',
         productName: prc.productName,
         customerName: prc.customerName || 'SELF',
         qty: Number(prc.qty || 0),
@@ -662,6 +861,7 @@ export function computePrcJobCosting(
         sellingRevenue,
         netProfit,
         marginPercent,
+        costBasis,
       };
     })
     .sort((a, b) => a.marginPercent - b.marginPercent);

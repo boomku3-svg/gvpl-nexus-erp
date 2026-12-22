@@ -563,6 +563,8 @@ object EnterpriseEngines {
     // -------------------------------------------------------------------------
     data class PrcJobCostRow(
         val prcNo: String,
+        val prcDate: String,
+        val status: String,
         val productName: String,
         val customerName: String,
         val qty: Double,
@@ -577,8 +579,24 @@ object EnterpriseEngines {
         val actualUnitCost: Double,
         val sellingRevenue: Double,
         val netProfit: Double,
-        val marginPercent: Double
+        val marginPercent: Double,
+        val costBasis: String = "FALLBACK"
     )
+
+    private fun inFlexibleDateWindow(rawDate: String?, dateFrom: String, dateTo: String): Boolean {
+        if (dateFrom.isBlank() && dateTo.isBlank()) return true
+        val dt = FinancialYearHelper.parseFlexibleDate(rawDate) ?: return false
+        val t = dt.time
+        if (dateFrom.isNotBlank()) {
+            val f = FinancialYearHelper.parseFlexibleDate(dateFrom)
+            if (f != null && t < f.time) return false
+        }
+        if (dateTo.isNotBlank()) {
+            val to = FinancialYearHelper.parseFlexibleDate(dateTo)
+            if (to != null && t > to.time + 86_399_999L) return false
+        }
+        return true
+    }
 
     fun computePrcJobCosting(
         prcs: List<PrcRecord>,
@@ -586,49 +604,164 @@ object EnterpriseEngines {
         storeTxns: List<StoreTxnRecord>,
         outsourceChallans: List<OutsourceChallanRecord>,
         processLogs: List<ProcessLogRecord>,
-        salesDocs: List<SalesDocRecord>
+        salesDocs: List<SalesDocRecord>,
+        configMasters: List<ConfigMasterRecord> = emptyList(),
+        purchaseDocs: List<PurchaseDocRecord> = emptyList(),
+        dateFrom: String = "",
+        dateTo: String = "",
+        statusFilter: String = "",
+        selectedFy: String = "",
+        scopeByFy: Boolean = false
     ): List<PrcJobCostRow> {
-        val itemByName = items.associateBy { it.itemName.trim().uppercase() }
-        return prcs.map { prc ->
-            val prcKey = prc.prcNo.trim().uppercase()
-            val fgItem = itemByName[prc.productName.trim().uppercase()]
+        val itemByName = items.associateBy { it.itemName.trim().uppercase(Locale.US) }
 
-            // 1. Raw Material Cost: sum of RM_ISSUE txns for this PRC, fallback to BOM/item cost
-            val rmIssues = storeTxns.filter {
-                it.txnType == "RM_ISSUE" && it.prcNo.trim().uppercase() == prcKey
+        val latestRateByName = mutableMapOf<String, Double>()
+        items.forEach { it ->
+            val k = it.itemName.trim().uppercase(Locale.US)
+            if (k.isNotBlank() && it.price > 0.0) latestRateByName[k] = it.price
+        }
+        purchaseDocs
+            .filter { it.docType == "PO" && !it.status.trim().equals("CANCELLED", true) }
+            .sortedBy { FinancialYearHelper.parseFlexibleDate(it.docDate)?.time ?: 0L }
+            .forEach { po ->
+                val lines = GvplPurchaseCatalog.parsePurchaseLineItems(po)
+                if (lines.isNotEmpty()) {
+                    lines.forEach { ln ->
+                        val k = ln.itemName.trim().uppercase(Locale.US)
+                        if (k.isNotBlank() && ln.rate > 0.0) latestRateByName[k] = ln.rate
+                    }
+                } else if (po.itemName.isNotBlank() && po.rate > 0.0) {
+                    latestRateByName[po.itemName.trim().uppercase(Locale.US)] = po.rate
+                }
+            }
+        storeTxns
+            .filter { it.txnType == "GRN" && !it.status.trim().equals("CANCELLED", true) }
+            .sortedBy { FinancialYearHelper.parseFlexibleDate(it.txnDate)?.time ?: 0L }
+            .forEach { grn ->
+                StoreCatalog.parseStoreLineItems(grn).forEach { ln ->
+                    val k = ln.itemName.trim().uppercase(Locale.US)
+                    val r = if (ln.price > 0.0) ln.price else grn.price
+                    if (k.isNotBlank() && r > 0.0) latestRateByName[k] = r
+                }
+            }
+
+        val bomByGroup = items
+            .filter { it.itemType == "PRODUCT_GROUP" && it.bomSummary.isNotBlank() }
+            .associate { it.itemName.trim().uppercase(Locale.US) to BomSerializer.parse(it.bomSummary) }
+
+        val stageRateByName = configMasters
+            .filter { it.masterType == "PROCESS_STAGE" && !it.status.trim().equals("INACTIVE", true) && it.numericA > 0.0 }
+            .associate { it.name.trim().uppercase(Locale.US) to it.numericA }
+        val machineRateByName = configMasters
+            .filter { it.masterType == "MACHINE" && !it.status.trim().equals("INACTIVE", true) && it.numericB > 0.0 }
+            .associate { it.name.trim().uppercase(Locale.US) to it.numericB }
+        val scrapMasterRates = configMasters
+            .filter { it.masterType == "SCRAP_GROUP" && !it.status.trim().equals("INACTIVE", true) && it.numericA > 0.0 }
+            .map { it.numericA }
+        val scrapRatePerKg = if (scrapMasterRates.isNotEmpty()) scrapMasterRates.average() else 42.0
+        val defaultStageRate = if (stageRateByName.isNotEmpty()) stageRateByName.values.average() else 38.0
+
+        val activeStoreTxns = storeTxns.filter { !it.status.trim().equals("CANCELLED", true) }
+        val activeChallans = outsourceChallans.filter { !it.status.trim().equals("CANCELLED", true) }
+
+        return prcs.filter { prc ->
+            val st = prc.status.trim().uppercase(Locale.US)
+            if (st == "CANCELLED") return@filter false
+            if (scopeByFy && selectedFy.isNotBlank() && !FinancialYearHelper.belongsToFy(selectedFy, prc.prcNo, prc.prcDate)) {
+                return@filter false
+            }
+            if (statusFilter.isNotBlank() && st != statusFilter.trim().uppercase(Locale.US)) {
+                return@filter false
+            }
+            inFlexibleDateWindow(prc.prcDate, dateFrom, dateTo)
+        }.map { prc ->
+            val prcKey = prc.prcNo.trim().uppercase(Locale.US)
+            val fgItem = itemByName[prc.productName.trim().uppercase(Locale.US)]
+
+            // 1. Raw Material Cost: multi-line RM_ISSUE -> BOM unit rollup -> fallback estimate
+            val rmIssues = activeStoreTxns.filter {
+                it.txnType == "RM_ISSUE" && it.prcNo.trim().uppercase(Locale.US) == prcKey
             }
             val rmIssuedCost = rmIssues.sumOf { txn ->
-                val unitPrice = if (txn.price > 0.0) txn.price else (itemByName[txn.itemName.trim().uppercase()]?.price ?: 0.0)
-                val netQty = (txn.qty - txn.returnQty).coerceAtLeast(0.0)
-                netQty * unitPrice
+                val lines = StoreCatalog.parseStoreLineItems(txn)
+                val totalLineQty = lines.sumOf { it.qty.coerceAtLeast(0.0) }
+                val docReturn = txn.returnQty.coerceAtLeast(0.0)
+                lines.sumOf { ln ->
+                    val rawQty = ln.qty.coerceAtLeast(0.0)
+                    val netQty = when {
+                        lines.size <= 1 -> (rawQty - docReturn).coerceAtLeast(0.0)
+                        totalLineQty > 0.0 -> (rawQty - docReturn * (rawQty / totalLineQty)).coerceAtLeast(0.0)
+                        else -> rawQty
+                    }
+                    val compKey = ln.itemName.trim().uppercase(Locale.US)
+                    val unitRate = when {
+                        ln.price > 0.0 -> ln.price
+                        latestRateByName[compKey] != null -> latestRateByName[compKey] ?: 0.0
+                        else -> itemByName[compKey]?.price ?: 0.0
+                    }
+                    netQty * unitRate
+                }
             }
-            val estimatedBomCost = if (rmIssuedCost > 0.0) rmIssuedCost else {
-                val basePrice = fgItem?.price ?: (if (prc.qty > 0) prc.orderValue / prc.qty else 0.0)
-                prc.qty * basePrice * 0.48
+
+            val bomUnitCost = if (fgItem != null) {
+                val groupLines = BomSerializer.parseGroups(fgItem.groupName)
+                    .flatMap { bomByGroup[it.uppercase(Locale.US)].orEmpty() }
+                val directLines = BomSerializer.parse(fgItem.bomSummary)
+                (groupLines + directLines).sumOf { ln ->
+                    val compKey = ln.itemName.trim().uppercase(Locale.US)
+                    val compRate = latestRateByName[compKey] ?: itemByName[compKey]?.price ?: 0.0
+                    ln.qty.coerceAtLeast(0.0) * compRate
+                }
+            } else 0.0
+
+            val estimatedBomCost: Double
+            val costBasis: String
+            when {
+                rmIssuedCost > 0.0 -> {
+                    estimatedBomCost = rmIssuedCost
+                    costBasis = "ACTUAL_RM"
+                }
+                bomUnitCost > 0.0 && prc.qty > 0.0 -> {
+                    estimatedBomCost = bomUnitCost * prc.qty
+                    costBasis = "BOM_ESTIMATE"
+                }
+                else -> {
+                    val basePrice = fgItem?.price?.takeIf { it > 0.0 }
+                        ?: (if (prc.qty > 0.0) prc.orderValue / prc.qty else 0.0)
+                    estimatedBomCost = prc.qty * basePrice * 0.48
+                    costBasis = "FALLBACK"
+                }
             }
 
             // 2. Outsource Jobwork Cost
-            val linkedVcs = outsourceChallans.filter { it.prcNo.trim().uppercase() == prcKey }
+            val linkedVcs = activeChallans.filter { it.prcNo.trim().uppercase(Locale.US) == prcKey }
             val outsourceCost = linkedVcs.sumOf { vc ->
                 val effectiveQty = if (vc.okQty > 0.0) vc.okQty else vc.challanQty
                 val rate = if (vc.rate > 0.0) vc.rate else vc.approxRate
                 effectiveQty * rate
             }
 
-            // 3. In-house Machine & Labour Cost from process logs (~INR 38/pc per logged internal stage)
-            val linkedLogs = processLogs.filter { it.prcNo.trim().uppercase() == prcKey }
-            val machiningCost = linkedLogs.sumOf { log ->
-                (log.acceptedQty + log.rejectedQty) * 38.0
-            }.let { if (it > 0.0) it else prc.completedQty * 65.0 }
+            // 3. In-house Machine & Labour Cost from ConfigMaster stage/machine rates
+            val linkedLogs = processLogs.filter { it.prcNo.trim().uppercase(Locale.US) == prcKey }
+            val rawMachCost = linkedLogs.sumOf { log ->
+                val stageRate = stageRateByName[log.stageName.trim().uppercase(Locale.US)]
+                val machineRate = machineRateByName[log.machineName.trim().uppercase(Locale.US)]
+                val unitMachRate = stageRate ?: machineRate ?: defaultStageRate
+                (log.acceptedQty + log.rejectedQty) * unitMachRate
+            }
+            val machiningCost = if (rawMachCost > 0.0) rawMachCost else prc.completedQty * max(defaultStageRate, 65.0)
 
-            // 4. Bhukki / Scrap Recovery (from VC scrapWeight or REJECTION_SCRAP store txns @ INR 42/kg)
-            val scrapKg = linkedVcs.sumOf { it.scrapWeight } + storeTxns.filter {
-                it.txnType == "REJECTION_SCRAP" && it.prcNo.trim().uppercase() == prcKey
-            }.sumOf { it.qty }
-            val scrapRecovery = scrapKg * 42.0
+            // 4. Scrap Recovery (support both MANUAL_REJECTION and REJECTION_SCRAP)
+            val scrapKg = linkedVcs.sumOf { it.scrapWeight } + activeStoreTxns.filter {
+                (it.txnType == "MANUAL_REJECTION" || it.txnType == "REJECTION_SCRAP") &&
+                    it.prcNo.trim().uppercase(Locale.US) == prcKey
+            }.sumOf { txn ->
+                StoreCatalog.parseStoreLineItems(txn).sumOf { it.qty }
+            }
+            val scrapRecovery = scrapKg * scrapRatePerKg
 
             // 5. Rejection Cost
-            val totalRej = prc.rejectedQty.coerceAtLeast(linkedLogs.sumOf { it.rejectedQty })
+            val totalRej = max(prc.rejectedQty, linkedLogs.sumOf { it.rejectedQty })
             val unitEst = if (prc.qty > 0.0) (estimatedBomCost + outsourceCost + machiningCost) / prc.qty else 0.0
             val rejectionCost = totalRej * unitEst
 
@@ -636,9 +769,10 @@ object EnterpriseEngines {
             val goodQty = (if (prc.completedQty > 0.0) prc.completedQty else prc.qty).coerceAtLeast(1.0)
             val actualUnit = actualTotal / goodQty
 
-            // Selling Revenue from PRC orderValue or linked SO or FG item selling price
             val linkedSoValue = if (prc.soNo.isNotBlank()) {
-                salesDocs.firstOrNull { it.docNo.equals(prc.soNo, true) }?.subTotal ?: 0.0
+                salesDocs.firstOrNull {
+                    it.docNo.equals(prc.soNo, true) && !it.status.trim().equals("CANCELLED", true)
+                }?.subTotal ?: 0.0
             } else 0.0
             val revenue = when {
                 prc.orderValue > 0.0 -> prc.orderValue
@@ -651,6 +785,8 @@ object EnterpriseEngines {
 
             PrcJobCostRow(
                 prcNo = prc.prcNo,
+                prcDate = prc.prcDate,
+                status = prc.status,
                 productName = prc.productName,
                 customerName = prc.customerName.ifBlank { "SELF" },
                 qty = prc.qty,
@@ -665,7 +801,8 @@ object EnterpriseEngines {
                 actualUnitCost = actualUnit,
                 sellingRevenue = revenue,
                 netProfit = netProfit,
-                marginPercent = marginPct
+                marginPercent = marginPct,
+                costBasis = costBasis
             )
         }.sortedBy { it.marginPercent }
     }

@@ -1268,7 +1268,6 @@ class ErpViewModel(
     fun navigateTo(destination: ErpDestination, subSection: String? = null) {
         val targetDest = when (destination) {
             ErpDestination.OUTSOURCE -> ErpDestination.PRODUCTION
-            ErpDestination.PACKING_DISPATCH -> ErpDestination.SALES
             else -> destination
         }
         if (targetDest != _activeDestination.value) {
@@ -1282,8 +1281,10 @@ class ErpViewModel(
                 _activeDestination.value = ErpDestination.PRODUCTION
             }
             ErpDestination.PACKING_DISPATCH -> {
-                _pendingSubSection.value = subSection?.takeIf { it.isNotBlank() } ?: "PACKING"
-                _activeDestination.value = ErpDestination.SALES
+                if (!subSection.isNullOrBlank()) {
+                    _pendingSubSection.value = subSection
+                }
+                _activeDestination.value = ErpDestination.PACKING_DISPATCH
             }
             else -> {
                 if (!subSection.isNullOrBlank()) {
@@ -5294,7 +5295,8 @@ class ErpViewModel(
             prcs = allPrcs.value,
             qcRecords = allQcRecords.value,
             previousDispatch = prevDispatch,
-            rbac = salesRbac
+            rbac = salesRbac,
+            financeVouchers = allFinanceVouchers.value
         )
         if (!valRes.valid) {
             showMessage(valRes.errors.joinToString(" "))
@@ -5341,7 +5343,7 @@ class ErpViewModel(
                         val label = if (normalizedType == "PACKING") "Packing ${normalized.dispatchNo}" else "Delivery Challan ${normalized.dispatchNo}"
                         showMessage("Saved $label")
                         repository.recordAuditLog(
-                            module = "Sales",
+                            module = "Packing & Dispatch",
                             action = if (isCreate) "CREATE" else "UPDATE",
                             docRef = normalized.dispatchNo,
                             summary = "$label for ${normalized.customerName} (Qty ${normalized.totalQty})"
@@ -5374,6 +5376,25 @@ class ErpViewModel(
         }
     }
 
+    fun markDispatchDeliveredPod(dc: DispatchRecord, podDate: String, receivedBy: String) {
+        if (!requireModuleAction("Packing & Dispatch", 'M')) return
+        val existingMeta = com.example.data.PackingDispatchEngine.parseLogisticsMeta(dc.boxDetailsText)
+        val cleanPodDate = podDate.trim().ifBlank { com.example.data.GvplSalesCatalog.todayIso() }
+        val cleanReceiver = receivedBy.trim()
+        val updatedMeta = existingMeta.copy(
+            podStatus = com.example.data.PodStatus.DELIVERED,
+            podDate = cleanPodDate,
+            receivedBy = cleanReceiver.ifBlank { existingMeta.receivedBy }
+        )
+        val nextBoxDetails = com.example.data.PackingDispatchEngine.serializeBoxDetailsWithLogistics(dc.boxDetailsText, updatedMeta)
+        val nextStatus = if (dc.status.equals("READY", true) || dc.status.equals("DELAYED", true) || dc.status.equals("DISPATCHED", true)) {
+            "COMPLETED"
+        } else {
+            dc.status
+        }
+        saveDispatch(dc.copy(boxDetailsText = nextBoxDetails, status = nextStatus), syncStockAndOrder = true)
+    }
+
     fun deleteDispatchWithReversal(dsp: DispatchRecord) {
         if (dsp.id.isBlank()) return
         val s = _session.value
@@ -5383,7 +5404,12 @@ class ErpViewModel(
             canModifySales = GvplUserCatalog.canPerformModuleAction(s.member, s.isAdmin, "Packing & Dispatch", 'M'),
             canDeleteSales = GvplUserCatalog.canPerformModuleAction(s.member, s.isAdmin, "Packing & Dispatch", 'D')
         )
-        val delRes = com.example.data.SalesValidation.validateDispatchDelete(dsp, allDispatches.value, salesRbac)
+        val delRes = com.example.data.SalesValidation.validateDispatchDelete(
+            dsp = dsp,
+            existingDispatches = allDispatches.value,
+            rbac = salesRbac,
+            financeVouchers = allFinanceVouchers.value
+        )
         if (!delRes.valid) {
             showMessage(delRes.errors.joinToString(" "))
             return
@@ -8566,18 +8592,22 @@ class ErpViewModel(
             tdsAmount = AccountsGstValidation.round2(base.subTotal * (taxDefaults.tdsPercent / 100.0)),
             applyRoundOff = true
         )
-        saveFinanceVoucher(
-            base.copy(
-                cgstAmount = totals.cgstAmount,
-                sgstAmount = totals.sgstAmount,
-                igstAmount = totals.igstAmount,
-                tcsAmount = totals.tcsAmount,
-                tdsAmount = totals.tdsAmount,
-                roundOffAmount = totals.roundOffAmount,
-                netAmount = totals.netAmount,
-                balanceAmount = totals.netAmount
-            )
+        val finalVoucher = base.copy(
+            cgstAmount = totals.cgstAmount,
+            sgstAmount = totals.sgstAmount,
+            igstAmount = totals.igstAmount,
+            tcsAmount = totals.tcsAmount,
+            tdsAmount = totals.tdsAmount,
+            roundOffAmount = totals.roundOffAmount,
+            netAmount = totals.netAmount,
+            balanceAmount = totals.netAmount
         )
+        saveFinanceVoucher(finalVoucher)
+        if (dc.id.isNotBlank() && canCurrentUserModify("Packing & Dispatch")) {
+            viewModelScope.launch {
+                repository.updateFields("dispatches", dc.id, mapOf("invoiceNo" to finalVoucher.voucherNo))
+            }
+        }
     }
 
     fun deleteFinanceVoucher(voucher: FinanceVoucherRecord, overrideReason: String = "") {

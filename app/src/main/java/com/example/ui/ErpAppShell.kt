@@ -1478,7 +1478,7 @@ private fun AdaptiveErpShell(
                             ErpDestination.SALES -> SalesSuiteScreen(viewModel)
                             ErpDestination.ACCOUNTS_BILLING -> AccountsBillingScreen(viewModel)
                             ErpDestination.NPD -> NpdScreen(viewModel)
-                            ErpDestination.PACKING_DISPATCH -> SalesSuiteScreen(viewModel)
+                            ErpDestination.PACKING_DISPATCH -> PackingDispatchScreen(viewModel)
                             ErpDestination.REPORTS -> ReportHubScreen(viewModel)
                             ErpDestination.OPERATIONS_LOG -> OperationsLogScreen(
                                 viewModel = viewModel,

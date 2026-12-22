@@ -11,6 +11,7 @@ import {
   Factory,
   FileText,
   Flame,
+  Lock,
   Mail,
   MessageCircle,
   Plus,
@@ -26,6 +27,7 @@ import { useErp } from '../context/ErpContext';
 import { KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
+import { DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
 import { openEmailShare, openWhatsAppShare } from '../lib/enterpriseEngines';
 import { matchDispatchIbrStatus, safeLower } from '../lib/cloudSanitizer';
 import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
@@ -46,6 +48,12 @@ import {
   todayIsoDate,
   type OrderMonitorLine,
 } from '../lib/salesHelpers';
+import {
+  buildChallanPrefillFromPacking,
+  computePackingSlipConsumption,
+  findLinkedInvoiceForChallan,
+  parseLogisticsMeta,
+} from '../lib/packingDispatchEngine';
 import {
   evaluateSalesOrderLineIbr,
   isDispatchChallanIbr,
@@ -76,6 +84,7 @@ import { nextPurchaseDocNo, parsePurchaseLineItems, serializePurchaseLineItems, 
 import {
   openOfficialDeliveryChallanPrint,
   openOfficialOrderMonitoringPrint,
+  openOfficialPackingListPrint,
   openOfficialSalesOrderPrint,
   openOfficialSalesQuotationPrint,
 } from '../lib/gvplPrintBrand';
@@ -124,6 +133,7 @@ export const SalesSuiteView: React.FC = () => {
     allPrcOrders,
     allPurchaseDocs,
     qcRecords,
+    allFinanceVouchers,
     saveRecord,
     deleteRecord,
     syncItemOperationalCounters,
@@ -745,6 +755,7 @@ export const SalesSuiteView: React.FC = () => {
       items,
       prcs: allPrcOrders,
       qcRecords,
+      financeVouchers: allFinanceVouchers,
       previousDispatch: prevPacking,
       rbac: salesRbac,
     });
@@ -757,7 +768,7 @@ export const SalesSuiteView: React.FC = () => {
       FIRESTORE_COLLECTIONS.DISPATCHES,
       existingId,
       payload,
-      'Sales Packing',
+      'Packing & Dispatch',
       payload.dispatchNo
     );
     notify(`Saved Packing ${payload.dispatchNo}`, 'success');
@@ -767,6 +778,7 @@ export const SalesSuiteView: React.FC = () => {
     const validation = validateDispatchDelete({
       dsp: p,
       existingDispatches: allDispatchRecords,
+      financeVouchers: allFinanceVouchers,
       rbac: salesRbac,
     });
     if (!validation.valid) {
@@ -817,6 +829,7 @@ export const SalesSuiteView: React.FC = () => {
       items,
       prcs: allPrcOrders,
       qcRecords,
+      financeVouchers: allFinanceVouchers,
       previousDispatch: prevChallan,
       rbac: salesRbac,
     });
@@ -830,7 +843,7 @@ export const SalesSuiteView: React.FC = () => {
       FIRESTORE_COLLECTIONS.DISPATCHES,
       existingId,
       payload,
-      'Delivery Challan',
+      'Packing & Dispatch',
       payload.dispatchNo
     );
 
@@ -861,6 +874,7 @@ export const SalesSuiteView: React.FC = () => {
     const validation = validateDispatchDelete({
       dsp: c,
       existingDispatches: allDispatchRecords,
+      financeVouchers: allFinanceVouchers,
       rbac: salesRbac,
     });
     if (!validation.valid) {
@@ -1647,166 +1661,177 @@ export const SalesSuiteView: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filteredPackings.map((p) => (
-                  <tr key={p.id} className="hover:bg-[var(--gvpl-header)]/50">
-                    <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{p.dispatchNo}</td>
-                    <td className="px-3 py-2.5 font-mono">{p.dispatchDate}</td>
-                    <td className="px-3 py-2.5">
-                      <div className="font-semibold">{p.customerName}</div>
-                      {p.soNo && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{p.soNo}</div>}
-                    </td>
-                    <td className="px-3 py-2.5 font-medium">{p.productName || p.packingMaterial || '-'}</td>
-                    <td className="px-3 py-2.5">{p.packingStandard || '-'}</td>
-                    <td className="px-3 py-2.5 text-right font-mono">
-                      {p.qtyPerBox || '-'} × {p.boxCount}
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-mono font-bold">{Number(p.totalQty || 0).toFixed(2)}</td>
-                    <td className="px-3 py-2.5 text-center">
-                      <div className="inline-flex flex-wrap items-center justify-center gap-1">
-                        <StatusBadge label={p.status} />
-                        {isClosedDispatchStatus('PACKING', p.status) && (
-                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${isAdmin ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'}`}>
-                            {isAdmin ? 'ADMIN OVERRIDE' : 'LOCKED'}
+                filteredPackings.map((p) => {
+                  const customer = parties.find((pt) => safeLower(pt.companyName) === safeLower(p.customerName)) || null;
+                  const cons = computePackingSlipConsumption(
+                    p,
+                    allDispatchRecords.length > 0 ? allDispatchRecords : dispatches
+                  );
+                  const fullyDispatched = cons.remainingQty <= 0;
+                  const pkClosed = isClosedDispatchStatus('PACKING', p.status);
+                  return (
+                    <tr key={p.id} className="hover:bg-[var(--gvpl-header)]/50">
+                      <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{p.dispatchNo}</td>
+                      <td className="px-3 py-2.5 font-mono">{p.dispatchDate}</td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-semibold">{p.customerName}</div>
+                        {p.soNo && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{p.soNo}</div>}
+                      </td>
+                      <td className="px-3 py-2.5 font-medium">{p.productName || p.packingMaterial || '-'}</td>
+                      <td className="px-3 py-2.5">{p.packingStandard || '-'}</td>
+                      <td className="px-3 py-2.5 text-right font-mono">
+                        {p.qtyPerBox || '-'} × {p.boxCount}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono">
+                        <div className="font-bold">{cons.packedQty.toFixed(2)}</div>
+                        <div className="text-[10px] text-[var(--gvpl-text-meta)]">
+                          Disp: {cons.dispatchedQty.toFixed(1)} | Rem:{' '}
+                          <span className={fullyDispatched ? 'text-emerald-600 font-bold' : 'text-amber-600 font-bold'}>
+                            {cons.remainingQty.toFixed(1)}
                           </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-3 py-2.5 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        {canWrite && (
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-center">
+                        <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                          <StatusBadge label={p.status} />
+                          {fullyDispatched && p.status !== 'CANCELLED' && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                              FULLY DISPATCHED
+                            </span>
+                          )}
+                          {pkClosed && (
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${isAdmin ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'}`}>
+                              {isAdmin ? 'ADMIN OVERRIDE' : 'LOCKED'}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {canWrite && p.status !== 'CANCELLED' && (
+                            <button
+                              type="button"
+                              disabled={fullyDispatched}
+                              onClick={() => {
+                                const dispAll = allDispatchRecords.length > 0 ? allDispatchRecords : dispatches;
+                                const prcAll = allPrcOrders.length > 0 ? allPrcOrders : prcs;
+                                const { prefill, consumption } = buildChallanPrefillFromPacking({
+                                  packing: p,
+                                  allDispatches: dispAll,
+                                  allSalesDocs,
+                                  items,
+                                  prcs: prcAll,
+                                });
+                                if (consumption.remainingQty <= 0) {
+                                  notify(`Packing Slip ${p.dispatchNo} is already fully dispatched.`, 'error');
+                                  return;
+                                }
+                                const cleanCustomer =
+                                  p.customerName === 'SELF STOCK' || p.customerName === 'FG Store Stock'
+                                    ? prefill.customerName || ''
+                                    : p.customerName;
+                                const matchedCust = parties.find((c) => safeLower(c.companyName) === safeLower(cleanCustomer));
+                                setEditingChallan({
+                                  id: '',
+                                  memberUids: [],
+                                  createdBy: '',
+                                  recordType: 'DELIVERY_CHALLAN',
+                                  dispatchNo: nextDispatchDocNo('DC', fyShort, dispAll),
+                                  dispatchDate: prefill.dispatchDate || todayIsoDate(),
+                                  targetDate: prefill.targetDate || todayIsoDate(),
+                                  soNo: prefill.soNo || '',
+                                  prcNo: prefill.prcNo || p.prcNo || '',
+                                  customerName: cleanCustomer === 'SELF STOCK' || cleanCustomer === 'FG Store Stock' ? '' : cleanCustomer,
+                                  customerGstin: matchedCust?.gstin || prefill.customerGstin || '',
+                                  poNo: prefill.poNo || '',
+                                  poDate: prefill.poDate || '',
+                                  shipTo: matchedCust ? [matchedCust.address, matchedCust.city].filter(Boolean).join(', ') : prefill.shipTo || '',
+                                  invoiceNo: '',
+                                  productName: prefill.productName || p.productName || '',
+                                  packingMaterial: prefill.packingMaterial || p.packingMaterial || '',
+                                  packingStandard: prefill.packingStandard || p.packingStandard || '',
+                                  qtyPerBox: prefill.qtyPerBox || p.qtyPerBox || 0,
+                                  boxCount: prefill.boxCount || 1,
+                                  totalQty: prefill.totalQty || consumption.remainingQty,
+                                  netWeightKg: prefill.netWeightKg || 0,
+                                  grossWeightKg: prefill.grossWeightKg || 0,
+                                  transportName: '',
+                                  vehicleNo: '',
+                                  lrNo: '',
+                                  boxDetailsText: prefill.boxDetailsText || '',
+                                  itemsJson: prefill.itemsJson || '',
+                                  batchDetailsJson: prefill.batchDetailsJson || '',
+                                  status: 'READY',
+                                  remark: prefill.remark || `From Packing ${p.dispatchNo}`,
+                                });
+                                setChallanModalOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                              title={fullyDispatched ? 'Packing slip already fully dispatched' : 'Create Delivery Challan from remaining Packing qty'}
+                            >
+                              <Truck className="w-3 h-3" /> {fullyDispatched ? 'Dispatched' : 'Create DC'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
-                              const linkedSo = orders.find((o) => safeLower(o.docNo) === safeLower(p.soNo));
-                              const matchedCust = parties.find((c) => safeLower(c.companyName) === safeLower(p.customerName));
-                              const matchedItem = items.find((i) => safeLower(i.itemName) === safeLower(p.productName));
-                              const soLine = linkedSo
-                                ? parseSalesLines(linkedSo.itemsJson).find((ln) => safeLower(ln.itemName) === safeLower(p.productName))
-                                : undefined;
-                              const cleanCustomer =
-                                p.customerName === 'SELF STOCK' || p.customerName === 'FG Store Stock'
-                                  ? linkedSo?.customerName || ''
-                                  : p.customerName;
-                              const prefillLines = p.productName
-                                ? [
-                                    {
-                                      itemId: matchedItem?.id || soLine?.itemId || '',
-                                      itemCode: matchedItem?.itemCode || soLine?.itemCode || '',
-                                      itemName: p.productName,
-                                      partDrgNo: soLine?.partDrgNo || '',
-                                      materialGrade: matchedItem?.materialGrade || soLine?.materialGrade || '',
-                                      hsnCode: matchedItem?.hsnCode || soLine?.hsnCode || '84818030',
-                                      uom: matchedItem?.uom || soLine?.uom || 'NOS',
-                                      fgWeightKg: matchedItem?.weightKg || soLine?.fgWeightKg || 0,
-                                      annualVol: 0,
-                                      moqQty: 0,
-                                      qty: Number(p.totalQty || 0),
-                                      price: soLine?.price || matchedItem?.price || 0,
-                                      toolCost: 0,
-                                      discPercent: 0,
-                                      gstPercent: soLine?.gstPercent || matchedItem?.gstPercent || 18,
-                                      revisionNo: soLine?.revisionNo || '00',
-                                      drawingReceipt: 'YES' as const,
-                                      deliveryDate: soLine?.deliveryDate || '',
-                                      remark: `From Packing ${p.dispatchNo}`,
-                                    },
-                                  ]
-                                : [];
-                              setEditingChallan({
-                                id: '',
-                                memberUids: [],
-                                createdBy: '',
-                                recordType: 'DELIVERY_CHALLAN',
-                                dispatchNo: nextDispatchDocNo('DC', fyShort, dispatches),
-                                dispatchDate: todayIsoDate(),
-                                targetDate: todayIsoDate(),
-                                soNo: p.soNo || '',
-                                prcNo: p.dispatchNo,
-                                customerName: cleanCustomer,
-                                customerGstin: matchedCust?.gstin || linkedSo?.customerGstin || '',
-                                poNo: linkedSo?.refNo || '',
-                                poDate: linkedSo?.refDate || '',
-                                shipTo: matchedCust ? [matchedCust.address, matchedCust.city].filter(Boolean).join(', ') : '',
-                                invoiceNo: '',
-                                productName: p.productName || '',
-                                packingMaterial: p.packingMaterial || '',
-                                packingStandard: p.packingStandard || '',
-                                qtyPerBox: p.qtyPerBox || 0,
-                                boxCount: Math.max(1, Number(p.boxCount || 1)),
-                                totalQty: Number(p.totalQty || 0),
-                                netWeightKg: Number(p.netWeightKg || 0),
-                                grossWeightKg: Number(p.grossWeightKg || 0),
-                                transportName: '',
-                                vehicleNo: '',
-                                lrNo: '',
-                                boxDetailsText: `${p.boxCount} Box x ${p.qtyPerBox} = ${p.totalQty}`,
-                                itemsJson: prefillLines.length > 0 ? serializeSalesLines(prefillLines) : '',
-                                batchDetailsJson: serializeChallanBatches([
-                                  {
-                                    location: 'FG Packing',
-                                    batchNo: p.dispatchNo,
-                                    stock: Number(p.totalQty || 0),
-                                    boxQty: Number(p.boxCount || 1),
-                                  },
-                                ]),
-                                status: 'DISPATCHED',
-                                remark: `Created from Packing ${p.dispatchNo}`,
-                              });
-                              setChallanModalOpen(true);
+                              if (!openOfficialPackingListPrint(p, companyInfo, customer)) {
+                                notify('Print popup was blocked by browser. Allow popups to print Official Packing List PDF.', 'error');
+                              }
                             }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
-                            title="Create Delivery Challan from Packing"
+                            className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
+                            title="Print Official Packing List PDF"
                           >
-                            <Truck className="w-3 h-3" /> Create DC
+                            <Printer className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const count = Math.max(1, Math.min(30, Math.round(Number(p.boxCount || 1))));
-                            const labels: ThermalLabelPayload[] = Array.from({ length: count }, (_, idx) => ({
-                              title: p.productName || p.packingMaterial || 'PACKING BOX',
-                              code: `${p.dispatchNo}-B${String(idx + 1).padStart(2, '0')}`,
-                              subtitle: `Customer: ${p.customerName} | SO: ${p.soNo || '-'}`,
-                              heatOrBatch: `Box ${idx + 1} of ${count} | ${p.packingStandard || 'STD'}`,
-                              qtyOrSpec: `Qty/Box: ${p.qtyPerBox || p.totalQty} | Total: ${Number(p.totalQty || 0).toFixed(0)}`,
-                              dateText: p.dispatchDate,
-                              footerNote: 'GHANSHYAM VALVES PACKING LABEL',
-                            }));
-                            setThermalLabels(labels);
-                          }}
-                          className="p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
-                          title="Print Thermal Packing Box Labels (100x50mm / 50x25mm)"
-                        >
-                          <QrCode className="w-3.5 h-3.5" />
-                        </button>
-                        {canModify && (!isClosedDispatchStatus('PACKING', p.status) || isAdmin) && (
                           <button
                             type="button"
                             onClick={() => {
-                              setEditingPacking(p);
-                              setPackingModalOpen(true);
+                              const count = Math.max(1, Math.min(30, Math.round(Number(p.boxCount || 1))));
+                              const labels: ThermalLabelPayload[] = Array.from({ length: count }, (_, idx) => ({
+                                title: p.productName || p.packingMaterial || 'PACKING BOX',
+                                code: `${p.dispatchNo}-B${String(idx + 1).padStart(2, '0')}`,
+                                subtitle: `Customer: ${p.customerName} | SO: ${p.soNo || '-'}`,
+                                heatOrBatch: `Box ${idx + 1} of ${count} | ${p.packingStandard || 'STD'}`,
+                                qtyOrSpec: `Qty/Box: ${p.qtyPerBox || p.totalQty} | Total: ${Number(p.totalQty || 0).toFixed(0)}`,
+                                dateText: p.dispatchDate,
+                                footerNote: 'GHANSHYAM VALVES PACKING LABEL',
+                              }));
+                              setThermalLabels(labels);
                             }}
-                            className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                            title={isClosedDispatchStatus('PACKING', p.status) ? 'Admin Override Edit' : 'Edit Packing'}
+                            className="p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                            title="Print Thermal Packing Box Labels (100x50mm / 50x25mm)"
                           >
-                            <Edit2 className="w-3.5 h-3.5" />
+                            <QrCode className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                        {canDelete && (!isClosedDispatchStatus('PACKING', p.status) || isAdmin) && (
-                          <button
-                            type="button"
-                            onClick={() => void handleDeletePacking(p)}
-                            className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                            title={isClosedDispatchStatus('PACKING', p.status) ? 'Admin Override Delete' : 'Delete Packing'}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                          {canModify && (!pkClosed || isAdmin) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingPacking(p);
+                                setPackingModalOpen(true);
+                              }}
+                              className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                              title={pkClosed ? 'Admin Override Edit' : 'Edit Packing'}
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDelete && (!pkClosed || isAdmin) && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeletePacking(p)}
+                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              title={pkClosed ? 'Admin Override Delete' : 'Delete Packing'}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -1825,7 +1850,7 @@ export const SalesSuiteView: React.FC = () => {
                 <th className="px-3 py-2.5 text-left">PO No.</th>
                 <th className="px-3 py-2.5 text-left">Transport / Vehicle</th>
                 <th className="px-3 py-2.5 text-right">Dispatched Qty</th>
-                <th className="px-3 py-2.5 text-center">Status</th>
+                <th className="px-3 py-2.5 text-center">Status &amp; POD</th>
                 <th className="px-3 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
@@ -1839,27 +1864,59 @@ export const SalesSuiteView: React.FC = () => {
               ) : (
                 filteredChallans.map((c) => {
                   const customer = parties.find((p) => safeLower(p.companyName) === safeLower(c.customerName)) || null;
+                  const meta = parseLogisticsMeta(c.boxDetailsText);
+                  const linkedInv = findLinkedInvoiceForChallan(c, allFinanceVouchers);
+                  const invNo = linkedInv?.voucherNo || c.invoiceNo || '';
                   const { linkedLog, custodyMtc } = matchDispatchIbrStatus(c, ibrLogs, ibrMtcs);
                   const isIbrDc = Boolean(linkedLog) || isDispatchChallanIbr(c, items, allSalesDocs, ibrLogs);
+                  const dcClosed =
+                    isClosedDispatchStatus('DELIVERY_CHALLAN', c.status) ||
+                    meta.podStatus === 'DELIVERED' ||
+                    Boolean(invNo);
+                  const dcLocked = dcClosed && !isAdmin;
                   return (
                     <tr key={c.id} className="hover:bg-[var(--gvpl-header)]/50">
-                      <td className="px-3 py-2.5 font-mono font-bold text-[var(--gvpl-accent)]">{c.dispatchNo}</td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-mono font-bold text-[var(--gvpl-accent)]">{c.dispatchNo}</div>
+                        {meta.packingNo && (
+                          <div className="text-[10px] font-mono text-indigo-600 dark:text-indigo-300">PK: {meta.packingNo}</div>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5 font-mono">{c.dispatchDate}</td>
                       <td className="px-3 py-2.5">
                         <div className="font-semibold">{c.customerName}</div>
                         {c.soNo && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">SO: {c.soNo}</div>}
+                        {c.photoProofDataUrl && (
+                          <div className="mt-1">
+                            <DriveRowAttachmentChip value={c.photoProofDataUrl} />
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 font-mono">{c.poNo || '-'}</td>
                       <td className="px-3 py-2.5">
                         <div>{c.transportName || '-'}</div>
                         {c.vehicleNo && <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{c.vehicleNo}</div>}
+                        {meta.ewayBillNo && (
+                          <div className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300">EWB: {meta.ewayBillNo}</div>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold">{Number(c.totalQty || 0).toFixed(2)}</td>
                       <td className="px-3 py-2.5 text-center">
                         <div className="inline-flex flex-wrap items-center justify-center gap-1">
                           <StatusBadge label={c.status} />
-                          {isClosedDispatchStatus('DELIVERY_CHALLAN', c.status) && (
-                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${isAdmin ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'}`}>
+                          {meta.podStatus !== 'PENDING' && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30">
+                              POD: {meta.podStatus}
+                            </span>
+                          )}
+                          {invNo && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
+                              Inv: {invNo}
+                            </span>
+                          )}
+                          {dcClosed && (
+                            <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold border ${isAdmin ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'}`}>
+                              <Lock className="w-2.5 h-2.5" />
                               {isAdmin ? 'ADMIN OVERRIDE' : 'LOCKED'}
                             </span>
                           )}
@@ -1885,7 +1942,7 @@ export const SalesSuiteView: React.FC = () => {
                                   targetTab: 'DISPATCH',
                                   clientName: c.customerName,
                                   orderNo: c.soNo || '',
-                                  invoiceNo: c.invoiceNo || c.dispatchNo,
+                                  invoiceNo: invNo || c.dispatchNo,
                                   poNo: c.poNo || '',
                                   poDate: c.poDate || c.dispatchDate,
                                   sourceModule: 'DELIVERY_CHALLAN',
@@ -1956,7 +2013,7 @@ export const SalesSuiteView: React.FC = () => {
                           >
                             <Mail className="w-3.5 h-3.5" />
                           </button>
-                          {canModify && (!isClosedDispatchStatus('DELIVERY_CHALLAN', c.status) || isAdmin) && (
+                          {canModify && !dcLocked && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1964,17 +2021,17 @@ export const SalesSuiteView: React.FC = () => {
                                 setChallanModalOpen(true);
                               }}
                               className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                              title={isClosedDispatchStatus('DELIVERY_CHALLAN', c.status) ? 'Admin Override Edit' : 'Edit Challan'}
+                              title={dcClosed ? 'Admin Override Edit' : 'Edit Challan'}
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          {canDelete && (!isClosedDispatchStatus('DELIVERY_CHALLAN', c.status) || isAdmin) && (
+                          {canDelete && !dcLocked && (
                             <button
                               type="button"
                               onClick={() => void handleDeleteChallan(c)}
                               className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              title={isClosedDispatchStatus('DELIVERY_CHALLAN', c.status) ? 'Admin Override Delete' : 'Delete Challan'}
+                              title={dcClosed ? 'Admin Override Delete' : 'Delete Challan'}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

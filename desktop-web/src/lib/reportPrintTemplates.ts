@@ -49,10 +49,13 @@ export function openOfficialReportPrint(
   fyLabel: string
 ): boolean {
   const today = new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
-  const activeFilters: string[] = [];
+  const activeFilters: string[] = [
+    `Scope: ${filters.scopeByFy && fyLabel ? `Active FY (${fyLabel})` : 'All Financial Years'}`,
+  ];
   if (filters.dateFrom || filters.dateTo) {
     activeFilters.push(`Period: ${filters.dateFrom || 'Start'} to ${filters.dateTo || 'Today'}`);
   }
+  if (filters.statusFilter) activeFilters.push(`Status: ${filters.statusFilter}`);
   if (filters.itemName) activeFilters.push(`Item: ${filters.itemName}`);
   if (filters.partyName) activeFilters.push(`Party: ${filters.partyName}`);
   if (filters.machineName) activeFilters.push(`Machine: ${filters.machineName}`);

@@ -248,9 +248,25 @@ export const REPORT_PERMISSION_MODULES: ReportModuleDef[] = [
   },
   {
     id: 'sales',
-    label: 'Sales',
+    label: 'Sales & Dispatch',
     reports: [
       { key: 'rpt:sales:order_monitoring', label: 'Order Monitoring' },
+      { key: 'rpt:sales:quotation_pipeline', label: 'Quotation & Conversion' },
+      { key: 'rpt:sales:dispatch_pod_register', label: 'Dispatch, Packing & POD' },
+    ],
+  },
+  {
+    id: 'accounts',
+    label: 'Accounts & GST',
+    reports: [
+      { key: 'rpt:accounts:gst_aging_register', label: 'GST Sales, Purchase & Aging' },
+    ],
+  },
+  {
+    id: 'npd',
+    label: 'NPD',
+    reports: [
+      { key: 'rpt:npd:feasibility_pipeline', label: 'NPD Feasibility & Samples' },
     ],
   },
 ];
@@ -398,7 +414,7 @@ export function buildRolePermissionPreset(
         map[rpt.key] = 'R';
       } else if (preset === 'operator' && ['production', 'maintenance'].includes(rMod.id)) {
         map[rpt.key] = 'R';
-      } else if (preset === 'staff' && ['purchase', 'store', 'sales'].includes(rMod.id)) {
+      } else if (preset === 'staff' && ['purchase', 'store', 'sales', 'npd'].includes(rMod.id)) {
         map[rpt.key] = 'R';
       }
     }

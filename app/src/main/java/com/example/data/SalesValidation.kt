@@ -396,7 +396,8 @@ object SalesValidation {
         prcs: List<PrcRecord>,
         qcRecords: List<QcRecord>,
         previousDispatch: DispatchRecord? = null,
-        rbac: SalesRbacCapabilities? = null
+        rbac: SalesRbacCapabilities? = null,
+        financeVouchers: List<FinanceVoucherRecord> = emptyList()
     ): SalesValidationResult {
         val errors = mutableListOf<String>()
         val isEdit = dsp.id.isNotBlank()
@@ -405,16 +406,27 @@ object SalesValidation {
 
         if (rbac != null) {
             if (!isEdit && !rbac.canWriteSales) {
-                errors += "Access denied: Sales/Packing Write permission required to create $label."
+                errors += "Access denied: Packing & Dispatch Write permission required to create $label."
             }
             if (isEdit && !rbac.canModifySales) {
-                errors += "Access denied: Sales/Packing Modify permission required to edit $label."
+                errors += "Access denied: Packing & Dispatch Modify permission required to edit $label."
             }
-            if (isEdit && previousDispatch != null &&
-                isClosedDispatchStatus(normType, previousDispatch.status) &&
-                !rbac.canOverrideClosed
-            ) {
-                errors += "$label ${previousDispatch.dispatchNo} is ${previousDispatch.status} and locked. Only Admin can edit or reopen closed dispatch records."
+            if (isEdit && previousDispatch != null) {
+                val prevPodDelivered = normType == "DELIVERY_CHALLAN" &&
+                    PackingDispatchEngine.parseLogisticsMeta(previousDispatch.boxDetailsText).podStatus == PodStatus.DELIVERED
+                val linkedInv = if (normType == "DELIVERY_CHALLAN") {
+                    PackingDispatchEngine.findLinkedInvoiceForChallan(previousDispatch, financeVouchers)
+                } else null
+                val isBilled = normType == "DELIVERY_CHALLAN" &&
+                    (previousDispatch.invoiceNo.isNotBlank() || linkedInv != null)
+                if ((isClosedDispatchStatus(normType, previousDispatch.status) || prevPodDelivered || isBilled) && !rbac.canOverrideClosed) {
+                    val lockReason = when {
+                        isBilled -> "linked to Tax Invoice ${linkedInv?.voucherNo ?: previousDispatch.invoiceNo}"
+                        prevPodDelivered -> "POD DELIVERED"
+                        else -> previousDispatch.status
+                    }
+                    errors += "$label ${previousDispatch.dispatchNo} is $lockReason and locked. Only Admin can edit or reopen locked dispatch records."
+                }
             }
         }
 
@@ -433,6 +445,9 @@ object SalesValidation {
         if (dsp.grossWeightKg > 0.0 && dsp.netWeightKg > 0.0 && dsp.grossWeightKg + EPS < dsp.netWeightKg) {
             errors += "Gross Weight (${dsp.grossWeightKg} kg) cannot be less than Net Weight (${dsp.netWeightKg} kg)."
         }
+
+        val logistics = PackingDispatchEngine.parseLogisticsMeta(dsp.boxDetailsText)
+        errors += PackingDispatchEngine.validateDispatchLogisticsMeta(logistics, dsp.dispatchDate.trim())
 
         val docNo = dsp.dispatchNo.trim()
         if (docNo.isNotBlank()) {
@@ -497,14 +512,37 @@ object SalesValidation {
                 val dcBatchSum = roundQty(dcBatches.sumOf { it.boxQty.coerceAtLeast(0.0) })
                 val totalDcLineQty = roundQty(dcLines.sumOf { it.second.coerceAtLeast(0.0) })
                 if (dcBatchSum > 0.0 && totalDcLineQty > 0.0 && dcBatchSum > totalDcLineQty + EPS) {
-                    errors += "Batch box qty sum ($dcBatchSum) exceeds total Challan qty ($totalDcLineQty)."
+                    errors += "Batch qty sum ($dcBatchSum) exceeds total Challan qty ($totalDcLineQty)."
                 }
                 dcBatches.forEach { b ->
                     if (b.stock > 0.0 && b.boxQty > b.stock + EPS) {
                         errors += "Batch ${b.batchNo} qty (${b.boxQty}) exceeds batch stock (${b.stock})."
                     }
                 }
-                // Always enforce SO cap whenever linked to a Sales Order
+
+                val linkedPackingNo = PackingDispatchEngine.extractLinkedPackingNo(dsp)
+                if (linkedPackingNo.isNotBlank()) {
+                    val linkedPacking = existingDispatches.firstOrNull {
+                        GvplSalesCatalog.effectiveDispatchType(it) == "PACKING" &&
+                            normKey(it.dispatchNo) == normKey(linkedPackingNo)
+                    }
+                    if (linkedPacking != null) {
+                        if (linkedPacking.status.equals("CANCELLED", true)) {
+                            errors += "Cannot dispatch against cancelled Packing Slip ${linkedPacking.dispatchNo}."
+                        } else {
+                            val consumption = PackingDispatchEngine.computePackingSlipConsumption(linkedPacking, existingDispatches, dsp.id)
+                            val pkProdKey = normKey(linkedPacking.productName)
+                            val matchingLineQty = if (pkProdKey.isNotBlank()) {
+                                dcLines.filter { normKey(it.first) == pkProdKey }.sumOf { it.second.coerceAtLeast(0.0) }
+                            } else totalDcLineQty
+                            val reqAgainstPk = roundQty(if (matchingLineQty > 0.0) matchingLineQty else totalDcLineQty)
+                            if (reqAgainstPk > consumption.remainingQty + EPS) {
+                                errors += "Dispatch qty ($reqAgainstPk) exceeds remaining Packing Slip ${linkedPacking.dispatchNo} balance (${consumption.remainingQty} of ${consumption.packedQty})."
+                            }
+                        }
+                    }
+                }
+
                 if (linkedSo != null) {
                     val soSt = linkedSo.status.trim().uppercase(Locale.US)
                     if (soSt in setOf("CANCELLED", "SHORT_CLOSED", "REGRETTED")) {
@@ -523,7 +561,9 @@ object SalesValidation {
                     items = items,
                     qcRecords = qcRecords,
                     dispatches = existingDispatches,
-                    excludeDispatchId = dsp.id
+                    excludeDispatchId = dsp.id,
+                    dcBatches = dcBatches,
+                    prcs = prcs
                 )
                 errors += gateErrors
             }
@@ -535,7 +575,8 @@ object SalesValidation {
     fun validateDispatchDelete(
         dsp: DispatchRecord,
         existingDispatches: List<DispatchRecord>,
-        rbac: SalesRbacCapabilities? = null
+        rbac: SalesRbacCapabilities? = null,
+        financeVouchers: List<FinanceVoucherRecord> = emptyList()
     ): SalesValidationResult {
         val errors = mutableListOf<String>()
         val normType = GvplSalesCatalog.effectiveDispatchType(dsp)
@@ -543,21 +584,34 @@ object SalesValidation {
 
         if (rbac != null) {
             if (!rbac.canDeleteSales) {
-                errors += "Access denied: Sales/Packing Delete permission required to delete $label."
+                errors += "Access denied: Packing & Dispatch Delete permission required to delete $label."
             }
-            if (isClosedDispatchStatus(normType, dsp.status) && !rbac.canOverrideClosed) {
-                errors += "$label ${dsp.dispatchNo} is ${dsp.status} and locked. Only Admin can delete closed dispatch records."
+            val podDelivered = normType == "DELIVERY_CHALLAN" &&
+                PackingDispatchEngine.parseLogisticsMeta(dsp.boxDetailsText).podStatus == PodStatus.DELIVERED
+            if ((isClosedDispatchStatus(normType, dsp.status) || podDelivered) && !rbac.canOverrideClosed) {
+                errors += "$label ${dsp.dispatchNo} is ${if (podDelivered) "POD DELIVERED" else dsp.status} and locked. Only Admin can delete closed dispatch records."
+            }
+        }
+
+        if (normType == "DELIVERY_CHALLAN") {
+            val linkedInv = PackingDispatchEngine.findLinkedInvoiceForChallan(dsp, financeVouchers)
+            val invRef = linkedInv?.voucherNo ?: dsp.invoiceNo.trim()
+            if (invRef.isNotBlank() && rbac?.canOverrideClosed != true) {
+                errors += "Cannot delete Delivery Challan ${dsp.dispatchNo}: billed under Tax Invoice $invRef. Only Admin can override."
             }
         }
 
         if (normType == "PACKING" && dsp.dispatchNo.isNotBlank()) {
-            val linkedChallan = existingDispatches.firstOrNull {
-                it.id != dsp.id &&
-                    GvplSalesCatalog.effectiveDispatchType(it) == "DELIVERY_CHALLAN" &&
-                    !it.status.equals("CANCELLED", true) &&
-                    (it.remark.contains(dsp.dispatchNo, true) ||
-                        (dsp.prcNo.isNotBlank() && normKey(it.prcNo) == normKey(dsp.prcNo) &&
-                            normKey(it.soNo) == normKey(dsp.soNo) && dsp.soNo.isNotBlank()))
+            val linkedChallan = existingDispatches.firstOrNull { ex ->
+                ex.id != dsp.id &&
+                    GvplSalesCatalog.effectiveDispatchType(ex) == "DELIVERY_CHALLAN" &&
+                    !ex.status.equals("CANCELLED", true) &&
+                    (normKey(PackingDispatchEngine.extractLinkedPackingNo(ex)) == normKey(dsp.dispatchNo) ||
+                        (PackingDispatchEngine.extractLinkedPackingNo(ex).isBlank() &&
+                            dsp.prcNo.isNotBlank() &&
+                            normKey(ex.prcNo) == normKey(dsp.prcNo) &&
+                            normKey(ex.soNo) == normKey(dsp.soNo) &&
+                            dsp.soNo.isNotBlank()))
             }
             if (linkedChallan != null && rbac?.canOverrideClosed != true) {
                 errors += "Cannot delete Packing ${dsp.dispatchNo}: referenced by Delivery Challan ${linkedChallan.dispatchNo}."

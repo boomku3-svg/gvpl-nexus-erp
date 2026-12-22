@@ -4,6 +4,7 @@ import {
   parseChallanBatches,
   parsePackingBatches,
   parseSalesLines,
+  type ChallanBatchRow,
   type PackingBatchRow,
 } from './salesHelpers';
 
@@ -394,25 +395,34 @@ export function evaluatePackingGate(params: {
   const matchedItem = items.find((i) => String(i.itemName || '').trim().toLowerCase() === cleanName.toLowerCase());
   const alreadyPackedAll = computeConsumedQtyByItem(cleanName, dispatches, 'PACKING', excludeDispatchId);
   const alreadyDispatchedAll = computeConsumedQtyByItem(cleanName, dispatches, 'DELIVERY_CHALLAN', excludeDispatchId);
+  const hasCompletedPrcs = prcs.some(
+    (p) => String(p.productName || '').trim().toLowerCase() === cleanName.toLowerCase() && (Number(p.completedQty) || 0) > 0
+  );
   const netFgUnpacked = roundQty(
     Math.max(0, (Number(matchedItem?.stockQty) || 0) - Math.max(0, alreadyPackedAll - alreadyDispatchedAll))
   );
-  const effectiveUnpacked = Math.max(totalUnpacked, netFgUnpacked);
+  const effectiveUnpacked = hasCompletedPrcs
+    ? totalUnpacked
+    : totalUnpacked > EPS
+      ? totalUnpacked
+      : netFgUnpacked;
 
   if (effectiveUnpacked <= EPS) {
     return `Cannot pack ${cleanName}: 0 unpacked Finish Goods / completed PRC stock available. Complete production and Final Inspection QC first.`;
   }
 
   const activeBatches = batches.filter((b) => (Number(b.packingQty) || 0) > 0);
+  if (availableBatches.length > 0 && activeBatches.length === 0) {
+    return `Allocate packing qty across unpacked PRC/FG batches for ${cleanName} before saving.`;
+  }
   for (const row of activeBatches) {
     const bk = String(row.batchNo || '').trim().toLowerCase();
     const batchAvail = unpackedByBatch.get(bk) || 0;
-    if (batchAvail <= EPS && netFgUnpacked <= EPS) {
+    if (batchAvail <= EPS) {
       return `Batch ${row.batchNo} has 0 unpacked completed qty available (already packed or not yet completed).`;
     }
-    const cap = batchAvail > EPS ? batchAvail : netFgUnpacked;
-    if (Number(row.packingQty) > cap + EPS) {
-      return `Batch ${row.batchNo} packing qty (${roundQty(Number(row.packingQty))}) exceeds unpacked available qty (${cap}).`;
+    if (Number(row.packingQty) > batchAvail + EPS) {
+      return `Batch ${row.batchNo} packing qty (${roundQty(Number(row.packingQty))}) exceeds unpacked available qty (${batchAvail}).`;
     }
   }
   if (packingQty > effectiveUnpacked + EPS) {
@@ -437,8 +447,10 @@ export function evaluateDeliveryChallanGate(params: {
   qcRecords: QcRecord[];
   dispatches: DispatchRecord[];
   excludeDispatchId?: string;
+  dcBatches?: ChallanBatchRow[];
+  prcs?: PrcRecord[];
 }): string[] {
-  const { dcLines, items, qcRecords, dispatches, excludeDispatchId = '' } = params;
+  const { dcLines, items, qcRecords, dispatches, excludeDispatchId = '', dcBatches = [], prcs = [] } = params;
   if (dcLines.length === 0) return ['Add at least one dispatched Finish Goods item.'];
 
   const requestedByItem = new Map<string, { displayName: string; qty: number }>();
@@ -500,6 +512,32 @@ export function evaluateDeliveryChallanGate(params: {
       }
     }
   });
+
+  const activeDcBatches = dcBatches.filter((b) => (Number(b.boxQty) || 0) > 0);
+  if (activeDcBatches.length > 0 && prcs.length > 0) {
+    const dispByBatch = computeDispatchedQtyByBatch(dispatches, excludeDispatchId);
+    for (const row of activeDcBatches) {
+      const bKey = String(row.batchNo || '').trim().toLowerCase();
+      if (!bKey) continue;
+      if (bKey.startsWith('so-')) {
+        errors.push(`Batch "${row.batchNo}" is a synthetic SO placeholder; allocate a real PRC or FG Store batch.`);
+        continue;
+      }
+      const matchedPrcs = prcs.filter(
+        (p) =>
+          (Number(p.completedQty) || 0) > 0 &&
+          (String(p.batchNo || '').trim().toLowerCase() === bKey || String(p.prcNo || '').trim().toLowerCase() === bKey)
+      );
+      if (matchedPrcs.length > 0) {
+        const completedSum = roundQty(matchedPrcs.reduce((s, p) => s + (Number(p.completedQty) || 0), 0));
+        const usedByOtherDcs = dispByBatch[bKey] || 0;
+        const remBatch = roundQty(Math.max(0, completedSum - usedByOtherDcs));
+        if ((Number(row.boxQty) || 0) > remBatch + EPS) {
+          errors.push(`Batch ${row.batchNo} dispatch qty (${row.boxQty}) exceeds remaining PRC completed qty (${remBatch}).`);
+        }
+      }
+    }
+  }
 
   return errors;
 }

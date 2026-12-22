@@ -12,15 +12,22 @@ import {
   effectiveRecordType,
   effectiveWorkflowStage,
   parseFlexibleDate,
+  parseMaintenanceDateTime,
   parseMaintenanceSpares,
 } from './maintenanceHelpers';
+import { belongsToFy, getFyDateBounds } from './financialYear';
+import { parseLogisticsMeta } from './packingDispatchEngine';
+import { classifyEnquiryQueue, findEnquiryLinkedDocs } from './npdValidation';
 import { parseBomLines, parseGroupNames } from './imageThumb';
 import { parsePurchaseLineItems } from '../data/purchaseCatalog';
+import { parseStoreLineItems } from '../data/storeCatalog';
 import { computeMrpRows } from '../data/productionCatalog';
+import type { PrcJobCostRow } from './enterpriseEngines';
 import type {
   CompanyInfo,
   ConfigMasterRecord,
   DispatchRecord,
+  FinanceVoucherRecord,
   ItemRecord,
   MachineDowntimeRecord,
   OutsourceChallanRecord,
@@ -43,6 +50,8 @@ export interface ReportFilterState {
   reasonName: string;
   dateFrom: string; // yyyy-MM-dd
   dateTo: string;   // yyyy-MM-dd
+  statusFilter: string;
+  scopeByFy: boolean;
   bomMode: 'ACTUAL_BOM' | 'OLD_COST';
   ratingScope: 'PURCHASE' | 'JOBWORK';
 }
@@ -57,6 +66,8 @@ export const DEFAULT_REPORT_FILTERS: ReportFilterState = {
   reasonName: '',
   dateFrom: '',
   dateTo: '',
+  statusFilter: '',
+  scopeByFy: true,
   bomMode: 'ACTUAL_BOM',
   ratingScope: 'PURCHASE',
 };
@@ -120,6 +131,7 @@ export interface ReportDataset {
   salesDocs: SalesDocRecord[];
   machineDowntimes: MachineDowntimeRecord[];
   configMasters: ConfigMasterRecord[];
+  financeVouchers?: FinanceVoucherRecord[];
   selectedFy: string;
 }
 
@@ -159,7 +171,7 @@ export function parseDateToEpoch(raw?: string): number | null {
 function inDateRange(rawDate: string | undefined, fromIso: string, toIso: string): boolean {
   if (!fromIso && !toIso) return true;
   const epoch = parseDateToEpoch(rawDate);
-  if (epoch === null) return !fromIso && !toIso;
+  if (epoch === null) return false;
   if (fromIso) {
     const f = parseDateToEpoch(fromIso);
     if (f !== null && epoch < f) return false;
@@ -169,6 +181,21 @@ function inDateRange(rawDate: string | undefined, fromIso: string, toIso: string
     if (t !== null && epoch > t + 86_399_999) return false;
   }
   return true;
+}
+
+function isNotCancelled(status?: string | null): boolean {
+  return String(status || '').trim().toUpperCase() !== 'CANCELLED';
+}
+
+function inFyScope(ds: ReportDataset, filters: ReportFilterState, docNo?: string, dateStr?: string): boolean {
+  if (!filters.scopeByFy || !ds.selectedFy) return true;
+  return belongsToFy(ds.selectedFy, docNo, dateStr);
+}
+
+function matchesStatusFilter(candidate: string | undefined, statusFilter?: string): boolean {
+  const sf = (statusFilter || '').trim().toUpperCase();
+  if (!sf) return true;
+  return String(candidate || '').trim().toUpperCase() === sf;
 }
 
 function matchesFilter(candidate: string | undefined, filterVal: string): boolean {
@@ -189,16 +216,14 @@ function latestPurchaseRateMap(
   storeTxns: StoreTxnRecord[]
 ): Map<string, number> {
   const rateMap = new Map<string, number>();
-  // Base price from Item Master
   items.forEach((it) => {
     const key = it.itemName.trim().toLowerCase();
     if (key && Number(it.price || 0) > 0) {
       rateMap.set(key, Number(it.price || 0));
     }
   });
-  // Override with PO rates chronologically
   const sortedPos = [...purchaseDocs]
-    .filter((d) => d.docType === 'PO')
+    .filter((d) => d.docType === 'PO' && isNotCancelled(d.status))
     .sort((a, b) => (parseDateToEpoch(a.docDate) || 0) - (parseDateToEpoch(b.docDate) || 0));
   sortedPos.forEach((po) => {
     const lines = parsePurchaseLineItems(po);
@@ -211,13 +236,16 @@ function latestPurchaseRateMap(
       rateMap.set(po.itemName.trim().toLowerCase(), Number(po.rate));
     }
   });
-  // Latest GRN prices take final precedence when > 0
   const sortedGrns = [...storeTxns]
-    .filter((t) => t.txnType === 'GRN')
+    .filter((t) => t.txnType === 'GRN' && isNotCancelled(t.status))
     .sort((a, b) => (parseDateToEpoch(a.txnDate) || 0) - (parseDateToEpoch(b.txnDate) || 0));
   sortedGrns.forEach((grn) => {
-    const k = grn.itemName.trim().toLowerCase();
-    if (k && Number(grn.price || 0) > 0) rateMap.set(k, Number(grn.price));
+    const lines = parseStoreLineItems(grn);
+    lines.forEach((ln) => {
+      const k = ln.itemName.trim().toLowerCase();
+      const rate = Number(ln.price || grn.price || 0);
+      if (k && rate > 0) rateMap.set(k, rate);
+    });
   });
   return rateMap;
 }
@@ -231,6 +259,8 @@ export function reportUsesFilters(reportKey: string): {
   process: boolean;
   reason: boolean;
   dateRange: boolean;
+  status: boolean;
+  scopeByFy: boolean;
   bomMode: boolean;
   ratingScope: boolean;
 } {
@@ -247,11 +277,15 @@ export function reportUsesFilters(reportKey: string): {
       'rpt:store:bill_of_material',
       'rpt:production:prc_register',
       'rpt:production:outsource_register',
+      'rpt:production:stage_wise_production',
       'rpt:production:production_analysis',
       'rpt:production:production_log_sheet',
       'rpt:quality:rejection_monitoring',
       'rpt:quality:cost_of_poor_quality',
       'rpt:sales:order_monitoring',
+      'rpt:sales:quotation_pipeline',
+      'rpt:sales:dispatch_pod_register',
+      'rpt:npd:feasibility_pipeline',
     ].includes(reportKey),
     party: [
       'rpt:purchase:enquiry_register',
@@ -264,13 +298,22 @@ export function reportUsesFilters(reportKey: string): {
       'rpt:quality:supplier_rating',
       'rpt:quality:vendor_rating',
       'rpt:sales:order_monitoring',
+      'rpt:sales:quotation_pipeline',
+      'rpt:sales:dispatch_pod_register',
+      'rpt:accounts:gst_aging_register',
+      'rpt:npd:feasibility_pipeline',
     ].includes(reportKey),
     partyLabel:
-      reportKey === 'rpt:sales:order_monitoring'
+      reportKey === 'rpt:sales:order_monitoring' ||
+      reportKey === 'rpt:sales:quotation_pipeline' ||
+      reportKey === 'rpt:sales:dispatch_pod_register' ||
+      reportKey === 'rpt:npd:feasibility_pipeline'
         ? 'Customer'
-        : reportKey === 'rpt:production:outsource_register' || reportKey === 'rpt:quality:vendor_rating'
-        ? 'Jobwork Vendor'
-        : 'Supplier / Party',
+        : reportKey === 'rpt:accounts:gst_aging_register'
+          ? 'Party / Account'
+          : reportKey === 'rpt:production:outsource_register' || reportKey === 'rpt:quality:vendor_rating'
+            ? 'Jobwork Vendor'
+            : 'Supplier / Party',
     machine: [
       'rpt:production:production_log_sheet',
       'rpt:production:down_time_report',
@@ -295,6 +338,20 @@ export function reportUsesFilters(reportKey: string): {
       'rpt:maintenance:breakdown_maintenance_register',
     ].includes(reportKey),
     dateRange: reportKey !== 'rpt:store:inventory_monitoring' && reportKey !== 'rpt:store:bill_of_material',
+    status: [
+      'rpt:purchase:enquiry_register',
+      'rpt:purchase:purchase_order_monitoring',
+      'rpt:production:prc_register',
+      'rpt:production:outsource_register',
+      'rpt:maintenance:maintenance_log_book',
+      'rpt:maintenance:breakdown_maintenance_register',
+      'rpt:sales:order_monitoring',
+      'rpt:sales:quotation_pipeline',
+      'rpt:sales:dispatch_pod_register',
+      'rpt:accounts:gst_aging_register',
+      'rpt:npd:feasibility_pipeline',
+    ].includes(reportKey),
+    scopeByFy: reportKey !== 'rpt:store:bill_of_material',
     bomMode: reportKey === 'rpt:store:bill_of_material',
     ratingScope: reportKey === 'rpt:quality:supplier_rating_summary',
   };
@@ -305,20 +362,73 @@ export function generateReport(
   ds: ReportDataset,
   filters: ReportFilterState
 ): GeneratedReportResult {
-  const { items, purchaseDocs, storeTxns, prcs, processLogs, outsourceChallans, qcRecords, dispatches, salesDocs, machineDowntimes, configMasters } = ds;
+  const { items, configMasters } = ds;
+  const purchaseDocs = ds.purchaseDocs.filter(
+    (d) => isNotCancelled(d.status) && inFyScope(ds, filters, d.docNo, d.docDate)
+  );
+  const storeTxns = ds.storeTxns.filter(
+    (t) => isNotCancelled(t.status) && inFyScope(ds, filters, t.docNo, t.txnDate)
+  );
+  const prcs = ds.prcs.filter(
+    (p) => isNotCancelled(p.status) && inFyScope(ds, filters, p.prcNo, p.prcDate)
+  );
+  const processLogs = ds.processLogs.filter((l) => inFyScope(ds, filters, l.prcNo, l.logDate));
+  const outsourceChallans = ds.outsourceChallans.filter(
+    (c) => isNotCancelled(c.status) && inFyScope(ds, filters, c.challanNo, c.challanDate)
+  );
+  const qcRecords = ds.qcRecords.filter((q) => inFyScope(ds, filters, q.reportNo, q.inspectionDate));
+  const dispatches = ds.dispatches.filter(
+    (d) => isNotCancelled(d.status) && inFyScope(ds, filters, d.dispatchNo, d.dispatchDate)
+  );
+  const salesDocs = ds.salesDocs.filter(
+    (s) => isNotCancelled(s.status) && inFyScope(ds, filters, s.docNo, s.docDate)
+  );
+  const machineDowntimes = ds.machineDowntimes.filter((m) =>
+    inFyScope(ds, filters, m.logNo, m.logDate || m.lastMaintenanceDate || m.scheduleDate)
+  );
+  const financeVouchers = (ds.financeVouchers || []).filter(
+    (v) => isNotCancelled(v.status) && inFyScope(ds, filters, v.voucherNo, v.voucherDate)
+  );
 
   // ==================== 1. PURCHASE REPORTS (5) ====================
   if (reportKey === 'rpt:purchase:enquiry_register') {
     const rfqs = purchaseDocs.filter((d) => d.docType === 'RFQ');
     const rows: ReportTableRow[] = [];
+    const seenDocs = new Set<string>();
+    const quotedDocs = new Set<string>();
     rfqs.forEach((d) => {
       if (!inDateRange(d.docDate, filters.dateFrom, filters.dateTo)) return;
       if (!matchesFilter(d.partyName, filters.partyName)) return;
+      if (!matchesStatusFilter(d.status, filters.statusFilter)) return;
       const lines = parsePurchaseLineItems(d);
-      const effectiveLines = lines.length > 0 ? lines : [{ id: '0', itemType: '', itemName: d.itemName, hsnCode: '', materialGrade: '', uom: d.uom || 'NOS', qty: d.orderQty, receiveQty: 0, rate: d.rate, discountPercent: 0, gstPercent: 18, deliveryDate: d.deliveryDate, remark: '' }];
+      const effectiveLines =
+        lines.length > 0
+          ? lines
+          : [
+              {
+                id: '0',
+                itemType: '',
+                itemName: d.itemName,
+                hsnCode: '',
+                materialGrade: '',
+                uom: d.uom || 'NOS',
+                qty: d.orderQty,
+                receiveQty: 0,
+                rate: d.rate,
+                discountPercent: 0,
+                gstPercent: 18,
+                deliveryDate: d.deliveryDate,
+                remark: '',
+                shortClosed: false,
+              },
+            ];
       effectiveLines.forEach((ln, idx) => {
         if (!matchesFilter(ln.itemName, filters.itemName)) return;
         if (!matchesSearch([d.docNo, d.partyName, ln.itemName, d.quotNo, d.feasible, d.status], filters.search)) return;
+        seenDocs.add(d.id || d.docNo);
+        if (d.status === 'QUOTATION_RECEIVED' || d.status === 'APPROVED' || d.status === 'COMPLETED') {
+          quotedDocs.add(d.id || d.docNo);
+        }
         rows.push({
           id: `${d.id}_${idx}`,
           statusCellKey: 'status',
@@ -338,11 +448,10 @@ export function generateReport(
         });
       });
     });
-    const quotedCnt = rfqs.filter((r) => r.status === 'QUOTATION_RECEIVED' || r.status === 'APPROVED' || r.status === 'COMPLETED').length;
     return {
       reportKey,
       title: 'Purchase Enquiry (RFQ) Register',
-      subtitle: `${rows.length} RFQ line(s) across suppliers`,
+      subtitle: `${rows.length} RFQ line(s) across ${seenDocs.size} active RFQs`,
       columns: [
         { key: 'docNo', label: 'RFQ No', mono: true },
         { key: 'docDate', label: 'Date', mono: true },
@@ -358,10 +467,10 @@ export function generateReport(
       ],
       rows,
       summaryMetrics: [
-        { label: 'Total RFQs', value: String(rfqs.length) },
+        { label: 'Total RFQs', value: String(seenDocs.size) },
         { label: 'Line Entries', value: String(rows.length) },
-        { label: 'Quotations Received', value: String(quotedCnt) },
-        { label: 'Response Rate', value: `${fmt2(safeDiv(quotedCnt * 100, rfqs.length))}%` },
+        { label: 'Quotations Received', value: String(quotedDocs.size) },
+        { label: 'Response Rate', value: `${fmt2(safeDiv(quotedDocs.size * 100, seenDocs.size))}%` },
       ],
     };
   }
@@ -377,15 +486,39 @@ export function generateReport(
       if (!inDateRange(po.docDate, filters.dateFrom, filters.dateTo)) return;
       if (!matchesFilter(po.partyName, filters.partyName)) return;
       const lines = parsePurchaseLineItems(po);
-      const effectiveLines = lines.length > 0 ? lines : [{ id: '0', itemType: '', itemName: po.itemName, hsnCode: '', materialGrade: '', uom: po.uom || 'NOS', qty: po.orderQty, receiveQty: po.receiveQty, rate: po.rate, discountPercent: po.discount, gstPercent: 18, deliveryDate: po.deliveryDate, remark: '' }];
+      const effectiveLines =
+        lines.length > 0
+          ? lines
+          : [
+              {
+                id: '0',
+                itemType: '',
+                itemName: po.itemName,
+                hsnCode: '',
+                materialGrade: '',
+                uom: po.uom || 'NOS',
+                qty: po.orderQty,
+                receiveQty: po.receiveQty,
+                rate: po.rate,
+                discountPercent: po.discount,
+                gstPercent: 18,
+                deliveryDate: po.deliveryDate,
+                remark: '',
+                shortClosed: false,
+              },
+            ];
       effectiveLines.forEach((ln, idx) => {
         if (!matchesFilter(ln.itemName, filters.itemName)) return;
         const pend = ln.shortClosed ? 0 : Math.max(0, Number(ln.qty || 0) - Number(ln.receiveQty || 0));
-        if (!matchesSearch([po.docNo, po.partyName, ln.itemName, po.indentRefNo, po.status], filters.search)) return;
-        totalOrd += Number(ln.qty || 0);
+        const effStatus = ln.shortClosed ? 'SHORT_CLOSED' : pend <= 0 ? 'COMPLETED' : po.status;
+        if (!matchesStatusFilter(effStatus, filters.statusFilter)) return;
+        if (!matchesSearch([po.docNo, po.partyName, ln.itemName, po.indentRefNo, effStatus], filters.search)) return;
+        const qty = Number(ln.qty || 0);
+        const disc = Math.min(100, Math.max(0, Number(ln.discountPercent || 0)));
+        const lineAmt = qty * Number(ln.rate || 0) * (1 - disc / 100);
+        totalOrd += qty;
         totalRec += Number(ln.receiveQty || 0);
         totalPend += pend;
-        const lineAmt = Number(ln.qty || 0) * Number(ln.rate || 0);
         totalNet += lineAmt;
         rows.push({
           id: `${po.id}_${idx}`,
@@ -397,12 +530,12 @@ export function generateReport(
             partyName: po.partyName || '-',
             itemName: ln.itemName || '-',
             uom: ln.uom || 'NOS',
-            orderQty: fmt2(ln.qty),
+            orderQty: fmt2(qty),
             receiveQty: fmt2(ln.receiveQty),
             pendingQty: fmt2(pend),
             rate: fmt2(ln.rate),
             amount: fmt2(lineAmt),
-            status: ln.shortClosed ? 'SHORT_CLOSED' : pend <= 0 ? 'COMPLETED' : po.status,
+            status: effStatus,
           },
         });
       });
@@ -410,7 +543,7 @@ export function generateReport(
     return {
       reportKey,
       title: 'Purchase Order Monitoring',
-      subtitle: 'Live PO vs GRN received & open balance qty',
+      subtitle: 'Live PO vs GRN received, discounted line value & open balance qty',
       columns: [
         { key: 'docNo', label: 'PO No', mono: true },
         { key: 'docDate', label: 'PO Date', mono: true },
@@ -422,7 +555,7 @@ export function generateReport(
         { key: 'receiveQty', label: 'Recv Qty', align: 'right', mono: true },
         { key: 'pendingQty', label: 'Pending Qty', align: 'right', mono: true },
         { key: 'rate', label: 'Rate', align: 'right', mono: true },
-        { key: 'amount', label: 'Line Value', align: 'right', mono: true },
+        { key: 'amount', label: 'Taxable Value', align: 'right', mono: true },
         { key: 'status', label: 'Status' },
       ],
       rows,
@@ -443,34 +576,42 @@ export function generateReport(
     grns.forEach((g) => {
       if (!inDateRange(g.txnDate, filters.dateFrom, filters.dateTo)) return;
       if (!matchesFilter(g.partyName, filters.partyName)) return;
-      if (!matchesFilter(g.itemName, filters.itemName)) return;
-      if (!matchesSearch([g.docNo, g.partyName, g.poNo, g.challanInvNo, g.itemName, g.heatBatchNo], filters.search)) return;
-      const amt = Number(g.qty || 0) * Number(g.price || 0);
-      totalQty += Number(g.qty || 0);
-      totalVal += amt;
-      rows.push({
-        id: g.id,
-        statusCellKey: 'status',
-        cells: {
-          docNo: g.docNo,
-          txnDate: g.txnDate,
-          partyName: g.partyName || '-',
-          poNo: g.poNo || '-',
-          challanInvNo: g.challanInvNo || '-',
-          itemName: g.itemName,
-          heatBatchNo: g.heatBatchNo || '-',
-          qty: fmt2(g.qty),
-          rate: fmt2(g.price),
-          amount: fmt2(amt),
-          location: `${g.location}${g.rack ? ` / ${g.rack}` : ''}`,
-          status: g.status,
-        },
+      const lines = parseStoreLineItems(g);
+      lines.forEach((ln, idx) => {
+        if (!matchesFilter(ln.itemName, filters.itemName)) return;
+        const batch = ln.heatBatchNo || g.heatBatchNo || '-';
+        const poRef = ln.poNo || g.poNo || '-';
+        if (!matchesSearch([g.docNo, g.partyName, poRef, g.challanInvNo, ln.itemName, batch], filters.search)) return;
+        const qty = Number(ln.qty || 0);
+        const rate = Number(ln.price || g.price || 0);
+        const amt = qty * rate;
+        totalQty += qty;
+        totalVal += amt;
+        const loc = `${ln.location || g.location}${(ln.rack || g.rack) ? ` / ${ln.rack || g.rack}` : ''}`;
+        rows.push({
+          id: `${g.id}_${idx}`,
+          statusCellKey: 'status',
+          cells: {
+            docNo: g.docNo,
+            txnDate: g.txnDate,
+            partyName: g.partyName || '-',
+            poNo: poRef,
+            challanInvNo: g.challanInvNo || '-',
+            itemName: ln.itemName,
+            heatBatchNo: batch,
+            qty: fmt2(qty),
+            rate: fmt2(rate),
+            amount: fmt2(amt),
+            location: loc || '-',
+            status: g.status,
+          },
+        });
       });
     });
     return {
       reportKey,
       title: 'Purchase Inward (GRN) Register',
-      subtitle: 'Material inward receipts with bill, heat/batch and valuation',
+      subtitle: 'Line-by-line material inward receipts with bill, heat/batch & valuation',
       columns: [
         { key: 'docNo', label: 'GRN No', mono: true },
         { key: 'txnDate', label: 'GRN Date', mono: true },
@@ -487,10 +628,10 @@ export function generateReport(
       ],
       rows,
       summaryMetrics: [
-        { label: 'GRN Entries', value: String(rows.length) },
+        { label: 'GRN Line Entries', value: String(rows.length) },
         { label: 'Total Inward Qty', value: fmt2(totalQty) },
         { label: 'Total Purchase Value', value: `INR ${fmt0(totalVal)}` },
-        { label: 'Avg GRN Value', value: `INR ${fmt0(safeDiv(totalVal, rows.length))}` },
+        { label: 'Avg Line Value', value: `INR ${fmt0(safeDiv(totalVal, rows.length))}` },
       ],
     };
   }
@@ -501,14 +642,35 @@ export function generateReport(
       if (!inDateRange(po.docDate, filters.dateFrom, filters.dateTo)) return;
       if (!matchesFilter(po.partyName, filters.partyName)) return;
       const lines = parsePurchaseLineItems(po);
-      const list = lines.length > 0 ? lines : [{ id: '0', itemType: '', itemName: po.itemName, hsnCode: '', materialGrade: '', uom: po.uom || 'NOS', qty: po.orderQty, receiveQty: po.receiveQty, rate: po.rate, discountPercent: 0, gstPercent: 18, deliveryDate: po.deliveryDate, remark: '' }];
+      const list =
+        lines.length > 0
+          ? lines
+          : [
+              {
+                id: '0',
+                itemType: '',
+                itemName: po.itemName,
+                hsnCode: '',
+                materialGrade: '',
+                uom: po.uom || 'NOS',
+                qty: po.orderQty,
+                receiveQty: po.receiveQty,
+                rate: po.rate,
+                discountPercent: po.discount || 0,
+                gstPercent: 18,
+                deliveryDate: po.deliveryDate,
+                remark: '',
+                shortClosed: false,
+              },
+            ];
       const epoch = parseDateToEpoch(po.docDate) || 0;
       list.forEach((ln) => {
         if (!ln.itemName.trim()) return;
         if (!matchesFilter(ln.itemName, filters.itemName)) return;
         const k = `${po.partyName.trim().toLowerCase()}||${ln.itemName.trim().toLowerCase()}`;
         const prev = map.get(k);
-        const rate = Number(ln.rate || 0);
+        const disc = Math.min(100, Math.max(0, Number(ln.discountPercent || 0)));
+        const rate = Number(ln.rate || 0) * (1 - disc / 100);
         const qty = Number(ln.qty || 0);
         if (!prev) {
           map.set(k, {
@@ -588,11 +750,13 @@ export function generateReport(
 
   if (reportKey === 'rpt:purchase:incoming_rejection_short') {
     const rows: ReportTableRow[] = [];
+    const handledGrnNos = new Set<string>();
     let sumRej = 0;
     let sumShort = 0;
     qcRecords
       .filter((q) => effectiveQcModule(q) === 'INWARD_QC')
       .forEach((q) => {
+        if (q.refDocNo) handledGrnNos.add(q.refDocNo.trim().toUpperCase());
         const d = parseQualityDetails(q.detailsJson);
         const rej = Number(q.rejectedQty || 0);
         const sh = Number(d.shortQty || 0);
@@ -622,15 +786,20 @@ export function generateReport(
           },
         });
       });
-    // Also surface GRNs with explicit rejectedQty when not already captured
+    // Only surface GRNs with explicit rejectedQty if not already captured by INWARD_QC (prevents double-counting)
     storeTxns
       .filter((t) => t.txnType === 'GRN' && Number(t.rejectedQty || 0) > 0)
       .forEach((t) => {
+        if (t.docNo && handledGrnNos.has(t.docNo.trim().toUpperCase())) return;
         if (!inDateRange(t.txnDate, filters.dateFrom, filters.dateTo)) return;
         if (!matchesFilter(t.partyName, filters.partyName)) return;
-        if (!matchesFilter(t.itemName, filters.itemName)) return;
-        if (!matchesSearch([t.docNo, t.partyName, t.itemName, t.poNo], filters.search)) return;
-        sumRej += Number(t.rejectedQty || 0);
+        const lines = parseStoreLineItems(t);
+        const matchedLine = lines.find((ln) => !filters.itemName || matchesFilter(ln.itemName, filters.itemName));
+        if (filters.itemName && !matchedLine) return;
+        const displayItem = matchedLine?.itemName || lines[0]?.itemName || t.itemName || '-';
+        if (!matchesSearch([t.docNo, t.partyName, displayItem, t.poNo], filters.search)) return;
+        const rejQty = Number(t.rejectedQty || 0);
+        sumRej += rejQty;
         rows.push({
           id: `grn_${t.id}`,
           statusCellKey: 'result',
@@ -640,10 +809,10 @@ export function generateReport(
             partyName: t.partyName || '-',
             poNo: t.poNo || '-',
             grnNo: t.docNo,
-            itemName: t.itemName,
+            itemName: displayItem,
             billQty: fmt2(t.qty),
-            acceptedQty: fmt2(t.acceptedQty ?? t.qty - (t.rejectedQty || 0)),
-            rejectedQty: fmt2(t.rejectedQty || 0),
+            acceptedQty: fmt2(t.acceptedQty ?? Math.max(0, t.qty - rejQty)),
+            rejectedQty: fmt2(rejQty),
             shortQty: '0.00',
             result: 'REJECTED',
             remark: t.remark || '-',
@@ -653,7 +822,7 @@ export function generateReport(
     return {
       reportKey,
       title: 'Incoming Rejection / Short Report',
-      subtitle: 'Inward QC rejections & short receipt discrepancies',
+      subtitle: 'Inward QC rejections & short receipt discrepancies (deduplicated against GRNs)',
       columns: [
         { key: 'reportNo', label: 'IQC / Ref No', mono: true },
         { key: 'date', label: 'Date', mono: true },
@@ -680,6 +849,113 @@ export function generateReport(
 
   // ==================== 2. STORE REPORTS (4) ====================
   if (reportKey === 'rpt:store:stock_register') {
+    const fyBounds = filters.scopeByFy && ds.selectedFy ? getFyDateBounds(ds.selectedFy) : null;
+    const windowStart = filters.dateFrom
+      ? parseDateToEpoch(filters.dateFrom)
+      : fyBounds
+        ? parseDateToEpoch(fyBounds.startIso)
+        : null;
+    const windowEnd = filters.dateTo
+      ? (parseDateToEpoch(filters.dateTo) ?? 0) + 86_399_999
+      : fyBounds && !filters.dateFrom
+        ? (parseDateToEpoch(fyBounds.endIso) ?? 0) + 86_399_999
+        : null;
+    const isWindowBounded = Boolean(windowStart !== null || windowEnd !== null);
+
+    // Build pre-window opening, in-window inward & outward deltas across ALL non-cancelled movements
+    const statsByItem = new Map<string, { opening: number; inward: number; issued: number }>();
+    const touchStat = (nameKey: string) => {
+      if (!nameKey) return null;
+      let cur = statsByItem.get(nameKey);
+      if (!cur) {
+        cur = { opening: 0, inward: 0, issued: 0 };
+        statsByItem.set(nameKey, cur);
+      }
+      return cur;
+    };
+
+    const classifyWindow = (epoch: number | null): 'BEFORE' | 'IN' | 'AFTER' => {
+      if (!isWindowBounded) return 'IN';
+      if (epoch === null) return 'BEFORE';
+      if (windowStart !== null && epoch < windowStart) return 'BEFORE';
+      if (windowEnd !== null && epoch > windowEnd) return 'AFTER';
+      return 'IN';
+    };
+
+    ds.storeTxns
+      .filter((t) => isNotCancelled(t.status))
+      .forEach((t) => {
+        const epoch = parseDateToEpoch(t.txnDate);
+        const bucket = classifyWindow(epoch);
+        if (bucket === 'AFTER') return;
+        const lines = parseStoreLineItems(t);
+        const totalLineQty = lines.reduce((s, ln) => s + Math.max(0, Number(ln.qty || 0)), 0);
+        const docReturn = Math.max(0, Number(t.returnQty || 0));
+
+        lines.forEach((ln) => {
+          const cur = touchStat(ln.itemName.trim().toLowerCase());
+          if (!cur) return;
+          const rawQty = Math.max(0, Number(ln.qty || 0));
+          const type = String(t.txnType || '').toUpperCase();
+
+          if (type === 'OPENING_STOCK') {
+            cur.opening += rawQty;
+            return;
+          }
+          let signedDelta = 0;
+          if (type === 'GRN') {
+            if (lines.length === 1 && Number(t.acceptedQty || 0) > 0) {
+              signedDelta = Number(t.acceptedQty);
+            } else if (lines.length === 1 && Number(t.rejectedQty || 0) > 0) {
+              signedDelta = Math.max(0, rawQty - Number(t.rejectedQty));
+            } else {
+              signedDelta = rawQty;
+            }
+          } else if (type === 'INSPECTION' || type === 'FINAL_INSPECTION') {
+            signedDelta = lines.length === 1 && Number(t.acceptedQty || 0) > 0 ? Number(t.acceptedQty) : rawQty;
+          } else if (type === 'RM_ISSUE' || type === 'TOOL_ISSUE' || type === 'OUT_CHALLAN') {
+            const propRet =
+              lines.length <= 1 ? docReturn : totalLineQty > 0 ? docReturn * (rawQty / totalLineQty) : 0;
+            signedDelta = -Math.max(0, rawQty - propRet);
+          } else if (type === 'MANUAL_REJECTION' || type === 'REJECTION_SCRAP') {
+            signedDelta = -rawQty;
+          } else if (type === 'STOCK_VERIFICATION' || type === 'STOCK_ADJUSTMENT') {
+            const rawSigned = Number(ln.qty || t.qty || 0);
+            signedDelta = rawSigned;
+          }
+
+          if (bucket === 'BEFORE') {
+            cur.opening += signedDelta;
+          } else {
+            if (signedDelta >= 0) cur.inward += signedDelta;
+            else cur.issued += Math.abs(signedDelta);
+          }
+        });
+      });
+
+    ds.dispatches
+      .filter((d) => isNotCancelled(d.status) && effectiveDispatchType(d) === 'DELIVERY_CHALLAN')
+      .forEach((d) => {
+        const bucket = classifyWindow(parseDateToEpoch(d.dispatchDate));
+        if (bucket === 'AFTER') return;
+        const lines = parseSalesLines(d.itemsJson || '');
+        if (lines.length > 0) {
+          lines.forEach((ln) => {
+            const cur = touchStat(ln.itemName.trim().toLowerCase());
+            if (!cur) return;
+            const q = Math.max(0, Number(ln.qty || 0));
+            if (bucket === 'BEFORE') cur.opening -= q;
+            else cur.issued += q;
+          });
+        } else if (d.productName) {
+          const cur = touchStat(d.productName.trim().toLowerCase());
+          if (!cur) return;
+          const q = Math.max(0, Number(d.totalQty || 0));
+          if (bucket === 'BEFORE') cur.opening -= q;
+          else cur.issued += q;
+        }
+      });
+
     const rows: ReportTableRow[] = [];
     let totalVal = 0;
     let belowMin = 0;
@@ -689,13 +965,11 @@ export function generateReport(
         if (!matchesFilter(it.itemName, filters.itemName)) return;
         if (!matchesSearch([it.itemCode, it.itemName, it.category, it.materialGrade, it.itemType], filters.search)) return;
         const key = it.itemName.trim().toLowerCase();
-        const txns = storeTxns.filter(
-          (t) => t.itemName.trim().toLowerCase() === key && inDateRange(t.txnDate, filters.dateFrom, filters.dateTo)
-        );
-        const opening = txns.filter((t) => t.txnType === 'OPENING_STOCK').reduce((s, t) => s + Number(t.qty || 0), 0);
-        const inward = txns.filter((t) => t.txnType === 'GRN').reduce((s, t) => s + Number(t.qty || 0), 0);
-        const issued = txns.filter((t) => t.txnType === 'RM_ISSUE' || t.txnType === 'TOOL_ISSUE' || t.txnType === 'OUT_CHALLAN').reduce((s, t) => s + Number(t.qty || 0), 0);
-        const closing = Number(it.stockQty || 0);
+        const st = statsByItem.get(key) || { opening: 0, inward: 0, issued: 0 };
+        const closing =
+          filters.dateFrom || filters.dateTo
+            ? Math.max(0, st.opening + st.inward - st.issued)
+            : Number(it.stockQty || 0);
         const val = closing * Number(it.price || 0);
         totalVal += val;
         const isLow = Number(it.minStockQty || 0) > 0 && closing < Number(it.minStockQty || 0);
@@ -708,9 +982,9 @@ export function generateReport(
             itemName: it.itemName,
             itemType: it.itemType.replace(/_/g, ' '),
             uom: it.uom || 'NOS',
-            opening: fmt2(opening),
-            inward: fmt2(inward),
-            issued: fmt2(issued),
+            opening: fmt2(st.opening),
+            inward: fmt2(st.inward),
+            issued: fmt2(st.issued),
             closing: fmt2(closing),
             minStock: fmt2(it.minStockQty),
             rate: fmt2(it.price),
@@ -722,15 +996,18 @@ export function generateReport(
     return {
       reportKey,
       title: 'Store Stock Register',
-      subtitle: 'Live closing inventory, store movements and valuation',
+      subtitle:
+        filters.dateFrom || filters.dateTo
+          ? 'Point-in-time opening + inward/outward movement register'
+          : 'Live closing inventory, prior-FY opening carryover, inward & outward ledger',
       columns: [
         { key: 'itemCode', label: 'Code', mono: true },
         { key: 'itemName', label: 'Item Name' },
         { key: 'itemType', label: 'Type' },
         { key: 'uom', label: 'UOM' },
         { key: 'opening', label: 'Opening', align: 'right', mono: true },
-        { key: 'inward', label: 'GRN In', align: 'right', mono: true },
-        { key: 'issued', label: 'Issued', align: 'right', mono: true },
+        { key: 'inward', label: 'Inward', align: 'right', mono: true },
+        { key: 'issued', label: 'Outward', align: 'right', mono: true },
         { key: 'closing', label: 'Closing Stock', align: 'right', mono: true },
         { key: 'minStock', label: 'Min Level', align: 'right', mono: true },
         { key: 'rate', label: 'Rate', align: 'right', mono: true },
@@ -752,35 +1029,47 @@ export function generateReport(
     const rows: ReportTableRow[] = [];
     let totalQty = 0;
     let totalVal = 0;
+    const rmSlipIds = new Set<string>();
     issues.forEach((t) => {
       if (!inDateRange(t.txnDate, filters.dateFrom, filters.dateTo)) return;
-      if (!matchesFilter(t.itemName, filters.itemName)) return;
-      if (!matchesSearch([t.docNo, t.itemName, t.prcNo, t.issuedTo, t.partyName, t.location, t.heatBatchNo], filters.search)) return;
-      const val = Number(t.qty || 0) * Number(t.price || 0);
-      totalQty += Number(t.qty || 0);
-      totalVal += val;
-      rows.push({
-        id: t.id,
-        statusCellKey: 'status',
-        cells: {
-          docNo: t.docNo,
-          txnDate: t.txnDate,
-          txnType: t.txnType.replace(/_/g, ' '),
-          prcNo: t.prcNo || '-',
-          issuedTo: t.issuedTo || t.partyName || '-',
-          itemName: t.itemName,
-          heatBatchNo: t.heatBatchNo || '-',
-          qty: fmt2(t.qty),
-          rate: fmt2(t.price),
-          value: fmt2(val),
-          status: t.status,
-        },
+      const lines = parseStoreLineItems(t);
+      const totalLineQty = lines.reduce((s, ln) => s + Math.max(0, Number(ln.qty || 0)), 0);
+      const docReturn = Math.max(0, Number(t.returnQty || 0));
+      lines.forEach((ln, idx) => {
+        if (!matchesFilter(ln.itemName, filters.itemName)) return;
+        const batch = ln.heatBatchNo || t.heatBatchNo || '-';
+        if (!matchesSearch([t.docNo, ln.itemName, t.prcNo, t.issuedTo, t.partyName, ln.location || t.location, batch], filters.search)) return;
+        const rawQty = Math.max(0, Number(ln.qty || 0));
+        const retQty = lines.length <= 1 ? docReturn : totalLineQty > 0 ? docReturn * (rawQty / totalLineQty) : 0;
+        const netQty = Math.max(0, rawQty - retQty);
+        const rate = Number(ln.price || t.price || 0);
+        const val = netQty * rate;
+        totalQty += netQty;
+        totalVal += val;
+        if (t.txnType === 'RM_ISSUE') rmSlipIds.add(t.id || t.docNo);
+        rows.push({
+          id: `${t.id}_${idx}`,
+          statusCellKey: 'status',
+          cells: {
+            docNo: t.docNo,
+            txnDate: t.txnDate,
+            txnType: t.txnType.replace(/_/g, ' '),
+            prcNo: t.prcNo || '-',
+            issuedTo: t.issuedTo || t.partyName || '-',
+            itemName: ln.itemName,
+            heatBatchNo: batch,
+            qty: fmt2(netQty),
+            rate: fmt2(rate),
+            value: fmt2(val),
+            status: t.status,
+          },
+        });
       });
     });
     return {
       reportKey,
       title: 'Store Issue Register',
-      subtitle: 'Raw material, tool & returnable outward issues',
+      subtitle: 'Line-wise net raw material, tool & returnable outward issues (net of returns)',
       columns: [
         { key: 'docNo', label: 'Issue No', mono: true },
         { key: 'txnDate', label: 'Date', mono: true },
@@ -789,17 +1078,17 @@ export function generateReport(
         { key: 'issuedTo', label: 'Issued To' },
         { key: 'itemName', label: 'Item' },
         { key: 'heatBatchNo', label: 'Heat/Batch', mono: true },
-        { key: 'qty', label: 'Qty', align: 'right', mono: true },
+        { key: 'qty', label: 'Net Qty', align: 'right', mono: true },
         { key: 'rate', label: 'Rate', align: 'right', mono: true },
         { key: 'value', label: 'Value', align: 'right', mono: true },
         { key: 'status', label: 'Status' },
       ],
       rows,
       summaryMetrics: [
-        { label: 'Issue Slips', value: String(rows.length) },
-        { label: 'Total Issued Qty', value: fmt2(totalQty) },
-        { label: 'Issued Value', value: `INR ${fmt0(totalVal)}` },
-        { label: 'RM Issues', value: String(issues.filter((i) => i.txnType === 'RM_ISSUE').length) },
+        { label: 'Issue Entries', value: String(rows.length) },
+        { label: 'Total Net Issued', value: fmt2(totalQty) },
+        { label: 'Net Issued Value', value: `INR ${fmt0(totalVal)}` },
+        { label: 'RM Issue Slips', value: String(rmSlipIds.size) },
       ],
     };
   }
@@ -873,7 +1162,7 @@ export function generateReport(
       fgList[0] ||
       null;
 
-    const latestRates = latestPurchaseRateMap(items, purchaseDocs, storeTxns);
+    const latestRates = latestPurchaseRateMap(items, ds.purchaseDocs, ds.storeTxns);
     const bomByGroup = new Map<string, ReturnType<typeof parseBomLines>>();
     items
       .filter((i) => i.itemType === 'PRODUCT_GROUP' && i.bomSummary)
@@ -977,6 +1266,7 @@ export function generateReport(
     prcs.forEach((p) => {
       if (!inDateRange(p.prcDate, filters.dateFrom, filters.dateTo)) return;
       if (!matchesFilter(p.productName, filters.itemName)) return;
+      if (!matchesStatusFilter(p.status, filters.statusFilter)) return;
       if (!matchesSearch([p.prcNo, p.productName, p.customerName, p.soNo, p.batchNo, p.heatNo, p.currentStage, p.status], filters.search)) return;
       planQty += Number(p.qty || 0);
       compQty += Number(p.completedQty || 0);
@@ -1044,7 +1334,8 @@ export function generateReport(
       if (!matchesFilter(c.vendorName, filters.partyName)) return;
       if (!matchesFilter(c.productName, filters.itemName)) return;
       if (!matchesFilter(c.processName, filters.processName)) return;
-      if (!matchesSearch([c.challanNo, c.vendorName, c.prcNo, c.productName, c.processName, c.batchNo], filters.search)) return;
+      if (!matchesStatusFilter(c.status, filters.statusFilter)) return;
+      if (!matchesSearch([c.challanNo, c.vendorName, c.prcNo, c.productName, c.processName, c.batchNo, c.status], filters.search)) return;
       totChallan += Number(c.challanQty || 0);
       totOk += Number(c.okQty || 0);
       totRej += Number(c.rejQty || 0);
@@ -1106,15 +1397,17 @@ export function generateReport(
     const stageMap = new Map<string, { stage: string; ok: number; rej: number; pend: number; prcCount: number }>();
     prcs.forEach((p) => {
       if (!inDateRange(p.prcDate, filters.dateFrom, filters.dateTo)) return;
+      if (!matchesFilter(p.productName, filters.itemName)) return;
       if (!matchesFilter(p.currentStage, filters.processName)) return;
       const st = p.currentStage || 'Unassigned';
       const cur = stageMap.get(st) || { stage: st, ok: 0, rej: 0, pend: 0, prcCount: 0 };
       cur.prcCount += 1;
-      cur.pend += Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0));
+      cur.pend += Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0) - Number(p.rejectedQty || 0));
       stageMap.set(st, cur);
     });
     processLogs.forEach((l) => {
       if (!inDateRange(l.logDate, filters.dateFrom, filters.dateTo)) return;
+      if (!matchesFilter(l.productName, filters.itemName)) return;
       if (!matchesFilter(l.stageName, filters.processName)) return;
       const st = l.stageName || 'Unassigned';
       const cur = stageMap.get(st) || { stage: st, ok: 0, rej: 0, pend: 0, prcCount: 0 };
@@ -1144,7 +1437,7 @@ export function generateReport(
     return {
       reportKey,
       title: 'Stage Wise Production Summary',
-      subtitle: 'Stage throughput, pending WIP & rejection % across shop floor',
+      subtitle: 'Stage throughput, net pending WIP & rejection % across shop floor',
       columns: [
         { key: 'stage', label: 'Process Stage' },
         { key: 'activePrcs', label: 'PRCs at Stage', align: 'right', mono: true },
@@ -1347,6 +1640,19 @@ export function generateReport(
 
   if (reportKey === 'rpt:production:oee_register') {
     const machines = configMasters.filter((c) => c.masterType === 'MACHINE');
+    const shiftMinsByName = new Map<string, number>();
+    configMasters
+      .filter((c) => c.masterType === 'SHIFT' && String(c.status || '').toUpperCase() !== 'INACTIVE')
+      .forEach((s) => {
+        const mins = Number(s.numericC || 0);
+        if (s.name && mins > 0) shiftMinsByName.set(s.name.trim().toLowerCase(), mins);
+      });
+    const machineTargetByName = new Map<string, number>();
+    machines.forEach((m) => {
+      const t = Number(m.numericB || 0);
+      if (m.name && t > 0) machineTargetByName.set(m.name.trim().toLowerCase(), t);
+    });
+
     const nameSet = new Set<string>();
     machines.forEach((m) => m.name && nameSet.add(m.name));
     processLogs.forEach((l) => l.machineName && nameSet.add(l.machineName));
@@ -1371,7 +1677,21 @@ export function generateReport(
       if (mLogs.length === 0 && mDowns.length === 0 && !filters.machineName) return;
       if (!matchesSearch([mName], filters.search)) return;
 
-      const shiftMinutes = Math.max(1, Math.max(1, mLogs.length) * 480);
+      // Planned shift minutes: deduplicated per (logDate, shiftName) using SHIFT config master
+      const uniqueShifts = new Map<string, number>();
+      mLogs.forEach((l) => {
+        const shiftKey = `${(l.logDate || '').trim()}|${(l.shiftName || 'DAY').trim().toUpperCase()}`;
+        if (!uniqueShifts.has(shiftKey)) {
+          const masterMins = shiftMinsByName.get((l.shiftName || 'DAY').trim().toLowerCase()) || 480;
+          uniqueShifts.set(shiftKey, masterMins);
+        }
+      });
+      const shiftRuns = Math.max(1, uniqueShifts.size || mDowns.length || 1);
+      const shiftMinutes =
+        uniqueShifts.size > 0
+          ? Array.from(uniqueShifts.values()).reduce((a, b) => a + b, 0)
+          : shiftRuns * 480;
+
       const downMinutes = mDowns.reduce((s, d) => s + Number(d.downtimeMinutes || 0), 0);
       const runMinutes = Math.max(0, shiftMinutes - downMinutes);
       const availability = Math.min(100, safeDiv(runMinutes * 100, shiftMinutes, 100));
@@ -1379,8 +1699,10 @@ export function generateReport(
       const okQty = mLogs.reduce((s, l) => s + Number(l.acceptedQty || 0), 0);
       const rejQty = mLogs.reduce((s, l) => s + Number(l.rejectedQty || 0), 0);
       const totalProduced = okQty + rejQty;
-      const targetOutput = Math.max(totalProduced, Math.max(1, mLogs.length) * 25);
-      const performance = totalProduced > 0 ? Math.min(100, safeDiv(totalProduced * 100, targetOutput, 100)) : (downMinutes > 0 ? 0 : 100);
+      const targetPerShift = machineTargetByName.get(mName.trim().toLowerCase()) || 25;
+      const targetOutput = Math.max(1, shiftRuns * targetPerShift);
+      const performance =
+        totalProduced > 0 ? Math.min(100, safeDiv(totalProduced * 100, targetOutput, 0)) : 0;
       const quality = totalProduced > 0 ? safeDiv(okQty * 100, totalProduced, 100) : 100;
       const oee = (availability * performance * quality) / 10000;
       oeeAccum += oee;
@@ -1390,7 +1712,7 @@ export function generateReport(
         statusCellKey: 'grade',
         cells: {
           machineName: mName,
-          logCount: mLogs.length,
+          logCount: `${mLogs.length} (${shiftRuns} sh)`,
           downMins: fmt0(downMinutes),
           okQty: fmt2(okQty),
           rejQty: fmt2(rejQty),
@@ -1406,10 +1728,10 @@ export function generateReport(
     return {
       reportKey,
       title: 'Overall Equipment Effectiveness (OEE) Register',
-      subtitle: 'Availability × Performance × Quality across CNC & shop machines',
+      subtitle: 'Availability × Performance × Quality using Shift Master durations & Machine targets',
       columns: [
         { key: 'machineName', label: 'Machine Name' },
-        { key: 'logCount', label: 'Prod Runs', align: 'right', mono: true },
+        { key: 'logCount', label: 'Logs (Shifts)', align: 'right', mono: true },
         { key: 'downMins', label: 'Down Mins', align: 'right', mono: true },
         { key: 'okQty', label: 'OK Qty', align: 'right', mono: true },
         { key: 'rejQty', label: 'Rej Qty', align: 'right', mono: true },
@@ -1495,29 +1817,95 @@ export function generateReport(
       };
     }
 
-    // Supplier Rating Summary (Purchase vs Jobwork weighted 40% Delivery + 60% Quality)
+    // Supplier Rating Summary (Purchase vs Jobwork weighted 40% On-Time Delivery + 60% Quality)
     const partyStats = new Map<string, { party: string; lots: number; onTimeLots: number; totalQty: number; okQty: number; rejQty: number; shortQty: number }>();
     if (isJobwork) {
+      const returnEpochByChallan = new Map<string, number>();
+      qcRecords.forEach((q) => {
+        const ref = (q.refDocNo || '').trim().toUpperCase();
+        const ep = parseDateToEpoch(q.inspectionDate);
+        if (ref && ep !== null) {
+          const prev = returnEpochByChallan.get(ref);
+          if (prev === undefined || ep > prev) returnEpochByChallan.set(ref, ep);
+        }
+      });
+      storeTxns
+        .filter((t) => t.txnType === 'GRN')
+        .forEach((g) => {
+          const ref = (g.poNo || '').trim().toUpperCase();
+          const ep = parseDateToEpoch(g.txnDate);
+          if (ref && ep !== null) {
+            const prev = returnEpochByChallan.get(ref);
+            if (prev === undefined || ep > prev) returnEpochByChallan.set(ref, ep);
+          }
+        });
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+
       outsourceChallans.forEach((c) => {
         if (!inDateRange(c.challanDate, filters.dateFrom, filters.dateTo)) return;
         if (!matchesFilter(c.vendorName, filters.partyName)) return;
         const p = c.vendorName.trim() || 'Unknown Vendor';
         const cur = partyStats.get(p) || { party: p, lots: 0, onTimeLots: 0, totalQty: 0, okQty: 0, rejQty: 0, shortQty: 0 };
         cur.lots += 1;
-        if (c.status === 'COMPLETED' || c.pendingQty <= 0) cur.onTimeLots += 1;
+        const dueEpoch = parseDateToEpoch(c.deliveryDate);
+        const recEpoch = returnEpochByChallan.get((c.challanNo || '').trim().toUpperCase());
+        const isClosed = c.status === 'COMPLETED' || c.pendingQty <= 0;
+        const isOnTime =
+          dueEpoch !== null
+            ? recEpoch !== undefined
+              ? recEpoch <= dueEpoch + 86_399_999
+              : isClosed || todayStart.getTime() <= dueEpoch
+            : isClosed;
+        if (isOnTime) cur.onTimeLots += 1;
         cur.totalQty += Number(c.challanQty || 0);
         cur.okQty += Number(c.okQty || 0);
         cur.rejQty += Number(c.rejQty || 0);
         partyStats.set(p, cur);
       });
     } else {
+      const grnMaxEpochByPo = new Map<string, number>();
+      storeTxns
+        .filter((t) => t.txnType === 'GRN')
+        .forEach((g) => {
+          const ep = parseDateToEpoch(g.txnDate);
+          if (ep === null) return;
+          const lines = parseStoreLineItems(g);
+          const poKeys = new Set<string>();
+          if (g.poNo) poKeys.add(g.poNo.trim().toUpperCase());
+          lines.forEach((ln) => ln.poNo && poKeys.add(ln.poNo.trim().toUpperCase()));
+          poKeys.forEach((k) => {
+            const prev = grnMaxEpochByPo.get(k);
+            if (prev === undefined || ep > prev) grnMaxEpochByPo.set(k, ep);
+          });
+        });
+
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+
       purchaseDocs.filter((d) => d.docType === 'PO').forEach((po) => {
         if (!inDateRange(po.docDate, filters.dateFrom, filters.dateTo)) return;
         if (!matchesFilter(po.partyName, filters.partyName)) return;
         const p = po.partyName.trim() || 'Unknown Supplier';
         const cur = partyStats.get(p) || { party: p, lots: 0, onTimeLots: 0, totalQty: 0, okQty: 0, rejQty: 0, shortQty: 0 };
         cur.lots += 1;
-        if (po.status === 'COMPLETED' || po.pendingQty <= 0) cur.onTimeLots += 1;
+        const poKey = po.docNo.trim().toUpperCase();
+        const dueEpoch = parseDateToEpoch(po.deliveryDate);
+        const grnEpoch = grnMaxEpochByPo.get(poKey);
+        const isClosed = po.status === 'COMPLETED' || po.pendingQty <= 0;
+        let isOnTime = false;
+        if (dueEpoch !== null) {
+          if (grnEpoch !== undefined) {
+            isOnTime = grnEpoch <= dueEpoch + 86_399_999;
+          } else if (isClosed) {
+            isOnTime = true;
+          } else {
+            isOnTime = todayStart.getTime() <= dueEpoch;
+          }
+        } else {
+          isOnTime = isClosed;
+        }
+        if (isOnTime) cur.onTimeLots += 1;
         partyStats.set(p, cur);
       });
       qcRecords.filter((q) => effectiveQcModule(q) === 'INWARD_QC').forEach((q) => {
@@ -1831,24 +2219,31 @@ export function generateReport(
   }
 
   if (reportKey === 'rpt:quality:cost_of_poor_quality') {
-    const rateMap = latestPurchaseRateMap(items, purchaseDocs, storeTxns);
-    const copqMap = new Map<string, { part: string; inhouseForging: number; jwForging: number; inhouseMach: number; jwMach: number; custRet: number }>();
+    const rateMap = latestPurchaseRateMap(items, ds.purchaseDocs, ds.storeTxns);
+    const copqMap = new Map<string, { part: string; inhouseForging: number; jwForging: number; inhouseMach: number; jwMach: number; custRet: number; rejQty: number }>();
+    let unpricedLots = 0;
 
     const ensurePart = (name: string) => {
       const k = name.trim() || 'Unspecified Item';
       if (!copqMap.has(k)) {
-        copqMap.set(k, { part: k, inhouseForging: 0, jwForging: 0, inhouseMach: 0, jwMach: 0, custRet: 0 });
+        copqMap.set(k, { part: k, inhouseForging: 0, jwForging: 0, inhouseMach: 0, jwMach: 0, custRet: 0, rejQty: 0 });
       }
       return copqMap.get(k)!;
     };
-    const unitCostOf = (name: string) => Math.max(100, rateMap.get(name.trim().toLowerCase()) || 0);
+    const unitCostOf = (name: string): number => {
+      const r = rateMap.get(name.trim().toLowerCase()) || 0;
+      if (r <= 0) unpricedLots += 1;
+      return r;
+    };
 
     processLogs
       .filter((l) => Number(l.rejectedQty || 0) > 0 && inDateRange(l.logDate, filters.dateFrom, filters.dateTo))
       .forEach((l) => {
         if (!matchesFilter(l.productName, filters.itemName)) return;
         const row = ensurePart(l.productName);
-        const cost = Number(l.rejectedQty || 0) * unitCostOf(l.productName);
+        const rej = Number(l.rejectedQty || 0);
+        row.rejQty += rej;
+        const cost = rej * unitCostOf(l.productName);
         if (l.stageName.toLowerCase().includes('forg') || l.stageName.toLowerCase().includes('heat')) {
           row.inhouseForging += cost;
         } else {
@@ -1861,8 +2256,13 @@ export function generateReport(
       .forEach((c) => {
         if (!matchesFilter(c.productName, filters.itemName)) return;
         const row = ensurePart(c.productName);
-        const unitCost = Math.max(unitCostOf(c.productName), Number(c.rate || 0) + Number(c.materialPrice || 0));
-        const cost = Number(c.rejQty || 0) * unitCost;
+        const rej = Number(c.rejQty || 0);
+        row.rejQty += rej;
+        const masterOrPo = rateMap.get(c.productName.trim().toLowerCase()) || 0;
+        const vcRate = Number(c.rate || 0) + Number(c.materialPrice || 0);
+        const unitCost = Math.max(masterOrPo, vcRate);
+        if (unitCost <= 0) unpricedLots += 1;
+        const cost = rej * unitCost;
         if (c.processName.toLowerCase().includes('forg') || c.processName.toLowerCase().includes('cut')) {
           row.jwForging += cost;
         } else {
@@ -1876,9 +2276,11 @@ export function generateReport(
         if (!matchesFilter(q.productName, filters.itemName)) return;
         const mod = effectiveQcModule(q);
         const row = ensurePart(q.productName);
+        const rej = Number(q.rejectedQty || 0);
+        row.rejQty += rej;
         const d = parseQualityDetails(q.detailsJson);
         const unitCost = Number(d.price || 0) > 0 ? Number(d.price) : unitCostOf(q.productName);
-        const cost = Number(q.rejectedQty || 0) * unitCost;
+        const cost = rej * unitCost;
         if (mod === 'PDI' || mod === 'FINAL_INSPECTION' || mod === 'HYDRO_NDT' || q.customerName) {
           row.custRet += cost;
         } else if (mod === 'VENDOR_INSPECTION' || (d.rejBelongsTo || '').toLowerCase().includes('vendor')) {
@@ -1896,7 +2298,7 @@ export function generateReport(
     Array.from(copqMap.values()).forEach((v) => {
       if (!matchesSearch([v.part], filters.search)) return;
       const tot = v.inhouseForging + v.jwForging + v.inhouseMach + v.jwMach + v.custRet;
-      if (tot <= 0) return;
+      if (v.rejQty <= 0 && tot <= 0) return;
       grandCopq += tot;
       totInhouse += v.inhouseForging + v.inhouseMach;
       totJw += v.jwForging + v.jwMach;
@@ -1905,6 +2307,7 @@ export function generateReport(
         id: v.part,
         cells: {
           partName: v.part,
+          rejQty: fmt2(v.rejQty),
           inhouseForging: fmt2(v.inhouseForging),
           jwForging: fmt2(v.jwForging),
           inhouseMach: fmt2(v.inhouseMach),
@@ -1918,9 +2321,13 @@ export function generateReport(
     return {
       reportKey,
       title: 'Cost Of Poor Quality (COPQ)',
-      subtitle: 'Financial impact split across Forging, Machining, Jobwork & Customer Rejection',
+      subtitle:
+        unpricedLots > 0
+          ? `Financial impact from PO/GRN/Item Master rates (${unpricedLots} unpriced rejection lot(s) at INR 0)`
+          : 'Financial impact split across Forging, Machining, Jobwork & Customer Rejection',
       columns: [
         { key: 'partName', label: 'Part / Item Name' },
+        { key: 'rejQty', label: 'Rej Qty', align: 'right', mono: true },
         { key: 'inhouseForging', label: 'Inhouse - Forging', align: 'right', mono: true },
         { key: 'jwForging', label: 'Job Work - Forging', align: 'right', mono: true },
         { key: 'inhouseMach', label: 'Inhouse - Machining', align: 'right', mono: true },
@@ -1930,7 +2337,7 @@ export function generateReport(
       ],
       rows,
       summaryMetrics: [
-        { label: 'Total COPQ', value: `INR ${fmt0(grandCopq)}` },
+        { label: 'Total COPQ', value: `INR ${fmt0(grandCopq)}`, sub: unpricedLots > 0 ? `Unpriced lots: ${unpricedLots}` : undefined },
         { label: 'Inhouse Rej Cost', value: `INR ${fmt0(totInhouse)}` },
         { label: 'Jobwork Rej Cost', value: `INR ${fmt0(totJw)}` },
         { label: 'Customer Return Cost', value: `INR ${fmt0(totCust)}` },
@@ -1942,7 +2349,28 @@ export function generateReport(
   if (reportKey === 'rpt:maintenance:machine_report') {
     const machines = configMasters.filter((c) => c.masterType === 'MACHINE');
     const activities = configMasters.filter((c) => c.masterType === 'MAINTENANCE_ACTIVITY');
-    const summaries = buildMachineReportSummaries(machines, activities, machineDowntimes);
+    const summaries = buildMachineReportSummaries(machines, activities, machineDowntimes, filters.dateFrom, filters.dateTo);
+
+    // Real calendar period denominator for Machine Availability %
+    let periodDays = 30;
+    const fromEp = filters.dateFrom ? parseDateToEpoch(filters.dateFrom) : null;
+    const toEp = filters.dateTo ? parseDateToEpoch(filters.dateTo) : null;
+    if (fromEp !== null && toEp !== null && toEp >= fromEp) {
+      periodDays = Math.max(1, Math.round((toEp - fromEp) / 86_400_000) + 1);
+    } else if (filters.scopeByFy && ds.selectedFy) {
+      const bounds = getFyDateBounds(ds.selectedFy);
+      const fyStartEp = parseDateToEpoch(bounds.startIso);
+      const fyEndEp = parseDateToEpoch(bounds.endIso);
+      const nowEp = Date.now();
+      if (fyStartEp !== null && fyEndEp !== null) {
+        const refEnd = Math.min(nowEp, fyEndEp);
+        if (refEnd >= fyStartEp) {
+          periodDays = Math.max(1, Math.min(366, Math.round((refEnd - fyStartEp) / 86_400_000) + 1));
+        }
+      }
+    }
+    const periodMinutes = periodDays * 24 * 60;
+
     const rows: ReportTableRow[] = [];
     let totalDownMins = 0;
     let openBd = 0;
@@ -1953,7 +2381,7 @@ export function generateReport(
       openBd += s.openBreakdowns;
       const pmTotal = s.completedPmCount + s.duePmCount;
       const pmComp = pmTotal > 0 ? safeDiv(s.completedPmCount * 100, pmTotal, 100) : 100;
-      const avail = Math.max(0, Math.min(100, 100 - safeDiv(s.totalDowntimeMinutes * 100, 720 * 60)));
+      const avail = Math.max(0, Math.min(100, 100 - safeDiv(s.totalDowntimeMinutes * 100, periodMinutes)));
       rows.push({
         id: s.id,
         statusCellKey: 'status',
@@ -1977,7 +2405,7 @@ export function generateReport(
     return {
       reportKey,
       title: 'Machine Asset Health & Reliability Report',
-      subtitle: 'Machine PM compliance, breakdown count and operational availability',
+      subtitle: `Machine PM compliance, breakdown count & availability (${periodDays}d calendar window)`,
       columns: [
         { key: 'machineCode', label: 'Code', mono: true },
         { key: 'machineName', label: 'Machine Name' },
@@ -2011,8 +2439,9 @@ export function generateReport(
       const dateStr = r.lastMaintenanceDate || r.scheduleDate || r.logDate;
       if (!inDateRange(dateStr, filters.dateFrom, filters.dateTo)) return;
       if (!matchesFilter(r.machineName, filters.machineName)) return;
-      if (!matchesSearch([r.logNo, r.machineName, r.activityName, r.assignedTo, r.vendorName, r.rootCause, r.actionTaken], filters.search)) return;
       const stage = recType === 'PM_PLAN' ? effectiveWorkflowStage(r) : r.status;
+      if (!matchesStatusFilter(stage, filters.statusFilter)) return;
+      if (!matchesSearch([r.logNo, r.machineName, r.activityName, r.assignedTo, r.vendorName, r.rootCause, r.actionTaken, stage], filters.search)) return;
       if (stage === 'COMPLETED' || stage === 'RESOLVED') pmDone++;
       const spares = parseMaintenanceSpares(r.sparesJson);
       rows.push({
@@ -2061,9 +2490,24 @@ export function generateReport(
   }
 
   if (reportKey === 'rpt:maintenance:breakdown_maintenance_register') {
-    const bds = machineDowntimes
-      .filter((r) => effectiveRecordType(r) === 'BREAKDOWN')
-      .sort((a, b) => (parseDateToEpoch(a.logDate) || 0) - (parseDateToEpoch(b.logDate) || 0));
+    const eventEpoch = (r: MachineDowntimeRecord): number | null => {
+      const dt = parseMaintenanceDateTime(r.startTime || '');
+      if (dt && dt.hasDate) return dt.epochMs;
+      return parseDateToEpoch(r.logDate);
+    };
+
+    const filteredBds = machineDowntimes
+      .filter((r) => {
+        if (effectiveRecordType(r) !== 'BREAKDOWN') return false;
+        if (!inDateRange(r.logDate, filters.dateFrom, filters.dateTo)) return false;
+        if (!matchesFilter(r.machineName, filters.machineName)) return false;
+        if (!matchesStatusFilter(r.status, filters.statusFilter)) return false;
+        const reason = r.idleReason || r.rootCause || r.category;
+        if (filters.reasonName && !reason.toLowerCase().includes(filters.reasonName.toLowerCase())) return false;
+        if (!matchesSearch([r.logNo, r.machineName, reason, r.actionTaken, r.reportedBy, r.status], filters.search)) return false;
+        return true;
+      })
+      .sort((a, b) => (eventEpoch(a) || 0) - (eventEpoch(b) || 0));
 
     const prevMachineEpoch = new Map<string, number>();
     const rows: ReportTableRow[] = [];
@@ -2071,19 +2515,17 @@ export function generateReport(
     let tbfSum = 0;
     let tbfCount = 0;
 
-    bds.forEach((r) => {
+    filteredBds.forEach((r) => {
       const mKey = r.machineName.trim().toLowerCase();
-      const curEpoch = parseDateToEpoch(r.logDate);
+      const curEpoch = eventEpoch(r);
       const prevEpoch = prevMachineEpoch.get(mKey);
-      const tbfHrs = curEpoch !== null && prevEpoch !== undefined && curEpoch >= prevEpoch ? (curEpoch - prevEpoch) / 3_600_000 : null;
+      const tbfHrs =
+        curEpoch !== null && prevEpoch !== undefined && curEpoch >= prevEpoch
+          ? (curEpoch - prevEpoch) / 3_600_000
+          : null;
       if (curEpoch !== null) prevMachineEpoch.set(mKey, curEpoch);
 
-      if (!inDateRange(r.logDate, filters.dateFrom, filters.dateTo)) return;
-      if (!matchesFilter(r.machineName, filters.machineName)) return;
       const reason = r.idleReason || r.rootCause || r.category;
-      if (filters.reasonName && !reason.toLowerCase().includes(filters.reasonName.toLowerCase())) return;
-      if (!matchesSearch([r.logNo, r.machineName, reason, r.actionTaken, r.reportedBy], filters.search)) return;
-
       const ttrHrs = Number(r.downtimeMinutes || 0) / 60;
       totalTtrHrs += ttrHrs;
       if (tbfHrs !== null) {
@@ -2113,7 +2555,7 @@ export function generateReport(
     return {
       reportKey,
       title: 'Breakdown Maintenance Register (MTTR / MTBF)',
-      subtitle: 'Time-To-Repair (TTR) and Time-Between-Failures (TBF) engineering tracker',
+      subtitle: 'Time-To-Repair (TTR) and chronological Time-Between-Failures (TBF) engineering tracker',
       columns: [
         { key: 'logNo', label: 'Log No', mono: true },
         { key: 'startDateTime', label: 'Start Date/Time', mono: true },
@@ -2137,7 +2579,7 @@ export function generateReport(
     };
   }
 
-  // ==================== 6. SALES REPORTS (1) ====================
+  // ==================== 6. SALES & DISPATCH REPORTS (3) ====================
   if (reportKey === 'rpt:sales:order_monitoring') {
     const orders = salesDocs.filter((d) => d.docType === 'SALES_ORDER');
     const lines = buildOrderMonitorLines(orders, items, prcs, dispatches);
@@ -2151,7 +2593,9 @@ export function generateReport(
       if (!inDateRange(m.order.docDate, filters.dateFrom, filters.dateTo)) return;
       if (!matchesFilter(m.order.customerName, filters.partyName)) return;
       if (!matchesFilter(m.line.itemName, filters.itemName)) return;
-      if (!matchesSearch([m.order.docNo, m.order.customerName, m.order.refNo, m.line.itemName], filters.search)) return;
+      const dueFlag = m.pendingQty <= 0 ? 'COMPLETED' : m.dueDays !== null && m.dueDays < 0 ? 'DELAYED' : 'IN_PROGRESS';
+      if (!matchesStatusFilter(dueFlag, filters.statusFilter)) return;
+      if (!matchesSearch([m.order.docNo, m.order.customerName, m.order.refNo, m.line.itemName, dueFlag], filters.search)) return;
       totOrder += m.orderQty;
       totDisp += m.dispatchQty;
       totPend += m.pendingQty;
@@ -2172,7 +2616,7 @@ export function generateReport(
           pendQty: fmt2(m.pendingQty),
           deliveryDate: m.effectiveDeliveryDate || '-',
           dueDays: m.dueDays === null ? '-' : `${m.dueDays} d`,
-          dueFlag: m.pendingQty <= 0 ? 'COMPLETED' : m.dueDays !== null && m.dueDays < 0 ? 'DELAYED' : 'IN_PROGRESS',
+          dueFlag,
         },
       });
     });
@@ -2206,6 +2650,380 @@ export function generateReport(
     };
   }
 
+  if (reportKey === 'rpt:sales:quotation_pipeline') {
+    const quotations = salesDocs.filter((d) => d.docType === 'QUOTATION');
+    const allSos = ds.salesDocs.filter((d) => d.docType === 'SALES_ORDER' && isNotCancelled(d.status));
+    const soByQuot = new Map<string, SalesDocRecord>();
+    allSos.forEach((so) => {
+      if (so.sourceDocId) soByQuot.set(`ID:${so.sourceDocId.trim()}`, so);
+      if (so.sourceDocNo) soByQuot.set(`NO:${so.sourceDocNo.trim().toUpperCase()}`, so);
+    });
+
+    const rows: ReportTableRow[] = [];
+    let totalNet = 0;
+    let convertedCount = 0;
+    let approvedCount = 0;
+
+    quotations.forEach((q) => {
+      if (!inDateRange(q.docDate, filters.dateFrom, filters.dateTo)) return;
+      if (!matchesFilter(q.customerName, filters.partyName)) return;
+      const lines = parseSalesLines(q.itemsJson || '');
+      if (filters.itemName && !lines.some((ln) => matchesFilter(ln.itemName, filters.itemName))) return;
+      const linkedSo =
+        (q.id ? soByQuot.get(`ID:${q.id.trim()}`) : undefined) ||
+        (q.docNo ? soByQuot.get(`NO:${q.docNo.trim().toUpperCase()}`) : undefined);
+      const effectiveStatus = linkedSo ? 'CONVERTED' : q.status;
+      if (!matchesStatusFilter(effectiveStatus, filters.statusFilter)) return;
+      const itemSummary =
+        lines.length > 0
+          ? `${lines[0].itemName}${lines.length > 1 ? ` +${lines.length - 1} more` : ''}`
+          : '-';
+      if (!matchesSearch([q.docNo, q.customerName, q.refNo, itemSummary, linkedSo?.docNo, effectiveStatus], filters.search)) {
+        return;
+      }
+
+      const net = Number(q.netAmount || q.subTotal || 0);
+      totalNet += net;
+      if (linkedSo) convertedCount += 1;
+      if (q.status === 'APPROVED' || q.status === 'COMPLETED' || linkedSo) approvedCount += 1;
+
+      rows.push({
+        id: q.id,
+        statusCellKey: 'status',
+        cells: {
+          docNo: q.docNo,
+          docDate: q.docDate,
+          revNo: q.revNo || '00',
+          customerName: q.customerName || '-',
+          enqRef: q.sourceDocNo || '-',
+          itemSummary,
+          subTotal: fmt2(q.subTotal || 0),
+          netAmount: fmt2(net),
+          linkedSoNo: linkedSo?.docNo || '-',
+          approvedBy: q.approvedBy || '-',
+          status: effectiveStatus,
+        },
+      });
+    });
+
+    return {
+      reportKey,
+      title: 'Sales Quotation & Conversion Pipeline',
+      subtitle: 'Quoted commercial proposals tracked against approved status & converted Sales Orders',
+      columns: [
+        { key: 'docNo', label: 'Quotation No', mono: true },
+        { key: 'docDate', label: 'Date', mono: true },
+        { key: 'revNo', label: 'Rev', mono: true },
+        { key: 'customerName', label: 'Customer' },
+        { key: 'enqRef', label: 'Enquiry Ref', mono: true },
+        { key: 'itemSummary', label: 'Valve Items' },
+        { key: 'subTotal', label: 'Taxable', align: 'right', mono: true },
+        { key: 'netAmount', label: 'Net Quote Value', align: 'right', mono: true },
+        { key: 'linkedSoNo', label: 'Linked SO', mono: true },
+        { key: 'approvedBy', label: 'Approved By' },
+        { key: 'status', label: 'Status' },
+      ],
+      rows,
+      summaryMetrics: [
+        { label: 'Quotations', value: String(rows.length) },
+        { label: 'Converted to SO', value: String(convertedCount), sub: `Rate: ${fmt2(safeDiv(convertedCount * 100, rows.length))}%` },
+        { label: 'Approved / Won', value: String(approvedCount) },
+        { label: 'Quoted Pipeline Value', value: `INR ${fmt0(totalNet)}` },
+      ],
+    };
+  }
+
+  if (reportKey === 'rpt:sales:dispatch_pod_register') {
+    const rows: ReportTableRow[] = [];
+    let totalDispatchedQty = 0;
+    let deliveredPodCount = 0;
+    let challanCount = 0;
+    let packingCount = 0;
+
+    dispatches.forEach((d) => {
+      if (!inDateRange(d.dispatchDate, filters.dateFrom, filters.dateTo)) return;
+      if (!matchesFilter(d.customerName, filters.partyName)) return;
+      const lines = parseSalesLines(d.itemsJson || '');
+      const prodDisplay =
+        d.productName?.trim() ||
+        (lines.length > 0 ? `${lines[0].itemName}${lines.length > 1 ? ` +${lines.length - 1}` : ''}` : '-');
+      if (filters.itemName) {
+        const hitDirect = matchesFilter(d.productName, filters.itemName);
+        const hitLine = lines.some((ln) => matchesFilter(ln.itemName, filters.itemName));
+        if (!hitDirect && !hitLine) return;
+      }
+      const meta = parseLogisticsMeta(d.boxDetailsText);
+      const docType = effectiveDispatchType(d);
+      const podDisplay = docType === 'PACKING' ? 'N/A' : meta.podStatus;
+      if (filters.statusFilter) {
+        const sf = filters.statusFilter.trim().toUpperCase();
+        if (String(d.status || '').toUpperCase() !== sf && podDisplay !== sf) return;
+      }
+      if (
+        !matchesSearch(
+          [d.dispatchNo, d.soNo, d.invoiceNo, d.customerName, prodDisplay, d.lrNo, d.vehicleNo, meta.ewayBillNo, meta.receivedBy, podDisplay, d.status],
+          filters.search
+        )
+      ) {
+        return;
+      }
+      if (docType === 'DELIVERY_CHALLAN') {
+        challanCount += 1;
+        totalDispatchedQty += Number(d.totalQty || 0);
+        if (meta.podStatus === 'DELIVERED') deliveredPodCount += 1;
+      } else {
+        packingCount += 1;
+      }
+
+      rows.push({
+        id: d.id,
+        statusCellKey: 'podStatus',
+        cells: {
+          dispatchNo: d.dispatchNo,
+          dispatchDate: d.dispatchDate,
+          docType: docType === 'PACKING' ? 'Packing Slip' : 'Delivery Challan',
+          customerName: d.customerName || '-',
+          soNo: d.soNo || '-',
+          invoiceNo: d.invoiceNo || '-',
+          productName: prodDisplay,
+          totalQty: fmt2(d.totalQty || 0),
+          boxCount: d.boxCount || 0,
+          lrNo: d.lrNo || '-',
+          ewayBillNo: meta.ewayBillNo || '-',
+          podStatus: podDisplay,
+          podDate: meta.podDate || '-',
+          receivedBy: meta.receivedBy || '-',
+          status: d.status,
+        },
+      });
+    });
+
+    return {
+      reportKey,
+      title: 'Dispatch, Packing & POD Register',
+      subtitle: 'Packing slips, Delivery Challans, LR/E-Way numbers & Proof-of-Delivery confirmation',
+      columns: [
+        { key: 'dispatchNo', label: 'Doc No', mono: true },
+        { key: 'dispatchDate', label: 'Date', mono: true },
+        { key: 'docType', label: 'Type' },
+        { key: 'customerName', label: 'Customer' },
+        { key: 'soNo', label: 'SO No', mono: true },
+        { key: 'invoiceNo', label: 'Invoice', mono: true },
+        { key: 'productName', label: 'Product' },
+        { key: 'totalQty', label: 'Qty', align: 'right', mono: true },
+        { key: 'boxCount', label: 'Boxes', align: 'right', mono: true },
+        { key: 'lrNo', label: 'LR / Docket', mono: true },
+        { key: 'ewayBillNo', label: 'E-Way Bill', mono: true },
+        { key: 'podStatus', label: 'POD Status' },
+        { key: 'podDate', label: 'POD Date', mono: true },
+        { key: 'receivedBy', label: 'Receiver' },
+        { key: 'status', label: 'Doc Status' },
+      ],
+      rows,
+      summaryMetrics: [
+        { label: 'Total Documents', value: String(rows.length), sub: `PK: ${packingCount} | DC: ${challanCount}` },
+        { label: 'Dispatched Qty (DC)', value: fmt2(totalDispatchedQty) },
+        { label: 'POD Delivered', value: `${deliveredPodCount} / ${challanCount}` },
+        { label: 'POD Completion %', value: `${fmt2(safeDiv(deliveredPodCount * 100, challanCount, 100))}%` },
+      ],
+    };
+  }
+
+  // ==================== 7. ACCOUNTS & GST REPORTS (1) ====================
+  if (reportKey === 'rpt:accounts:gst_aging_register') {
+    const targetTypes = new Set(['SALES_INVOICE', 'EXPORT_INVOICE', 'PURCHASE_BILL', 'CREDIT_NOTE', 'DEBIT_NOTE']);
+    const todayEp = new Date();
+    todayEp.setHours(0, 0, 0, 0);
+    const todayMs = todayEp.getTime();
+
+    const rows: ReportTableRow[] = [];
+    let totalTaxable = 0;
+    let totalGst = 0;
+    let totalReceivableBal = 0;
+    let totalPayableBal = 0;
+
+    financeVouchers
+      .filter((v) => targetTypes.has(String(v.voucherType || '').toUpperCase()))
+      .forEach((v) => {
+        if (!inDateRange(v.voucherDate, filters.dateFrom, filters.dateTo)) return;
+        if (!matchesFilter(v.partyName, filters.partyName)) return;
+        if (!matchesStatusFilter(v.status, filters.statusFilter)) return;
+        if (!matchesSearch([v.voucherNo, v.voucherType, v.partyName, v.partyGstin, v.soOrPoNo, v.refDocNo, v.status], filters.search)) {
+          return;
+        }
+        const net = Number(v.netAmount || 0);
+        const bal = Math.max(0, Number(v.balanceAmount ?? net - Number(v.paidAmount || 0)));
+        const refEp = parseDateToEpoch(v.dueDate || v.voucherDate);
+        const overdueDays = bal > 0 && refEp !== null ? Math.max(0, Math.floor((todayMs - refEp) / 86_400_000)) : 0;
+        const bucket =
+          bal <= 0.01
+            ? 'PAID'
+            : overdueDays <= 0
+              ? 'CURRENT'
+              : overdueDays <= 30
+                ? '0-30 Days'
+                : overdueDays <= 60
+                  ? '31-60 Days'
+                  : overdueDays <= 90
+                    ? '61-90 Days'
+                    : '90+ Days';
+
+        const gstSum = Number(v.cgstAmount || 0) + Number(v.sgstAmount || 0) + Number(v.igstAmount || 0);
+        totalTaxable += Number(v.subTotal || 0);
+        totalGst += gstSum;
+        if (v.voucherType === 'PURCHASE_BILL') totalPayableBal += bal;
+        else if (v.voucherType !== 'CREDIT_NOTE') totalReceivableBal += bal;
+
+        rows.push({
+          id: v.id,
+          statusCellKey: 'status',
+          cells: {
+            voucherNo: v.voucherNo,
+            voucherDate: v.voucherDate,
+            dueDate: v.dueDate || '-',
+            voucherType: v.voucherType.replace(/_/g, ' '),
+            partyName: v.partyName || '-',
+            partyGstin: v.partyGstin || '-',
+            subTotal: fmt2(v.subTotal || 0),
+            cgst: fmt2(v.cgstAmount || 0),
+            sgst: fmt2(v.sgstAmount || 0),
+            igst: fmt2(v.igstAmount || 0),
+            netAmount: fmt2(net),
+            balance: fmt2(bal),
+            agingBucket: bucket,
+            status: v.status,
+          },
+        });
+      });
+
+    return {
+      reportKey,
+      title: 'GST Sales, Purchase & Aging Register',
+      subtitle: 'Taxable turnover, CGST/SGST/IGST breakup & 30/60/90+ day AR/AP outstanding',
+      columns: [
+        { key: 'voucherNo', label: 'Voucher No', mono: true },
+        { key: 'voucherDate', label: 'Date', mono: true },
+        { key: 'dueDate', label: 'Due Date', mono: true },
+        { key: 'voucherType', label: 'Voucher Type' },
+        { key: 'partyName', label: 'Party / Account' },
+        { key: 'partyGstin', label: 'GSTIN', mono: true },
+        { key: 'subTotal', label: 'Taxable', align: 'right', mono: true },
+        { key: 'cgst', label: 'CGST', align: 'right', mono: true },
+        { key: 'sgst', label: 'SGST', align: 'right', mono: true },
+        { key: 'igst', label: 'IGST', align: 'right', mono: true },
+        { key: 'netAmount', label: 'Invoice Net', align: 'right', mono: true },
+        { key: 'balance', label: 'Balance Due', align: 'right', mono: true },
+        { key: 'agingBucket', label: 'Aging Bucket' },
+        { key: 'status', label: 'Status' },
+      ],
+      rows,
+      summaryMetrics: [
+        { label: 'GST Vouchers', value: String(rows.length) },
+        { label: 'Taxable Turnover', value: `INR ${fmt0(totalTaxable)}`, sub: `Tax: INR ${fmt0(totalGst)}` },
+        { label: 'Receivable Due (AR)', value: `INR ${fmt0(totalReceivableBal)}` },
+        { label: 'Payable Due (AP)', value: `INR ${fmt0(totalPayableBal)}` },
+      ],
+    };
+  }
+
+  // ==================== 8. NPD REPORTS (1) ====================
+  if (reportKey === 'rpt:npd:feasibility_pipeline') {
+    const enquiries = salesDocs.filter((d) => d.docType === 'ENQUIRY');
+    const allSales = ds.salesDocs.filter((d) => isNotCancelled(d.status));
+    const allPrcs = ds.prcs.filter((p) => isNotCancelled(p.status));
+    const allPurch = ds.purchaseDocs.filter((d) => isNotCancelled(d.status));
+
+    const rows: ReportTableRow[] = [];
+    let pendingCnt = 0;
+    let feasibleCnt = 0;
+    let rejectedCnt = 0;
+
+    enquiries.forEach((enq) => {
+      if (!inDateRange(enq.docDate, filters.dateFrom, filters.dateTo)) return;
+      if (!matchesFilter(enq.customerName, filters.partyName)) return;
+      const lines = parseSalesLines(enq.itemsJson || '');
+      if (filters.itemName && !lines.some((ln) => matchesFilter(ln.itemName, filters.itemName))) return;
+      const queue = classifyEnquiryQueue(enq);
+      if (filters.statusFilter) {
+        const sf = filters.statusFilter.trim().toUpperCase();
+        if (queue !== sf && String(enq.status || '').toUpperCase() !== sf) return;
+      }
+      const links = findEnquiryLinkedDocs({
+        enquiry: enq,
+        salesDocs: allSales,
+        prcs: allPrcs,
+        purchaseDocs: allPurch,
+      });
+      const itemSummary =
+        lines.length > 0
+          ? `${lines[0].itemName}${lines.length > 1 ? ` +${lines.length - 1} more` : ''}`
+          : '-';
+      const quotRef = links.activeQuotation?.docNo || links.quotations[0]?.docNo || '-';
+      const prcRefs = (links.activeSamplePrcs.length ? links.activeSamplePrcs : links.samplePrcs)
+        .map((p) => p.prcNo)
+        .join(', ') || '-';
+      const indentRefs = (links.activeIndents.length ? links.activeIndents : links.indents)
+        .map((d) => d.docNo)
+        .join(', ') || '-';
+
+      if (!matchesSearch([enq.docNo, enq.customerName, enq.refNo, itemSummary, queue, quotRef, prcRefs, indentRefs], filters.search)) {
+        return;
+      }
+
+      if (queue === 'ACCEPTED') feasibleCnt += 1;
+      else if (queue === 'REJECTED') rejectedCnt += 1;
+      else if (queue === 'PENDING') pendingCnt += 1;
+
+      const feasLines = lines.filter((l) => String(l.feasibilityStatus || '').toUpperCase() === 'FEASIBLE').length;
+      const nfLines = lines.filter((l) => String(l.feasibilityStatus || '').toUpperCase() === 'NOT_FEASIBLE').length;
+      const lineBreakdown = lines.length > 0 ? `${feasLines}F / ${nfLines}NF / ${lines.length}T` : '-';
+
+      rows.push({
+        id: enq.id,
+        statusCellKey: 'queueBucket',
+        cells: {
+          docNo: enq.docNo,
+          docDate: enq.docDate,
+          customerName: enq.customerName || '-',
+          itemSummary,
+          lineCount: lines.length,
+          lineBreakdown,
+          queueBucket: queue,
+          linkedQuot: quotRef,
+          linkedSamplePrc: prcRefs,
+          linkedIndent: indentRefs,
+          status: enq.status,
+        },
+      });
+    });
+
+    return {
+      reportKey,
+      title: 'NPD Feasibility & Sample PRC Pipeline',
+      subtitle: 'Engineering feasibility review, per-line breakdown & linked Quotation / Sample PRC / Indent trace',
+      columns: [
+        { key: 'docNo', label: 'Enquiry No', mono: true },
+        { key: 'docDate', label: 'Date', mono: true },
+        { key: 'customerName', label: 'Customer' },
+        { key: 'itemSummary', label: 'Requested Valve(s)' },
+        { key: 'lineCount', label: 'Lines', align: 'right', mono: true },
+        { key: 'lineBreakdown', label: 'Line F/NF/Tot', mono: true },
+        { key: 'queueBucket', label: 'Feasibility' },
+        { key: 'linkedQuot', label: 'Quotation', mono: true },
+        { key: 'linkedSamplePrc', label: 'Sample PRC', mono: true },
+        { key: 'linkedIndent', label: 'Indent Ref', mono: true },
+        { key: 'status', label: 'Doc Status' },
+      ],
+      rows,
+      summaryMetrics: [
+        { label: 'NPD Enquiries', value: String(rows.length) },
+        { label: 'Pending Review', value: String(pendingCnt) },
+        { label: 'Feasible / Accepted', value: String(feasibleCnt) },
+        { label: 'Not Feasible / Regret', value: String(rejectedCnt) },
+      ],
+    };
+  }
+
   return {
     reportKey,
     title: 'Report Not Found',
@@ -2213,5 +3031,65 @@ export function generateReport(
     columns: [],
     rows: [],
     summaryMetrics: [],
+  };
+}
+
+export function buildPrcJobCostingReportResult(
+  rows: PrcJobCostRow[],
+  meta: { selectedFy: string; scopeByFy: boolean; statusFilter?: string }
+): GeneratedReportResult {
+  const totalRev = rows.reduce((s, r) => s + r.sellingRevenue, 0);
+  const totalActual = rows.reduce((s, r) => s + r.actualTotalCost, 0);
+  const totalProfit = totalRev - totalActual;
+  const avgMargin = totalRev > 0 ? (totalProfit / totalRev) * 100 : 0;
+
+  return {
+    reportKey: 'rpt:production:prc_job_costing',
+    title: 'PRC Job Costing & Profit Margin Statement',
+    subtitle: `${meta.scopeByFy && meta.selectedFy ? `FY ${meta.selectedFy}` : 'All Financial Years'}${meta.statusFilter ? ` • Status: ${meta.statusFilter}` : ''} • BOM + Actual RM Issue + Master Rates`,
+    columns: [
+      { key: 'prcNo', label: 'PRC No', mono: true },
+      { key: 'prcDate', label: 'Date', mono: true },
+      { key: 'productName', label: 'Product' },
+      { key: 'customerName', label: 'Customer' },
+      { key: 'qty', label: 'Qty', align: 'right', mono: true },
+      { key: 'rawMaterialCost', label: 'RM Cost', align: 'right', mono: true },
+      { key: 'outsourceCost', label: 'Outsource', align: 'right', mono: true },
+      { key: 'machiningLabourCost', label: 'Machining', align: 'right', mono: true },
+      { key: 'scrapRecovery', label: '-Scrap Rec', align: 'right', mono: true },
+      { key: 'actualTotalCost', label: 'Total Cost', align: 'right', mono: true },
+      { key: 'actualUnitCost', label: 'Unit Cost', align: 'right', mono: true },
+      { key: 'sellingRevenue', label: 'Revenue', align: 'right', mono: true },
+      { key: 'netProfit', label: 'Net Profit', align: 'right', mono: true },
+      { key: 'marginPercent', label: 'Margin %', align: 'right', mono: true },
+      { key: 'costBasis', label: 'RM Basis' },
+    ],
+    rows: rows.map((r) => ({
+      id: r.prcNo,
+      statusCellKey: 'costBasis',
+      cells: {
+        prcNo: r.prcNo,
+        prcDate: r.prcDate || '-',
+        productName: r.productName,
+        customerName: r.customerName,
+        qty: fmt2(r.qty),
+        rawMaterialCost: fmt2(r.rawMaterialCost),
+        outsourceCost: fmt2(r.outsourceCost),
+        machiningLabourCost: fmt2(r.machiningLabourCost),
+        scrapRecovery: fmt2(r.scrapRecovery),
+        actualTotalCost: fmt2(r.actualTotalCost),
+        actualUnitCost: fmt2(r.actualUnitCost),
+        sellingRevenue: fmt2(r.sellingRevenue),
+        netProfit: fmt2(r.netProfit),
+        marginPercent: `${r.marginPercent.toFixed(1)}%`,
+        costBasis: r.costBasis,
+      },
+    })),
+    summaryMetrics: [
+      { label: 'Evaluated PRCs', value: String(rows.length) },
+      { label: 'Total Revenue', value: `INR ${fmt0(totalRev)}` },
+      { label: 'Actual Mfg Cost', value: `INR ${fmt0(totalActual)}` },
+      { label: 'Net Profit (Margin)', value: `INR ${fmt0(totalProfit)}`, sub: `${avgMargin.toFixed(1)}%` },
+    ],
   };
 }

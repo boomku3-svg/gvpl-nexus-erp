@@ -96,12 +96,18 @@ object PrintAndExportService {
         }
     }
 
-    private fun escapeCsv(value: String): String {
-        val cleaned = value.replace("\r\n", " ").replace("\n", " ")
-        return if (cleaned.contains(",") || cleaned.contains("\"")) {
-            "\"${cleaned.replace("\"", "\"\"")}\""
+    internal fun escapeCsv(value: String): String {
+        val cleaned = value.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+        val isNum = cleaned.trim().matches(Regex("^-?\\d+(\\.\\d+)?$"))
+        val safe = if (!isNum && cleaned.isNotEmpty() && cleaned[0] in charArrayOf('=', '+', '-', '@', '\t')) {
+            "'$cleaned"
         } else {
             cleaned
+        }
+        return if (safe.contains(",") || safe.contains("\"")) {
+            "\"${safe.replace("\"", "\"\"")}\""
+        } else {
+            safe
         }
     }
 
@@ -718,31 +724,96 @@ object PrintAndExportService {
         """.trimIndent()
     }
 
-    fun buildPackingDispatchHtml(company: CompanyInfo, dsp: DispatchRecord): String = buildString {
-        append(baseHeader(company, "PACKING LIST & DISPATCH GATE PASS", dsp.dispatchNo, dsp.dispatchDate))
-        append("""
-            <table>
-              <tr><th>Customer</th><td><b>${escapeHtml(dsp.customerName)}</b></td><th>Invoice / SO</th><td>${escapeHtml(dsp.invoiceNo)} / ${escapeHtml(dsp.soNo)}</td></tr>
-              <tr><th>PRC Reference</th><td>${escapeHtml(dsp.prcNo)}</td><th>Packing Material</th><td>${escapeHtml(dsp.packingMaterial)}</td></tr>
-              <tr><th>Transport</th><td>${escapeHtml(dsp.transportName)}</td><th>Vehicle / LR No.</th><td>${escapeHtml(dsp.vehicleNo)} / ${escapeHtml(dsp.lrNo)}</td></tr>
-            </table>
-            <table>
-              <tr><th class="num">Total Boxes</th><th class="num">Total Valve Qty</th><th class="num">Net Weight (kg)</th><th class="num">Gross Weight (kg)</th><th>Status</th></tr>
-              <tr>
-                <td class="num">${dsp.boxCount}</td>
-                <td class="num">${numFmt.format(dsp.totalQty)}</td>
-                <td class="num">${numFmt.format(dsp.netWeightKg)}</td>
-                <td class="num">${numFmt.format(dsp.grossWeightKg)}</td>
-                <td><b>${escapeHtml(dsp.status)}</b></td>
-              </tr>
-            </table>
-            <table>
-              <tr><th>Box-Wise Packing Breakdown</th></tr>
-              <tr><td style="white-space: pre-line;">${escapeHtml(dsp.boxDetailsText.ifBlank { "Standard box-wise packing verified." })}</td></tr>
-              <tr><td><b>Remarks:</b> ${escapeHtml(dsp.remark)}</td></tr>
-            </table>
-        """.trimIndent())
-        append(baseFooter())
+    fun buildPackingDispatchHtml(
+        company: CompanyInfo,
+        dsp: DispatchRecord,
+        customer: com.example.data.PartyRecord? = null
+    ): String {
+        val packBatches = com.example.data.GvplSalesCatalog.parsePackingBatches(dsp.batchDetailsJson)
+        val cleanNotes = com.example.data.PackingDispatchEngine.stripLogisticsMeta(dsp.boxDetailsText)
+        val custAddr = dsp.shipTo.ifBlank {
+            listOfNotNull(
+                customer?.address?.takeIf { it.isNotBlank() },
+                customer?.city?.takeIf { it.isNotBlank() },
+                customer?.state?.takeIf { it.isNotBlank() }
+            ).joinToString(", ")
+        }
+        val batchRowsHtml = if (packBatches.isNotEmpty()) {
+            packBatches.mapIndexed { idx, b ->
+                """<tr>
+                  <td style="text-align:center;">${idx + 1}</td>
+                  <td><b>${escapeHtml(b.batchNo.ifBlank { "-" })}</b></td>
+                  <td class="num">${numFmt.format(b.currentStock)}</td>
+                  <td class="num"><b>${numFmt.format(b.packingQty)}</b></td>
+                </tr>""".trimIndent()
+            }.joinToString("")
+        } else {
+            """<tr><td colspan="4" style="text-align:center;color:#64748B;">No batch rows recorded.</td></tr>"""
+        }
+        return """
+            <!DOCTYPE html><html><head><meta charset="utf-8"/><style>
+              @page { size: A4 portrait; margin: 8mm; }
+              body { font-family: Arial, Helvetica, sans-serif; color: #0F172A; margin: 0; font-size: 10.5px; }
+              .sheet { border: 1.5px solid #1E293B; }
+              .gvpl-lh { width: 100%; border-bottom: 1.5px solid #1E293B; }
+              .gvpl-lh img { width: 100%; height: auto; display: block; }
+              .banner { text-align: center; font-size: 14px; font-weight: 800; letter-spacing: 0.8px; padding: 6px; border-bottom: 1px solid #334155; background: #F8FAFC; }
+              .meta-grid { display: flex; border-bottom: 1px solid #334155; }
+              .meta-left { flex: 1.3; padding: 8px 10px; border-right: 1px solid #334155; line-height: 1.45; }
+              .meta-right { flex: 0.9; }
+              .meta-right table { width: 100%; border-collapse: collapse; }
+              .meta-right td { padding: 4px 8px; border-bottom: 1px solid #CBD5E1; font-size: 10px; }
+              .items-wrap { position: relative; min-height: 200px; }
+              .gvpl-wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }
+              .gvpl-wm img { width: 44%; opacity: 0.08; }
+              table.grid { width: 100%; border-collapse: collapse; position: relative; z-index: 1; }
+              table.grid th, table.grid td { border: 1px solid #334155; padding: 6px; vertical-align: top; }
+              table.grid th { background: #F1F5F9; font-size: 10px; font-weight: 700; text-align: left; }
+              .num { text-align: right; white-space: nowrap; }
+              .sig { display: flex; justify-content: space-between; padding: 34px 18px 12px 18px; border-top: 1px solid #334155; font-size: 10px; font-weight: 700; }
+            </style></head><body>
+            <div class="sheet">
+              <div class="gvpl-lh"><img src="$TOKEN_LETTERHEAD_URI" alt="Ghanshyam Valves Pvt. Ltd." /></div>
+              <div class="banner">OFFICIAL PACKING LIST</div>
+              <div class="meta-grid">
+                <div class="meta-left">
+                  <div><b>M/S. ${escapeHtml(dsp.customerName)}</b></div>
+                  ${if (custAddr.isNotBlank()) "<div>${escapeHtml(custAddr)}</div>" else ""}
+                  <div><b>Finish Goods:</b> ${escapeHtml(dsp.productName.ifBlank { "-" })}</div>
+                  <div><b>Packing Standard / Material:</b> ${escapeHtml(dsp.packingStandard.ifBlank { "-" })} | ${escapeHtml(dsp.packingMaterial.ifBlank { "-" })}</div>
+                </div>
+                <div class="meta-right">
+                  <table>
+                    <tr><td><b>Packing No.</b></td><td><b>${escapeHtml(dsp.dispatchNo)}</b></td></tr>
+                    <tr><td><b>Date</b></td><td>${escapeHtml(dsp.dispatchDate)}</td></tr>
+                    <tr><td><b>Sales Order / PO</b></td><td>${escapeHtml(dsp.soNo.ifBlank { "-" })} / ${escapeHtml(dsp.poNo.ifBlank { "-" })}</td></tr>
+                    <tr><td><b>Status</b></td><td><b>${escapeHtml(dsp.status)}</b></td></tr>
+                  </table>
+                </div>
+              </div>
+              <div class="items-wrap">
+                <div class="gvpl-wm"><img src="$TOKEN_WATERMARK_URI" alt="" /></div>
+                <table class="grid">
+                  <thead>
+                    <tr><th style="width:36px;">Sr.</th><th>Batch / PRC No.</th><th class="num">Batch Avail Qty</th><th class="num">Packed Qty</th></tr>
+                  </thead>
+                  <tbody>$batchRowsHtml</tbody>
+                  <tfoot>
+                    <tr style="background:#F8FAFC;font-weight:700;">
+                      <td colspan="4">Boxes: ${dsp.boxCount} | Qty/Box: ${numFmt.format(dsp.qtyPerBox)} | Total Qty: ${numFmt.format(dsp.totalQty)} NOS | Net Wt: ${numFmt.format(dsp.netWeightKg)} kg | Gross Wt: ${numFmt.format(dsp.grossWeightKg)} kg</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+              ${if (cleanNotes.isNotBlank()) "<div style='padding:8px 10px;border-top:1px solid #334155;'><b>Box Markings:</b> ${escapeHtml(cleanNotes)}</div>" else ""}
+              ${if (dsp.remark.isNotBlank()) "<div style='padding:8px 10px;border-top:1px solid #334155;'><b>Remarks:</b> ${escapeHtml(dsp.remark)}</div>" else ""}
+              <div class="sig">
+                <span>Packed By (GVPL Store)</span>
+                <span>QC Verified By</span>
+                <span>Authorised By (${escapeHtml(company.companyName.ifBlank { "GVPL" })})</span>
+              </div>
+            </div></body></html>
+        """.trimIndent()
     }
 
     fun buildOfficialGrnHtml(
@@ -1263,6 +1334,8 @@ object PrintAndExportService {
     ): String {
         val lines = com.example.data.GvplSalesCatalog.parseSalesLines(dc.itemsJson)
         val totalQty = if (lines.isNotEmpty()) lines.sumOf { it.qty } else dc.totalQty
+        val meta = com.example.data.PackingDispatchEngine.parseLogisticsMeta(dc.boxDetailsText)
+        val cleanBoxNotes = com.example.data.PackingDispatchEngine.stripLogisticsMeta(dc.boxDetailsText)
         val rowsHtml = if (lines.isNotEmpty()) {
             lines.mapIndexed { idx, l ->
                 """<tr>
@@ -1277,7 +1350,7 @@ object PrintAndExportService {
         } else {
             """<tr>
               <td style="text-align:center;">1</td>
-              <td><b>${escapeHtml(dc.productName.ifBlank { dc.boxDetailsText.ifBlank { "Finished Industrial Valves" } })}</b></td>
+              <td><b>${escapeHtml(dc.productName.ifBlank { cleanBoxNotes.ifBlank { "Finished Industrial Valves" } })}</b></td>
               <td>${escapeHtml(dc.poNo.ifBlank { dc.soNo.ifBlank { "-" } })}</td>
               <td>84818030</td>
               <td class="num"><b>${String.format(java.util.Locale.US, "%.2f", dc.totalQty)}</b></td>
@@ -1301,7 +1374,7 @@ object PrintAndExportService {
               .meta-right { flex: 0.9; }
               .meta-right table { width: 100%; border-collapse: collapse; }
               .meta-right td { padding: 4px 8px; border-bottom: 1px solid #CBD5E1; font-size: 10px; }
-              .items-wrap { position: relative; min-height: 240px; }
+              .items-wrap { position: relative; min-height: 220px; }
               .gvpl-wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }
               .gvpl-wm img { width: 44%; opacity: 0.08; }
               table.grid { width: 100%; border-collapse: collapse; position: relative; z-index: 1; }
@@ -1318,14 +1391,16 @@ object PrintAndExportService {
                   <div><b>M/S. ${escapeHtml(dc.customerName)}</b></div>
                   ${if (custAddr.isNotBlank()) "<div>${escapeHtml(custAddr)}</div>" else ""}
                   ${if (custGstin.isNotBlank()) "<div><b>GSTIN:</b> ${escapeHtml(custGstin)}</div>" else ""}
-                  ${if (dc.transportName.isNotBlank()) "<div><b>Transport:</b> ${escapeHtml(dc.transportName)}${if (dc.vehicleNo.isNotBlank()) " | Veh: ${escapeHtml(dc.vehicleNo)}" else ""}</div>" else ""}
+                  ${if (dc.transportName.isNotBlank()) "<div><b>Transport:</b> ${escapeHtml(dc.transportName)}${if (dc.vehicleNo.isNotBlank()) " | Veh: ${escapeHtml(dc.vehicleNo)}" else ""}${if (meta.driverPhone.isNotBlank()) " | Ph: ${escapeHtml(meta.driverPhone)}" else ""}</div>" else ""}
+                  ${if (dc.lrNo.isNotBlank() || meta.lrDate.isNotBlank() || meta.ewayBillNo.isNotBlank()) "<div><b>LR No:</b> ${escapeHtml(dc.lrNo.ifBlank { "-" })}${if (meta.lrDate.isNotBlank()) " (${escapeHtml(meta.lrDate)})" else ""}${if (meta.ewayBillNo.isNotBlank()) " | <b>E-Way Bill:</b> ${escapeHtml(meta.ewayBillNo)}" else ""}</div>" else ""}
                 </div>
                 <div class="meta-right">
                   <table>
                     <tr><td><b>DC No.</b></td><td><b>${escapeHtml(dc.dispatchNo)}</b></td></tr>
                     <tr><td><b>DC Date</b></td><td>${escapeHtml(dc.dispatchDate)}</td></tr>
-                    <tr><td><b>Sales Order</b></td><td>${escapeHtml(dc.soNo.ifBlank { "-" })}</td></tr>
-                    <tr><td><b>Cust. PO / Boxes</b></td><td>${escapeHtml(dc.poNo.ifBlank { "-" })} (${dc.boxCount} Box)</td></tr>
+                    <tr><td><b>SO / Packing</b></td><td>${escapeHtml(dc.soNo.ifBlank { "-" })} / ${escapeHtml(meta.packingNo.ifBlank { "-" })}</td></tr>
+                    <tr><td><b>PO / Invoice</b></td><td>${escapeHtml(dc.poNo.ifBlank { "-" })} / ${escapeHtml(dc.invoiceNo.ifBlank { "-" })}</td></tr>
+                    <tr><td><b>Boxes / Wt</b></td><td>${dc.boxCount} Box | ${numFmt.format(dc.grossWeightKg)} kg</td></tr>
                   </table>
                 </div>
               </div>
@@ -1352,7 +1427,9 @@ object PrintAndExportService {
                   </tfoot>
                 </table>
               </div>
-              ${if (dc.remark.isNotBlank()) "<div style='padding:8px 10px;border-top:1px solid #334155;'><b>Remarks:</b> ${escapeHtml(dc.remark)}</div>" else ""}
+              ${if (cleanBoxNotes.isNotBlank()) "<div style='padding:6px 10px;border-top:1px solid #334155;'><b>Box Notes:</b> ${escapeHtml(cleanBoxNotes)}</div>" else ""}
+              <div style='padding:6px 10px;border-top:1px solid #334155;'><b>POD Status:</b> ${escapeHtml(meta.podStatus.name)}${if (meta.podDate.isNotBlank()) " | Date: ${escapeHtml(meta.podDate)}" else ""}${if (meta.receivedBy.isNotBlank()) " | Receiver: ${escapeHtml(meta.receivedBy)}" else ""}</div>
+              ${if (dc.remark.isNotBlank()) "<div style='padding:6px 10px;border-top:1px solid #334155;'><b>Remarks:</b> ${escapeHtml(dc.remark)}</div>" else ""}
               <div class="sig">
                 <span>Prepared By (GVPL)</span>
                 <span>Receiver's Signature</span>

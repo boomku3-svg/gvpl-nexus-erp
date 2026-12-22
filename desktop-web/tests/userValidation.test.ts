@@ -19,6 +19,7 @@ import {
   countGrantedPermissions,
   effectiveAccessMode,
   GENERAL_PERMISSION_MODULES,
+  REPORT_PERMISSION_MODULES,
   TOTAL_GENERAL_PAGES,
   TOTAL_REPORT_PAGES,
 } from '../src/data/userMasterCatalog';
@@ -262,12 +263,15 @@ test('evaluateSyncDrift detects role, status, and permission differences cleanly
   assert.equal(drifted.permsMismatch, true);
 });
 
-test('permission catalog parity matches Android (77 General, 26 Reports, aligned presets)', () => {
+test('permission catalog parity matches Android (77 General, 30 Reports, aligned presets)', () => {
   assert.equal(TOTAL_GENERAL_PAGES, 77);
-  assert.equal(TOTAL_REPORT_PAGES, 26);
+  assert.equal(TOTAL_REPORT_PAGES, 30);
 
   const qualityMod = GENERAL_PERMISSION_MODULES.find((m) => m.id === 'quality');
   assert.ok(qualityMod?.pages.some((p) => p.key === 'gen:quality:ibr'));
+  assert.ok(REPORT_PERMISSION_MODULES.some((m) => m.id === 'accounts' && m.reports.some((r) => r.key === 'rpt:accounts:gst_aging_register')));
+  assert.ok(REPORT_PERMISSION_MODULES.some((m) => m.id === 'npd' && m.reports.some((r) => r.key === 'rpt:npd:feasibility_pipeline')));
+  assert.ok(REPORT_PERMISSION_MODULES.some((m) => m.id === 'sales' && m.reports.some((r) => r.key === 'rpt:sales:dispatch_pod_register')));
 
   const cleared = buildRolePermissionPreset('clear');
   assert.equal(cleared._mode, 'NONE');

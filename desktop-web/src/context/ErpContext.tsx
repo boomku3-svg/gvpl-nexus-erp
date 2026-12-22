@@ -93,6 +93,7 @@ import {
   type LinkedRecordRef,
   type MachineDowntimeRecord,
   type OutsourceChallanRecord,
+  type PackingDispatchSection,
   type PartyRecord,
   type PrcPrefillDraft,
   type PrcRecord,
@@ -253,6 +254,8 @@ interface ErpContextValue {
   setProductionSubSection: (s: ProductionSection) => void;
   salesSubSection: SalesSection;
   setSalesSubSection: (s: SalesSection) => void;
+  packingDispatchSubSection: PackingDispatchSection;
+  setPackingDispatchSubSection: (s: PackingDispatchSection) => void;
   qualitySubSection: QualitySectionKey;
   setQualitySubSection: (s: QualitySectionKey) => void;
   pendingIbrPrefill: IbrPrefillDraft | null;
@@ -915,6 +918,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [storeSubSection, setStoreSubSection] = useState<StoreSection>('GRN');
   const [productionSubSection, setProductionSubSection] = useState<ProductionSection>('SOP_DESK');
   const [salesSubSection, setSalesSubSection] = useState<SalesSection>('ENQUIRY');
+  const [packingDispatchSubSection, setPackingDispatchSubSection] = useState<PackingDispatchSection>('QUEUE');
   const [qualitySubSection, setQualitySubSection] = useState<QualitySectionKey>('INWARD_QC');
   const [pendingIbrPrefill, setPendingIbrPrefill] = useState<IbrPrefillDraft | null>(null);
   const [permissionTargetKey, setPermissionTargetKey] = useState<string>('');
@@ -923,8 +927,6 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDestinationRaw(d);
     if (d === 'OUTSOURCE') {
       setProductionSubSection('OUTSOURCE');
-    } else if (d === 'PACKING_DISPATCH') {
-      setSalesSubSection((prev) => (prev === 'CHALLAN' ? 'CHALLAN' : 'PACKING'));
     }
   }, []);
   const [pendingReturnContext, setPendingReturnContext] = useState<ReturnJumpContext | null>(null);
@@ -2785,7 +2787,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (dest === 'PURCHASE') setPurchaseSubSection(sub as PurchaseSection);
     if (dest === 'STORE') setStoreSubSection(sub as StoreSection);
     if (dest === 'PRODUCTION') setProductionSubSection(sub as ProductionSection);
-    if (dest === 'SALES' || dest === 'PACKING_DISPATCH') setSalesSubSection(sub as SalesSection);
+    if (dest === 'SALES') setSalesSubSection(sub as SalesSection);
+    if (dest === 'PACKING_DISPATCH') {
+      const upper = sub.toUpperCase();
+      if (upper === 'QUEUE' || upper === 'PACKING' || upper === 'CHALLAN' || upper === 'READINESS') {
+        setPackingDispatchSubSection(upper as PackingDispatchSection);
+      } else {
+        setPackingDispatchSubSection('PACKING');
+      }
+    }
     if (dest === 'QUALITY_NDT') setQualitySubSection(sub as QualitySectionKey);
   };
 
@@ -5353,6 +5363,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setProductionSubSection,
     salesSubSection,
     setSalesSubSection,
+    packingDispatchSubSection,
+    setPackingDispatchSubSection,
     qualitySubSection,
     setQualitySubSection,
     pendingIbrPrefill,

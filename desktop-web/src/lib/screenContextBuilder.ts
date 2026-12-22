@@ -15,6 +15,7 @@ import {
   type ItemRecord,
   type MachineDowntimeRecord,
   type OutsourceChallanRecord,
+  type PackingDispatchSection,
   type PartyRecord,
   type PrcRecord,
   type ProcessLogRecord,
@@ -42,6 +43,7 @@ export interface ScreenSnapshotInput {
   storeSubSection: StoreSection;
   productionSubSection: ProductionSection;
   salesSubSection: SalesSection;
+  packingDispatchSubSection?: PackingDispatchSection;
   items: ItemRecord[];
   parties: PartyRecord[];
   configMasters: ConfigMasterRecord[];
@@ -110,7 +112,13 @@ function resolveSubTabLabel(input: ScreenSnapshotInput): string {
     case 'SALES':
       return input.salesSubSection;
     case 'PACKING_DISPATCH':
-      return input.salesSubSection === 'CHALLAN' ? 'Delivery Challan' : 'Packing';
+      return input.packingDispatchSubSection === 'CHALLAN'
+        ? 'Delivery Challan & POD'
+        : input.packingDispatchSubSection === 'PACKING'
+          ? 'Packing Lists'
+          : input.packingDispatchSubSection === 'READINESS'
+            ? 'QC Gate & Packing Material Stock'
+            : 'Dispatch Queue';
     default:
       return '';
   }

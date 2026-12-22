@@ -18,9 +18,11 @@ import {
   amountToInrWords,
   lineTaxableAmount,
   parseChallanBatches,
+  parsePackingBatches,
   parseSalesLines,
   type OrderMonitorLine,
 } from './salesHelpers';
+import { parseLogisticsMeta, stripLogisticsMeta } from './packingDispatchEngine';
 import { buildSignatureAndSealHtml } from './phase3Engines';
 
 export const GVPL_LETTERHEAD_DATA_URI: string = letterheadDataUri;
@@ -977,6 +979,8 @@ export function openOfficialDeliveryChallanPrint(
 ): boolean {
   const lines = parseSalesLines(dc.itemsJson);
   const batches = parseChallanBatches(dc.batchDetailsJson);
+  const meta = parseLogisticsMeta(dc.boxDetailsText);
+  const cleanBoxNotes = stripLogisticsMeta(dc.boxDetailsText);
   const itemRows = lines.length
     ? lines
         .map(
@@ -1019,6 +1023,20 @@ export function openOfficialDeliveryChallanPrint(
        </table>`
     : '';
 
+  const lrSummary = [
+    dc.transportName || '-',
+    dc.lrNo ? `LR: ${dc.lrNo}` : '',
+    meta.lrDate ? `Dt: ${meta.lrDate}` : '',
+    meta.driverPhone ? `Ph: ${meta.driverPhone}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  const podSummary =
+    meta.podStatus !== 'PENDING' || meta.podDate || meta.receivedBy
+      ? `${meta.podStatus}${meta.podDate ? ` on ${meta.podDate}` : ''}${meta.receivedBy ? ` (Recd by: ${meta.receivedBy})` : ''}`
+      : 'Pending Receiver Ack.';
+
   const body = `
     <table>
       <tr>
@@ -1037,13 +1055,23 @@ export function openOfficialDeliveryChallanPrint(
         <th>Ship To</th>
         <td>${esc(dc.shipTo || customer?.address || customer?.city || '-')}</td>
         <th>Transporter / LR</th>
-        <td>${esc(dc.transportName || '-')} ${dc.lrNo ? `| LR: ${esc(dc.lrNo)}` : ''}</td>
+        <td>${esc(lrSummary)}</td>
       </tr>
       <tr>
         <th>Vehicle No.</th>
         <td class="mono">${esc(dc.vehicleNo || '-')}</td>
         <th>Boxes / Net / Gross Wt</th>
         <td class="mono">${dc.boxCount || 1} Box | ${Number(dc.netWeightKg || 0).toFixed(2)} / ${Number(dc.grossWeightKg || 0).toFixed(2)} kg</td>
+      </tr>
+      <tr>
+        <th>E-Way Bill No.</th>
+        <td class="mono b">${esc(meta.ewayBillNo || '-')}</td>
+        <th>Packing / Invoice Ref</th>
+        <td class="mono">${esc(meta.packingNo || '-')} | Inv: ${esc(dc.invoiceNo || '-')}</td>
+      </tr>
+      <tr>
+        <th>Delivery Status / POD</th>
+        <td colspan="3" class="b">${esc(dc.status)} — POD: ${esc(podSummary)}</td>
       </tr>
     </table>
     <table>
@@ -1066,6 +1094,7 @@ export function openOfficialDeliveryChallanPrint(
       </tbody>
     </table>
     ${batchTable}
+    ${cleanBoxNotes ? `<table><tr><th style="width:18%;">Box / Dispatch Notes</th><td>${esc(cleanBoxNotes)}</td></tr></table>` : ''}
     ${dc.remark ? `<table><tr><th style="width:18%;">Remarks</th><td>${esc(dc.remark)}</td></tr></table>` : ''}
   `;
 
@@ -1078,6 +1107,101 @@ export function openOfficialDeliveryChallanPrint(
     body
   );
   return openBrandedPrintPopup(html, `Delivery Challan ${dc.dispatchNo}`);
+}
+
+export function openOfficialPackingListPrint(
+  pk: DispatchRecord,
+  company: CompanyInfo | null,
+  customer?: PartyRecord | null
+): boolean {
+  const batches = parsePackingBatches(pk.batchDetailsJson);
+  const cleanNotes = stripLogisticsMeta(pk.boxDetailsText);
+  const batchTable = batches.length
+    ? `<table>
+         <thead>
+           <tr>
+             <th style="width:34px;">#</th>
+             <th>Batch / PRC No.</th>
+             <th class="r">Available Stock</th>
+             <th class="r">Packed Qty</th>
+           </tr>
+         </thead>
+         <tbody>
+           ${batches
+             .map(
+               (b, idx) => `<tr>
+                 <td class="c">${idx + 1}</td>
+                 <td class="mono b">${esc(b.batchNo)}</td>
+                 <td class="r mono">${Number(b.currentStock || 0).toFixed(2)}</td>
+                 <td class="r mono b">${Number(b.packingQty || 0).toFixed(2)}</td>
+               </tr>`
+             )
+             .join('')}
+         </tbody>
+       </table>`
+    : '';
+
+  const body = `
+    <table>
+      <tr>
+        <th style="width:18%;">Customer / Consignee</th>
+        <td style="width:34%;" class="b">${esc(pk.customerName)}</td>
+        <th style="width:18%;">Sales Order No.</th>
+        <td class="mono b">${esc(pk.soNo || '-')}</td>
+      </tr>
+      <tr>
+        <th>Customer GSTIN / City</th>
+        <td class="mono">${esc(pk.customerGstin || customer?.gstin || '-')} ${customer?.city ? `(${esc(customer.city)})` : ''}</td>
+        <th>PO No. &amp; Date</th>
+        <td class="mono">${esc(pk.poNo || '-')} / ${esc(pk.poDate || '-')}</td>
+      </tr>
+      <tr>
+        <th>Finish Goods Product</th>
+        <td class="b">${esc(pk.productName || '-')}</td>
+        <th>Packing Status</th>
+        <td class="b">${esc(pk.status)}</td>
+      </tr>
+      <tr>
+        <th>Packing Standard</th>
+        <td>${esc(pk.packingStandard || '-')}</td>
+        <th>Packing Material</th>
+        <td>${esc(pk.packingMaterial || '-')}</td>
+      </tr>
+    </table>
+    <table>
+      <thead>
+        <tr>
+          <th class="r">Qty / Box</th>
+          <th class="r">Total Boxes</th>
+          <th class="r">Total Packed Qty</th>
+          <th class="r">Net Weight (kg)</th>
+          <th class="r">Gross Weight (kg)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="r mono">${Number(pk.qtyPerBox || 0).toFixed(2)}</td>
+          <td class="r mono b">${pk.boxCount || 1}</td>
+          <td class="r mono b">${Number(pk.totalQty || 0).toFixed(2)} NOS</td>
+          <td class="r mono">${Number(pk.netWeightKg || 0).toFixed(2)} kg</td>
+          <td class="r mono b">${Number(pk.grossWeightKg || 0).toFixed(2)} kg</td>
+        </tr>
+      </tbody>
+    </table>
+    ${batchTable}
+    ${cleanNotes ? `<table><tr><th style="width:18%;">Box Breakdown</th><td>${esc(cleanNotes)}</td></tr></table>` : ''}
+    ${pk.remark ? `<table><tr><th style="width:18%;">Packing Remarks</th><td>${esc(pk.remark)}</td></tr></table>` : ''}
+  `;
+
+  const html = wrapStandardA4Sheet(
+    `Packing List ${pk.dispatchNo}`,
+    'Official Packing List',
+    pk.dispatchNo,
+    pk.dispatchDate,
+    company,
+    body
+  );
+  return openBrandedPrintPopup(html, `Packing List ${pk.dispatchNo}`);
 }
 
 export function openOfficialOrderMonitoringPrint(

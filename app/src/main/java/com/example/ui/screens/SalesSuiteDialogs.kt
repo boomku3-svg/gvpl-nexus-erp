@@ -48,8 +48,10 @@ import com.example.data.ItemRecord
 import com.example.data.ItemWorkbenchCatalog
 import com.example.data.MachineDowntimeRecord
 import com.example.data.PackingBatchRow
+import com.example.data.PackingDispatchEngine
 import com.example.data.PartyRecord
 import com.example.data.Phase4Engines
+import com.example.data.PodStatus
 import com.example.data.PrcRecord
 import com.example.data.PurchaseDocRecord
 import com.example.data.SalesDocRecord
@@ -58,6 +60,7 @@ import com.example.data.SalesLineItem
 import com.example.data.SalesOrderEngineeringMeta
 import com.example.data.SalesValidation
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.DriveAttachmentPickerField
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
 import com.example.ui.components.ErpFormDialog
@@ -67,6 +70,7 @@ import com.example.ui.components.SearchableOption
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
+import com.example.viewmodel.ErpViewModel
 import java.util.Locale
 
 @Composable
@@ -1000,6 +1004,8 @@ fun SalesPackingFormDialog(
     bomDefinitions: List<BomDefinitionRecord> = emptyList(),
     allConfigs: List<ConfigMasterRecord> = emptyList(),
     qcRecords: List<com.example.data.QcRecord> = emptyList(),
+    allFinanceVouchers: List<FinanceVoucherRecord> = emptyList(),
+    isAdmin: Boolean = false,
     fyShort: String,
     onSave: (DispatchRecord) -> Unit,
     onDismiss: () -> Unit
@@ -1013,6 +1019,7 @@ fun SalesPackingFormDialog(
         )
     }
     var packingDate by remember { mutableStateOf(initial?.dispatchDate?.ifBlank { GvplSalesCatalog.todayIso() } ?: GvplSalesCatalog.todayIso()) }
+    var status by remember { mutableStateOf(initial?.status?.ifBlank { "PACKED" } ?: "PACKED") }
     var productName by remember { mutableStateOf(initial?.productName ?: "") }
     var soNo by remember { mutableStateOf(initial?.soNo ?: "") }
     var customerName by remember { mutableStateOf(initial?.customerName ?: "") }
@@ -1027,6 +1034,16 @@ fun SalesPackingFormDialog(
     var batches by remember { mutableStateOf(GvplSalesCatalog.parsePackingBatches(initial?.batchDetailsJson)) }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
     var gateError by remember(initial?.id) { mutableStateOf<String?>(null) }
+
+    val pkClosedLock = isEditing && SalesValidation.isClosedDispatchStatus("PACKING", initial?.status.orEmpty())
+    val soRemToPack = remember(soNo, productName, salesOrders, allDispatches, initial?.id) {
+        val so = salesOrders.firstOrNull { it.docType == "SALES_ORDER" && it.docNo.equals(soNo.trim(), true) } ?: return@remember null
+        if (productName.isBlank()) return@remember null
+        val line = GvplSalesCatalog.parseSalesLines(so.itemsJson).firstOrNull { it.itemName.equals(productName.trim(), true) } ?: return@remember null
+        val packed = SalesValidation.computeAlreadyPackedForSo(so.docNo, allDispatches, initial?.id.orEmpty())[SalesValidation.normKey(productName)] ?: 0.0
+        val disp = ErpValidation.computeAlreadyDispatchedForSo(so.docNo, allDispatches)[SalesValidation.normKey(productName)] ?: 0.0
+        (line.qty - maxOf(packed, disp)).coerceAtLeast(0.0)
+    }
 
     val resolvedWorkbench = remember(productName, items, bomDefinitions, allConfigs) {
         ItemWorkbenchCatalog.resolveWorkbench(productName, items, bomDefinitions, allConfigs)
@@ -1141,7 +1158,7 @@ fun SalesPackingFormDialog(
                 netWeightKg = netWt,
                 grossWeightKg = grossWt,
                 batchDetailsJson = GvplSalesCatalog.serializePackingBatches(batches),
-                status = initial?.status?.ifBlank { "PACKED" } ?: "PACKED",
+                status = status,
                 remark = remark.trim()
             )
             val valRes = SalesValidation.validateDispatchSave(
@@ -1151,7 +1168,8 @@ fun SalesPackingFormDialog(
                 items = items,
                 prcs = prcs,
                 qcRecords = qcRecords,
-                previousDispatch = initial
+                previousDispatch = initial,
+                financeVouchers = allFinanceVouchers
             )
             if (!valRes.valid) {
                 gateError = valRes.errors.joinToString("\n")
@@ -1162,9 +1180,50 @@ fun SalesPackingFormDialog(
             onDismiss()
         }
     ) {
+        if (pkClosedLock) {
+            Surface(
+                color = t.warningBg,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, t.warningBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isAdmin) {
+                        "Admin Lock Override active on closed Packing entry (${initial?.status})."
+                    } else {
+                        "Packing entry is ${initial?.status} and locked. Only Admin can modify closed records."
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = t.warningInk,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(packingNo, { packingNo = it }, "Packing No. *", modifier = Modifier.weight(1f))
             ErpTextField(packingDate, { packingDate = it }, "Packing Date *", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(1f))
+        }
+        ErpDropdownField(
+            label = "Status",
+            selectedValue = status,
+            options = listOf("PACKING", "PACKED", "COMPLETED", "CANCELLED"),
+            onSelect = { status = it },
+            modifier = Modifier.testTag("packing_status_dropdown")
+        )
+        if (soRemToPack != null) {
+            Surface(
+                color = t.accentContainer.copy(alpha = 0.4f),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, t.accentBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Sales Order $soNo remaining balance to pack for $productName: ${ErpFormatters.qty(soRemToPack)} NOS",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = t.accentPrimary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
         }
         ErpSearchableDropdownField(
             label = "Product (Finish Goods) *",
@@ -1366,13 +1425,16 @@ fun SalesPackingFormDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DeliveryChallanFormDialog(
+    viewModel: ErpViewModel? = null,
     initial: DispatchRecord?,
     allDispatches: List<DispatchRecord>,
     salesOrders: List<SalesDocRecord>,
     customers: List<PartyRecord>,
     items: List<ItemRecord>,
+    allPrcs: List<PrcRecord> = emptyList(),
     allConfigs: List<ConfigMasterRecord>,
     allParties: List<PartyRecord>,
     qcRecords: List<com.example.data.QcRecord> = emptyList(),
@@ -1387,6 +1449,10 @@ fun DeliveryChallanFormDialog(
 ) {
     val t = LocalGvplTheme.current
     val isEditing = !initial?.id.isNullOrBlank()
+    val initMeta = remember(initial?.boxDetailsText) {
+        PackingDispatchEngine.parseLogisticsMeta(initial?.boxDetailsText)
+    }
+
     var dcNo by remember {
         mutableStateOf(
             initial?.dispatchNo?.ifBlank { GvplSalesCatalog.nextDispatchDocNo("DC", fyShort, allDispatches) }
@@ -1394,13 +1460,24 @@ fun DeliveryChallanFormDialog(
         )
     }
     var dcDate by remember { mutableStateOf(initial?.dispatchDate?.ifBlank { GvplSalesCatalog.todayIso() } ?: GvplSalesCatalog.todayIso()) }
+    var status by remember { mutableStateOf(initial?.status?.ifBlank { "DISPATCHED" } ?: "DISPATCHED") }
     var customerName by remember { mutableStateOf(initial?.customerName ?: "") }
     var customerGstin by remember { mutableStateOf(initial?.customerGstin ?: "") }
     var soNo by remember { mutableStateOf(initial?.soNo ?: "") }
+    var linkedPackingNo by remember { mutableStateOf(initMeta.packingNo) }
     var poNo by remember { mutableStateOf(initial?.poNo ?: "") }
     var poDate by remember { mutableStateOf(initial?.poDate ?: GvplSalesCatalog.todayIso()) }
     var transportName by remember { mutableStateOf(initial?.transportName ?: "") }
     var vehicleNo by remember { mutableStateOf(initial?.vehicleNo ?: "") }
+    var lrNo by remember { mutableStateOf(initial?.lrNo ?: "") }
+    var lrDate by remember { mutableStateOf(initMeta.lrDate) }
+    var ewayBillNo by remember { mutableStateOf(initMeta.ewayBillNo) }
+    var driverPhone by remember { mutableStateOf(initMeta.driverPhone) }
+    var podStatus by remember { mutableStateOf(initMeta.podStatus) }
+    var podDate by remember { mutableStateOf(initMeta.podDate) }
+    var receivedBy by remember { mutableStateOf(initMeta.receivedBy) }
+    var boxNotes by remember { mutableStateOf(PackingDispatchEngine.stripLogisticsMeta(initial?.boxDetailsText)) }
+    var photoProofDataUrl by remember { mutableStateOf(initial?.photoProofDataUrl ?: "") }
     var shipTo by remember { mutableStateOf(initial?.shipTo ?: "") }
     var boxCountText by remember { mutableStateOf((initial?.boxCount ?: 1).toString()) }
     var netWeightText by remember { mutableStateOf((initial?.netWeightKg ?: 0.0).let { if (it == 0.0) "" else String.format(Locale.US, "%.2f", it) }) }
@@ -1412,6 +1489,7 @@ fun DeliveryChallanFormDialog(
     var editingLineIndex by remember { mutableStateOf<Int?>(null) }
     var showLineEditor by remember { mutableStateOf(false) }
     var showSoImportPicker by remember { mutableStateOf(false) }
+    var showPackingImportPicker by remember { mutableStateOf(false) }
     var quickAddTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
     var creditOverrideApproved by remember { mutableStateOf(false) }
     var errorText by remember(initial?.id) { mutableStateOf<String?>(null) }
@@ -1444,6 +1522,17 @@ fun DeliveryChallanFormDialog(
     val openOrders = remember(salesOrders) {
         salesOrders.filter { it.docType == "SALES_ORDER" && it.status in listOf("APPROVED", "PENDING") }
     }
+    val availablePackings = remember(allDispatches, initial?.id) {
+        allDispatches
+            .filter { GvplSalesCatalog.effectiveDispatchType(it) == "PACKING" && !it.status.equals("CANCELLED", true) }
+            .map { pk -> pk to PackingDispatchEngine.computePackingSlipConsumption(pk, allDispatches, initial?.id.orEmpty()) }
+            .filter { it.second.remainingQty > 0.001 }
+    }
+    val dcClosedLock = isEditing && (
+        SalesValidation.isClosedDispatchStatus("DELIVERY_CHALLAN", initial?.status.orEmpty()) ||
+            initMeta.podStatus == PodStatus.DELIVERED ||
+            !initial?.invoiceNo.isNullOrBlank()
+        )
 
     ErpFormDialog(
         title = if (!isEditing) "Add Delivery Challan" else "Edit Delivery Challan (${initial?.dispatchNo})",
@@ -1460,23 +1549,44 @@ fun DeliveryChallanFormDialog(
                 else -> "[CREDIT HOLD — PENDING ADMIN APPROVAL]"
             }
             val finalRemark = listOf(remark.trim(), creditTag).filter { it.isNotBlank() }.joinToString(" | ")
-            val finalStatus = if (breached && !(isAdmin && creditOverrideApproved)) {
-                "READY"
-            } else {
-                initial?.status?.ifBlank { "DISPATCHED" } ?: "DISPATCHED"
+            val effectivePodStatus = if (podStatus == PodStatus.DELIVERED || status == "COMPLETED") PodStatus.DELIVERED else podStatus
+            val finalStatus = when {
+                breached && !(isAdmin && creditOverrideApproved) -> "READY"
+                effectivePodStatus == PodStatus.DELIVERED && !status.equals("CANCELLED", true) -> "COMPLETED"
+                else -> status
             }
+            val defaultBoxSummary = boxNotes.trim().ifBlank {
+                lines.joinToString("; ") { "${it.itemName} x ${ErpFormatters.qty(it.qty)} ${it.uom}" }
+            }
+            val encodedBoxDetails = PackingDispatchEngine.serializeBoxDetailsWithLogistics(
+                defaultBoxSummary,
+                com.example.data.DispatchLogisticsMeta(
+                    packingNo = linkedPackingNo.trim(),
+                    ewayBillNo = ewayBillNo.trim(),
+                    lrDate = lrDate.trim(),
+                    driverPhone = driverPhone.trim(),
+                    podStatus = effectivePodStatus,
+                    podDate = podDate.trim(),
+                    receivedBy = receivedBy.trim()
+                )
+            )
             val candidate = (initial ?: DispatchRecord()).copy(
                 recordType = "DELIVERY_CHALLAN",
                 dispatchNo = dcNo.trim(),
                 dispatchDate = dcDate.trim(),
+                targetDate = dcDate.trim(),
+                prcNo = batchRows.firstOrNull()?.batchNo ?: initial?.prcNo.orEmpty(),
                 customerName = customerName.trim(),
-                customerGstin = customerGstin.trim(),
+                customerGstin = customerGstin.trim().uppercase(Locale.US),
                 soNo = soNo.trim(),
                 poNo = poNo.trim(),
                 poDate = poDate.trim(),
                 transportName = transportName.trim(),
-                vehicleNo = vehicleNo.trim(),
+                vehicleNo = vehicleNo.trim().uppercase(Locale.US),
+                lrNo = lrNo.trim(),
                 shipTo = shipTo.trim(),
+                boxDetailsText = encodedBoxDetails,
+                photoProofDataUrl = photoProofDataUrl.trim(),
                 itemsJson = GvplSalesCatalog.serializeSalesLines(lines),
                 productName = lines.firstOrNull()?.itemName ?: "",
                 totalQty = totalQty,
@@ -1492,9 +1602,10 @@ fun DeliveryChallanFormDialog(
                 existingDispatches = allDispatches,
                 allSalesDocs = salesOrders,
                 items = items,
-                prcs = emptyList(),
+                prcs = allPrcs,
                 qcRecords = qcRecords,
-                previousDispatch = initial
+                previousDispatch = initial,
+                financeVouchers = allFinanceVouchers
             )
             if (!valRes.valid) {
                 errorText = valRes.errors.joinToString("\n")
@@ -1505,6 +1616,25 @@ fun DeliveryChallanFormDialog(
             onDismiss()
         }
     ) {
+        if (dcClosedLock) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = t.warningBg,
+                border = BorderStroke(1.dp, t.warningBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isAdmin) {
+                        "Admin Lock Override active on closed / billed / POD-delivered Challan (${initial?.dispatchNo})."
+                    } else {
+                        "Delivery Challan ${initial?.dispatchNo} is locked. Only Admin can modify."
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = t.warningInk,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
         if (!errorText.isNullOrBlank()) {
             Surface(
                 shape = RoundedCornerShape(6.dp),
@@ -1520,19 +1650,43 @@ fun DeliveryChallanFormDialog(
                 )
             }
         }
-        if (openOrders.isNotEmpty() && !isEditing) {
-            OutlinedButton(
-                onClick = { showSoImportPicker = true },
-                modifier = Modifier.fillMaxWidth().testTag("dc_import_so_btn")
-            ) {
-                Icon(GvplIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.size(6.dp))
-                Text(if (soNo.isBlank()) "+ Import from Sales Order" else "Linked to $soNo (Change)")
+        if (openOrders.isNotEmpty() || availablePackings.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (openOrders.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { showSoImportPicker = true },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dc_import_so_btn")
+                    ) {
+                        Icon(GvplIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text(if (soNo.isBlank()) "Import SO Rem" else "SO: $soNo")
+                    }
+                }
+                if (availablePackings.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { showPackingImportPicker = true },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dc_import_packing_btn")
+                    ) {
+                        Icon(GvplIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Import Packing (${availablePackings.size})")
+                    }
+                }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(dcNo, { dcNo = it }, "DC No. *", modifier = Modifier.weight(1f))
             ErpTextField(dcDate, { dcDate = it }, "DC Date *", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpDropdownField(
+                label = "Status",
+                selectedValue = status,
+                options = listOf("READY", "DISPATCHED", "COMPLETED", "DELAYED", "CANCELLED"),
+                onSelect = { status = it },
+                modifier = Modifier.weight(1f).testTag("dc_status_dropdown")
+            )
+            ErpTextField(linkedPackingNo, { linkedPackingNo = it }, "Linked Packing No.", modifier = Modifier.weight(1f))
         }
         ErpSearchableDropdownField(
             label = "Customer Name *",
@@ -1578,27 +1732,46 @@ fun DeliveryChallanFormDialog(
             testTag = "dc_transport_picker"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(vehicleNo, { vehicleNo = it }, "Vehicle / LR No.", modifier = Modifier.weight(1.2f))
-            ErpTextField(boxCountText, { boxCountText = it }, "Total Boxes", keyboardType = KeyboardType.Number, modifier = Modifier.weight(0.8f))
+            ErpTextField(vehicleNo, { vehicleNo = it }, "Vehicle No.", modifier = Modifier.weight(1f))
+            ErpTextField(driverPhone, { driverPhone = it }, "Driver Phone", keyboardType = KeyboardType.Phone, modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(netWeightText, { netWeightText = it }, "Net Wt (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
-            ErpTextField(grossWeightText, { grossWeightText = it }, "Gross Wt (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            ErpTextField(lrNo, { lrNo = it }, "LR No.", modifier = Modifier.weight(1f))
+            ErpTextField(lrDate, { lrDate = it }, "LR Date", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(1f))
+        }
+        ErpTextField(ewayBillNo, { ewayBillNo = it }, "E-Way Bill No. (12 Digits)", keyboardType = KeyboardType.Number)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpDropdownField(
+                label = "POD Status",
+                selectedValue = podStatus.name,
+                options = PodStatus.entries.map { it.name },
+                onSelect = { podStatus = PodStatus.valueOf(it) },
+                modifier = Modifier.weight(1f).testTag("dc_pod_status_dropdown")
+            )
+            ErpTextField(podDate, { podDate = it }, "POD Date", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(1f))
+        }
+        ErpTextField(receivedBy, { receivedBy = it }, "Receiver Name (POD Consignee)")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(boxCountText, { boxCountText = it }, "Total Boxes", keyboardType = KeyboardType.Number, modifier = Modifier.weight(0.8f))
+            ErpTextField(netWeightText, { netWeightText = it }, "Net Wt (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1.1f))
+            ErpTextField(grossWeightText, { grossWeightText = it }, "Gross Wt (Kg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1.1f))
         }
         ErpTextField(shipTo, { shipTo = it }, "Ship To Address", singleLine = false, minLines = 2)
 
-        // Final Valve Testing QC Gate & Linked Sales Order Special Requirements Check
+        // Final Valve Testing QC Gate, Stock & Batch Check
         val linkedSo = remember(soNo, salesOrders) {
             salesOrders.firstOrNull { it.docType == "SALES_ORDER" && it.docNo.equals(soNo.trim(), true) }
         }
         val soMeta = remember(linkedSo) {
             SalesFeasibilityEngine.parseOrderMeta(linkedSo?.termsAndConditions)
         }
-        val dcGateErrors = remember(lines, items, qcRecords, allDispatches, initial?.id) {
+        val dcGateErrors = remember(lines, batchRows, items, allPrcs, qcRecords, allDispatches, initial?.id) {
             if (lines.isEmpty()) emptyList()
             else ErpValidation.evaluateDeliveryChallanGate(
                 dcLines = lines.map { it.itemName to it.qty },
+                dcBatches = batchRows,
                 items = items,
+                prcs = allPrcs,
                 qcRecords = qcRecords,
                 dispatches = allDispatches,
                 excludeDispatchId = initial?.id.orEmpty()
@@ -1619,7 +1792,7 @@ fun DeliveryChallanFormDialog(
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = when {
-                            gatePassed -> "Dispatch Gate Verified - FG Stock & Final QC PASS Confirmed"
+                            gatePassed -> "Dispatch Gate Verified - FG Stock, Batch & Final QC PASS Confirmed"
                             lines.isEmpty() -> "Add Finish Goods items to verify stock & Final QC PASS gate."
                             else -> "Dispatch Gate Blocked (${dcGateErrors.size} issue(s))"
                         },
@@ -1663,7 +1836,7 @@ fun DeliveryChallanFormDialog(
             Button(
                 onClick = { editingLineIndex = null; showLineEditor = true },
                 colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                modifier = Modifier.testTag("dc_add_item_btn")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("dc_add_item_btn")
             ) {
                 Icon(GvplIcons.PlusAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.size(4.dp))
@@ -1691,7 +1864,54 @@ fun DeliveryChallanFormDialog(
                 }
             }
         }
+
+        if (batchRows.isNotEmpty()) {
+            Surface(
+                color = t.headerSurface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, t.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Batch Allocation (${batchRows.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    batchRows.forEachIndexed { idx, b ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(b.batchNo, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                                Text("${b.location} | Avail: ${ErpFormatters.qty(b.stock)}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                            }
+                            ErpTextField(
+                                value = if (b.boxQty == 0.0) "" else ErpFormatters.qty(b.boxQty).replace(",", ""),
+                                onValueChange = { v ->
+                                    val q = v.toDoubleOrNull() ?: 0.0
+                                    batchRows = batchRows.mapIndexed { i, row -> if (i == idx) row.copy(boxQty = q) else row }
+                                },
+                                label = "Dispatch Qty",
+                                keyboardType = KeyboardType.Decimal,
+                                modifier = Modifier.weight(0.8f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        ErpTextField(boxNotes, { boxNotes = it }, "Box / Crate Markings", singleLine = false, minLines = 2)
         ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
+        if (viewModel != null) {
+            DriveAttachmentPickerField(
+                viewModel = viewModel,
+                value = photoProofDataUrl,
+                onValueChange = { photoProofDataUrl = it },
+                categoryPrefix = "DISPATCH_LR",
+                refNo = dcNo,
+                label = "Attach Crate / LR / Signed POD Photo or PDF (5 TB Drive)",
+                testTagPrefix = "dc_lr_proof"
+            )
+        }
     }
 
     if (showLineEditor) {
@@ -1711,13 +1931,17 @@ fun DeliveryChallanFormDialog(
                 } else {
                     lines + updatedLine
                 }
-                val matchPacking = allDispatches.filter {
-                    GvplSalesCatalog.effectiveDispatchType(it) == "PACKING" &&
-                        it.productName.equals(updatedLine.itemName, true)
-                }
-                if (matchPacking.isNotEmpty() && batchRows.isEmpty()) {
-                    batchRows = matchPacking.map {
-                        ChallanBatchRow("FG Packing", it.dispatchNo, it.totalQty, it.boxCount.toDouble())
+                if (batchRows.isEmpty()) {
+                    val computed = PackingDispatchEngine.computeChallanBatchesForItem(
+                        itemName = updatedLine.itemName,
+                        targetQty = updatedLine.qty,
+                        items = items,
+                        prcs = allPrcs,
+                        dispatches = allDispatches,
+                        excludeDispatchId = initial?.id.orEmpty()
+                    )
+                    if (computed.isNotEmpty()) {
+                        batchRows = computed
                     }
                 }
             },
@@ -1727,7 +1951,7 @@ fun DeliveryChallanFormDialog(
 
     if (showSoImportPicker) {
         ErpFormDialog(
-            title = "Import from Sales Order",
+            title = "Import Remaining SO Lines",
             confirmLabel = "Close",
             onDismiss = { showSoImportPicker = false },
             onConfirm = { showSoImportPicker = false }
@@ -1735,16 +1959,31 @@ fun DeliveryChallanFormDialog(
             openOrders.forEach { so ->
                 Surface(
                     onClick = {
-                        soNo = so.docNo
-                        customerName = so.customerName
-                        customerGstin = so.customerGstin
-                        poNo = so.refNo
-                        poDate = so.refDate
-                        lines = GvplSalesCatalog.parseSalesLines(so.itemsJson)
-                        customers.firstOrNull { it.companyName.equals(so.customerName, true) }?.let { p ->
-                            if (shipTo.isBlank()) shipTo = listOfNotNull(p.address.takeIf { it.isNotBlank() }, p.city.takeIf { it.isNotBlank() }).joinToString(", ")
+                        val plan = PackingDispatchEngine.buildChallanPrefillFromSoRemaining(
+                            so = so,
+                            dispatches = allDispatches,
+                            items = items,
+                            prcs = allPrcs,
+                            excludeDispatchId = initial?.id.orEmpty()
+                        )
+                        if (plan.lines.isEmpty()) {
+                            errorText = "Sales Order ${so.docNo} has 0 remaining undispatched quantity."
+                            showSoImportPicker = false
+                        } else {
+                            errorText = null
+                            soNo = so.docNo
+                            linkedPackingNo = ""
+                            customerName = so.customerName
+                            customerGstin = so.customerGstin
+                            poNo = so.refNo
+                            poDate = so.refDate
+                            lines = plan.lines
+                            batchRows = plan.batches
+                            customers.firstOrNull { it.companyName.equals(so.customerName, true) }?.let { p ->
+                                if (shipTo.isBlank()) shipTo = listOfNotNull(p.address.takeIf { it.isNotBlank() }, p.city.takeIf { it.isNotBlank() }).joinToString(", ")
+                            }
+                            showSoImportPicker = false
                         }
-                        showSoImportPicker = false
                     },
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, t.border),
@@ -1757,6 +1996,67 @@ fun DeliveryChallanFormDialog(
                             StatusBadge(so.status, if (so.status == "APPROVED") BadgeTone.SUCCESS else BadgeTone.WARNING)
                         }
                         Text("${so.customerName} | PO: ${so.refNo.ifBlank { "-" }} | Net: ${so.currency} ${String.format(Locale.US, "%.2f", so.netAmount)}", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPackingImportPicker) {
+        ErpFormDialog(
+            title = "Import from Packing Slip",
+            confirmLabel = "Close",
+            onDismiss = { showPackingImportPicker = false },
+            onConfirm = { showPackingImportPicker = false }
+        ) {
+            availablePackings.forEach { (pk, cons) ->
+                Surface(
+                    onClick = {
+                        val res = PackingDispatchEngine.buildChallanPrefillFromPacking(
+                            packing = pk,
+                            allDispatches = allDispatches,
+                            allSalesDocs = salesOrders,
+                            items = items,
+                            prcs = allPrcs
+                        )
+                        errorText = null
+                        linkedPackingNo = pk.dispatchNo
+                        soNo = res.prefill.soNo
+                        val cleanCust = if (pk.customerName == "SELF STOCK" || pk.customerName == "FG Store Stock") {
+                            res.prefill.customerName
+                        } else {
+                            pk.customerName
+                        }
+                        if (cleanCust.isNotBlank() && cleanCust != "SELF STOCK" && cleanCust != "FG Store Stock") {
+                            customerName = cleanCust
+                            customers.firstOrNull { it.companyName.equals(cleanCust, true) }?.let { p ->
+                                customerGstin = p.gstin
+                                if (shipTo.isBlank()) shipTo = listOfNotNull(p.address.takeIf { it.isNotBlank() }, p.city.takeIf { it.isNotBlank() }).joinToString(", ")
+                            }
+                        }
+                        if (res.prefill.customerGstin.isNotBlank()) customerGstin = res.prefill.customerGstin
+                        if (res.prefill.poNo.isNotBlank()) poNo = res.prefill.poNo
+                        if (res.prefill.poDate.isNotBlank()) poDate = res.prefill.poDate
+                        boxCountText = res.prefill.boxCount.toString()
+                        netWeightText = if (res.prefill.netWeightKg > 0) String.format(Locale.US, "%.2f", res.prefill.netWeightKg) else ""
+                        grossWeightText = if (res.prefill.grossWeightKg > 0) String.format(Locale.US, "%.2f", res.prefill.grossWeightKg) else ""
+                        boxNotes = PackingDispatchEngine.stripLogisticsMeta(res.prefill.boxDetailsText)
+                        lines = GvplSalesCatalog.parseSalesLines(res.prefill.itemsJson)
+                        batchRows = GvplSalesCatalog.parseChallanBatches(res.prefill.batchDetailsJson)
+                        if (remark.isBlank()) remark = "From Packing ${pk.dispatchNo}"
+                        showPackingImportPicker = false
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, t.border),
+                    color = t.headerSurface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(10.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(pk.dispatchNo, fontWeight = FontWeight.Bold)
+                            StatusBadge("Rem: ${ErpFormatters.qty(cons.remainingQty)} NOS", BadgeTone.SUCCESS)
+                        }
+                        Text("${pk.productName} | ${pk.customerName} ${if (pk.soNo.isNotBlank()) "| SO: ${pk.soNo}" else ""}", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
                     }
                 }
             }

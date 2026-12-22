@@ -2,7 +2,9 @@ package com.example.data
 
 import java.text.DecimalFormat
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Locale
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -17,6 +19,8 @@ data class ReportFilterState(
     val reasonName: String = "",
     val dateFrom: String = "", // yyyy-MM-dd or dd-MM-yyyy
     val dateTo: String = "",
+    val statusFilter: String = "",
+    val scopeByFy: Boolean = true,
     val bomMode: String = "ACTUAL_BOM", // ACTUAL_BOM | OLD_COST
     val ratingScope: String = "PURCHASE" // PURCHASE | JOBWORK
 )
@@ -67,6 +71,8 @@ data class ReportFilterCapabilities(
     val process: Boolean,
     val reason: Boolean,
     val dateRange: Boolean,
+    val status: Boolean,
+    val scopeByFy: Boolean,
     val bomMode: Boolean,
     val ratingScope: Boolean
 )
@@ -85,6 +91,7 @@ data class ReportDataset(
     val salesDocs: List<SalesDocRecord>,
     val machineDowntimes: List<MachineDowntimeRecord>,
     val configMasters: List<ConfigMasterRecord>,
+    val financeVouchers: List<FinanceVoucherRecord> = emptyList(),
     val selectedFy: String
 )
 
@@ -119,12 +126,31 @@ object GvplReportEngine {
 
     private fun inDateRange(rawDate: String?, fromRaw: String, toRaw: String): Boolean {
         if (fromRaw.isBlank() && toRaw.isBlank()) return true
-        val epoch = parseDateToEpoch(rawDate) ?: return fromRaw.isBlank() && toRaw.isBlank()
+        val epoch = parseDateToEpoch(rawDate) ?: return false
         val f = parseDateToEpoch(fromRaw)
         if (f != null && epoch < f) return false
         val t = parseDateToEpoch(toRaw)
         if (t != null && epoch > t + 86_399_999L) return false
         return true
+    }
+
+    private fun isNotCancelled(status: String?): Boolean =
+        !status.orEmpty().trim().equals("CANCELLED", ignoreCase = true)
+
+    private fun inFyScope(
+        ds: ReportDataset,
+        filters: ReportFilterState,
+        docNo: String?,
+        dateStr: String?
+    ): Boolean {
+        if (!filters.scopeByFy || ds.selectedFy.isBlank()) return true
+        return FinancialYearHelper.belongsToFy(ds.selectedFy, docNo, dateStr)
+    }
+
+    private fun matchesStatusFilter(candidate: String?, statusFilter: String): Boolean {
+        val sf = statusFilter.trim().uppercase(Locale.ROOT)
+        if (sf.isEmpty()) return true
+        return candidate.orEmpty().trim().uppercase(Locale.ROOT) == sf
     }
 
     private fun matchesFilter(candidate: String?, filterVal: String): Boolean {
@@ -139,6 +165,15 @@ object GvplReportEngine {
         return clean.split(Regex("\\s+")).all { it in hay }
     }
 
+    private fun todayStartEpoch(): Long {
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
     private fun latestPurchaseRateMap(
         items: List<ItemRecord>,
         purchaseDocs: List<PurchaseDocRecord>,
@@ -150,7 +185,7 @@ object GvplReportEngine {
             if (k.isNotEmpty() && it.price > 0.0) out[k] = it.price
         }
         purchaseDocs
-            .filter { it.docType == "PO" }
+            .filter { it.docType == "PO" && isNotCancelled(it.status) }
             .sortedBy { parseDateToEpoch(it.docDate) ?: 0L }
             .forEach { po ->
                 val lines = GvplPurchaseCatalog.parsePurchaseLineItems(po)
@@ -164,11 +199,14 @@ object GvplReportEngine {
                 }
             }
         storeTxns
-            .filter { it.txnType == "GRN" }
+            .filter { it.txnType == "GRN" && isNotCancelled(it.status) }
             .sortedBy { parseDateToEpoch(it.txnDate) ?: 0L }
             .forEach { grn ->
-                val k = grn.itemName.trim().lowercase(Locale.ROOT)
-                if (k.isNotEmpty() && grn.price > 0.0) out[k] = grn.price
+                StoreCatalog.parseStoreLineItems(grn).forEach { ln ->
+                    val k = ln.itemName.trim().lowercase(Locale.ROOT)
+                    val rate = if (ln.price > 0.0) ln.price else grn.price
+                    if (k.isNotEmpty() && rate > 0.0) out[k] = rate
+                }
             }
         return out
     }
@@ -186,11 +224,15 @@ object GvplReportEngine {
             "rpt:store:bill_of_material",
             "rpt:production:prc_register",
             "rpt:production:outsource_register",
+            "rpt:production:stage_wise_production",
             "rpt:production:production_analysis",
             "rpt:production:production_log_sheet",
             "rpt:quality:rejection_monitoring",
             "rpt:quality:cost_of_poor_quality",
-            "rpt:sales:order_monitoring"
+            "rpt:sales:order_monitoring",
+            "rpt:sales:quotation_pipeline",
+            "rpt:sales:dispatch_pod_register",
+            "rpt:npd:feasibility_pipeline"
         ),
         party = reportKey in setOf(
             "rpt:purchase:enquiry_register",
@@ -202,10 +244,18 @@ object GvplReportEngine {
             "rpt:quality:supplier_rating_summary",
             "rpt:quality:supplier_rating",
             "rpt:quality:vendor_rating",
-            "rpt:sales:order_monitoring"
+            "rpt:sales:order_monitoring",
+            "rpt:sales:quotation_pipeline",
+            "rpt:sales:dispatch_pod_register",
+            "rpt:accounts:gst_aging_register",
+            "rpt:npd:feasibility_pipeline"
         ),
         partyLabel = when (reportKey) {
-            "rpt:sales:order_monitoring" -> "Customer"
+            "rpt:sales:order_monitoring",
+            "rpt:sales:quotation_pipeline",
+            "rpt:sales:dispatch_pod_register",
+            "rpt:npd:feasibility_pipeline" -> "Customer"
+            "rpt:accounts:gst_aging_register" -> "Party / Account"
             "rpt:production:outsource_register", "rpt:quality:vendor_rating" -> "Jobwork Vendor"
             else -> "Supplier / Party"
         },
@@ -233,37 +283,62 @@ object GvplReportEngine {
             "rpt:maintenance:breakdown_maintenance_register"
         ),
         dateRange = reportKey !in setOf("rpt:store:inventory_monitoring", "rpt:store:bill_of_material"),
+        status = reportKey in setOf(
+            "rpt:purchase:enquiry_register",
+            "rpt:purchase:purchase_order_monitoring",
+            "rpt:production:prc_register",
+            "rpt:production:outsource_register",
+            "rpt:maintenance:maintenance_log_book",
+            "rpt:maintenance:breakdown_maintenance_register",
+            "rpt:sales:order_monitoring",
+            "rpt:sales:quotation_pipeline",
+            "rpt:sales:dispatch_pod_register",
+            "rpt:accounts:gst_aging_register",
+            "rpt:npd:feasibility_pipeline"
+        ),
+        scopeByFy = reportKey != "rpt:store:bill_of_material",
         bomMode = reportKey == "rpt:store:bill_of_material",
         ratingScope = reportKey == "rpt:quality:supplier_rating_summary"
     )
 
     fun generate(reportKey: String, ds: ReportDataset, filters: ReportFilterState): GeneratedReportResult {
         val items = ds.items
-        val purchaseDocs = ds.purchaseDocs
-        val storeTxns = ds.storeTxns
-        val prcs = ds.prcs
-        val processLogs = ds.processLogs
-        val outsourceChallans = ds.outsourceChallans
-        val qcRecords = ds.qcRecords
-        val dispatches = ds.dispatches
-        val salesDocs = ds.salesDocs
-        val machineDowntimes = ds.machineDowntimes
+        val purchaseDocs = ds.purchaseDocs.filter { isNotCancelled(it.status) && inFyScope(ds, filters, it.docNo, it.docDate) }
+        val storeTxns = ds.storeTxns.filter { isNotCancelled(it.status) && inFyScope(ds, filters, it.docNo, it.txnDate) }
+        val prcs = ds.prcs.filter { isNotCancelled(it.status) && inFyScope(ds, filters, it.prcNo, it.prcDate) }
+        val processLogs = ds.processLogs.filter { inFyScope(ds, filters, it.prcNo, it.logDate) }
+        val outsourceChallans = ds.outsourceChallans.filter { isNotCancelled(it.status) && inFyScope(ds, filters, it.challanNo, it.challanDate) }
+        val qcRecords = ds.qcRecords.filter { inFyScope(ds, filters, it.reportNo, it.inspectionDate) }
+        val dispatches = ds.dispatches.filter { isNotCancelled(it.status) && inFyScope(ds, filters, it.dispatchNo, it.dispatchDate) }
+        val salesDocs = ds.salesDocs.filter { isNotCancelled(it.status) && inFyScope(ds, filters, it.docNo, it.docDate) }
+        val machineDowntimes = ds.machineDowntimes.filter {
+            inFyScope(ds, filters, it.logNo, it.logDate.ifBlank { it.lastMaintenanceDate.ifBlank { it.scheduleDate } })
+        }
+        val financeVouchers = ds.financeVouchers.filter { isNotCancelled(it.status) && inFyScope(ds, filters, it.voucherNo, it.voucherDate) }
         val configMasters = ds.configMasters
 
         return when (reportKey) {
-            // ==================== PURCHASE (5) ====================
+            // ==================== 1. PURCHASE (5) ====================
             "rpt:purchase:enquiry_register" -> {
                 val rfqs = purchaseDocs.filter { it.docType == "RFQ" }
                 val rows = mutableListOf<ReportTableRow>()
+                val seenDocs = linkedSetOf<String>()
+                val quotedDocs = linkedSetOf<String>()
                 rfqs.forEach { d ->
                     if (!inDateRange(d.docDate, filters.dateFrom, filters.dateTo)) return@forEach
                     if (!matchesFilter(d.partyName, filters.partyName)) return@forEach
+                    if (!matchesStatusFilter(d.status, filters.statusFilter)) return@forEach
                     val lines = GvplPurchaseCatalog.parsePurchaseLineItems(d).ifEmpty {
                         listOf(PurchaseLineItem(itemName = d.itemName, uom = d.uom.ifBlank { "NOS" }, qty = d.orderQty, rate = d.rate))
                     }
                     lines.forEachIndexed { idx, ln ->
                         if (!matchesFilter(ln.itemName, filters.itemName)) return@forEachIndexed
                         if (!matchesSearch(listOf(d.docNo, d.partyName, ln.itemName, d.quotNo, d.feasible, d.status), filters.search)) return@forEachIndexed
+                        val docKey = d.id.ifBlank { d.docNo }
+                        seenDocs.add(docKey)
+                        if (d.status in listOf("QUOTATION_RECEIVED", "QUOTED", "APPROVED", "COMPLETED")) {
+                            quotedDocs.add(docKey)
+                        }
                         rows.add(
                             ReportTableRow(
                                 id = "${d.id}_$idx",
@@ -285,11 +360,10 @@ object GvplReportEngine {
                         )
                     }
                 }
-                val quotedCnt = rfqs.count { it.status in listOf("QUOTATION_RECEIVED", "APPROVED", "COMPLETED") }
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Purchase Enquiry (RFQ) Register",
-                    subtitle = "${rows.size} RFQ line(s) across suppliers",
+                    subtitle = "${rows.size} RFQ line(s) across ${seenDocs.size} active RFQs",
                     columns = listOf(
                         ReportColumn("docNo", "RFQ No"),
                         ReportColumn("docDate", "Date"),
@@ -305,10 +379,10 @@ object GvplReportEngine {
                     ),
                     rows = rows,
                     summaryMetrics = listOf(
-                        ReportSummaryMetric("Total RFQs", rfqs.size.toString()),
+                        ReportSummaryMetric("Active RFQs", seenDocs.size.toString()),
                         ReportSummaryMetric("Line Entries", rows.size.toString()),
-                        ReportSummaryMetric("Quoted", quotedCnt.toString()),
-                        ReportSummaryMetric("Response %", "${fmt2(safeDiv(quotedCnt * 100.0, rfqs.size.toDouble()))}%")
+                        ReportSummaryMetric("Quoted", quotedDocs.size.toString()),
+                        ReportSummaryMetric("Response %", "${fmt2(safeDiv(quotedDocs.size * 100.0, seenDocs.size.toDouble()))}%")
                     )
                 )
             }
@@ -329,7 +403,13 @@ object GvplReportEngine {
                     lines.forEachIndexed { idx, ln ->
                         if (!matchesFilter(ln.itemName, filters.itemName)) return@forEachIndexed
                         val pend = if (ln.shortClosed) 0.0 else (ln.qty - ln.receiveQty).coerceAtLeast(0.0)
-                        if (!matchesSearch(listOf(po.docNo, po.partyName, ln.itemName, po.indentRefNo, po.status), filters.search)) return@forEachIndexed
+                        val lineStatus = when {
+                            ln.shortClosed -> "SHORT_CLOSED"
+                            pend <= 0.0 -> "COMPLETED"
+                            else -> po.status
+                        }
+                        if (!matchesStatusFilter(lineStatus, filters.statusFilter)) return@forEachIndexed
+                        if (!matchesSearch(listOf(po.docNo, po.partyName, ln.itemName, po.indentRefNo, lineStatus), filters.search)) return@forEachIndexed
                         totOrd += ln.qty
                         totRec += ln.receiveQty
                         totPend += pend
@@ -351,11 +431,7 @@ object GvplReportEngine {
                                     "pendingQty" to fmt2(pend),
                                     "rate" to fmt2(ln.rate),
                                     "amount" to fmt2(amt),
-                                    "status" to when {
-                                        ln.shortClosed -> "SHORT_CLOSED"
-                                        pend <= 0.0 -> "COMPLETED"
-                                        else -> po.status
-                                    }
+                                    "status" to lineStatus
                                 )
                             )
                         )
@@ -397,36 +473,46 @@ object GvplReportEngine {
                 grns.forEach { g ->
                     if (!inDateRange(g.txnDate, filters.dateFrom, filters.dateTo)) return@forEach
                     if (!matchesFilter(g.partyName, filters.partyName)) return@forEach
-                    if (!matchesFilter(g.itemName, filters.itemName)) return@forEach
-                    if (!matchesSearch(listOf(g.docNo, g.partyName, g.poNo, g.challanInvNo, g.itemName, g.heatBatchNo), filters.search)) return@forEach
-                    val amt = g.qty * g.price
-                    totQty += g.qty
-                    totVal += amt
-                    rows.add(
-                        ReportTableRow(
-                            id = g.id,
-                            statusCellKey = "status",
-                            cells = mapOf(
-                                "docNo" to g.docNo,
-                                "txnDate" to g.txnDate,
-                                "partyName" to g.partyName.ifBlank { "-" },
-                                "poNo" to g.poNo.ifBlank { "-" },
-                                "challanInvNo" to g.challanInvNo.ifBlank { "-" },
-                                "itemName" to g.itemName,
-                                "heatBatchNo" to g.heatBatchNo.ifBlank { "-" },
-                                "qty" to fmt2(g.qty),
-                                "rate" to fmt2(g.price),
-                                "amount" to fmt2(amt),
-                                "location" to listOf(g.location, g.rack).filter { it.isNotBlank() }.joinToString(" / "),
-                                "status" to g.status
+                    val lines = StoreCatalog.parseStoreLineItems(g)
+                    lines.forEachIndexed { idx, ln ->
+                        if (!matchesFilter(ln.itemName, filters.itemName)) return@forEachIndexed
+                        val batch = ln.heatBatchNo.ifBlank { g.heatBatchNo.ifBlank { "-" } }
+                        val poRef = ln.poNo.ifBlank { g.poNo.ifBlank { "-" } }
+                        if (!matchesSearch(listOf(g.docNo, g.partyName, poRef, g.challanInvNo, ln.itemName, batch), filters.search)) return@forEachIndexed
+                        val rate = if (ln.price > 0.0) ln.price else g.price
+                        val amt = ln.qty * rate
+                        totQty += ln.qty
+                        totVal += amt
+                        val loc = listOf(ln.location.ifBlank { g.location }, ln.rack.ifBlank { g.rack })
+                            .filter { it.isNotBlank() }
+                            .joinToString(" / ")
+                            .ifBlank { "-" }
+                        rows.add(
+                            ReportTableRow(
+                                id = "${g.id}_$idx",
+                                statusCellKey = "status",
+                                cells = mapOf(
+                                    "docNo" to g.docNo,
+                                    "txnDate" to g.txnDate,
+                                    "partyName" to g.partyName.ifBlank { "-" },
+                                    "poNo" to poRef,
+                                    "challanInvNo" to g.challanInvNo.ifBlank { "-" },
+                                    "itemName" to ln.itemName,
+                                    "heatBatchNo" to batch,
+                                    "qty" to fmt2(ln.qty),
+                                    "rate" to fmt2(rate),
+                                    "amount" to fmt2(amt),
+                                    "location" to loc,
+                                    "status" to g.status
+                                )
                             )
                         )
-                    )
+                    }
                 }
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Purchase Inward (GRN) Register",
-                    subtitle = "Material inward receipts with bill, heat/batch & valuation",
+                    subtitle = "Line-by-line material inward receipts with bill, heat/batch & valuation",
                     columns = listOf(
                         ReportColumn("docNo", "GRN No"),
                         ReportColumn("txnDate", "Date"),
@@ -443,10 +529,10 @@ object GvplReportEngine {
                     ),
                     rows = rows,
                     summaryMetrics = listOf(
-                        ReportSummaryMetric("GRN Entries", rows.size.toString()),
+                        ReportSummaryMetric("GRN Lines", rows.size.toString()),
                         ReportSummaryMetric("Total Qty", fmt2(totQty)),
                         ReportSummaryMetric("Purchase Value", "INR ${fmt0(totVal)}"),
-                        ReportSummaryMetric("Avg GRN Value", "INR ${fmt0(safeDiv(totVal, rows.size.toDouble()))}")
+                        ReportSummaryMetric("Avg Line Value", "INR ${fmt0(safeDiv(totVal, rows.size.toDouble()))}")
                     )
                 )
             }
@@ -459,23 +545,25 @@ object GvplReportEngine {
                     if (!matchesFilter(po.partyName, filters.partyName)) return@forEach
                     val epoch = parseDateToEpoch(po.docDate) ?: 0L
                     val lines = GvplPurchaseCatalog.parsePurchaseLineItems(po).ifEmpty {
-                        listOf(PurchaseLineItem(itemName = po.itemName, uom = po.uom.ifBlank { "NOS" }, qty = po.orderQty, rate = po.rate))
+                        listOf(PurchaseLineItem(itemName = po.itemName, uom = po.uom.ifBlank { "NOS" }, qty = po.orderQty, rate = po.rate, discountPercent = po.discount))
                     }
                     lines.forEach { ln ->
                         if (ln.itemName.isBlank()) return@forEach
                         if (!matchesFilter(ln.itemName, filters.itemName)) return@forEach
+                        val disc = ln.discountPercent.coerceIn(0.0, 100.0)
+                        val effRate = ln.rate * (1.0 - disc / 100.0)
                         val k = "${po.partyName.trim().lowercase(Locale.ROOT)}||${ln.itemName.trim().lowercase(Locale.ROOT)}"
                         val cur = map[k]
                         if (cur == null) {
-                            map[k] = SupItemAcc(po.partyName.ifBlank { "-" }, ln.itemName, ln.uom.ifBlank { "NOS" }, ln.rate, ln.rate, ln.rate, ln.qty, ln.qty * ln.rate, 1, po.docDate, epoch)
+                            map[k] = SupItemAcc(po.partyName.ifBlank { "-" }, ln.itemName, ln.uom.ifBlank { "NOS" }, effRate, effRate, effRate, ln.qty, ln.qty * effRate, 1, po.docDate, epoch)
                         } else {
                             cur.qty += ln.qty
-                            cur.valSum += ln.qty * ln.rate
+                            cur.valSum += ln.qty * effRate
                             cur.count += 1
-                            if (ln.rate > 0.0 && (cur.minRate == 0.0 || ln.rate < cur.minRate)) cur.minRate = ln.rate
-                            if (ln.rate > cur.maxRate) cur.maxRate = ln.rate
-                            if (epoch >= cur.lastEpoch && ln.rate > 0.0) {
-                                cur.lastRate = ln.rate
+                            if (effRate > 0.0 && (cur.minRate == 0.0 || effRate < cur.minRate)) cur.minRate = effRate
+                            if (effRate > cur.maxRate) cur.maxRate = effRate
+                            if (epoch >= cur.lastEpoch && effRate > 0.0) {
+                                cur.lastRate = effRate
                                 cur.lastDate = po.docDate
                                 cur.lastEpoch = epoch
                             }
@@ -505,7 +593,7 @@ object GvplReportEngine {
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Supplier Wise Item & Item Wise Supplier",
-                    subtitle = "Purchase rate benchmark, PO frequency and spend matrix",
+                    subtitle = "Net discounted PO rate benchmark, PO frequency and spend matrix",
                     columns = listOf(
                         ReportColumn("partyName", "Supplier"),
                         ReportColumn("itemName", "Item"),
@@ -531,9 +619,11 @@ object GvplReportEngine {
 
             "rpt:purchase:incoming_rejection_short" -> {
                 val rows = mutableListOf<ReportTableRow>()
+                val handledGrnNos = mutableSetOf<String>()
                 var sumRej = 0.0
                 var sumShort = 0.0
                 qcRecords.filter { GvplQualityCatalog.effectiveModule(it) == "INWARD_QC" }.forEach { q ->
+                    if (q.refDocNo.isNotBlank()) handledGrnNos.add(q.refDocNo.trim().uppercase(Locale.ROOT))
                     val d = GvplQualityCatalog.parseDetails(q.detailsJson)
                     if (q.rejectedQty <= 0.0 && d.shortQty <= 0.0 && q.result == "PASS") return@forEach
                     if (!inDateRange(q.inspectionDate, filters.dateFrom, filters.dateTo)) return@forEach
@@ -564,10 +654,14 @@ object GvplReportEngine {
                     )
                 }
                 storeTxns.filter { it.txnType == "GRN" && it.rejectedQty > 0.0 }.forEach { t ->
+                    if (t.docNo.isNotBlank() && t.docNo.trim().uppercase(Locale.ROOT) in handledGrnNos) return@forEach
                     if (!inDateRange(t.txnDate, filters.dateFrom, filters.dateTo)) return@forEach
                     if (!matchesFilter(t.partyName, filters.partyName)) return@forEach
-                    if (!matchesFilter(t.itemName, filters.itemName)) return@forEach
-                    if (!matchesSearch(listOf(t.docNo, t.partyName, t.itemName, t.poNo), filters.search)) return@forEach
+                    val lines = StoreCatalog.parseStoreLineItems(t)
+                    val matchedLine = lines.firstOrNull { filters.itemName.isBlank() || matchesFilter(it.itemName, filters.itemName) }
+                    if (filters.itemName.isNotBlank() && matchedLine == null) return@forEach
+                    val displayItem = matchedLine?.itemName ?: lines.firstOrNull()?.itemName ?: t.itemName.ifBlank { "-" }
+                    if (!matchesSearch(listOf(t.docNo, t.partyName, displayItem, t.poNo), filters.search)) return@forEach
                     sumRej += t.rejectedQty
                     rows.add(
                         ReportTableRow(
@@ -579,7 +673,7 @@ object GvplReportEngine {
                                 "partyName" to t.partyName.ifBlank { "-" },
                                 "poNo" to t.poNo.ifBlank { "-" },
                                 "grnNo" to t.docNo,
-                                "itemName" to t.itemName,
+                                "itemName" to displayItem,
                                 "billQty" to fmt2(t.qty),
                                 "acceptedQty" to fmt2(if (t.acceptedQty > 0.0) t.acceptedQty else (t.qty - t.rejectedQty).coerceAtLeast(0.0)),
                                 "rejectedQty" to fmt2(t.rejectedQty),
@@ -593,7 +687,7 @@ object GvplReportEngine {
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Incoming Rejection / Short Report",
-                    subtitle = "Inward QC rejections & short receipt discrepancies",
+                    subtitle = "Inward QC rejections & short discrepancies (deduplicated against GRNs)",
                     columns = listOf(
                         ReportColumn("reportNo", "IQC / Ref"),
                         ReportColumn("date", "Date"),
@@ -618,22 +712,108 @@ object GvplReportEngine {
                 )
             }
 
-            // ==================== STORE (4) ====================
+            // ==================== 2. STORE (4) ====================
             "rpt:store:stock_register" -> {
+                val fyBounds = if (filters.scopeByFy && ds.selectedFy.isNotBlank()) FinancialYearHelper.getFyDateBounds(ds.selectedFy) else null
+                val windowStart = when {
+                    filters.dateFrom.isNotBlank() -> parseDateToEpoch(filters.dateFrom)
+                    fyBounds != null -> parseDateToEpoch(fyBounds.startIso)
+                    else -> null
+                }
+                val windowEnd = when {
+                    filters.dateTo.isNotBlank() -> parseDateToEpoch(filters.dateTo)?.plus(86_399_999L)
+                    fyBounds != null && filters.dateFrom.isBlank() -> parseDateToEpoch(fyBounds.endIso)?.plus(86_399_999L)
+                    else -> null
+                }
+                val isWindowBounded = windowStart != null || windowEnd != null
+
+                data class StockAcc(var opening: Double = 0.0, var inward: Double = 0.0, var issued: Double = 0.0)
+                val statsByItem = linkedMapOf<String, StockAcc>()
+                fun touchStat(key: String): StockAcc? {
+                    if (key.isBlank()) return null
+                    return statsByItem.getOrPut(key) { StockAcc() }
+                }
+                fun classifyWindow(epoch: Long?): String {
+                    if (!isWindowBounded) return "IN"
+                    if (epoch == null) return "BEFORE"
+                    if (windowStart != null && epoch < windowStart) return "BEFORE"
+                    if (windowEnd != null && epoch > windowEnd) return "AFTER"
+                    return "IN"
+                }
+
+                ds.storeTxns.filter { isNotCancelled(it.status) }.forEach { t ->
+                    val bucket = classifyWindow(parseDateToEpoch(t.txnDate))
+                    if (bucket == "AFTER") return@forEach
+                    val lines = StoreCatalog.parseStoreLineItems(t)
+                    val totalLineQty = lines.sumOf { max(0.0, it.qty) }
+                    val docReturn = max(0.0, t.returnQty)
+
+                    lines.forEach { ln ->
+                        val cur = touchStat(ln.itemName.trim().lowercase(Locale.ROOT)) ?: return@forEach
+                        val rawQty = max(0.0, ln.qty)
+                        val type = t.txnType.trim().uppercase(Locale.ROOT)
+                        if (type == "OPENING_STOCK") {
+                            cur.opening += rawQty
+                            return@forEach
+                        }
+                        val signedDelta = when (type) {
+                            "GRN" -> when {
+                                lines.size == 1 && t.acceptedQty > 0.0 -> t.acceptedQty
+                                lines.size == 1 && t.rejectedQty > 0.0 -> max(0.0, rawQty - t.rejectedQty)
+                                else -> rawQty
+                            }
+                            "INSPECTION", "FINAL_INSPECTION" ->
+                                if (lines.size == 1 && t.acceptedQty > 0.0) t.acceptedQty else rawQty
+                            "RM_ISSUE", "TOOL_ISSUE", "OUT_CHALLAN" -> {
+                                val propRet = when {
+                                    lines.size <= 1 -> docReturn
+                                    totalLineQty > 0.0 -> docReturn * (rawQty / totalLineQty)
+                                    else -> 0.0
+                                }
+                                -max(0.0, rawQty - propRet)
+                            }
+                            "MANUAL_REJECTION", "REJECTION_SCRAP" -> -rawQty
+                            "STOCK_VERIFICATION", "STOCK_ADJUSTMENT" ->
+                                if (lines.size == 1 && t.qty != 0.0) t.qty else ln.qty
+                            else -> 0.0
+                        }
+                        if (bucket == "BEFORE") {
+                            cur.opening += signedDelta
+                        } else {
+                            if (signedDelta >= 0.0) cur.inward += signedDelta else cur.issued += -signedDelta
+                        }
+                    }
+                }
+
+                ds.dispatches
+                    .filter { isNotCancelled(it.status) && GvplSalesCatalog.effectiveDispatchType(it) == "DELIVERY_CHALLAN" }
+                    .forEach { d ->
+                        val bucket = classifyWindow(parseDateToEpoch(d.dispatchDate))
+                        if (bucket == "AFTER") return@forEach
+                        val lines = GvplSalesCatalog.parseSalesLines(d.itemsJson)
+                        if (lines.isNotEmpty()) {
+                            lines.forEach { ln ->
+                                val cur = touchStat(ln.itemName.trim().lowercase(Locale.ROOT)) ?: return@forEach
+                                val q = max(0.0, ln.qty)
+                                if (bucket == "BEFORE") cur.opening -= q else cur.issued += q
+                            }
+                        } else if (d.productName.isNotBlank()) {
+                            val cur = touchStat(d.productName.trim().lowercase(Locale.ROOT)) ?: return@forEach
+                            val q = max(0.0, d.totalQty)
+                            if (bucket == "BEFORE") cur.opening -= q else cur.issued += q
+                        }
+                    }
+
                 val rows = mutableListOf<ReportTableRow>()
                 var totVal = 0.0
                 var belowMin = 0
+                val hasExplicitDateFilter = filters.dateFrom.isNotBlank() || filters.dateTo.isNotBlank()
                 items.filter { it.itemType != "PRODUCT_GROUP" }.forEach { it ->
                     if (!matchesFilter(it.itemName, filters.itemName)) return@forEach
                     if (!matchesSearch(listOf(it.itemCode, it.itemName, it.category, it.materialGrade, it.itemType), filters.search)) return@forEach
                     val key = it.itemName.trim().lowercase(Locale.ROOT)
-                    val txns = storeTxns.filter { t ->
-                        t.itemName.trim().lowercase(Locale.ROOT) == key && inDateRange(t.txnDate, filters.dateFrom, filters.dateTo)
-                    }
-                    val opening = txns.filter { it.txnType == "OPENING_STOCK" }.sumOf { it.qty }
-                    val inward = txns.filter { it.txnType == "GRN" }.sumOf { it.qty }
-                    val issued = txns.filter { it.txnType in listOf("RM_ISSUE", "TOOL_ISSUE", "OUT_CHALLAN") }.sumOf { it.qty }
-                    val closing = it.stockQty
+                    val st = statsByItem[key] ?: StockAcc()
+                    val closing = if (hasExplicitDateFilter) max(0.0, st.opening + st.inward - st.issued) else it.stockQty
                     val value = closing * it.price
                     totVal += value
                     val isLow = it.minStockQty > 0.0 && closing < it.minStockQty
@@ -647,9 +827,9 @@ object GvplReportEngine {
                                 "itemName" to it.itemName,
                                 "itemType" to it.itemType.replace("_", " "),
                                 "uom" to it.uom.ifBlank { "NOS" },
-                                "opening" to fmt2(opening),
-                                "inward" to fmt2(inward),
-                                "issued" to fmt2(issued),
+                                "opening" to fmt2(st.opening),
+                                "inward" to fmt2(st.inward),
+                                "issued" to fmt2(st.issued),
                                 "closing" to fmt2(closing),
                                 "minStock" to fmt2(it.minStockQty),
                                 "rate" to fmt2(it.price),
@@ -666,15 +846,15 @@ object GvplReportEngine {
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Store Stock Register",
-                    subtitle = "Live closing inventory, movements & valuation",
+                    subtitle = if (hasExplicitDateFilter) "Point-in-time opening + inward/outward movement register" else "Live closing inventory, prior-FY carryover & movements",
                     columns = listOf(
                         ReportColumn("itemCode", "Code"),
                         ReportColumn("itemName", "Item Name"),
                         ReportColumn("itemType", "Type"),
                         ReportColumn("uom", "UOM"),
-                        ReportColumn("opening", "Open", true),
-                        ReportColumn("inward", "GRN In", true),
-                        ReportColumn("issued", "Issued", true),
+                        ReportColumn("opening", "Opening", true),
+                        ReportColumn("inward", "Inward", true),
+                        ReportColumn("issued", "Outward", true),
                         ReportColumn("closing", "Closing", true),
                         ReportColumn("minStock", "Min", true),
                         ReportColumn("rate", "Rate", true),
@@ -696,37 +876,53 @@ object GvplReportEngine {
                 val rows = mutableListOf<ReportTableRow>()
                 var totQty = 0.0
                 var totVal = 0.0
+                val rmSlipIds = linkedSetOf<String>()
                 issues.forEach { t ->
                     if (!inDateRange(t.txnDate, filters.dateFrom, filters.dateTo)) return@forEach
-                    if (!matchesFilter(t.itemName, filters.itemName)) return@forEach
-                    if (!matchesSearch(listOf(t.docNo, t.itemName, t.prcNo, t.issuedTo, t.partyName, t.location, t.heatBatchNo), filters.search)) return@forEach
-                    val valAmt = t.qty * t.price
-                    totQty += t.qty
-                    totVal += valAmt
-                    rows.add(
-                        ReportTableRow(
-                            id = t.id,
-                            statusCellKey = "status",
-                            cells = mapOf(
-                                "docNo" to t.docNo,
-                                "txnDate" to t.txnDate,
-                                "txnType" to t.txnType.replace("_", " "),
-                                "prcNo" to t.prcNo.ifBlank { "-" },
-                                "issuedTo" to t.issuedTo.ifBlank { t.partyName.ifBlank { "-" } },
-                                "itemName" to t.itemName,
-                                "heatBatchNo" to t.heatBatchNo.ifBlank { "-" },
-                                "qty" to fmt2(t.qty),
-                                "rate" to fmt2(t.price),
-                                "value" to fmt2(valAmt),
-                                "status" to t.status
+                    val lines = StoreCatalog.parseStoreLineItems(t)
+                    val totalLineQty = lines.sumOf { max(0.0, it.qty) }
+                    val docReturn = max(0.0, t.returnQty)
+                    lines.forEachIndexed { idx, ln ->
+                        if (!matchesFilter(ln.itemName, filters.itemName)) return@forEachIndexed
+                        val batch = ln.heatBatchNo.ifBlank { t.heatBatchNo.ifBlank { "-" } }
+                        if (!matchesSearch(listOf(t.docNo, ln.itemName, t.prcNo, t.issuedTo, t.partyName, ln.location.ifBlank { t.location }, batch), filters.search)) return@forEachIndexed
+                        val rawQty = max(0.0, ln.qty)
+                        val retQty = when {
+                            lines.size <= 1 -> docReturn
+                            totalLineQty > 0.0 -> docReturn * (rawQty / totalLineQty)
+                            else -> 0.0
+                        }
+                        val netQty = max(0.0, rawQty - retQty)
+                        val rate = if (ln.price > 0.0) ln.price else t.price
+                        val valAmt = netQty * rate
+                        totQty += netQty
+                        totVal += valAmt
+                        if (t.txnType == "RM_ISSUE") rmSlipIds.add(t.id.ifBlank { t.docNo })
+                        rows.add(
+                            ReportTableRow(
+                                id = "${t.id}_$idx",
+                                statusCellKey = "status",
+                                cells = mapOf(
+                                    "docNo" to t.docNo,
+                                    "txnDate" to t.txnDate,
+                                    "txnType" to t.txnType.replace("_", " "),
+                                    "prcNo" to t.prcNo.ifBlank { "-" },
+                                    "issuedTo" to t.issuedTo.ifBlank { t.partyName.ifBlank { "-" } },
+                                    "itemName" to ln.itemName,
+                                    "heatBatchNo" to batch,
+                                    "qty" to fmt2(netQty),
+                                    "rate" to fmt2(rate),
+                                    "value" to fmt2(valAmt),
+                                    "status" to t.status
+                                )
                             )
                         )
-                    )
+                    }
                 }
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Store Issue Register",
-                    subtitle = "Raw material, tool & outward issues",
+                    subtitle = "Line-wise net raw material, tool & outward issues (net of returns)",
                     columns = listOf(
                         ReportColumn("docNo", "Issue No"),
                         ReportColumn("txnDate", "Date"),
@@ -735,17 +931,17 @@ object GvplReportEngine {
                         ReportColumn("issuedTo", "Issued To"),
                         ReportColumn("itemName", "Item"),
                         ReportColumn("heatBatchNo", "Heat/Batch"),
-                        ReportColumn("qty", "Qty", true),
+                        ReportColumn("qty", "Net Qty", true),
                         ReportColumn("rate", "Rate", true),
                         ReportColumn("value", "Value", true),
                         ReportColumn("status", "Status")
                     ),
                     rows = rows,
                     summaryMetrics = listOf(
-                        ReportSummaryMetric("Issue Slips", rows.size.toString()),
-                        ReportSummaryMetric("Issued Qty", fmt2(totQty)),
-                        ReportSummaryMetric("Issued Value", "INR ${fmt0(totVal)}"),
-                        ReportSummaryMetric("RM Issues", issues.count { it.txnType == "RM_ISSUE" }.toString())
+                        ReportSummaryMetric("Issue Entries", rows.size.toString()),
+                        ReportSummaryMetric("Net Issued Qty", fmt2(totQty)),
+                        ReportSummaryMetric("Net Issued Value", "INR ${fmt0(totVal)}"),
+                        ReportSummaryMetric("RM Slips", rmSlipIds.size.toString())
                     )
                 )
             }
@@ -910,7 +1106,7 @@ object GvplReportEngine {
                 )
             }
 
-            // ==================== PRODUCTION (7) ====================
+            // ==================== 3. PRODUCTION (7) ====================
             "rpt:production:prc_register" -> {
                 val rows = mutableListOf<ReportTableRow>()
                 var plan = 0.0
@@ -919,6 +1115,7 @@ object GvplReportEngine {
                 prcs.forEach { p ->
                     if (!inDateRange(p.prcDate, filters.dateFrom, filters.dateTo)) return@forEach
                     if (!matchesFilter(p.productName, filters.itemName)) return@forEach
+                    if (!matchesStatusFilter(p.status, filters.statusFilter)) return@forEach
                     if (!matchesSearch(listOf(p.prcNo, p.productName, p.customerName, p.soNo, p.batchNo, p.heatNo, p.currentStage, p.status), filters.search)) return@forEach
                     plan += p.qty
                     comp += p.completedQty
@@ -950,7 +1147,7 @@ object GvplReportEngine {
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "PRC Register",
-                    subtitle = "All batch PRCs across Forged, Cast, NPD & Rework routes",
+                    subtitle = "All active batch PRCs across Forged, Cast, NPD & Rework routes",
                     columns = listOf(
                         ReportColumn("prcNo", "PRC No"),
                         ReportColumn("prcDate", "Date"),
@@ -988,6 +1185,7 @@ object GvplReportEngine {
                     if (!matchesFilter(c.vendorName, filters.partyName)) return@forEach
                     if (!matchesFilter(c.productName, filters.itemName)) return@forEach
                     if (!matchesFilter(c.processName, filters.processName)) return@forEach
+                    if (!matchesStatusFilter(c.status, filters.statusFilter)) return@forEach
                     if (!matchesSearch(listOf(c.challanNo, c.vendorName, c.prcNo, c.productName, c.processName, c.batchNo), filters.search)) return@forEach
                     totCh += c.challanQty
                     totOk += c.okQty
@@ -1052,14 +1250,16 @@ object GvplReportEngine {
                 val map = linkedMapOf<String, StageAcc>()
                 prcs.forEach { p ->
                     if (!inDateRange(p.prcDate, filters.dateFrom, filters.dateTo)) return@forEach
+                    if (!matchesFilter(p.productName, filters.itemName)) return@forEach
                     if (!matchesFilter(p.currentStage, filters.processName)) return@forEach
                     val st = p.currentStage.ifBlank { "Unassigned" }
                     val cur = map.getOrPut(st) { StageAcc(st) }
                     cur.count++
-                    cur.pend += (p.qty - p.completedQty).coerceAtLeast(0.0)
+                    cur.pend += (p.qty - p.completedQty - p.rejectedQty).coerceAtLeast(0.0)
                 }
                 processLogs.forEach { l ->
                     if (!inDateRange(l.logDate, filters.dateFrom, filters.dateTo)) return@forEach
+                    if (!matchesFilter(l.productName, filters.itemName)) return@forEach
                     if (!matchesFilter(l.stageName, filters.processName)) return@forEach
                     val st = l.stageName.ifBlank { "Unassigned" }
                     val cur = map.getOrPut(st) { StageAcc(st) }
@@ -1089,7 +1289,7 @@ object GvplReportEngine {
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Stage Wise Production Summary",
-                    subtitle = "Stage throughput, pending WIP & rejection %",
+                    subtitle = "Stage throughput, pending WIP (net of OK & Rej) & yield %",
                     columns = listOf(
                         ReportColumn("stage", "Process Stage"),
                         ReportColumn("activePrcs", "PRCs", true),
@@ -1275,7 +1475,7 @@ object GvplReportEngine {
                         ReportColumn("startTime", "Start"),
                         ReportColumn("endTime", "End"),
                         ReportColumn("downMins", "Mins", true),
-                        ReportColumn("downHrs", "Hrs", true),
+                        ReportColumn("downHrs", "Hours", true),
                         ReportColumn("prcNo", "PRC No"),
                         ReportColumn("status", "Status")
                     ),
@@ -1290,8 +1490,16 @@ object GvplReportEngine {
             }
 
             "rpt:production:oee_register" -> {
+                val machines = configMasters.filter { it.masterType == "MACHINE" }
+                val shiftMinsByName = configMasters
+                    .filter { it.masterType == "SHIFT" && !it.status.trim().equals("INACTIVE", true) && it.numericC > 0.0 }
+                    .associate { it.name.trim().lowercase(Locale.ROOT) to it.numericC }
+                val machineTargetByName = machines
+                    .filter { it.numericB > 0.0 && it.name.isNotBlank() }
+                    .associate { it.name.trim().lowercase(Locale.ROOT) to it.numericB }
+
                 val names = linkedSetOf<String>()
-                configMasters.filter { it.masterType == "MACHINE" }.forEach { if (it.name.isNotBlank()) names.add(it.name) }
+                machines.forEach { if (it.name.isNotBlank()) names.add(it.name) }
                 processLogs.forEach { if (it.machineName.isNotBlank()) names.add(it.machineName) }
                 machineDowntimes.forEach { if (it.machineName.isNotBlank()) names.add(it.machineName) }
 
@@ -1312,25 +1520,38 @@ object GvplReportEngine {
                     if (mLogs.isEmpty() && mDowns.isEmpty() && filters.machineName.isBlank()) return@forEach
                     if (!matchesSearch(listOf(mName), filters.search)) return@forEach
 
-                    val shiftMins = max(1.0, max(1, mLogs.size) * 480.0)
+                    val uniqueShifts = linkedMapOf<String, Double>()
+                    mLogs.forEach { l ->
+                        val shiftName = l.shiftName.ifBlank { "DAY" }
+                        val shiftKey = "${l.logDate.trim()}|${shiftName.trim().uppercase(Locale.ROOT)}"
+                        if (!uniqueShifts.containsKey(shiftKey)) {
+                            uniqueShifts[shiftKey] = shiftMinsByName[shiftName.trim().lowercase(Locale.ROOT)] ?: 480.0
+                        }
+                    }
+                    val shiftRuns = max(1, uniqueShifts.size.takeIf { it > 0 } ?: mDowns.size.coerceAtLeast(1))
+                    val shiftMins = if (uniqueShifts.isNotEmpty()) uniqueShifts.values.sum() else shiftRuns * 480.0
+
                     val downMins = mDowns.sumOf { it.downtimeMinutes }.toDouble()
                     val runMins = (shiftMins - downMins).coerceAtLeast(0.0)
                     val avail = min(100.0, safeDiv(runMins * 100.0, shiftMins, 100.0))
+
                     val okQty = mLogs.sumOf { it.acceptedQty }
                     val rejQty = mLogs.sumOf { it.rejectedQty }
                     val totalProd = okQty + rejQty
-                    val target = max(totalProd, max(1, mLogs.size) * 25.0)
-                    val perf = if (totalProd > 0.0) min(100.0, safeDiv(totalProd * 100.0, target, 100.0)) else if (downMins > 0.0) 0.0 else 100.0
+                    val targetPerShift = machineTargetByName[mName.trim().lowercase(Locale.ROOT)] ?: 25.0
+                    val targetOutput = max(1.0, shiftRuns * targetPerShift)
+                    val perf = if (totalProd > 0.0) min(100.0, safeDiv(totalProd * 100.0, targetOutput, 0.0)) else 0.0
                     val qual = if (totalProd > 0.0) safeDiv(okQty * 100.0, totalProd, 100.0) else 100.0
                     val oee = (avail * perf * qual) / 10000.0
                     oeeAccum += oee
+
                     rows.add(
                         ReportTableRow(
                             id = mName,
                             statusCellKey = "grade",
                             cells = mapOf(
                                 "machineName" to mName,
-                                "logCount" to mLogs.size.toString(),
+                                "logCount" to "${mLogs.size} ($shiftRuns sh)",
                                 "downMins" to fmt0(downMins),
                                 "okQty" to fmt2(okQty),
                                 "rejQty" to fmt2(rejQty),
@@ -1350,10 +1571,10 @@ object GvplReportEngine {
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Overall Equipment Effectiveness (OEE)",
-                    subtitle = "Availability x Performance x Quality per machine",
+                    subtitle = "Availability x Performance x Quality using Shift Master durations & Machine targets",
                     columns = listOf(
                         ReportColumn("machineName", "Machine"),
-                        ReportColumn("logCount", "Runs", true),
+                        ReportColumn("logCount", "Logs (Shifts)", true),
                         ReportColumn("downMins", "Down Min", true),
                         ReportColumn("okQty", "OK", true),
                         ReportColumn("rejQty", "Rej", true),
@@ -1373,7 +1594,7 @@ object GvplReportEngine {
                 )
             }
 
-            // ==================== QUALITY (6) ====================
+            // ==================== 4. QUALITY (6) ====================
             "rpt:quality:supplier_rating" -> {
                 val rows = mutableListOf<ReportTableRow>()
                 var totIn = 0.0
@@ -1434,26 +1655,74 @@ object GvplReportEngine {
                 val isJobwork = filters.ratingScope == "JOBWORK"
                 data class RatingAcc(val party: String, var lots: Int = 0, var onTime: Int = 0, var qty: Double = 0.0, var ok: Double = 0.0, var rej: Double = 0.0)
                 val map = linkedMapOf<String, RatingAcc>()
+                val todayMs = todayStartEpoch()
+
                 if (isJobwork) {
+                    val returnEpochByChallan = mutableMapOf<String, Long>()
+                    qcRecords.forEach { q ->
+                        val ref = q.refDocNo.trim().uppercase(Locale.ROOT)
+                        val ep = parseDateToEpoch(q.inspectionDate)
+                        if (ref.isNotEmpty() && ep != null) {
+                            val prev = returnEpochByChallan[ref]
+                            if (prev == null || ep > prev) returnEpochByChallan[ref] = ep
+                        }
+                    }
+                    storeTxns.filter { it.txnType == "GRN" }.forEach { g ->
+                        val ref = g.poNo.trim().uppercase(Locale.ROOT)
+                        val ep = parseDateToEpoch(g.txnDate)
+                        if (ref.isNotEmpty() && ep != null) {
+                            val prev = returnEpochByChallan[ref]
+                            if (prev == null || ep > prev) returnEpochByChallan[ref] = ep
+                        }
+                    }
                     outsourceChallans.forEach { c ->
                         if (!inDateRange(c.challanDate, filters.dateFrom, filters.dateTo)) return@forEach
                         if (!matchesFilter(c.vendorName, filters.partyName)) return@forEach
                         val p = c.vendorName.trim().ifBlank { "Unknown Vendor" }
                         val cur = map.getOrPut(p) { RatingAcc(p) }
                         cur.lots++
-                        if (c.status == "COMPLETED" || c.pendingQty <= 0.0) cur.onTime++
+                        val dueEpoch = parseDateToEpoch(c.deliveryDate)
+                        val recEpoch = returnEpochByChallan[c.challanNo.trim().uppercase(Locale.ROOT)]
+                        val isClosed = c.status == "COMPLETED" || c.pendingQty <= 0.0
+                        val isOnTime = when {
+                            dueEpoch != null && recEpoch != null -> recEpoch <= dueEpoch + 86_399_999L
+                            dueEpoch != null -> isClosed || todayMs <= dueEpoch
+                            else -> isClosed
+                        }
+                        if (isOnTime) cur.onTime++
                         cur.qty += c.challanQty
                         cur.ok += c.okQty
                         cur.rej += c.rejQty
                     }
                 } else {
+                    val grnMaxEpochByPo = mutableMapOf<String, Long>()
+                    storeTxns.filter { it.txnType == "GRN" }.forEach { g ->
+                        val ep = parseDateToEpoch(g.txnDate) ?: return@forEach
+                        val poKeys = linkedSetOf<String>()
+                        if (g.poNo.isNotBlank()) poKeys.add(g.poNo.trim().uppercase(Locale.ROOT))
+                        StoreCatalog.parseStoreLineItems(g).forEach { ln ->
+                            if (ln.poNo.isNotBlank()) poKeys.add(ln.poNo.trim().uppercase(Locale.ROOT))
+                        }
+                        poKeys.forEach { k ->
+                            val prev = grnMaxEpochByPo[k]
+                            if (prev == null || ep > prev) grnMaxEpochByPo[k] = ep
+                        }
+                    }
                     purchaseDocs.filter { it.docType == "PO" }.forEach { po ->
                         if (!inDateRange(po.docDate, filters.dateFrom, filters.dateTo)) return@forEach
                         if (!matchesFilter(po.partyName, filters.partyName)) return@forEach
                         val p = po.partyName.trim().ifBlank { "Unknown Supplier" }
                         val cur = map.getOrPut(p) { RatingAcc(p) }
                         cur.lots++
-                        if (po.status == "COMPLETED" || po.pendingQty <= 0.0) cur.onTime++
+                        val dueEpoch = parseDateToEpoch(po.deliveryDate)
+                        val grnEpoch = grnMaxEpochByPo[po.docNo.trim().uppercase(Locale.ROOT)]
+                        val isClosed = po.status == "COMPLETED" || po.pendingQty <= 0.0
+                        val isOnTime = when {
+                            dueEpoch != null && grnEpoch != null -> grnEpoch <= dueEpoch + 86_399_999L
+                            dueEpoch != null -> isClosed || todayMs <= dueEpoch
+                            else -> isClosed
+                        }
+                        if (isOnTime) cur.onTime++
                     }
                     qcRecords.filter { GvplQualityCatalog.effectiveModule(it) == "INWARD_QC" }.forEach { q ->
                         if (!inDateRange(q.inspectionDate, filters.dateFrom, filters.dateTo)) return@forEach
@@ -1508,7 +1777,7 @@ object GvplReportEngine {
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Supplier Rating Summary (${if (isJobwork) "Jobwork" else "Purchase"})",
-                    subtitle = "Weighted scorecard: 40% Delivery + 60% Quality",
+                    subtitle = "Weighted scorecard: 40% On-Time Delivery vs PO/Challan Due Date + 60% Quality",
                     columns = listOf(
                         ReportColumn("partyName", if (isJobwork) "Vendor" else "Supplier"),
                         ReportColumn("scope", "Scope"),
@@ -1773,27 +2042,37 @@ object GvplReportEngine {
             }
 
             "rpt:quality:cost_of_poor_quality" -> {
-                val rateMap = latestPurchaseRateMap(items, purchaseDocs, storeTxns)
-                data class CopqAcc(val part: String, var inhouseForg: Double = 0.0, var jwForg: Double = 0.0, var inhouseMach: Double = 0.0, var jwMach: Double = 0.0, var custRet: Double = 0.0)
+                val rateMap = latestPurchaseRateMap(items, ds.purchaseDocs, ds.storeTxns)
+                data class CopqAcc(val part: String, var rejQty: Double = 0.0, var inhouseForg: Double = 0.0, var jwForg: Double = 0.0, var inhouseMach: Double = 0.0, var jwMach: Double = 0.0, var custRet: Double = 0.0)
                 val map = linkedMapOf<String, CopqAcc>()
-                fun unitCost(name: String): Double = max(100.0, rateMap[name.trim().lowercase(Locale.ROOT)] ?: 0.0)
+                var unpricedLots = 0
+                fun unitCost(name: String): Double {
+                    val r = rateMap[name.trim().lowercase(Locale.ROOT)] ?: 0.0
+                    if (r <= 0.0) unpricedLots++
+                    return r
+                }
 
                 processLogs.filter { it.rejectedQty > 0.0 && inDateRange(it.logDate, filters.dateFrom, filters.dateTo) }.forEach { l ->
                     if (!matchesFilter(l.productName, filters.itemName)) return@forEach
                     val acc = map.getOrPut(l.productName.ifBlank { "Unspecified" }) { CopqAcc(l.productName.ifBlank { "Unspecified" }) }
+                    acc.rejQty += l.rejectedQty
                     val cost = l.rejectedQty * unitCost(l.productName)
                     if (l.stageName.contains("forg", true) || l.stageName.contains("heat", true)) acc.inhouseForg += cost else acc.inhouseMach += cost
                 }
                 outsourceChallans.filter { it.rejQty > 0.0 && inDateRange(it.challanDate, filters.dateFrom, filters.dateTo) }.forEach { c ->
                     if (!matchesFilter(c.productName, filters.itemName)) return@forEach
                     val acc = map.getOrPut(c.productName.ifBlank { "Unspecified" }) { CopqAcc(c.productName.ifBlank { "Unspecified" }) }
-                    val uc = max(unitCost(c.productName), c.rate + c.materialPrice)
+                    acc.rejQty += c.rejQty
+                    val masterRate = rateMap[c.productName.trim().lowercase(Locale.ROOT)] ?: 0.0
+                    val uc = max(masterRate, c.rate + c.materialPrice)
+                    if (uc <= 0.0) unpricedLots++
                     val cost = c.rejQty * uc
                     if (c.processName.contains("forg", true) || c.processName.contains("cut", true)) acc.jwForg += cost else acc.jwMach += cost
                 }
                 qcRecords.filter { it.rejectedQty > 0.0 && inDateRange(it.inspectionDate, filters.dateFrom, filters.dateTo) }.forEach { q ->
                     if (!matchesFilter(q.productName, filters.itemName)) return@forEach
                     val acc = map.getOrPut(q.productName.ifBlank { "Unspecified" }) { CopqAcc(q.productName.ifBlank { "Unspecified" }) }
+                    acc.rejQty += q.rejectedQty
                     val mod = GvplQualityCatalog.effectiveModule(q)
                     val d = GvplQualityCatalog.parseDetails(q.detailsJson)
                     val uc = if (d.price > 0.0) d.price else unitCost(q.productName)
@@ -1812,7 +2091,7 @@ object GvplReportEngine {
                 map.values.forEach { v ->
                     if (!matchesSearch(listOf(v.part), filters.search)) return@forEach
                     val tot = v.inhouseForg + v.jwForg + v.inhouseMach + v.jwMach + v.custRet
-                    if (tot <= 0.0) return@forEach
+                    if (v.rejQty <= 0.0 && tot <= 0.0) return@forEach
                     grand += tot
                     totIn += v.inhouseForg + v.inhouseMach
                     totJw += v.jwForg + v.jwMach
@@ -1822,6 +2101,7 @@ object GvplReportEngine {
                             id = v.part,
                             cells = mapOf(
                                 "partName" to v.part,
+                                "rejQty" to fmt2(v.rejQty),
                                 "inhouseForging" to fmt2(v.inhouseForg),
                                 "jwForging" to fmt2(v.jwForg),
                                 "inhouseMach" to fmt2(v.inhouseMach),
@@ -1835,9 +2115,10 @@ object GvplReportEngine {
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Cost Of Poor Quality (COPQ)",
-                    subtitle = "Financial loss split across Forging, Machining, Jobwork & Customer",
+                    subtitle = if (unpricedLots > 0) "Actual PO/GRN/Item Master rates ($unpricedLots unpriced lot(s) at INR 0)" else "Financial loss split across Forging, Machining, Jobwork & Customer",
                     columns = listOf(
                         ReportColumn("partName", "Part Name"),
+                        ReportColumn("rejQty", "Rej Qty", true),
                         ReportColumn("inhouseForging", "Inh-Forging", true),
                         ReportColumn("jwForging", "JW-Forging", true),
                         ReportColumn("inhouseMach", "Inh-Mach", true),
@@ -1847,7 +2128,7 @@ object GvplReportEngine {
                     ),
                     rows = rows,
                     summaryMetrics = listOf(
-                        ReportSummaryMetric("Total COPQ", "INR ${fmt0(grand)}"),
+                        ReportSummaryMetric("Total COPQ", "INR ${fmt0(grand)}", if (unpricedLots > 0) "Unpriced: $unpricedLots" else ""),
                         ReportSummaryMetric("Inhouse Cost", "INR ${fmt0(totIn)}"),
                         ReportSummaryMetric("Jobwork Cost", "INR ${fmt0(totJw)}"),
                         ReportSummaryMetric("Customer Cost", "INR ${fmt0(totCust)}")
@@ -1855,11 +2136,37 @@ object GvplReportEngine {
                 )
             }
 
-            // ==================== MAINTENANCE (3) ====================
+            // ==================== 5. MAINTENANCE (3) ====================
             "rpt:maintenance:machine_report" -> {
                 val machines = configMasters.filter { it.masterType == "MACHINE" }
                 val activities = configMasters.filter { it.masterType == "MAINTENANCE_ACTIVITY" || it.masterType == "PM_ACTIVITY" }
-                val summaries = GvplMaintenanceCatalog.buildMachineReportSummaries(machines, activities, machineDowntimes)
+                val summaries = GvplMaintenanceCatalog.buildMachineReportSummaries(
+                    machines = machines,
+                    activities = activities,
+                    allRecords = machineDowntimes,
+                    dateFrom = filters.dateFrom,
+                    dateTo = filters.dateTo
+                )
+
+                var periodDays = 30
+                val fromEp = parseDateToEpoch(filters.dateFrom)
+                val toEp = parseDateToEpoch(filters.dateTo)
+                if (fromEp != null && toEp != null && toEp >= fromEp) {
+                    periodDays = max(1, (((toEp - fromEp) / 86_400_000.0).roundToInt() + 1))
+                } else if (filters.scopeByFy && ds.selectedFy.isNotBlank()) {
+                    val b = FinancialYearHelper.getFyDateBounds(ds.selectedFy)
+                    val fyStart = parseDateToEpoch(b.startIso)
+                    val fyEnd = parseDateToEpoch(b.endIso)
+                    val nowMs = System.currentTimeMillis()
+                    if (fyStart != null && fyEnd != null) {
+                        val refEnd = min(nowMs, fyEnd)
+                        if (refEnd >= fyStart) {
+                            periodDays = max(1, min(366, (((refEnd - fyStart) / 86_400_000.0).roundToInt() + 1)))
+                        }
+                    }
+                }
+                val periodMinutes = periodDays * 24.0 * 60.0
+
                 val rows = mutableListOf<ReportTableRow>()
                 var totalDownMins = 0
                 var openBd = 0
@@ -1870,7 +2177,7 @@ object GvplReportEngine {
                     openBd += s.openBreakdowns
                     val pmTotal = s.completedPmCount + s.duePmCount
                     val pmComp = if (pmTotal > 0) safeDiv(s.completedPmCount * 100.0, pmTotal.toDouble(), 100.0) else 100.0
-                    val avail = (100.0 - safeDiv(s.totalDowntimeMinutes * 100.0, 720.0 * 60.0)).coerceIn(0.0, 100.0)
+                    val avail = (100.0 - safeDiv(s.totalDowntimeMinutes * 100.0, periodMinutes)).coerceIn(0.0, 100.0)
                     rows.add(
                         ReportTableRow(
                             id = s.machineCode + s.machineName,
@@ -1900,7 +2207,7 @@ object GvplReportEngine {
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Machine Report",
-                    subtitle = "Machine PM compliance, breakdowns & availability",
+                    subtitle = "Machine PM compliance, breakdowns & availability (${periodDays}d calendar window)",
                     columns = listOf(
                         ReportColumn("machineCode", "Code"),
                         ReportColumn("machineName", "Machine"),
@@ -1934,8 +2241,9 @@ object GvplReportEngine {
                     val dateStr = r.lastMaintenanceDate.ifBlank { r.scheduleDate.ifBlank { r.logDate } }
                     if (!inDateRange(dateStr, filters.dateFrom, filters.dateTo)) return@forEach
                     if (!matchesFilter(r.machineName, filters.machineName)) return@forEach
-                    if (!matchesSearch(listOf(r.logNo, r.machineName, r.activityName, r.assignedTo, r.vendorName, r.rootCause, r.actionTaken), filters.search)) return@forEach
                     val stage = if (recType == "PM_PLAN") GvplMaintenanceCatalog.effectiveWorkflowStage(r) else r.status
+                    if (!matchesStatusFilter(stage, filters.statusFilter)) return@forEach
+                    if (!matchesSearch(listOf(r.logNo, r.machineName, r.activityName, r.assignedTo, r.vendorName, r.rootCause, r.actionTaken, stage), filters.search)) return@forEach
                     if (stage in listOf("COMPLETED", "RESOLVED")) doneCnt++
                     val spares = GvplMaintenanceCatalog.parseSpares(r.sparesJson)
                     rows.add(
@@ -1986,27 +2294,37 @@ object GvplReportEngine {
             }
 
             "rpt:maintenance:breakdown_maintenance_register" -> {
-                val bds = machineDowntimes
-                    .filter { GvplMaintenanceCatalog.effectiveRecordType(it) == "BREAKDOWN" }
-                    .sortedBy { parseDateToEpoch(it.logDate) ?: 0L }
+                fun eventEpoch(r: MachineDowntimeRecord): Long? {
+                    val dt = GvplMaintenanceCatalog.parseMaintenanceDateTime(r.startTime)
+                    if (dt != null && dt.hasDate) return dt.epochMs
+                    return parseDateToEpoch(r.logDate)
+                }
+                val filteredBds = machineDowntimes
+                    .filter { r ->
+                        if (GvplMaintenanceCatalog.effectiveRecordType(r) != "BREAKDOWN") return@filter false
+                        if (!inDateRange(r.logDate, filters.dateFrom, filters.dateTo)) return@filter false
+                        if (!matchesFilter(r.machineName, filters.machineName)) return@filter false
+                        if (!matchesStatusFilter(r.status, filters.statusFilter)) return@filter false
+                        val reason = r.idleReason.ifBlank { r.rootCause.ifBlank { r.category } }
+                        if (filters.reasonName.isNotBlank() && !reason.contains(filters.reasonName, ignoreCase = true)) return@filter false
+                        if (!matchesSearch(listOf(r.logNo, r.machineName, reason, r.actionTaken, r.reportedBy, r.status), filters.search)) return@filter false
+                        true
+                    }
+                    .sortedBy { eventEpoch(it) ?: 0L }
+
                 val prevEpochByMachine = mutableMapOf<String, Long>()
                 val rows = mutableListOf<ReportTableRow>()
                 var totalTtrHrs = 0.0
                 var tbfSum = 0.0
                 var tbfCnt = 0
-                bds.forEach { r ->
+                filteredBds.forEach { r ->
                     val mKey = r.machineName.trim().lowercase(Locale.ROOT)
-                    val curEp = parseDateToEpoch(r.logDate)
+                    val curEp = eventEpoch(r)
                     val prevEp = prevEpochByMachine[mKey]
                     val tbfHrs = if (curEp != null && prevEp != null && curEp >= prevEp) (curEp - prevEp) / 3_600_000.0 else null
                     if (curEp != null) prevEpochByMachine[mKey] = curEp
 
-                    if (!inDateRange(r.logDate, filters.dateFrom, filters.dateTo)) return@forEach
-                    if (!matchesFilter(r.machineName, filters.machineName)) return@forEach
                     val reason = r.idleReason.ifBlank { r.rootCause.ifBlank { r.category } }
-                    if (filters.reasonName.isNotBlank() && !reason.contains(filters.reasonName, ignoreCase = true)) return@forEach
-                    if (!matchesSearch(listOf(r.logNo, r.machineName, reason, r.actionTaken, r.reportedBy), filters.search)) return@forEach
-
                     val ttrHrs = r.downtimeMinutes / 60.0
                     totalTtrHrs += ttrHrs
                     if (tbfHrs != null) {
@@ -2036,7 +2354,7 @@ object GvplReportEngine {
                 GeneratedReportResult(
                     reportKey = reportKey,
                     title = "Breakdown Maintenance Register",
-                    subtitle = "MTTR (Time To Repair) & MTBF (Time Between Failures)",
+                    subtitle = "MTTR (Time To Repair) & chronological MTBF (Time Between Failures)",
                     columns = listOf(
                         ReportColumn("logNo", "Log No"),
                         ReportColumn("startDateTime", "Start"),
@@ -2060,7 +2378,7 @@ object GvplReportEngine {
                 )
             }
 
-            // ==================== SALES (1) ====================
+            // ==================== 6. SALES & DISPATCH (3) ====================
             "rpt:sales:order_monitoring" -> {
                 val orders = salesDocs.filter { it.docType == "SALES_ORDER" }
                 val lines = GvplSalesCatalog.buildOrderMonitorLines(orders, items, prcs, dispatches)
@@ -2073,7 +2391,13 @@ object GvplReportEngine {
                     if (!inDateRange(m.order.docDate, filters.dateFrom, filters.dateTo)) return@forEach
                     if (!matchesFilter(m.order.customerName, filters.partyName)) return@forEach
                     if (!matchesFilter(m.line.itemName, filters.itemName)) return@forEach
-                    if (!matchesSearch(listOf(m.order.docNo, m.order.customerName, m.order.refNo, m.line.itemName), filters.search)) return@forEach
+                    val dueFlag = when {
+                        m.pendingQty <= 0.0 -> "COMPLETED"
+                        m.dueDays != null && m.dueDays < 0 -> "DELAYED"
+                        else -> "IN_PROGRESS"
+                    }
+                    if (!matchesStatusFilter(dueFlag, filters.statusFilter)) return@forEach
+                    if (!matchesSearch(listOf(m.order.docNo, m.order.customerName, m.order.refNo, m.line.itemName, dueFlag), filters.search)) return@forEach
                     totOrd += m.orderQty
                     totDisp += m.dispatchQty
                     totPend += m.pendingQty
@@ -2095,11 +2419,7 @@ object GvplReportEngine {
                                 "pendQty" to fmt2(m.pendingQty),
                                 "deliveryDate" to m.effectiveDeliveryDate.ifBlank { "-" },
                                 "dueDays" to (m.dueDays?.let { "$it d" } ?: "-"),
-                                "dueFlag" to when {
-                                    m.pendingQty <= 0.0 -> "COMPLETED"
-                                    m.dueDays != null && m.dueDays < 0 -> "DELAYED"
-                                    else -> "IN_PROGRESS"
-                                }
+                                "dueFlag" to dueFlag
                             )
                         )
                     )
@@ -2133,6 +2453,360 @@ object GvplReportEngine {
                 )
             }
 
+            "rpt:sales:quotation_pipeline" -> {
+                val quotations = salesDocs.filter { it.docType == "QUOTATION" }
+                val allSos = ds.salesDocs.filter { it.docType == "SALES_ORDER" && isNotCancelled(it.status) }
+                val soById = mutableMapOf<String, SalesDocRecord>()
+                val soByNo = mutableMapOf<String, SalesDocRecord>()
+                allSos.forEach { so ->
+                    if (so.sourceDocId.isNotBlank()) soById[so.sourceDocId.trim()] = so
+                    if (so.sourceDocNo.isNotBlank()) soByNo[so.sourceDocNo.trim().uppercase(Locale.ROOT)] = so
+                }
+                val rows = mutableListOf<ReportTableRow>()
+                var totalNet = 0.0
+                var convertedCount = 0
+                var approvedCount = 0
+
+                quotations.forEach { q ->
+                    if (!inDateRange(q.docDate, filters.dateFrom, filters.dateTo)) return@forEach
+                    if (!matchesFilter(q.customerName, filters.partyName)) return@forEach
+                    val lines = GvplSalesCatalog.parseSalesLines(q.itemsJson)
+                    if (filters.itemName.isNotBlank() && lines.none { matchesFilter(it.itemName, filters.itemName) }) return@forEach
+                    val linkedSo = (q.id.takeIf { it.isNotBlank() }?.let { soById[it.trim()] })
+                        ?: (q.docNo.takeIf { it.isNotBlank() }?.let { soByNo[it.trim().uppercase(Locale.ROOT)] })
+                    val effectiveStatus = if (linkedSo != null) "CONVERTED" else q.status
+                    if (!matchesStatusFilter(effectiveStatus, filters.statusFilter)) return@forEach
+                    val itemSummary = if (lines.isNotEmpty()) {
+                        "${lines[0].itemName}${if (lines.size > 1) " +${lines.size - 1} more" else ""}"
+                    } else "-"
+                    if (!matchesSearch(listOf(q.docNo, q.customerName, q.refNo, itemSummary, linkedSo?.docNo.orEmpty(), effectiveStatus), filters.search)) return@forEach
+                    val net = if (q.netAmount > 0.0) q.netAmount else q.subTotal
+                    totalNet += net
+                    if (linkedSo != null) convertedCount++
+                    if (q.status in listOf("APPROVED", "COMPLETED", "WON") || linkedSo != null) approvedCount++
+
+                    rows.add(
+                        ReportTableRow(
+                            id = q.id,
+                            statusCellKey = "status",
+                            cells = mapOf(
+                                "docNo" to q.docNo,
+                                "docDate" to q.docDate,
+                                "revNo" to q.revNo.ifBlank { "00" },
+                                "customerName" to q.customerName.ifBlank { "-" },
+                                "enqRef" to q.sourceDocNo.ifBlank { "-" },
+                                "itemSummary" to itemSummary,
+                                "subTotal" to fmt2(q.subTotal),
+                                "netAmount" to fmt2(net),
+                                "linkedSoNo" to (linkedSo?.docNo ?: "-"),
+                                "approvedBy" to q.approvedBy.ifBlank { "-" },
+                                "status" to effectiveStatus
+                            )
+                        )
+                    )
+                }
+
+                GeneratedReportResult(
+                    reportKey = reportKey,
+                    title = "Sales Quotation & Conversion Pipeline",
+                    subtitle = "Commercial quotations tracked against approval status & converted Sales Orders",
+                    columns = listOf(
+                        ReportColumn("docNo", "Quotation No"),
+                        ReportColumn("docDate", "Date"),
+                        ReportColumn("revNo", "Rev"),
+                        ReportColumn("customerName", "Customer"),
+                        ReportColumn("enqRef", "Enquiry Ref"),
+                        ReportColumn("itemSummary", "Valve Items"),
+                        ReportColumn("subTotal", "Taxable", true),
+                        ReportColumn("netAmount", "Net Value", true),
+                        ReportColumn("linkedSoNo", "Linked SO"),
+                        ReportColumn("approvedBy", "Approved By"),
+                        ReportColumn("status", "Status")
+                    ),
+                    rows = rows,
+                    summaryMetrics = listOf(
+                        ReportSummaryMetric("Quotations", rows.size.toString()),
+                        ReportSummaryMetric("Converted to SO", convertedCount.toString(), "Rate: ${fmt2(safeDiv(convertedCount * 100.0, rows.size.toDouble()))}%"),
+                        ReportSummaryMetric("Approved / Won", approvedCount.toString()),
+                        ReportSummaryMetric("Pipeline Value", "INR ${fmt0(totalNet)}")
+                    )
+                )
+            }
+
+            "rpt:sales:dispatch_pod_register" -> {
+                val rows = mutableListOf<ReportTableRow>()
+                var totalDispatchedQty = 0.0
+                var deliveredPodCount = 0
+                var challanCount = 0
+                var packingCount = 0
+
+                dispatches.forEach { d ->
+                    if (!inDateRange(d.dispatchDate, filters.dateFrom, filters.dateTo)) return@forEach
+                    if (!matchesFilter(d.customerName, filters.partyName)) return@forEach
+                    val lines = GvplSalesCatalog.parseSalesLines(d.itemsJson)
+                    val prodDisplay = d.productName.trim().ifBlank {
+                        if (lines.isNotEmpty()) "${lines[0].itemName}${if (lines.size > 1) " +${lines.size - 1}" else ""}" else "-"
+                    }
+                    if (filters.itemName.isNotBlank()) {
+                        val hitDirect = matchesFilter(d.productName, filters.itemName)
+                        val hitLine = lines.any { matchesFilter(it.itemName, filters.itemName) }
+                        if (!hitDirect && !hitLine) return@forEach
+                    }
+                    val meta = PackingDispatchEngine.parseLogisticsMeta(d.boxDetailsText)
+                    val docType = GvplSalesCatalog.effectiveDispatchType(d)
+                    val podDisplay = if (docType == "PACKING") "N/A" else meta.podStatus.name
+                    if (filters.statusFilter.isNotBlank()) {
+                        val sf = filters.statusFilter.trim().uppercase(Locale.ROOT)
+                        if (!d.status.trim().equals(sf, true) && podDisplay != sf) return@forEach
+                    }
+                    if (!matchesSearch(listOf(d.dispatchNo, d.soNo, d.invoiceNo, d.customerName, prodDisplay, d.lrNo, d.vehicleNo, meta.ewayBillNo, meta.receivedBy, podDisplay, d.status), filters.search)) return@forEach
+
+                    if (docType == "DELIVERY_CHALLAN") {
+                        challanCount++
+                        totalDispatchedQty += d.totalQty
+                        if (meta.podStatus == PodStatus.DELIVERED) deliveredPodCount++
+                    } else {
+                        packingCount++
+                    }
+
+                    rows.add(
+                        ReportTableRow(
+                            id = d.id,
+                            statusCellKey = "podStatus",
+                            cells = mapOf(
+                                "dispatchNo" to d.dispatchNo,
+                                "dispatchDate" to d.dispatchDate,
+                                "docType" to if (docType == "PACKING") "Packing Slip" else "Delivery Challan",
+                                "customerName" to d.customerName.ifBlank { "-" },
+                                "soNo" to d.soNo.ifBlank { "-" },
+                                "invoiceNo" to d.invoiceNo.ifBlank { "-" },
+                                "productName" to prodDisplay,
+                                "totalQty" to fmt2(d.totalQty),
+                                "boxCount" to d.boxCount.toString(),
+                                "lrNo" to d.lrNo.ifBlank { "-" },
+                                "ewayBillNo" to meta.ewayBillNo.ifBlank { "-" },
+                                "podStatus" to podDisplay,
+                                "podDate" to meta.podDate.ifBlank { "-" },
+                                "receivedBy" to meta.receivedBy.ifBlank { "-" },
+                                "status" to d.status
+                            )
+                        )
+                    )
+                }
+
+                GeneratedReportResult(
+                    reportKey = reportKey,
+                    title = "Dispatch, Packing & POD Register",
+                    subtitle = "Packing slips, Delivery Challans, LR / E-Way bills & Proof-of-Delivery confirmation",
+                    columns = listOf(
+                        ReportColumn("dispatchNo", "Doc No"),
+                        ReportColumn("dispatchDate", "Date"),
+                        ReportColumn("docType", "Type"),
+                        ReportColumn("customerName", "Customer"),
+                        ReportColumn("soNo", "SO No"),
+                        ReportColumn("invoiceNo", "Invoice"),
+                        ReportColumn("productName", "Product"),
+                        ReportColumn("totalQty", "Qty", true),
+                        ReportColumn("boxCount", "Boxes", true),
+                        ReportColumn("lrNo", "LR / Docket"),
+                        ReportColumn("ewayBillNo", "E-Way Bill"),
+                        ReportColumn("podStatus", "POD Status"),
+                        ReportColumn("podDate", "POD Date"),
+                        ReportColumn("receivedBy", "Receiver"),
+                        ReportColumn("status", "Doc Status")
+                    ),
+                    rows = rows,
+                    summaryMetrics = listOf(
+                        ReportSummaryMetric("Documents", rows.size.toString(), "PK: $packingCount | DC: $challanCount"),
+                        ReportSummaryMetric("Dispatched Qty", fmt2(totalDispatchedQty)),
+                        ReportSummaryMetric("POD Delivered", "$deliveredPodCount / $challanCount"),
+                        ReportSummaryMetric("POD %", "${fmt2(safeDiv(deliveredPodCount * 100.0, challanCount.toDouble(), 100.0))}%")
+                    )
+                )
+            }
+
+            // ==================== 7. ACCOUNTS & GST (1) ====================
+            "rpt:accounts:gst_aging_register" -> {
+                val targetTypes = setOf("SALES_INVOICE", "EXPORT_INVOICE", "PURCHASE_BILL", "CREDIT_NOTE", "DEBIT_NOTE")
+                val todayMs = todayStartEpoch()
+                val rows = mutableListOf<ReportTableRow>()
+                var totalTaxable = 0.0
+                var totalGst = 0.0
+                var totalReceivableBal = 0.0
+                var totalPayableBal = 0.0
+
+                financeVouchers
+                    .filter { it.voucherType.trim().uppercase(Locale.ROOT) in targetTypes }
+                    .forEach { v ->
+                        if (!inDateRange(v.voucherDate, filters.dateFrom, filters.dateTo)) return@forEach
+                        if (!matchesFilter(v.partyName, filters.partyName)) return@forEach
+                        if (!matchesStatusFilter(v.status, filters.statusFilter)) return@forEach
+                        if (!matchesSearch(listOf(v.voucherNo, v.voucherType, v.partyName, v.partyGstin, v.soOrPoNo, v.refDocNo, v.status), filters.search)) return@forEach
+
+                        val net = v.netAmount
+                        val bal = if (v.balanceAmount > 0.0 || v.paidAmount > 0.0) max(0.0, v.balanceAmount) else max(0.0, net - v.paidAmount)
+                        val refEp = parseDateToEpoch(v.dueDate.ifBlank { v.voucherDate })
+                        val overdueDays = if (bal > 0.0 && refEp != null) max(0, floor((todayMs - refEp) / 86_400_000.0).toInt()) else 0
+                        val bucket = when {
+                            bal <= 0.01 -> "PAID"
+                            overdueDays <= 0 -> "CURRENT"
+                            overdueDays <= 30 -> "0-30 Days"
+                            overdueDays <= 60 -> "31-60 Days"
+                            overdueDays <= 90 -> "61-90 Days"
+                            else -> "90+ Days"
+                        }
+                        val gstSum = v.cgstAmount + v.sgstAmount + v.igstAmount
+                        totalTaxable += v.subTotal
+                        totalGst += gstSum
+                        when (v.voucherType.uppercase(Locale.ROOT)) {
+                            "PURCHASE_BILL" -> totalPayableBal += bal
+                            "CREDIT_NOTE" -> Unit
+                            else -> totalReceivableBal += bal
+                        }
+
+                        rows.add(
+                            ReportTableRow(
+                                id = v.id,
+                                statusCellKey = "status",
+                                cells = mapOf(
+                                    "voucherNo" to v.voucherNo,
+                                    "voucherDate" to v.voucherDate,
+                                    "dueDate" to v.dueDate.ifBlank { "-" },
+                                    "voucherType" to v.voucherType.replace("_", " "),
+                                    "partyName" to v.partyName.ifBlank { "-" },
+                                    "partyGstin" to v.partyGstin.ifBlank { "-" },
+                                    "subTotal" to fmt2(v.subTotal),
+                                    "cgst" to fmt2(v.cgstAmount),
+                                    "sgst" to fmt2(v.sgstAmount),
+                                    "igst" to fmt2(v.igstAmount),
+                                    "netAmount" to fmt2(net),
+                                    "balance" to fmt2(bal),
+                                    "agingBucket" to bucket,
+                                    "status" to v.status
+                                )
+                            )
+                        )
+                    }
+
+                GeneratedReportResult(
+                    reportKey = reportKey,
+                    title = "GST Sales, Purchase & Aging Register",
+                    subtitle = "Taxable turnover, CGST/SGST/IGST breakup & 30/60/90+ day AR/AP outstanding",
+                    columns = listOf(
+                        ReportColumn("voucherNo", "Voucher No"),
+                        ReportColumn("voucherDate", "Date"),
+                        ReportColumn("dueDate", "Due Date"),
+                        ReportColumn("voucherType", "Type"),
+                        ReportColumn("partyName", "Party / Account"),
+                        ReportColumn("partyGstin", "GSTIN"),
+                        ReportColumn("subTotal", "Taxable", true),
+                        ReportColumn("cgst", "CGST", true),
+                        ReportColumn("sgst", "SGST", true),
+                        ReportColumn("igst", "IGST", true),
+                        ReportColumn("netAmount", "Net Amt", true),
+                        ReportColumn("balance", "Balance", true),
+                        ReportColumn("agingBucket", "Aging"),
+                        ReportColumn("status", "Status")
+                    ),
+                    rows = rows,
+                    summaryMetrics = listOf(
+                        ReportSummaryMetric("GST Vouchers", rows.size.toString()),
+                        ReportSummaryMetric("Taxable Turnover", "INR ${fmt0(totalTaxable)}", "Tax: INR ${fmt0(totalGst)}"),
+                        ReportSummaryMetric("Receivable (AR)", "INR ${fmt0(totalReceivableBal)}"),
+                        ReportSummaryMetric("Payable (AP)", "INR ${fmt0(totalPayableBal)}")
+                    )
+                )
+            }
+
+            // ==================== 8. NPD (1) ====================
+            "rpt:npd:feasibility_pipeline" -> {
+                val enquiries = salesDocs.filter { it.docType == "ENQUIRY" }
+                val allSales = ds.salesDocs.filter { isNotCancelled(it.status) }
+                val allPrcs = ds.prcs.filter { isNotCancelled(it.status) }
+                val allPurch = ds.purchaseDocs.filter { isNotCancelled(it.status) }
+
+                val rows = mutableListOf<ReportTableRow>()
+                var pendingCnt = 0
+                var feasibleCnt = 0
+                var rejectedCnt = 0
+
+                enquiries.forEach { enq ->
+                    if (!inDateRange(enq.docDate, filters.dateFrom, filters.dateTo)) return@forEach
+                    if (!matchesFilter(enq.customerName, filters.partyName)) return@forEach
+                    val lines = GvplSalesCatalog.parseSalesLines(enq.itemsJson)
+                    if (filters.itemName.isNotBlank() && lines.none { matchesFilter(it.itemName, filters.itemName) }) return@forEach
+                    val queue = NpdValidation.classifyEnquiryQueue(enq).name
+                    if (filters.statusFilter.isNotBlank()) {
+                        val sf = filters.statusFilter.trim().uppercase(Locale.ROOT)
+                        if (queue != sf && !enq.status.trim().equals(sf, true)) return@forEach
+                    }
+                    val links = NpdValidation.findEnquiryLinkedDocs(enq, allSales, allPrcs, allPurch)
+                    val itemSummary = if (lines.isNotEmpty()) {
+                        "${lines[0].itemName}${if (lines.size > 1) " +${lines.size - 1} more" else ""}"
+                    } else "-"
+                    val quotRef = links.activeQuotation?.docNo ?: links.quotations.firstOrNull()?.docNo ?: "-"
+                    val prcRefs = (links.activeSamplePrcs.ifEmpty { links.samplePrcs }).joinToString(", ") { it.prcNo }.ifBlank { "-" }
+                    val indentRefs = (links.activeIndents.ifEmpty { links.indents }).joinToString(", ") { it.docNo }.ifBlank { "-" }
+
+                    if (!matchesSearch(listOf(enq.docNo, enq.customerName, enq.refNo, itemSummary, queue, quotRef, prcRefs, indentRefs), filters.search)) return@forEach
+
+                    when (queue) {
+                        "ACCEPTED" -> feasibleCnt++
+                        "REJECTED" -> rejectedCnt++
+                        "PENDING" -> pendingCnt++
+                    }
+                    val feasLines = lines.count { it.feasibilityStatus.equals("FEASIBLE", true) }
+                    val nfLines = lines.count { it.feasibilityStatus.equals("NOT_FEASIBLE", true) }
+                    val lineBreakdown = if (lines.isNotEmpty()) "${feasLines}F / ${nfLines}NF / ${lines.size}T" else "-"
+
+                    rows.add(
+                        ReportTableRow(
+                            id = enq.id,
+                            statusCellKey = "queueBucket",
+                            cells = mapOf(
+                                "docNo" to enq.docNo,
+                                "docDate" to enq.docDate,
+                                "customerName" to enq.customerName.ifBlank { "-" },
+                                "itemSummary" to itemSummary,
+                                "lineCount" to lines.size.toString(),
+                                "lineBreakdown" to lineBreakdown,
+                                "queueBucket" to queue,
+                                "linkedQuot" to quotRef,
+                                "linkedSamplePrc" to prcRefs,
+                                "linkedIndent" to indentRefs,
+                                "status" to enq.status
+                            )
+                        )
+                    )
+                }
+
+                GeneratedReportResult(
+                    reportKey = reportKey,
+                    title = "NPD Feasibility & Sample PRC Pipeline",
+                    subtitle = "Engineering feasibility review, per-line breakdown & linked Quotation / Sample PRC / Indent trace",
+                    columns = listOf(
+                        ReportColumn("docNo", "Enquiry No"),
+                        ReportColumn("docDate", "Date"),
+                        ReportColumn("customerName", "Customer"),
+                        ReportColumn("itemSummary", "Requested Valve(s)"),
+                        ReportColumn("lineCount", "Lines", true),
+                        ReportColumn("lineBreakdown", "Line F/NF/Tot"),
+                        ReportColumn("queueBucket", "Feasibility"),
+                        ReportColumn("linkedQuot", "Quotation"),
+                        ReportColumn("linkedSamplePrc", "Sample PRC"),
+                        ReportColumn("linkedIndent", "Indent Ref"),
+                        ReportColumn("status", "Doc Status")
+                    ),
+                    rows = rows,
+                    summaryMetrics = listOf(
+                        ReportSummaryMetric("NPD Enquiries", rows.size.toString()),
+                        ReportSummaryMetric("Pending Review", pendingCnt.toString()),
+                        ReportSummaryMetric("Feasible / Accepted", feasibleCnt.toString()),
+                        ReportSummaryMetric("Not Feasible", rejectedCnt.toString())
+                    )
+                )
+            }
+
             else -> GeneratedReportResult(
                 reportKey = reportKey,
                 title = "Report",
@@ -2142,6 +2816,72 @@ object GvplReportEngine {
                 summaryMetrics = emptyList()
             )
         }
+    }
+
+    fun buildPrcJobCostingReportResult(
+        rows: List<EnterpriseEngines.PrcJobCostRow>,
+        selectedFy: String,
+        scopeByFy: Boolean,
+        statusFilter: String = ""
+    ): GeneratedReportResult {
+        val totalRev = rows.sumOf { it.sellingRevenue }
+        val totalActual = rows.sumOf { it.actualTotalCost }
+        val totalProfit = totalRev - totalActual
+        val avgMargin = if (totalRev > 0.0) (totalProfit / totalRev) * 100.0 else 0.0
+        val fyNote = if (scopeByFy && selectedFy.isNotBlank()) "FY $selectedFy" else "All Financial Years"
+        val stNote = if (statusFilter.isNotBlank()) " • Status: $statusFilter" else ""
+
+        return GeneratedReportResult(
+            reportKey = "rpt:production:prc_job_costing",
+            title = "PRC Job Costing & Profit Margin Statement",
+            subtitle = "$fyNote$stNote • BOM + Actual RM Issue + Master Rates",
+            columns = listOf(
+                ReportColumn("prcNo", "PRC No"),
+                ReportColumn("prcDate", "Date"),
+                ReportColumn("productName", "Product"),
+                ReportColumn("customerName", "Customer"),
+                ReportColumn("qty", "Qty", true),
+                ReportColumn("rawMaterialCost", "RM Cost", true),
+                ReportColumn("outsourceCost", "Outsource", true),
+                ReportColumn("machiningLabourCost", "Machining", true),
+                ReportColumn("scrapRecovery", "-Scrap Rec", true),
+                ReportColumn("actualTotalCost", "Total Cost", true),
+                ReportColumn("actualUnitCost", "Unit Cost", true),
+                ReportColumn("sellingRevenue", "Revenue", true),
+                ReportColumn("netProfit", "Net Profit", true),
+                ReportColumn("marginPercent", "Margin %", true),
+                ReportColumn("costBasis", "RM Basis")
+            ),
+            rows = rows.map { r ->
+                ReportTableRow(
+                    id = r.prcNo,
+                    statusCellKey = "costBasis",
+                    cells = mapOf(
+                        "prcNo" to r.prcNo,
+                        "prcDate" to r.prcDate.ifBlank { "-" },
+                        "productName" to r.productName,
+                        "customerName" to r.customerName,
+                        "qty" to fmt2(r.qty),
+                        "rawMaterialCost" to fmt2(r.rawMaterialCost),
+                        "outsourceCost" to fmt2(r.outsourceCost),
+                        "machiningLabourCost" to fmt2(r.machiningLabourCost),
+                        "scrapRecovery" to fmt2(r.scrapRecovery),
+                        "actualTotalCost" to fmt2(r.actualTotalCost),
+                        "actualUnitCost" to fmt2(r.actualUnitCost),
+                        "sellingRevenue" to fmt2(r.sellingRevenue),
+                        "netProfit" to fmt2(r.netProfit),
+                        "marginPercent" to String.format(Locale.US, "%.1f%%", r.marginPercent),
+                        "costBasis" to r.costBasis
+                    )
+                )
+            },
+            summaryMetrics = listOf(
+                ReportSummaryMetric("Evaluated PRCs", rows.size.toString()),
+                ReportSummaryMetric("Total Revenue", "INR ${fmt0(totalRev)}"),
+                ReportSummaryMetric("Actual Mfg Cost", "INR ${fmt0(totalActual)}"),
+                ReportSummaryMetric("Net Profit (Margin)", "INR ${fmt0(totalProfit)}", String.format(Locale.US, "%.1f%%", avgMargin))
+            )
+        )
     }
 
     private fun esc(v: String): String = v
@@ -2159,7 +2899,9 @@ object GvplReportEngine {
         val today = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(java.util.Date())
         val landscape = result.columns.size >= 8
         val activeFilters = buildList {
+            add("Scope: ${if (filters.scopeByFy && fyLabel.isNotBlank()) "Active FY ($fyLabel)" else "All Financial Years"}")
             if (filters.dateFrom.isNotBlank() || filters.dateTo.isNotBlank()) add("Period: ${filters.dateFrom.ifBlank { "Start" }} to ${filters.dateTo.ifBlank { "Today" }}")
+            if (filters.statusFilter.isNotBlank()) add("Status: ${filters.statusFilter}")
             if (filters.itemName.isNotBlank()) add("Item: ${filters.itemName}")
             if (filters.partyName.isNotBlank()) add("Party: ${filters.partyName}")
             if (filters.machineName.isNotBlank()) add("Machine: ${filters.machineName}")

@@ -397,23 +397,32 @@ object ErpValidation {
         val matchedItem = items.firstOrNull { it.itemName.trim().lowercase() == cleanName.lowercase() }
         val alreadyPackedAll = computeConsumedQtyByItem(cleanName, dispatches, "PACKING", excludeDispatchId)
         val alreadyDispatchedAll = computeConsumedQtyByItem(cleanName, dispatches, "DELIVERY_CHALLAN", excludeDispatchId)
+        val hasCompletedPrcs = prcs.any {
+            it.productName.trim().equals(cleanName, ignoreCase = true) && it.completedQty > 0.0
+        }
         val netFgUnpacked = roundQty(((matchedItem?.stockQty ?: 0.0) - (alreadyPackedAll - alreadyDispatchedAll).coerceAtLeast(0.0)).coerceAtLeast(0.0))
-        val effectiveUnpacked = maxOf(totalUnpacked, netFgUnpacked)
+        val effectiveUnpacked = when {
+            hasCompletedPrcs -> totalUnpacked
+            totalUnpacked > EPS -> totalUnpacked
+            else -> netFgUnpacked
+        }
 
         if (effectiveUnpacked <= EPS) {
             return "Cannot pack $cleanName: 0 unpacked Finish Goods / completed PRC stock available. Complete production and Final Inspection QC first."
         }
         val activeBatches = batches.filter { it.packingQty > 0.0 }
+        if (availableBatches.isNotEmpty() && activeBatches.isEmpty()) {
+            return "Allocate packing qty across unpacked PRC/FG batches for $cleanName before saving."
+        }
         if (activeBatches.isNotEmpty()) {
             for (row in activeBatches) {
                 val bk = row.batchNo.trim().lowercase()
                 val batchAvail = unpackedByBatch[bk] ?: 0.0
-                if (batchAvail <= EPS && netFgUnpacked <= EPS) {
+                if (batchAvail <= EPS) {
                     return "Batch ${row.batchNo} has 0 unpacked completed qty available (already packed or not yet completed)."
                 }
-                val cap = if (batchAvail > EPS) batchAvail else netFgUnpacked
-                if (row.packingQty > cap + EPS) {
-                    return "Batch ${row.batchNo} packing qty (${roundQty(row.packingQty)}) exceeds unpacked available qty ($cap)."
+                if (row.packingQty > batchAvail + EPS) {
+                    return "Batch ${row.batchNo} packing qty (${roundQty(row.packingQty)}) exceeds unpacked available qty ($batchAvail)."
                 }
             }
         }
@@ -438,7 +447,9 @@ object ErpValidation {
         items: List<ItemRecord>,
         qcRecords: List<QcRecord>,
         dispatches: List<DispatchRecord>,
-        excludeDispatchId: String = ""
+        excludeDispatchId: String = "",
+        dcBatches: List<ChallanBatchRow> = emptyList(),
+        prcs: List<PrcRecord> = emptyList()
     ): List<String> {
         if (dcLines.isEmpty()) return listOf("Add at least one dispatched Finish Goods item.")
         val errors = mutableListOf<String>()
@@ -495,6 +506,30 @@ object ErpValidation {
                 val remainingQcPass = roundQty((totalPassedQty - alreadyDispatched).coerceAtLeast(0.0))
                 if (qty > remainingQcPass + EPS) {
                     errors += "QC Gate Blocked: $displayName dispatch qty ($qty) exceeds remaining Final QC PASS qty ($remainingQcPass of $totalPassedQty passed)."
+                }
+            }
+        }
+
+        val activeDcBatches = dcBatches.filter { it.boxQty > 0.0 }
+        if (activeDcBatches.isNotEmpty() && prcs.isNotEmpty()) {
+            val dispByBatch = computeDispatchedQtyByBatch(dispatches, excludeDispatchId)
+            activeDcBatches.forEach { row ->
+                val bKey = row.batchNo.trim().lowercase()
+                if (bKey.isBlank()) return@forEach
+                if (bKey.startsWith("so-")) {
+                    errors += "Batch \"${row.batchNo}\" is a synthetic SO placeholder; allocate a real PRC or FG Store batch."
+                    return@forEach
+                }
+                val matchedPrcs = prcs.filter {
+                    it.completedQty > 0.0 && (it.batchNo.trim().lowercase() == bKey || it.prcNo.trim().lowercase() == bKey)
+                }
+                if (matchedPrcs.isNotEmpty()) {
+                    val completedSum = roundQty(matchedPrcs.sumOf { it.completedQty })
+                    val usedByOtherDcs = dispByBatch[bKey] ?: 0.0
+                    val remBatch = roundQty((completedSum - usedByOtherDcs).coerceAtLeast(0.0))
+                    if (row.boxQty > remBatch + EPS) {
+                        errors += "Batch ${row.batchNo} dispatch qty (${row.boxQty}) exceeds remaining PRC completed qty ($remBatch)."
+                    }
                 }
             }
         }

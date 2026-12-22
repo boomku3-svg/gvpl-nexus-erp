@@ -341,9 +341,25 @@ object GvplUserCatalog {
         ),
         ReportModuleDef(
             id = "sales",
-            label = "Sales",
+            label = "Sales & Dispatch",
             reports = listOf(
-                ReportPermissionDef("rpt:sales:order_monitoring", "Order Monitoring")
+                ReportPermissionDef("rpt:sales:order_monitoring", "Order Monitoring"),
+                ReportPermissionDef("rpt:sales:quotation_pipeline", "Quotation & Conversion"),
+                ReportPermissionDef("rpt:sales:dispatch_pod_register", "Dispatch, Packing & POD")
+            )
+        ),
+        ReportModuleDef(
+            id = "accounts",
+            label = "Accounts & GST",
+            reports = listOf(
+                ReportPermissionDef("rpt:accounts:gst_aging_register", "GST Sales, Purchase & Aging")
+            )
+        ),
+        ReportModuleDef(
+            id = "npd",
+            label = "NPD",
+            reports = listOf(
+                ReportPermissionDef("rpt:npd:feasibility_pipeline", "NPD Feasibility & Samples")
             )
         )
     )
@@ -472,7 +488,7 @@ object GvplUserCatalog {
                     "admin", "manager", "viewer" -> true
                     "qc" -> rMod.id in setOf("quality", "production", "store")
                     "operator" -> rMod.id in setOf("production", "maintenance")
-                    "staff" -> rMod.id in setOf("purchase", "store", "sales")
+                    "staff" -> rMod.id in setOf("purchase", "store", "sales", "npd")
                     else -> false
                 }
                 if (granted) map[rpt.key] = "R"

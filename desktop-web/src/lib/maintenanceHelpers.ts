@@ -495,12 +495,28 @@ export function computeAutoDuePmRows(
 export function buildMachineReportSummaries(
   machines: ConfigMasterRecord[],
   activities: ConfigMasterRecord[],
-  allRecords: MachineDowntimeRecord[]
+  allRecords: MachineDowntimeRecord[],
+  dateFrom = '',
+  dateTo = ''
 ): MachineReportSummary[] {
+  const fromDt = dateFrom ? parseFlexibleDate(dateFrom) : null;
+  const toDt = dateTo ? parseFlexibleDate(dateTo) : null;
+  const inWin = (raw?: string): boolean => {
+    if (!fromDt && !toDt) return true;
+    const d = parseFlexibleDate(raw);
+    if (!d) return false;
+    const t = d.getTime();
+    if (fromDt && t < fromDt.getTime()) return false;
+    if (toDt && t > toDt.getTime() + 86_399_999) return false;
+    return true;
+  };
   const dueRows = computeAutoDuePmRows(machines, activities, allRecords);
-  const breakdowns = allRecords.filter((r) => effectiveRecordType(r) === 'BREAKDOWN');
+  const breakdowns = allRecords.filter((r) => effectiveRecordType(r) === 'BREAKDOWN' && inWin(r.logDate));
   const donePms = allRecords.filter(
-    (r) => effectiveRecordType(r) === 'PM_PLAN' && effectiveWorkflowStage(r) === 'COMPLETED'
+    (r) =>
+      effectiveRecordType(r) === 'PM_PLAN' &&
+      effectiveWorkflowStage(r) === 'COMPLETED' &&
+      inWin(r.lastMaintenanceDate || r.scheduleDate || r.logDate)
   );
   return machines
     .map((mc) => {

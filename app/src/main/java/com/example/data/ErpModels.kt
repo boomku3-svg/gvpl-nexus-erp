@@ -150,7 +150,7 @@ enum class ErpDestination(val title: String, val group: String) {
     ACCOUNTS_BILLING("Accounts & GST Billing", "Commercial"),
     NPD("NPD (Engineering)", "Commercial"),
     PACKING_DISPATCH("Packing & Dispatch", "Logistics"),
-    REPORTS("Report Hub (26)", "Analytics & Reports"),
+    REPORTS("Report Hub (30)", "Analytics & Reports"),
     OPERATIONS_LOG("Shift, Downtime & Audit", "Operations"),
     ENGINEERING_TOOLS("Valve Engineering Tools", "Tools"),
     AI_SETTINGS("AI Settings", "Intelligence"),
