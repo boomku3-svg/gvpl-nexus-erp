@@ -29,7 +29,7 @@ import { InlineFormError, Modal, StatusBadge } from './UiPrimitives';
 import { formatStorageBytes } from '../lib/googleDrive';
 import { getSavedBackupFirebaseConfig } from '../lib/storageTransfer';
 import {
-  ERP_TREE_FOLDERS,
+  CANONICAL_ERP_TREE_FOLDERS,
   sanitizeRootFolder,
 } from '../lib/storagePathBuilder';
 import {
@@ -1057,8 +1057,8 @@ export const UniversalStorageManagerPanel: React.FC = () => {
               Canonical Tree Folder Structure ({cleanRoot}/)
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-1 font-mono text-[11px] text-[var(--gvpl-text-sec)]">
-              {ERP_TREE_FOLDERS.map((f) => (
-                <div key={f.key}>
+              {CANONICAL_ERP_TREE_FOLDERS.map((f) => (
+                <div key={f.id}>
                   {cleanRoot}/{f.relativePath}/
                 </div>
               ))}

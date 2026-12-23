@@ -49,6 +49,8 @@ const FOLDER_BY_ID: Record<ErpTreeFolderDef['id'], ErpTreeFolderDef> = Object.fr
   CANONICAL_ERP_TREE_FOLDERS.map((f) => [f.id, f])
 ) as Record<ErpTreeFolderDef['id'], ErpTreeFolderDef>;
 
+export const SYSTEM_BACKUPS_RELATIVE_PATH = FOLDER_BY_ID.SYSTEM_BACKUPS_JSON.relativePath;
+
 export function sanitizeRootFolder(rootFolder?: string | null): string {
   const cleaned = (rootFolder || '')
     .trim()

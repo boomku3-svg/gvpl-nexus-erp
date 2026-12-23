@@ -589,7 +589,6 @@ export function buildUniversalAttachmentString(opts: {
       mimeType: opts.mimeType,
       sizeBytes: opts.sizeBytes,
       webViewLink: opts.viewUrl,
-      modifiedTime: '',
     });
   }
   const params = new URLSearchParams({

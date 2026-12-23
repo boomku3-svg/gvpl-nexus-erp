@@ -11,7 +11,7 @@ import {
   buildStorageFileName,
   resolveErpTreeFolder,
   sanitizeRootFolder,
-  sanitizeSegment,
+  sanitizePathSegment,
 } from './storagePathBuilder';
 import {
   WORKSPACE_COLLECTIONS,
@@ -1123,14 +1123,14 @@ export async function mirrorRawJsonToRemoteWeb(opts: {
   lanAllowlist: string[];
   isOtherCloud: boolean;
 }): Promise<void> {
-  const relPath = `${SYSTEM_BACKUPS_RELATIVE_PATH}/live_docs/${sanitizeSegment(opts.collectionName)}/${sanitizeSegment(opts.docId)}.json`;
+  const relPath = `${SYSTEM_BACKUPS_RELATIVE_PATH}/live_docs/${sanitizePathSegment(opts.collectionName)}/${sanitizePathSegment(opts.docId)}.json`;
   await uploadBytesToRemoteStorageWeb({
     profile: opts.profile,
     secrets: opts.secrets,
     globalAllowLanHttp: opts.globalAllowLanHttp,
     lanAllowlist: opts.lanAllowlist,
     relativePathInsideRoot: relPath,
-    fileName: `${sanitizeSegment(opts.docId)}.json`,
+    fileName: `${sanitizePathSegment(opts.docId)}.json`,
     bytes: new TextEncoder().encode(opts.rawJson),
     mimeType: 'application/json',
     isOtherCloud: opts.isOtherCloud,

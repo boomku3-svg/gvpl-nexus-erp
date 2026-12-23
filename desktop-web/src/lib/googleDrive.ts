@@ -13,7 +13,7 @@ import {
   buildStorageFileName,
   folderSegmentsForTreePath,
   resolveErpTreeFolder,
-  sanitizeSegment,
+  sanitizePathSegment,
 } from './storagePathBuilder';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -233,7 +233,7 @@ async function ensureChildDriveFolder(
   parentId: string,
   folderName: string
 ): Promise<string> {
-  const cleanName = sanitizeSegment(folderName, 'General');
+  const cleanName = sanitizePathSegment(folderName, 'General');
   const query = encodeURIComponent(
     `name='${cleanName.replace(/'/g, "\\'")}' and '${parentId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`
   );
