@@ -1351,7 +1351,7 @@ export const OperationsLogView: React.FC = () => {
             label="PRC No. (Optional)"
             value={dtPrcNo}
             options={prcOrders
-              .filter((p) => p.status !== 'CANCELLED')
+              .filter((p) => p.status !== 'SHORT_CLOSED')
               .map((p) => ({
                 value: p.prcNo,
                 label: `${p.prcNo} — ${p.productName}`,

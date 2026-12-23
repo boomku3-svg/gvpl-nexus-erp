@@ -1808,30 +1808,6 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [handles]);
 
-  // Admin-only listener for ai_config/admin_key so non-admin staff never trigger PERMISSION_DENIED
-  useEffect(() => {
-    if (!handles || !user || accessStatus !== 'ACTIVE' || !isAdmin) {
-      setAdminSharedAiKey('');
-      return;
-    }
-    const keyRef = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.AI_CONFIG, AI_ADMIN_KEY_DOC_ID);
-    const unsub = onSnapshot(
-      keyRef,
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as Record<string, unknown>;
-          setAdminSharedAiKey(typeof data.sharedApiKey === 'string' ? data.sharedApiKey.trim() : '');
-        } else {
-          setAdminSharedAiKey('');
-        }
-      },
-      () => {
-        setAdminSharedAiKey('');
-      }
-    );
-    return () => unsub();
-  }, [handles, user, accessStatus, isAdmin]);
-
   // Periodic & lifecycle online presence heartbeat (throttled to avoid Alt+Tab write storms)
   useEffect(() => {
     if (!handles || !user || accessStatus !== 'ACTIVE') return;
@@ -1876,6 +1852,30 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => isBootstrappedAdminUser(user) || (currentMember?.active === true && currentMember?.role === 'admin'),
     [user, currentMember]
   );
+
+  // Admin-only listener for ai_config/admin_key so non-admin staff never trigger PERMISSION_DENIED
+  useEffect(() => {
+    if (!handles || !user || accessStatus !== 'ACTIVE' || !isAdmin) {
+      setAdminSharedAiKey('');
+      return;
+    }
+    const keyRef = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.AI_CONFIG, AI_ADMIN_KEY_DOC_ID);
+    const unsub = onSnapshot(
+      keyRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Record<string, unknown>;
+          setAdminSharedAiKey(typeof data.sharedApiKey === 'string' ? data.sharedApiKey.trim() : '');
+        } else {
+          setAdminSharedAiKey('');
+        }
+      },
+      () => {
+        setAdminSharedAiKey('');
+      }
+    );
+    return () => unsub();
+  }, [handles, user, accessStatus, isAdmin]);
   const isProtectedOwnerMember = useCallback(
     (m: WorkspaceMember): boolean =>
       m.email.toLowerCase() === ERP_CONSTANTS.BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() ||
